@@ -188,6 +188,7 @@
         "storage::recovery::compact_unit_tests::a_compact_slot_with_a_data_unit_naming_form_0_that_fails_its_checks_loads_cold"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 5 wrong forms were planted one at a time: a data unit of an unknown form reads as a unit of rows, which failed storage::recovery::checkpoint_tests::a_unit_with_a_nonzero_byte_at_4_of_its_payload_adds_no_row at `payload[4] = 3: unit 2 passed its content check and added its rows`; a nonzero value in bytes 6 and 7 of a data unit is ignored, which failed storage::recovery::checkpoint_tests::a_unit_with_a_nonzero_byte_anywhere_in_4_to_8_of_its_payload_adds_no_row at `payload[6] = 1 << 0: unit 2 passed its content check and added its rows`; a row count of zero passes, which failed storage::recovery::checkpoint_tests::a_unit_with_a_zero_row_count_adds_no_row at `a zero payload` (failed units [] against [2]); a nonzero byte after a unit's rows is ignored, which failed storage::recovery::checkpoint_tests::a_unit_with_a_nonzero_byte_after_its_rows_adds_no_row at `the first byte after the rows: unit 2 passed its content check and added its rows`; a unit with a nonzero reserved byte does not count its form, which failed storage::recovery::checkpoint_tests::a_data_unit_naming_form_1_in_a_form_0_slot_that_fails_its_checks_loads_the_slot_cold at `reserved byte Some(6) set` (Ok(()) against Err(StaleWrite)). A sixth form, a unit whose last row is malformed and that keeps the rows decoded ahead of it, passes every test of this record, so none of them holds that clause for rows ahead of a malformed one; storage::recovery::compact_unit_tests::a_compact_unit_past_a_window_s_room_whose_42nd_row_is_malformed_adds_none_of_its_rows, which the record does not name, fails under it. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the entries the test encoded, less those with a row in the changed unit"
     },
     {
@@ -29483,6 +29484,7 @@
         "storage::volume::authority_tests::completing_fill_outside_the_window_refuses_publication_as_closed"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a queued reply is sent without reading the authority, which failed net::owner::authority_tests::a_reply_queued_before_expiry_or_withdrawal_sends_nothing with Left(7, 3) against Refused in its first part, where the window expired; a fill whose window expired counts as admitted, which failed storage::volume::authority_tests::completing_fill_outside_the_window_refuses_publication_as_closed with Some(Incomplete) against Some(Closed); a poll that unwinds leaves the attempt's readiness as it was, which failed storage::volume::lifecycle_tests::a_pre_receive_terminal_poll_unwind_keeps_custody_and_ends_the_read_once with Live against Withheld. A fourth form, which sends the queued reply without reading the authority in the state Withdrawn alone, passes the expired part of the first test and fails its withdrawn part with Left(7, 3) against Refused. No form writes from a withdrawn volume or ends its custody, so nothing here shows that these tests refuse that. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "simulated media and the production metadata prefix"
     },
     {
@@ -29585,7 +29587,20 @@
         "storage::recovery::session_tests::cas_timeout_refuses_both_arms",
         "storage::volume::bootstrap_tests::every_payload_header_carries_the_tenure_session"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::recovery::session_tests::identical_probes_issue_one_generation",
+          "violation": "the medium rule reissues"
+        },
+        {
+          "test": "storage::recovery::session_tests::stale_slot_lowering_never_reissues",
+          "violation": "the medium rule reissues 6"
+        },
+        {
+          "test": "storage::recovery::session_tests::unknown_outcome_refuses_without_reread",
+          "violation": "the re-read control shares the second attempt's session"
+        }
+      ],
       "reference": "take-generation-epoch-shard NO-REISSUE restated against the shard record; the simulated store's timeout and failure arms in both commit arms and the simulated device's command capture; the medium rule and the re-read rule run as in-test controls that each repeat an attempt or a generation"
     },
     {
@@ -37558,8 +37573,13 @@
         "failover::zone_loop::tests::replace::barrier::a_loop_whose_judged_writer_is_held_keeps_a_stored_tenure_in_format_three_through_each_phase_and_a_raise",
         "failover::zone_loop::tests::replace::barrier::a_raise_of_the_attempt_writes_a_fence_marked_receipt_in_format_one"
       ],
-      "controls": [],
-      "reference": "failover/loss.rs decide, Health, Decision, Receipt, Receipt::token and the Provider seam; failover/reconcile.rs Reconciler::replacement, Reconciler::create_replacement and Reconciler::abandon behind StandbyGate, whose constructors compile under cfg(test) and under the lab cfg alone, and Reconciler::release_hold behind OperatorRelease, whose constructor is cfg(test); CREATE-AFTER-ISSUE; storage/store Key::Replacement; LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD and IDEMPOTENT-PROVISIONING; the provider double in reconcile_tests deduplicates creates by token, and the production create call, its token-retention window and the control-plane health source are outside the crate; the provider sees no attempt, so a reconciler whose receipt read predates another's attempt raise still sends the earlier attempt's token, which makes no volume only while the provider retains that token's outcome, a refusal included, as the Provider seam requires; a provider that forgets a token answers a repeat of it with a new volume, orphaning a first volume whose response was lost before the receipt recorded it, and a stale attempt's repeat makes a volume no receipt records; a recorded volume is never re-created; a loss observed while no other volume is impaired provisions at once, since the count is one observation; the receipt has no watermark entry; abandon's generation guard reads the shard record before its receipt write and a flip writes the receipt only when it records the active volume the flip displaces, which the volume of abandon's Retired witness never is, so a flip committed between them reopens the receipt, whose next create then refuses Stale before any provider call; add_spare and flip read the receipt before their write, so a hold that latches after that read does not stop the write; host loss reaches only the takeover and restart paths (standby-nomination-starts-one-takeover); LOSS-STAGING: decide and the replacement steps have no non-test caller"
+      "controls": [
+        {
+          "test": "failover::reconcile_tests::loss_replay::negative_control_a_provider_that_forgets_a_token_fails_the_loss_replay",
+          "violation": "provider: [((1, 1), \"volume\", 3), ((1, 1), \"volume\", 4)]"
+        }
+      ],
+      "reference": "failover/loss.rs decide, Health, Decision, Receipt, Receipt::token and the Provider seam; failover/reconcile.rs Reconciler::replacement, Reconciler::create_replacement and Reconciler::abandon behind StandbyGate, whose constructors compile under cfg(test) and under the lab cfg alone, and Reconciler::release_hold behind OperatorRelease, whose constructor is cfg(test); CREATE-AFTER-ISSUE; storage/store Key::Replacement; LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD and IDEMPOTENT-PROVISIONING; the provider double in reconcile_tests deduplicates creates by token, and the production create call, its token-retention window and the control-plane health source are outside the crate; the provider sees no attempt, so a reconciler whose receipt read predates another's attempt raise still sends the earlier attempt's token, which makes no volume only while the provider retains that token's outcome, a refusal included, as the Provider seam requires; a provider that forgets a token answers a repeat of it with a new volume, orphaning a first volume whose response was lost before the receipt recorded it, and a stale attempt's repeat makes a volume no receipt records; a recorded volume is never re-created; a loss observed while no other volume is impaired provisions at once, since the count is one observation; the receipt has no watermark entry; abandon's generation guard reads the shard record before its receipt write and a flip writes the receipt only when it records the active volume the flip displaces, which the volume of abandon's Retired witness never is, so a flip committed between them reopens the receipt, whose next create then refuses Stale before any provider call; add_spare and flip read the receipt before their write, so a hold that latches after that read does not stop the write; host loss reaches only the takeover and restart paths (standby-nomination-starts-one-takeover); LOSS-STAGING: decide and the replacement steps have no non-test caller; the control is a provider that makes a second volume for one attempt's token, which the replay refuses; no control provisions on an impairment or beside another lost volume"
     },
     {
       "id": "volume-record-format-3-reader",
@@ -38483,6 +38503,7 @@
         "net::put_tests::a_failed_final_header_write_ends_the_upload_unpublished"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a publication ignores the answer that its write set is not ready, which failed storage::writable_tests::publication_refuses_incomplete_while_a_write_is_outstanding_or_failed at `assertion failed: !fill.is_ready(&dev.volume)`; the header's segment is submitted ahead of the last payload byte, which failed storage::writable_tests::the_header_submits_after_the_last_payload_byte_under_fragmented_receives at `byte 32635` (2 writes submitted against 1); a refused submit of the header's segment is dropped, which failed storage::writable_tests::a_refused_final_submit_is_retried_by_an_empty_receive with 0 against 1. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "byte read-back against the caller's input"
     },
     {
