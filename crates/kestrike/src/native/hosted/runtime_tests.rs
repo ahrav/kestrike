@@ -5948,21 +5948,29 @@ fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configur
     );
 }
 
-/// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
+/// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has. The hook holds its panic until the start has returned to this thread: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
 fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let hit = Arc::new(AtomicBool::new(false));
     let noted = Arc::clone(&hit);
+    let returned = Arc::new(AtomicBool::new(false));
+    let started = Arc::clone(&returned);
     let between = move || -> Box<dyn FnMut(u64)> {
         Box::new(move |_| {
-            noted.store(true, Ordering::SeqCst);
-            panic!("the case's body unwinds between two turns");
+            if started.load(Ordering::SeqCst) {
+                noted.store(true, Ordering::SeqCst);
+                panic!("the case's body unwinds between two turns");
+            }
         })
     };
     let runtime = scene.public_with(bound.config(), between).0;
+    returned.store(true, Ordering::SeqCst);
     let runtime = runtime.expect("the start comes up ahead of its first turn");
     let began = Instant::now();
     while !hit.load(Ordering::SeqCst) {
-        assert!(began.elapsed() < PROMPT, "the polling thread turns once");
+        assert!(
+            began.elapsed() < PROMPT,
+            "the polling thread turns behind the start's return"
+        );
         thread::yield_now();
     }
     runtime
