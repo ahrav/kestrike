@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    AGREED, CLIENTS_MAX, Client, ClockSource, Config, ConfigError, FIELDS, FILE_BYTES, FileError,
-    Key, PERIODS, admit, agreed, lines_of, mapped, read, user,
+    AGREED, CLIENTS_MAX, Client, ClockSource, Config, ConfigError, DEVICE_REPORT_PERIOD_FLOOR_US,
+    FIELDS, FILE_BYTES, FileError, Key, PERIODS, admit, agreed, lines_of, mapped, read, user,
 };
 use crate::bind::fixture::StandInOverflow;
 use crate::failover::attachments::InstanceId;
@@ -684,6 +684,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        engine_absent: true,
         clock: ClockSource::Fixture,
         store_call_us: 0,
         volume_iops: None,
@@ -704,6 +705,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // The parser accepts `engine_bytes` after the format line and preserves the values of all other fields.
     let keyed = Config {
         engine_bytes: 536_870_912,
+        engine_absent: false,
         ..expected
     };
     assert_eq!(parse(&and("engine_bytes=536870912")), Ok(keyed.clone()));
@@ -1408,6 +1410,38 @@ fn an_owner_file_that_no_zone_file_could_state_is_refused_by_its_key() {
     assert_eq!(window("75758564"), Ok(()));
     assert_eq!(window("75758565"), settle);
     assert_eq!(window("10000000000"), settle);
+}
+
+#[test]
+fn a_report_period_of_9_999_microseconds_is_refused_with_its_floor_and_one_of_10_000_loads() {
+    let period = |value: &str| {
+        parse(&with("report_period_us", value)).map(|config| config.bounds.report_period())
+    };
+    let below = |value| {
+        Err(ConfigError::DeviceReportPeriod {
+            key: Key::Field("report_period_us"),
+            value,
+            floor: 10_000,
+        })
+    };
+    assert_eq!(DEVICE_REPORT_PERIOD_FLOOR_US, 10_000);
+    assert_eq!(period("1"), below(1));
+    assert_eq!(period("9999"), below(9_999));
+    assert_eq!(period("10000"), Ok(10_000));
+    assert_eq!(period("1000000"), Ok(1_000_000));
+    assert_eq!(
+        parse(VALID).map(|config| config.bounds.report_period()),
+        Ok(90_000)
+    );
+    let settle_first = edited(
+        &with("report_period_us", "9999"),
+        "window_us",
+        Some("75758565"),
+    );
+    assert_eq!(
+        parse(&settle_first).map(|_| ()),
+        Err(ConfigError::WindowSettle(Key::Field("window_us")))
+    );
 }
 
 /// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check

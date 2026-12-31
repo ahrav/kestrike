@@ -47,6 +47,8 @@
 //! - STORE-PACED: the key `store_call_us` is the least time, in microseconds, that a lab build gives each request of
 //!   its store session's client, at most the file's `store_deadline_us`. A file without the key gives none. A build
 //!   without the lab cfg opens no such session and refuses the key by its name.
+//! - PERIOD-ABOVE-SERVICE: `report_period_us` is at least [`DEVICE_REPORT_PERIOD_FLOOR_US`], twice the service of
+//!   one Report ([`REPORT_SERVICE_US`]).
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -70,7 +72,9 @@ use crate::failover::records::Host;
 #[cfg(kestrike_lab)]
 use crate::failover::records::VolumeId;
 use crate::failover::zone_loop::config::{DETACH_SETTLE_FLOOR_US, window_reaches};
-use crate::storage::{ReservationLimits, ReservationLimitsError};
+use crate::storage::{REPORT_SERVICE_US, ReservationLimits, ReservationLimitsError};
+
+pub const DEVICE_REPORT_PERIOD_FLOOR_US: u64 = 2 * REPORT_SERVICE_US;
 
 /// The most bytes a configuration file or a principal key file holds.
 pub const FILE_BYTES: u64 = 64 << 10;
@@ -95,7 +99,8 @@ const FORMAT: &str = "1";
 /// every caller of the crate passes.
 pub const RESERVATION_COMMANDS: u32 = 2;
 
-/// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
+/// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes. The plan of an owner on `nvme` or
+/// `hdd` adds the bytes of the tables of shared tail pages.
 pub const ENGINE_BYTES: u64 = 1 << 28;
 
 /// The loader's `owners` for a file that omits the key.
@@ -311,6 +316,11 @@ pub enum ConfigError {
     Bounds(&'static [Key], BoundsError),
     PairCap(Key),
     WindowSettle(Key),
+    DeviceReportPeriod {
+        key: Key,
+        value: u64,
+        floor: u64,
+    },
     /// The reservation limits and the bounds disagree on one of these two keys. One key of the file feeds both
     /// sides of each, so no file reaches this refusal: it holds the loader to passing both constructors the
     /// same two values.
@@ -382,6 +392,9 @@ pub struct Config {
     /// The storage's engine memory limit in bytes, from the key `engine_bytes`. The loader uses [`ENGINE_BYTES`]
     /// when the file omits the key and accepts any `u64`.
     pub engine_bytes: u64,
+    /// Whether the file omits the key `engine_bytes`. The plan of a kind that holds the tables of shared tail pages
+    /// then adds the bytes of those tables to `engine_bytes`. A key that stands in the file is the whole limit.
+    pub engine_absent: bool,
     /// The clock provider a lab owner reads, from the key `clock`, whose value is one of the two words
     /// `segment` and `fixture`, matched byte for byte. The loader uses [`ClockSource::Fixture`] when the
     /// file omits the key.
@@ -697,8 +710,9 @@ impl Config {
     /// one rate without the other; then `Limits` and `Bounds` from their constructors, each with the keys
     /// it was handed; `PairCap`, naming `registrant_max`, for bounds whose pair cap is below
     /// `PAIR_CAP_MIN`; `WindowSettle`, naming `window_us`, for a window that reaches the detach settle
-    /// floor (`window_reaches`); `Periods` from its constructor, with the keys it was handed; and last
-    /// `Request` for a request deadline above the store call's. No file returns `Disagree`.
+    /// floor (`window_reaches`); `DeviceReportPeriod`, naming `report_period_us`, for a period below
+    /// [`DEVICE_REPORT_PERIOD_FLOOR_US`]; `Periods` from its constructor, with the keys it was handed; and
+    /// last `Request` for a request deadline above the store call's. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
@@ -797,6 +811,7 @@ impl Config {
                 return Err(ConfigError::Twice(keys));
             }
         }
+        let engine_absent = engine_bytes.is_none();
         let engine_bytes = match engine_bytes {
             None => ENGINE_BYTES,
             given => number((DEFAULTED[0], given))?,
@@ -856,6 +871,13 @@ impl Config {
         if window_reaches(window_us, DETACH_SETTLE_FLOOR_US) {
             return Err(ConfigError::WindowSettle(Key::Field("window_us")));
         }
+        if report_period_us < DEVICE_REPORT_PERIOD_FLOOR_US {
+            return Err(ConfigError::DeviceReportPeriod {
+                key: Key::Field("report_period_us"),
+                value: report_period_us,
+                floor: DEVICE_REPORT_PERIOD_FLOOR_US,
+            });
+        }
         agreed(limits, &bounds)?;
         let periods = Periods::new(&bounds, view_us, listing_us, deadlines)
             .map_err(|refusal| ConfigError::Periods(&PERIODS, refusal))?;
@@ -879,6 +901,7 @@ impl Config {
             keys_max,
             object_bytes,
             engine_bytes,
+            engine_absent,
             clock,
             store_call_us,
             volume_iops,

@@ -29,6 +29,9 @@
 //!   process ID and sent nothing unless the process's start tick and command line are the record's
 //!   ([`kill`]), the note of it ([`killed`]), whether a recorded child runs ([`running`]) and the run of
 //!   a bind command ([`ran`]).
+//! - [`page`] is the page exchange of the state directory: the request and answer files by which the lab
+//!   word `page` asks the owner that serves on its host for one reading of the volume's statistics page.
+//!   The supervisor's shell reads and writes none of them.
 //!
 //! What the shell keeps to: it holds, takes and returns no gate, since the one gate of its agent is a local
 //! of the function of the binder's module file that calls the agent's constructor (ONE-AGENT of `agent`;
@@ -49,6 +52,7 @@ pub mod frames;
 mod keyed;
 #[cfg(test)]
 mod keyed_tests;
+pub mod page;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
@@ -59,6 +63,9 @@ mod report_tests;
 mod shell;
 #[cfg(test)]
 mod tests;
+mod volumes;
+#[cfg(test)]
+mod volumes_tests;
 
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};

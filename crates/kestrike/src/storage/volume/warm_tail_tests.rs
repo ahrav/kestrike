@@ -20,7 +20,9 @@ use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     Device, TestVolume, arena_with, attach_over, block_write, fenced, prefix_layout,
 };
-use super::super::super::{IO_UNIT, MaintainDue, MetadataOutcome, ReserveError, Storage};
+use super::super::super::{
+    IO_UNIT, MaintainDue, MetadataOutcome, OpenReason, ReserveError, Storage,
+};
 use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with;
 use super::WarmSource;
@@ -118,7 +120,7 @@ fn open_tail(storage: &Storage<TestPlatform>) -> Result<TailPlace, ReserveError>
     storage.open_tail_unit(1, &mut None, &mut WorkBudget::new(1 << 16))
 }
 
-fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
+pub(super) fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
     let own = Suffix {
         session: volume.authority.session().get(),
         start: 0,
@@ -476,6 +478,63 @@ fn a_load_counts_each_member_by_the_unit_its_row_or_its_record_names() {
 }
 
 #[test]
+fn a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them()
+ {
+    let lacks = || prefixed_storage_with(|volume| volume.tails_short = Some(4_097));
+    refused_and_opened(lacks, 4_097);
+    let without_a_figure = || prefixed_storage_with(|volume| volume.tails_short = Some(0));
+    refused_and_opened(without_a_figure, 0);
+}
+
+fn refused_and_opened(short: fn() -> Storage<TestPlatform>, lacks_bytes: u64) {
+    let (store, mut entries, _) = written_in(sharing, 3);
+    let plants = plant(&mut entries, &[(1, 5), (2, 5)]);
+    reopen(
+        short,
+        &store,
+        (&entries, &plants),
+        |storage, volume, control| {
+            settle(volume, control);
+            let refused = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+            assert_eq!(volume.metadata_outcome(), refused);
+            assert_eq!(volume.recovery_report().warm.installed, 0);
+            assert!(!volume.recovery.warm_droppable(), "the checkpoint is kept");
+            assert_eq!(
+                volume.open_reason(),
+                OpenReason::SharedPages { lacks_bytes }
+            );
+            let budget = &mut WorkBudget::new(1 << 16);
+            assert!(storage.reserve(Some(0), Some(40), budget).is_err());
+        },
+    );
+    reopen(
+        sharing,
+        &store,
+        (&entries, &plants),
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.installed, warm.omitted_places), (3, 0));
+        },
+    );
+    let (store, entries, _) = written_in(sharing, 3);
+    reopen(
+        short,
+        &store,
+        (&entries, &[]),
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            assert_eq!(
+                volume.recovery_report().warm.installed,
+                3,
+                "no object has a row"
+            );
+            assert_eq!(served(storage, volume, control, 3)[4..], [3; 40]);
+        },
+    );
+}
+
+#[test]
 fn a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish() {
     let apart = || prefixed_storage_with(|_| {});
     type Make = fn() -> Storage<TestPlatform>;
@@ -573,6 +632,7 @@ mod sealed {
         a_tail_unit_holds_as_many_restored_members_as_a_page_has_rows,
         a_member_that_the_load_read_and_did_not_install_marks_its_unit,
         a_load_counts_each_member_by_the_unit_its_row_or_its_record_names,
+        a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them,
         a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish,
         a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them,
     }

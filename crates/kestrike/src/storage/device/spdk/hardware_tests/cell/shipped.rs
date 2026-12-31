@@ -68,6 +68,7 @@ use crate::storage::device::connect::{
     connect_single_restart,
 };
 use crate::storage::page_coverage::page_len;
+use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::store::sim::SimStore;
 use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
@@ -349,6 +350,7 @@ impl Plan {
             keys_max: sizes.keys_max,
             object_bytes: sizes.object_bytes,
             engine_bytes: sizes.engine_bytes,
+            engine_absent: false,
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
@@ -534,9 +536,10 @@ pub(super) struct Control {
 }
 
 impl Control {
-    fn commanded(&self) {
+    pub(super) fn commanded(&self) {
         let (set, kept) = (Ordering::AcqRel, Ordering::Acquire);
-        let _ = (self.command).compare_exchange(0, monotonic_ns(), set, kept);
+        let now = super::loads::clock().unwrap_or(0);
+        let _ = (self.command).compare_exchange(0, now, set, kept);
     }
 }
 
@@ -669,6 +672,10 @@ pub(super) struct Report {
     pub commands: Vec<serde_json::Value>,
     /// For each phase, the fills that began to wait for a fill record: the growth of the owner's `PutReport::record_waits`.
     pub record_waits: Vec<serde_json::Value>,
+    /// For each phase, the growth of the owner's `PutReport::command_waits`.
+    pub command_waits: Vec<serde_json::Value>,
+    /// For each phase, the fewest free blocks of the owner's log, as [`Room`] read them.
+    pub journal_least_room: Vec<serde_json::Value>,
     /// For each phase, the datagrams the owner dropped, by the name of each `DropReason` that grew.
     pub dropped_by: Vec<serde_json::Value>,
     pub arena_bytes: u64,
@@ -861,25 +868,65 @@ const BUSY: &str = "Unavailable";
 fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     duties: Open,
-) -> (bool, serde_json::Value) {
+) -> (bool, Option<(u64, u64)>, serde_json::Value) {
     let read = (owner.storage()).with_suffix(|log| {
         let floor = log.turning().unwrap_or(log.recorded().start);
         let used = log.head().saturating_sub(floor);
-        (log.is_open(), log.head(), log.durable(), used)
+        (log.is_open(), log.durable(), used, free(log), log.head())
     });
     match read {
-        Ok((open, head, durable, used)) => {
+        Ok((open, durable, used, free, head)) => {
             let stated = serde_json::json!({
                 "open": open,
                 "blocks_in_use": used,
+                "blocks_free": free.map(|(_, free)| free),
                 "blocks_sealed": head,
                 "blocks_durable": durable,
                 "duties": format!("{duties:?}"),
             });
-            (open && duties == Open::Opened, stated)
+            (open && duties == Open::Opened, free, stated)
         }
-        Err(CaptureError::Unavailable) => (false, serde_json::json!({"unread": BUSY})),
-        Err(error) => (false, serde_json::json!({"unread": format!("{error:?}")})),
+        Err(CaptureError::Unavailable) => (false, None, serde_json::json!({"unread": BUSY})),
+        Err(error) => {
+            let unread = serde_json::json!({"unread": format!("{error:?}")});
+            (false, None, unread)
+        }
+    }
+}
+
+/// The head of an open log and the free blocks between it and the log's capacity.
+fn free(log: &SuffixLog) -> Option<(u64, u64)> {
+    log.headroom().map(|(free, _)| (log.head(), free))
+}
+
+/// The fewest free blocks of the owner's log in a phase.
+///
+/// The log's head and its capacity only rise while it is open, and a checkpoint's settled floor raises the capacity.
+/// The room is therefore least right ahead of such a rise, where neither end of a phase shows it. Each look holds the
+/// head it reads against the capacity of the look before: a block sealed behind the rise counts as one ahead of it, so
+/// the stated room is never above the true one, and below it by what the owner seals between two looks at the most.
+#[derive(Default)]
+pub(super) struct Room {
+    capacity: Option<u64>,
+    least: Option<u64>,
+}
+
+impl Room {
+    /// Takes one reading of [`free`]. A log that is not open has no capacity to hold the next head against.
+    pub(super) fn looked(&mut self, read: Option<(u64, u64)>) {
+        self.capacity = read.map(|(head, free)| {
+            let capacity = head.saturating_add(free);
+            let before = self.capacity.unwrap_or(capacity).min(capacity);
+            let free = before.saturating_sub(head);
+            self.least = Some(self.least.map_or(free, |least| least.min(free)));
+            capacity
+        });
+    }
+
+    /// Takes the reading at a phase's end and states the phase's least. The next phase begins with that reading.
+    pub(super) fn closed(&mut self, read: Option<(u64, u64)>) -> serde_json::Value {
+        self.looked(read);
+        std::mem::replace(&mut self.least, read.map(|(_, free)| free)).into()
     }
 }
 
@@ -1621,8 +1668,11 @@ where
     let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let driven = RefCell::new(Vec::new());
     let mut passed = Passed::default();
+    let (rooms, mut room) = (RefCell::new(Vec::new()), Room::default());
     let waits = RefCell::new(Vec::new());
     let mut waits_before = 0_u64;
+    let held = RefCell::new(Vec::new());
+    let mut held_before = 0_u64;
     let drops = RefCell::new(Vec::new());
     let mut drops_before = [0_u64; DropReason::COUNT];
     let live_us = Cell::new(None::<u64>);
@@ -1711,7 +1761,8 @@ where
                 passed.turned(pass, done / 1_000);
                 let asked = control.phase.load(Ordering::Acquire);
                 let read = (asked != phase).then(|| journal(owner, duties.open()));
-                if let Some((open, logged)) = read.filter(|(_, logged)| logged["unread"] != BUSY) {
+                if let Some((open, free, logged)) = read.filter(|(.., logged)| logged["unread"] != BUSY)
+                {
                     records = true;
                     let spent = [
                         counted.busy_ns,
@@ -1753,12 +1804,15 @@ where
                         );
                         evicted_before = evicted;
                     }
-                    let waited = owner.put_report().record_waits;
+                    let puts = owner.put_report();
+                    let (waited, without) = (puts.record_waits, puts.command_waits);
                     if phase != 0 {
                         let share = waited.saturating_sub(waits_before);
                         placed(phase as usize - 1, share.into(), &mut waits.borrow_mut());
+                        let share = without.saturating_sub(held_before);
+                        placed(phase as usize - 1, share.into(), &mut held.borrow_mut());
                     }
-                    waits_before = waited;
+                    (waits_before, held_before) = (waited, without);
                     let dropped = owner.report().dropped_by;
                     if phase != 0 {
                         let grown = DROPS.iter().filter_map(|&reason| {
@@ -1772,7 +1826,9 @@ where
                     drops_before = dropped;
                     hashed_before = (tag, crc);
                     let span = passed.closed();
+                    let least = room.closed(free);
                     if phase != 0 {
+                        placed(phase as usize - 1, least, &mut rooms.borrow_mut());
                         placed(phase as usize - 1, span, &mut passes.borrow_mut());
                         placed(phase as usize - 1, standing(owner), &mut stood.borrow_mut());
                     }
@@ -1785,11 +1841,15 @@ where
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
                 }
-                if !control.journal.load(Ordering::Relaxed) && now.saturating_sub(looked) >= LOOK_US
-                {
-                    looked = now;
-                    let (open, _) = journal(owner, duties.open());
-                    control.journal.store(open, Ordering::Release);
+                if now.saturating_sub(looked) >= LOOK_US {
+                    (looked, records) = (now, true);
+                    if let Ok(read) = owner.storage().with_suffix(|log| free(log)) {
+                        room.looked(read);
+                    }
+                    if !control.journal.load(Ordering::Relaxed) {
+                        let (open, ..) = journal(owner, duties.open());
+                        control.journal.store(open, Ordering::Release);
+                    }
                 }
                 if cfg!(test) {
                     let commands = owner.put_report().write_commands;
@@ -1808,6 +1868,7 @@ where
                     let (volume, put) = (owner.volume_report(), owner.put_report());
                     *totals.borrow_mut() = serde_json::json!({
                         "received": base.received,
+                        "run_fragments": base.run_fragments,
                         "sent": base.sent,
                         "requests": serve.requests,
                         "completed": serve.completed,
@@ -1818,7 +1879,7 @@ where
                         "maintained": base.maintained,
                         "evicted": base.maintenance_evicted,
                     });
-                    let (open, logged) = journal(owner, duties.open());
+                    let (open, _, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                     *dutied.borrow_mut() = logged.to_string();
                 }
@@ -1985,6 +2046,8 @@ where
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
         record_waits: waits.take(),
+        command_waits: held.take(),
+        journal_least_room: rooms.take(),
         dropped_by: drops.take(),
         passes: passes.take(),
         stood: stood.take(),

@@ -22,6 +22,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::fallback::{Fallback, fall_back};
+use crate::host::inputs_tests::Windowed;
 use crate::host::lane::Lane;
 use crate::host::link::{Incarnation, Link, Status};
 use crate::host::recover_tests::{Identity, own_holds};
@@ -80,6 +81,7 @@ fn class_of(start: u64) -> Class {
 enum Span {
     Block { results: u64 },
     Burst { turns: u64 },
+    Unit(u64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +119,7 @@ struct Plan {
     /// Each mutating turn attempts `removes` REMOVE appends before its own mutation.
     removes: u64,
     once: bool,
+    stop: Option<u64>,
     aged: bool,
 }
 
@@ -140,6 +143,7 @@ impl Plan {
             covered: 0,
             removes: 0,
             once: false,
+            stop: None,
             aged: false,
         }
     }
@@ -203,6 +207,7 @@ struct Ran {
     pass_at_end: Option<&'static str>,
     named_at_end: Option<(ShardRecord, u64)>,
     failed: u64,
+    fault_unit: Option<u64>,
     first_failed: Option<u64>,
     sooner_behind: u64,
     writes: BTreeMap<Class, u64>,
@@ -211,6 +216,7 @@ struct Ran {
     after: ShardRecord,
     left: Option<Left>,
     stopped: Option<StoppedFills>,
+    left_by_the_stop: u64,
     asked: Option<([u64; 2], (u32, u64))>,
 }
 
@@ -511,6 +517,10 @@ fn tenure(
         let (mut stopped, mut asked) = (None, None);
         let (mut behind_end, mut writes_at_end, mut covers_acked) = (0_u64, 0_usize, 0_usize);
         let (mut pass_at_end, mut named_at_end) = (None, None);
+        let skips = Cell::new(false);
+        if plan.stop.is_some() {
+            stage.patience = 80 * WINDOW_US;
+        }
         let (mut turn, mut serial) = (0_u64, 0_u64);
         let (ending, _) = stage.serve_until(
             |rounds, _, stop| {
@@ -539,6 +549,7 @@ fn tenure(
                             *fault_unit.get_or_insert(unit) == unit && failed < results
                         }
                         Span::Burst { turns } => at < fault.from + turns,
+                        Span::Unit(bad) => unit == bad,
                     };
                     let status = Fault::Status(fault.status);
                     if due && rounds.control.try_fault(token, status).is_ok() {
@@ -610,6 +621,9 @@ fn tenure(
                     ended.set(true);
                 }
                 if ended.get() {
+                    if skips.get() {
+                        rounds.skip.set(rounds.skip.get() + 2 * WINDOW_US);
+                    }
                     stop.store(true, Ordering::Release);
                 }
             },
@@ -669,7 +683,7 @@ fn tenure(
                     entries.extend(status.entry);
                     statuses.push(status);
                 }
-                if owner.held_invalidations() == 0 {
+                if owner.held_invalidations() == 0 && owner.authority_state() == State::Serving {
                     covers_acked = mutations.covers.len();
                 }
                 let log = storage.with_suffix(|log| {
@@ -721,6 +735,15 @@ fn tenure(
                 }
                 if plan.cut.is_some_and(|(at, _)| turn == at) {
                     cut_now.set(true);
+                } else if plan.stop == Some(turn) {
+                    ended.set(true);
+                    match plan.meeting {
+                        Some(Meeting::Withdraws(cause)) => {
+                            owner.authority_event(Event::Withdraw(cause), now);
+                        }
+                        Some(Meeting::Closes) => skips.set(true),
+                        _ => {}
+                    }
                 } else if turn <= plan.mutating_turns {
                     serial += 1;
                     for _ in 0..plan.removes {
@@ -744,6 +767,9 @@ fn tenure(
         if probing.is_some() {
             *probes.entry("unanswered".to_owned()).or_insert(0_u64) += 1;
         }
+        let left_by_the_stop = storage
+            .with_suffix_counted(|log| log.pending_records())
+            .unwrap_or(u64::MAX);
         let accepted = control.accepted(Operation::Write);
         assert!(
             ending.exit != Exit::Rerun(Rerun::Metadata)
@@ -783,6 +809,7 @@ fn tenure(
             pass_at_end,
             named_at_end,
             failed,
+            fault_unit,
             first_failed,
             sooner_behind,
             writes,
@@ -790,6 +817,7 @@ fn tenure(
             before,
             after: shard_record(&stage.store),
             left,
+            left_by_the_stop,
             stopped,
             asked,
         }
@@ -908,6 +936,8 @@ const NONE: [String; 0] = [];
 const HOUR_US: u64 = 3_600_000_000;
 
 const ASKED_US: u64 = 50_000;
+
+const WINDOW_US: u64 = 2_000_000;
 
 const EVERY_PAYLOAD_WRITE: Span = Span::Burst {
     turns: u64::MAX / 2,
@@ -1414,14 +1444,14 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     let (mut covered, mut given_up) = (0_usize, 0_usize);
     const LAST: u64 = 29;
     let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
-    let behind = World::seeded(1).run(Identity::owner(), behind);
+    let behind = World::seeded(11).run(Identity::owner(), behind);
     assert_eq!(
         (behind.failed, behind.exit),
         (0, Exit::Stopped),
         "premise: the tenure submits its last journal write at turn {LAST}"
     );
     for from in 1..=LAST {
-        let mut world = World::seeded(1);
+        let mut world = World::seeded(11);
         let warm = world.held.clone();
         let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
         let ran = world.run(Identity::owner(), plan);
@@ -2246,4 +2276,100 @@ fn a_tenure_an_hour_old_that_stops_its_fills_rolls_at_its_drawn_time_and_the_nex
     prefix_behind((&ran, ran.durable), &warm, &next).unwrap();
     assert_eq!((&next.marks, next.stopped), (&NONE.to_vec(), None));
     assert!(next.fills[0] > 0, "{:?}", next.refusals);
+}
+
+#[test]
+fn a_journal_block_that_takes_no_write_ends_each_tenure_that_reaches_it_once_the_journal_came_round()
+ {
+    let mut world = World::seeded(1);
+    let first = world.run(Identity::owner(), failing_journal(u64::MAX));
+    assert_eq!(first.exit, Exit::Rerun(Rerun::Metadata));
+    let bad = first.fault_unit.expect("the unit of the failed block");
+    for again in 0..3 {
+        let plan = Plan {
+            rebase: true,
+            ..ROLLS.failing(Class::Journal, 0, Span::Unit(bad))
+        };
+        let ran = world.run(Identity::owner(), plan);
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{again}");
+        let journal = ran.writes[&Class::Journal];
+        assert_eq!(ran.failed, 3, "{again}: {journal} journal writes");
+        assert!(
+            journal > region() / 2 && ran.applied() > 10,
+            "{again}: the tenure wrote its journal past the block: {:?}",
+            ran.writes
+        );
+        assert_eq!(firing(&ran.entries).last(), Some(&("write-failed", 1)));
+        assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED), "{again}");
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Lost {
+    Block,
+    Authority,
+    Window,
+}
+
+#[test]
+fn a_stop_that_leaves_its_last_block_names_the_count_and_the_next_start_serves_no_acknowledged_invalidate()
+ {
+    let _window = Windowed::of(WINDOW_US);
+    for lost in [Lost::Block, Lost::Authority, Lost::Window] {
+        let (mut named, mut acknowledged) = (0, 0);
+        for (cover, stop) in [false, true]
+            .into_iter()
+            .flat_map(|cover| (2..=14).map(move |stop| (cover, stop)))
+        {
+            let row = format!("{lost:?} cover {cover} stop {stop}");
+            let mut world = World::seeded(1);
+            let warm = world.held.clone();
+            let plan = Plan {
+                stop: Some(stop),
+                cover,
+                ..ROLLS
+            };
+            let plan = match lost {
+                Lost::Block => plan.failing(Class::Journal, stop, Span::Burst { turns: 1 << 40 }),
+                Lost::Authority => Plan {
+                    meeting: Some(Meeting::Withdraws(Cause::Unheld)),
+                    ..plan
+                },
+                Lost::Window => Plan {
+                    meeting: Some(Meeting::Closes),
+                    ..plan
+                },
+            };
+            let ran = world.run(Identity::owner(), plan);
+            let kept = ran.left_by_the_stop;
+            let exit = match kept {
+                0 => Exit::Stopped,
+                left => Exit::Fault(format!("{} {left}", crate::host::serve::TAIL_LEFT)),
+            };
+            assert_eq!(ran.exit, exit, "{row}");
+            named += u32::from(kept > 0);
+            let durable = ran
+                .states
+                .iter()
+                .filter(|(at, _)| *at < ran.durable)
+                .count();
+            let acked = &ran.covers[..ran.covers_acked];
+            let gone = |held: &Held| acked.iter().any(|n| !held.contains_key(n));
+            let there = |held: &Held| acked.iter().any(|n| held.contains_key(n));
+            let ahead = durable
+                .checked_sub(1)
+                .map_or(&warm, |last| &ran.states[last].1);
+            acknowledged +=
+                u32::from(there(ahead) && ran.states.last().is_some_and(|(_, held)| gone(held)));
+            let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
+            restarted.unwrap_or_else(|wrong| panic!("{row}: {wrong}"));
+        }
+        assert!(named > 0, "{lost:?}: no stop left a block");
+        if !matches!(lost, Lost::Authority) {
+            assert!(
+                acknowledged > 0,
+                "{lost:?}: no acknowledged INVALIDATE stood in a lost block"
+            );
+        }
+    }
 }

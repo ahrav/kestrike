@@ -358,8 +358,8 @@ impl Zone {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
-                unread: None,
-                attempts: None,
+                unread: &[],
+                attempts: &[],
             };
             let out = agent.turn(now, inputs);
             let duplicate = |refusal: &&WatchRefusal| **refusal == WatchRefusal::Duplicate;

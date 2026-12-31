@@ -466,7 +466,9 @@ impl Running {
     /// This tool with its run reaching its total deadline at `deadline`,
     /// where that instant lies ahead of the one its spawn gave it; every
     /// other bound stays. For a run that repeats a listing run and shares
-    /// the first run's deadline for its input, output and exit waits
+    /// the first run's deadline for its input, output and exit waits, and
+    /// for each process of a settled listing run of a program that takes
+    /// one command a process, which share the settled run's
     /// ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)).
     pub(crate) fn ending_by(mut self, deadline: Instant) -> Self {
         self.deadline = self.deadline.min(deadline);

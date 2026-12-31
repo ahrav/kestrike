@@ -5647,6 +5647,183 @@ fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no
     }
 }
 
+/// What a row of
+/// `a_debt_stays_on_the_host_of_its_lost_attach_record_write_under_a_record_that_names_another_host_and_sets_no_debt`
+/// leaves the surveys to read of the volume's record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unbound {
+    /// The step rejects the volume: the record reads `Retired` with the peer's one attach event.
+    Retired,
+    /// A detach event follows the peer's attach event: the record stays at `Fresh` with both.
+    Detached,
+}
+
+/// ATTACH-DEBT under a record that sets no debt: a debt that the loop's attach record write started stays on
+/// that write's host while the replacement's record names another host in a state that sets no debt. The
+/// owner's attach record write times out and does not commit, so the debt stands on the owner and no record
+/// names the owner. A peer records the zone's other host as the attacher between a survey and that survey's
+/// step. In `Retired` the step rejects the volume for the attachment its read shows on the owner's instance:
+/// the record reads `Retired` with the peer's one attach event. In `Detached` a detach event follows the peer's
+/// attach event ahead of the step, which raises the conflict: the record stays at `Fresh` with both events. In
+/// both rows the receipt keeps the volume as created and shard 1 stays listed, so each later survey reads
+/// those records, and none of them moves the debt, since a survey takes a debt's host from a record at `Fresh`
+/// with its one attach event alone (`reconcile::unused`). The attachment stays listed on the owner's instance,
+/// so no pair of omitting listings ends the debt ahead of its bound.
+///
+/// Every survey up to one tick short of `debt_max_us` behind the write charges the owner, whose one slot
+/// beyond its census reservation shard 3's replacement waits for, while shard 1's step keeps the host its
+/// record names. The survey `debt_max_us` behind the write charges no host and gives shard 3 the owner. Each
+/// row fails at the first survey behind the peer's writes under a loop that takes a debt's host from the first
+/// attach event of a record in the row's state: that loop charges the peer's host there.
+#[test]
+fn a_debt_stays_on_the_host_of_its_lost_attach_record_write_under_a_record_that_names_another_host_and_sets_no_debt()
+ {
+    use crate::failover::records::ERA;
+    for row in [Unbound::Retired, Unbound::Detached] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        let max_us = cell.bounds.config().debt_max_us;
+        // Past the loop's first `debt_max_us` the restart read is no longer owed, so the plan counts the debts
+        // the loop holds and no more.
+        while cell.now_us < super::observe::START + max_us {
+            cell.tick();
+        }
+        cell.fixture.headroom.attachments = gauge(62);
+        cell.fault_next(Arm::Timeout { commit: false });
+        let written_us = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        let unknown = Verdict::Wait(Reason::Unknown);
+        assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+        assert_eq!(attachers(&cell, first), [], "{row:?}: the write is lost");
+        let attacher = (1..=cell.fixture.hosts)
+            .map(crate::failover::sim::host)
+            .find(|host| *host != owner)
+            .expect("the zone's other host");
+        activate(&mut cell, attacher);
+        let mut surveyed = cell.survey();
+        assert_eq!(replace_host_of(&surveyed, 1), Some(owner), "{row:?}");
+        assert_eq!(
+            charged_hosts(&cell),
+            [(owner, 1)],
+            "{row:?}: ahead of the peer"
+        );
+        peer(&cell).record_attach(first, attacher, ERA).unwrap();
+        if row == Unbound::Detached {
+            detach_event(&cell, first, attacher);
+        }
+        let instance = super::directory::instance(owner.get());
+        cell.fixture.world.attach(first, instance);
+        let plan = &mut surveyed.edit().plan;
+        plan.steps.retain(|step| step.shard() == shard(1));
+        let (alarm, effect, state, kinds) = match row {
+            Unbound::Retired => (
+                Reason::Foreign,
+                Some(Replaced::Rejected),
+                VolumeState::Retired,
+                vec![EventKind::Attach],
+            ),
+            Unbound::Detached => (
+                Reason::Step(ReconcileError::Conflict),
+                None,
+                VolumeState::Fresh,
+                vec![EventKind::Attach, EventKind::Detach],
+            ),
+        };
+        let step = replace_step(&cell.actuate(&surveyed), 1);
+        assert_eq!(
+            step,
+            (Some(owner), Verdict::Alarm(alarm), effect),
+            "{row:?}"
+        );
+        // The owner alone can attach shard 3's replacement.
+        cell.drain(attacher);
+        let events: Vec<_> = kinds.into_iter().map(|kind| (kind, attacher)).collect();
+        let created = Some(Phase::Created(first));
+        while cell.now_us + TICK < written_us + max_us {
+            cell.now_us += TICK;
+            let behind_s = (cell.now_us - written_us) / S;
+            let read = cell.survey();
+            let held = record_of(&cell, first);
+            assert_eq!(held.state, state, "{row:?}: {behind_s} s");
+            let recorded: Vec<_> = (held.events.iter())
+                .map(|event| (event.kind, event.host))
+                .collect();
+            assert_eq!(recorded, events, "{row:?}: {behind_s} s");
+            let pending = receipt(&cell, 1).map(|held| held.phase);
+            assert_eq!(pending, created, "{row:?}: {behind_s} s: the receipt");
+            assert_eq!(
+                charged_hosts(&cell),
+                [(owner, 1)],
+                "{row:?}: {behind_s} s behind the write"
+            );
+            let waits = [(1, Some(attacher)), (3, None)];
+            assert_eq!(replace_hosts(&read), waits, "{row:?}: {behind_s} s");
+        }
+        cell.now_us += TICK;
+        assert_eq!(cell.now_us, written_us + max_us, "{row:?}");
+        let free = cell.survey();
+        assert_eq!(charged_hosts(&cell), [(owner, 0); 0], "{row:?}");
+        let taken = [(1, Some(attacher)), (3, Some(owner))];
+        assert_eq!(replace_hosts(&free), taken, "{row:?}: the debt's bound");
+    }
+}
+
+/// ATTACH-DEBT under a record that sets a debt: a survey moves a debt that the loop's attach record write
+/// started to the host of a peer's attach record. The owner's attach record write times out and does not
+/// commit, so the debt stands on the owner. A peer records the zone's other host as the attacher, and no step
+/// runs. The next survey reads the record at `Fresh` with that one attach event, as `reconcile::unused` admits
+/// it: it sets the volume's debt on the peer's host, the owner's slot goes to shard 3's replacement, and the
+/// owner is charged nothing. A detach event then leaves the record at `Fresh` with two events, which sets no
+/// debt, and the survey behind it still charges the peer's host. The case fails at the survey behind the peer's
+/// write under a loop that sets a debt by a record only where it holds none of the volume: that loop goes on
+/// charging the owner.
+#[test]
+fn a_survey_moves_a_lost_write_s_debt_to_the_host_of_a_peer_s_attach_record() {
+    use crate::failover::records::ERA;
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot(false);
+    let max_us = cell.bounds.config().debt_max_us;
+    // Past the loop's first `debt_max_us` the restart read is no longer owed, so a survey alone sets the debt.
+    while cell.now_us < super::observe::START + max_us {
+        cell.tick();
+    }
+    cell.fixture.headroom.attachments = gauge(62);
+    cell.fault_next(Arm::Timeout { commit: false });
+    let (_, outcomes) = cell.tick();
+    let unknown = Verdict::Wait(Reason::Unknown);
+    assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+    assert_eq!(attachers(&cell, first), [], "the write is lost");
+    let attacher = (1..=cell.fixture.hosts)
+        .map(crate::failover::sim::host)
+        .find(|host| *host != owner)
+        .expect("the zone's other host");
+    let ahead = cell.survey();
+    assert_eq!(replace_hosts(&ahead), [(1, Some(owner)), (3, None)]);
+    assert_eq!(charged_hosts(&cell), [(owner, 1)], "ahead of the peer");
+    peer(&cell).record_attach(first, attacher, ERA).unwrap();
+    let held = record_of(&cell, first);
+    assert_eq!(held.state, VolumeState::Fresh);
+    assert_eq!(attachers(&cell, first), [attacher]);
+    cell.now_us += TICK;
+    let moved = cell.survey();
+    assert_eq!(charged_hosts(&cell), [(attacher, 1)], "the survey");
+    let freed = [(1, Some(attacher)), (3, Some(owner))];
+    assert_eq!(replace_hosts(&moved), freed, "the owner's slot");
+    detach_event(&cell, first, attacher);
+    cell.now_us += TICK;
+    let kept = cell.survey();
+    assert_eq!(charged_hosts(&cell), [(attacher, 1)], "a further event");
+    assert_eq!(replace_hosts(&kept), freed, "a further event");
+}
+
 /// What a row of `a_debt_s_first_absence_takes_the_loop_time_of_the_next_survey` puts between a debt's first
 /// omitting listing and the survey that follows it.
 #[derive(Debug, Clone, Copy)]
