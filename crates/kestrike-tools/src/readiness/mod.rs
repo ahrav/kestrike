@@ -79,7 +79,8 @@
 //!   floors hold each item [`FLOOR_ITEMS`] names, at its kind, and may hold more.
 //! - `waves`: `{unit: az-color, order, authorization}`, `authorization` holding the fields
 //!   [`AUTHORIZATION`] names.
-//! - `authority`: the [`ROLES`], each null or a role the owner names.
+//! - `authority`: the [`ROLES`], each null or a role the readiness lead records in a reviewed
+//!   change.
 //! - `unmapped`: failure class id -> the reason no class row names it.
 //!
 //! # The runbook index and the alarm catalog
