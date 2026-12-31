@@ -1,0 +1,78 @@
+# 2026-12-31. Hold the crash check's credits to the ledger, and let the first `reuse` state the form `killed`
+
+This file replaces in part two entries of [Decisions](../DECISIONS.md): the
+entry of 2026-12-15 that opens "Four ignored cases of `gated::crash` run one
+cycle of a crash with device writes outstanding on the gated owner", and the
+entry of 2026-12-16 that opens "Two ignored cases of `gated::late_completion`,
+`settle` and `quiet`, run with the gated `start`'s instant `late`". Where this
+file and one of them differ, this file holds. The code is
+`gated/crash.rs` under
+`crates/kestrike/src/storage/device/spdk/hardware_tests/`, and `gated/guide.md`
+there states each command.
+
+**The crash check.** A reuse record's coverage counts only behind a ledger fill
+of a key that the record credits as an exact hit, under the session of the
+record's own start. With no such row the coverage counts as 0 and the cycle is
+no result (`covers 0 of the N ranges`). A record that states every range
+covered needs the row of each credited key. A record that states a part keeps
+it behind one row. The report's `covered` is that count.
+
+A reuse record is held to the filled keys of the ledger's rows up to the
+session of its own start. A key that a later start filled first admits no
+record of an earlier start.
+
+A session one row below its record's acknowledged acts is no result where the
+act that the ledger lacks is an invalidation that the record does not name as
+in flight. This holds for a hold's record and for an answer to an ask. A
+session one row short of a fill is admitted as before.
+
+A miss that an earlier recovery's reuse recorded is read only where that
+recovery's ready record names the judged cycle's workload. Else the cycle is no
+result.
+
+Reason: `reuse` asks for the coverage only behind an acknowledged refill, whose
+row it has appended by then, so a credit with no row is one that no pass
+obtained. A pass reads only keys that were filled when it ran. An acknowledged
+invalidation binds a recovery and left no row for the rule on a hit to read, so
+a recovery that served the covered version passed.
+
+**The form `killed`.** That cycle runs no `settle`. The first tenure's `reuse`
+states the form where `KESTRIKE_CELL_SETTLE` reads `killed`, its start was
+armed with `late` and stands behind no interrupted start. It publishes an ask
+ahead of each refill, reads the answer behind the refill's reply, and takes the
+first record that names a payload write or a metadata command outstanding. It
+prints `ASKED` and `INSTANT late`, asks no more and goes on refilling. It
+writes `cell-settle.<ordinal>` behind its reuse record, where that record was
+published, and only where a call of that pass ended with an error of the
+channel, which the kill leaves and which does not show that the kill was its
+cause. It then exits 0. A pass
+that ended whole, at a call's limit or with no record taken writes no settle
+record and exits 1, and `check` reads no result. A reuse record that cannot be
+published leaves no settle record.
+
+Reason: `reuse` returns behind its last reply, so a later command's ask names
+no write outstanding. The first cycle of the form on a device read no result
+for that.
+
+**The late judge.** A key that the last start's reuse record credits and that
+the standing check's first read missed fails the cycle with
+`check:missed-fill`, and the report names it under `missed_refilled`. The rule
+rests on the tenure's size, as the rule on an owed fill does. The cycle is no
+result where the last `reuse` counts more refills acknowledged than the ledger
+holds fills of its credited keys under the judged start's session. A record
+that names a key as unanswered or unacknowledged outside its one read of that
+key is refused. Behind a refused open of the last start, `check` holds the hits
+of a finished scan to the two rules on a hit's bytes: `check:1` for other
+bytes, `check:2` for a hit at an invalidated version, with the keys in `other`
+and `invalidated`. Where the record that says whether the cycle is one behind
+`late` is refused, it holds them to neither rule and says so once.
+
+What a reader sees: a cycle that passed on a coverage or a refill count with no
+row, or with an acknowledged invalidation that left no row, now prints no
+`RESULT`. Both counts are lower bounds and name no extent. In the form
+`killed` the owner's record is the one taken at the ask that the settle record
+names, and a later call of the pass that took the record ended with an error of
+the channel; no record shows that the counted write was still outstanding at
+the signal. The cases of the
+first tenure's `reuse` run over a scripted connection, so that pass meets an
+owner first on a device.
