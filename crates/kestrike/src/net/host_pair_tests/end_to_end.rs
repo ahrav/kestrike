@@ -8,8 +8,13 @@
 //! program's lines. It relays each line of a child's standard output to its own standard
 //! error: the harness writes the case's name and its `ok` on standard output, and the lane
 //! reads a witness in either stream. It fails, and starts no later child, where a child ends
-//! at another status than 0, prints no line it owes, outlives its share or leaves a transcript
-//! that is not whole. A share bounds the case's wait for a child and names no instant. At each
+//! at another status than 0, prints no line it owes, outlives its share, leaves a transcript
+//! that is not whole or prints a line that the relay refuses: the client case writes each
+//! line with `writeln!` on its locked standard error, and a write that the stream does not
+//! take ends the wait for the child as a cause of its own, while the case still holds the
+//! child.
+//!
+//! A share bounds the case's wait for a child and names no instant. At each
 //! look the case takes a line or the reading thread's last message that is queued then, also
 //! one that was queued behind the share's end. With nothing queued and the pipe open it takes
 //! the share's end. Behind the pipe's end it takes the child's status ahead of the share's
@@ -91,38 +96,39 @@
 //!   the case's directory and to neither stream of the case: the lane counts the case's
 //!   streams, and the sentence of a start that the program was refused can hold a path of
 //!   the settings file. A child that ended at another status than 0 fails the case by the
-//!   child's name, its status and that file; a child past its share, and one whose transcript
-//!   is not whole, by the child's name, its process number, the cause and that file, and a
-//!   program among them that one look found ended by its status as well; a child that did
-//!   not start by the child's name and the error; and a child that printed no line it owes
-//!   by the child's name and what it printed: the program's counts of `statuses` lines and
-//!   of digest lines, the rows that the pair program printed no line for with the
-//!   comparison's end, and for the comparison that it printed no closing line, the count of
-//!   its closing lines where they are not one line that ends its output, or what its closing
-//!   line states.
+//!   child's name, its status and that file; a child past its share, one whose transcript is
+//!   not whole and one whose line the relay refused, by the child's name, its process number,
+//!   the cause and that file, and a program among them that one look found ended by its
+//!   status as well; a child that did not start by the child's name and the error; and a
+//!   child that printed no line it owes by the child's name and what it printed: the
+//!   program's counts of `statuses` lines and of digest lines, the rows that the pair program
+//!   printed no line for with the comparison's end, and for the comparison that it printed no
+//!   closing line, the count of its closing lines where they are not one line that ends its
+//!   output, or what its closing line states.
 //! - NO SIGNAL TO THE PROGRAM: the program holds a device, parks for good behind a contained
 //!   start or stop, and is ended by a signal with no stop of its port. Where it outlives its
-//!   share or its transcript is not whole, the case sends it no signal and makes one look at
-//!   its status, which does not wait. A program that the look finds ended fails the case with
-//!   its process number, the cause and that status: the look reaped it, the failure says
-//!   nothing of a program that stands, and none is handed back. Where the look gives no
-//!   status or fails, the case fails with the program's process number and leaves it
-//!   standing. Behind a transcript that is not whole the failure of a program left standing
-//!   holds the program's pipe as well, open while the failure lives, and nothing reads it: a
-//!   program that writes on can block on the full pipe. The case keeps the pipe open no
-//!   longer than itself: the client case drops the failure in its panic, and the end of the
-//!   test process closes the pipe in any build, so a still later write of the program can
-//!   meet a closed pipe, which can end its writer by SIGPIPE. Behind a share's end the
-//!   failure holds no pipe. The reading thread lets that pipe go at a send of its own that
-//!   fails, which is at the program's next whole line or at one byte past the bound where no
-//!   line end comes; at the pipe's end; and at the latest at the end of the test process. A
-//!   later write of the program meets a closed pipe there as well. The case sends the program
-//!   no signal, and the closed pipe can end it by SIGPIPE, behind a share's end as behind a
-//!   cut. The two tools hold no device, and a tool past its share or with such a transcript
-//!   is killed and reaped.
+//!   share, its transcript is not whole or the relay refuses a line of it, the case sends it
+//!   no signal and makes one look at its status, which does not wait. A program that the look
+//!   finds ended fails the case with its process number, the cause and that status: the look
+//!   reaped it, the failure says nothing of a program that stands, and none is handed back.
+//!   Where the look gives no status or fails, the case fails with the program's process
+//!   number and leaves it standing. Behind a transcript that is not whole the failure of a
+//!   program left standing holds the program's pipe as well, open while the failure lives,
+//!   and nothing reads it: a program that writes on can block on the full pipe. The case
+//!   keeps the pipe open no longer than itself: the client case drops the failure in its
+//!   panic, and the end of the test process closes the pipe in any build, so a still later
+//!   write of the program can meet a closed pipe, which can end its writer by SIGPIPE. Behind
+//!   a share's end and behind a refused relay the failure holds no pipe. The reading thread
+//!   lets that pipe go at a send of its own that fails, which is at the program's next whole
+//!   line or at one byte past the bound where no line end comes; at the pipe's end; and at
+//!   the latest at the end of the test process. A later write of the program meets a closed
+//!   pipe there as well. The case sends the program no signal, and the closed pipe can end it
+//!   by SIGPIPE, behind a share's end as behind a cut. The two tools hold no device, and a
+//!   tool past its share, with such a transcript or with a line that the relay refused is
+//!   killed and reaped.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -165,14 +171,15 @@ const FILE_BYTES: u64 = 1 << 20;
 /// the size of the lines file as the case wrote it.
 const TRANSCRIPT_BYTES: u64 = 1 << 20;
 
-/// What a failed run leaves: its sentence and, where the program outlived its share or its
-/// transcript was not whole and one look found no status of it, the program as the case left
-/// it. Behind such a transcript the program's `stdout` holds the pipe of its standard output,
-/// which stays open while this value lives and which nothing reads. Behind a share's end it
-/// holds none: the reading thread lets the pipe go at a send of its own that fails, which is
-/// at the program's next whole line or at one byte past the bound where no line end comes;
-/// at the pipe's end; and at the latest at the end of the test process. A write of the
-/// program behind that meets a closed pipe, which can end it by SIGPIPE.
+/// What a failed run leaves: its sentence and, where the program outlived its share, its
+/// transcript was not whole or the relay refused a line of it, and one look found no status
+/// of it, the program as the case left it. Behind such a transcript the program's `stdout`
+/// holds the pipe of its standard output, which stays open while this value lives and which
+/// nothing reads. Behind a share's end and behind a refused relay it holds none: the reading
+/// thread lets the pipe go at a send of its own that fails, which is at the program's next
+/// whole line or at one byte past the bound where no line end comes; at the pipe's end; and
+/// at the latest at the end of the test process. A write of the program behind that meets a
+/// closed pipe, which can end it by SIGPIPE.
 struct Failed {
     said: String,
     standing: Option<Child>,
@@ -213,26 +220,28 @@ fn created(path: &Path) -> Result<File, String> {
 /// the share's end, and waits for that status only while time is left. So a child that prints
 /// past its share and then ends at status 0 passes where each look found a line queued, up to
 /// that bound, and one whose next line or last message is not queued at a look behind the
-/// share's end fails by the share.
+/// share's end fails by the share. A line that `relay` refuses ends the loop at that line, as
+/// a cause of its own with the refusal's error, while the child is still held.
 ///
 /// # Errors
 ///
 /// A child that does not start, which is neither handed back nor killed. A child that ends
 /// at another status than 0, which the look that found its status reaped. A child that fails
-/// by its `share` or whose transcript is not whole. One that is `kept` gets one look at its
-/// status, which sends no signal and does not wait: where the look gives a status, it reaped
-/// the child, the sentence states the cause and that status, and no child is handed back;
-/// where it gives none or fails, the child is handed back as it stands, with the pipe in its
-/// `stdout` where the thread gave the pipe back and without it behind the share's end. Every
-/// other is killed and reaped, so that the reap of one that ended by itself states its own
-/// end. A kill that fails skips the wait, and the sentence still reads `was killed`, with the
-/// kill's error where the reap's result stands; the wait on a killed tool has no deadline.
+/// by its `share`, whose transcript is not whole or whose line `relay` refuses. One that is
+/// `kept` gets one look at its status, which sends no signal and does not wait: where the
+/// look gives a status, it reaped the child, the sentence states the cause and that status,
+/// and no child is handed back; where it gives none or fails, the child is handed back as it
+/// stands, with the pipe in its `stdout` where the thread gave the pipe back and without it
+/// behind the share's end and behind a refused relay. Every other is killed and reaped, so
+/// that the reap of one that ended by itself states its own end. A kill that fails skips the
+/// wait, and the sentence still reads `was killed`, with the kill's error where the reap's
+/// result stands; the wait on a killed tool has no deadline.
 fn child(
     (name, kept): (&str, bool),
     command: &mut Command,
     directory: &Path,
     share: Duration,
-    relay: &mut dyn FnMut(&str),
+    relay: &mut dyn FnMut(&str) -> io::Result<()>,
 ) -> Result<Vec<String>, Failed> {
     let errors = named(directory, name);
     let (stream, file) = (created(&errors)?, errors.display());
@@ -276,7 +285,11 @@ fn child(
         let left = end.saturating_duration_since(Instant::now());
         match arrived.recv_timeout(left) {
             Ok(Ok(line)) => {
-                relay(&line);
+                if let Err(error) = relay(&line) {
+                    break Err(format!(
+                        "printed a line that the case's relay refused ({error})"
+                    ));
+                }
                 printed.push(line);
             }
             // The pipe goes back to the child: a program that is left standing keeps it open.
@@ -350,7 +363,8 @@ fn names<'f>(
 }
 
 /// One run of the case over `inputs`, the values of [`INPUTS`] in their order, with `shares`
-/// as the three children's shares; `relay` takes each line of a child's standard output. The
+/// as the three children's shares; `relay` takes each line of a child's standard output, and
+/// a line that it refuses fails the run. The
 /// calls stand in the run's order: the first read of the three files, the program, the pair
 /// program, the comparison, the look for the comparison's closing line and, on a run that
 /// failed nowhere before, the second read of INPUTS HELD, which reads the three in turn and
@@ -363,7 +377,7 @@ fn names<'f>(
 fn held(
     inputs: &[String; 11],
     shares: [Duration; 3],
-    relay: &mut dyn FnMut(&str),
+    relay: &mut dyn FnMut(&str) -> io::Result<()>,
 ) -> Result<(), Failed> {
     let [
         program,
@@ -513,7 +527,10 @@ fn held(
 
 /// The client role of the profile `end-to-end`: one measured run of the benchmark, held
 /// against the recorded baseline. The lane's witnesses are the harness's `ok` line for this
-/// case and the comparison's closing line among the lines the case relays.
+/// case and the comparison's closing line among the lines the case relays. The relay writes
+/// each line on the locked standard error and hands a refused write back to [`held`], which
+/// fails the case by it: `eprintln!` would panic there, past the kill and the reap of the
+/// child that printed the line.
 #[test]
 #[ignore = "needs the host pair with a supervised owner serving, the built program kestrike-end-to-end with its settings file, the tools binary, the recorded baseline and the KESTRIKE_END_TO_END_* inputs"]
 fn the_client_holds_a_measured_run_against_the_baseline() {
@@ -524,7 +541,8 @@ fn the_client_holds_a_measured_run_against_the_baseline() {
     let inputs: Vec<String> = inputs.collect();
     let inputs = inputs.try_into().expect("the case reads eleven inputs");
     let shares = SHARES.map(Duration::from_secs);
-    if let Err(failed) = held(&inputs, shares, &mut |line| eprintln!("{line}")) {
+    let mut relay = |line: &str| writeln!(io::stderr().lock(), "{line}");
+    if let Err(failed) = held(&inputs, shares, &mut relay) {
         panic!("{}", failed.said);
     }
 }
@@ -624,7 +642,10 @@ fn run(
     shares: [u64; 3],
 ) -> (Result<(), Failed>, Vec<String>, String) {
     let mut relayed = Vec::new();
-    let mut relay = |line: &str| relayed.push(line.to_owned());
+    let mut relay = |line: &str| {
+        relayed.push(line.to_owned());
+        Ok(())
+    };
     let ended = held(inputs, shares.map(Duration::from_millis), &mut relay);
     let started = fs::read_to_string(dir.join("started")).unwrap_or_default();
     (ended, relayed, started)
@@ -963,6 +984,62 @@ fn a_program_past_its_share_is_left_standing_and_a_tool_past_its_share_is_gone()
     assert!(reaped.starts_with(killed), "{}", failed.said);
     assert!(reaped.contains("unix_wait_status(9)"), "{}", failed.said);
     assert!(!started.contains("measure-compare"), "{started}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A line that the relay refuses fails the case while the case holds the child. A pair
+/// program that prints its lines and stays, under a relay that refuses the first of them,
+/// fails the case by the tool's name, its process number, the relay's error and the reap of a
+/// child that signal 9 ended, and no comparison starts. A program that prints its lines and
+/// stays, under a relay that refuses its first line, fails the case with its process number
+/// and the relay's error, is handed back and still runs, until this case ends it.
+#[test]
+fn a_line_that_the_relay_refuses_fails_the_case_which_reaps_a_tool_and_hands_the_program_back() {
+    let staying = |lines: &str| printing_then(lines, "exec sleep 60\n");
+    let (program, nothing) = (printing(PROGRAM, 0), printing("", 0));
+    let shares = WIDE.map(Duration::from_millis);
+    let refusing = |opening: &'static str| {
+        move |line: &str| match line.starts_with(opening) {
+            true => Err(io::Error::other("the stream is full")),
+            false => Ok(()),
+        }
+    };
+    let refused = "printed a line that the case's relay refused (the stream is full) and";
+    let (dir, inputs) = laid([&program, &staying(PASSING), &nothing], HELD, "none");
+    let failed = held(&inputs, shares, &mut refusing("MEASURE ")).expect_err("the run fails");
+    assert!(failed.standing.is_none(), "a tool is not handed back");
+    let numbered = failed.said.strip_prefix("measure-pair, process ");
+    let (_, rest) = numbered
+        .and_then(|rest| rest.split_once(", "))
+        .expect(&failed.said);
+    // The reap is read ahead of the words on the error stream: the path behind them can hold
+    // any text.
+    let (reaped, _) = rest
+        .split_once("; its error stream is ")
+        .expect(&failed.said);
+    let killed = format!("{refused} was killed, Ok(");
+    assert!(reaped.starts_with(&killed), "{}", failed.said);
+    assert!(reaped.contains("unix_wait_status(9)"), "{}", failed.said);
+    let started = fs::read_to_string(dir.join("started")).unwrap();
+    assert_eq!(started.lines().count(), 2, "{started}");
+    assert!(!started.contains("measure-compare"), "{started}");
+    fs::remove_dir_all(dir).unwrap();
+
+    let (dir, inputs) = laid([&staying(PROGRAM), &nothing, &nothing], HELD, "none");
+    let failed = held(&inputs, shares, &mut refusing("statuses ")).expect_err("the run fails");
+    let mut standing = failed.standing.expect("the program is handed back");
+    let numbered = format!(
+        "kestrike-end-to-end, process {}, {refused} is left standing; its error stream is ",
+        standing.id()
+    );
+    assert!(failed.said.starts_with(&numbered), "{}", failed.said);
+    assert!(
+        matches!(standing.try_wait(), Ok(None)),
+        "the program still runs"
+    );
+    let started = fs::read_to_string(dir.join("started")).unwrap();
+    assert_eq!(started.lines().count(), 1, "{started}");
+    standing.kill().and_then(|()| standing.wait()).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
