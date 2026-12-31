@@ -1164,9 +1164,13 @@ impl Case {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(SIM_HOST);
+        // A shell that reads `xtrace` from an exported `SHELLOPTS` would
+        // write each line of a build's launcher to standard error ahead of
+        // what the fake writes there.
         command
             .args(args)
             .env(fake::CASE, &self.dir)
+            .env_remove("SHELLOPTS")
             .env("TMPDIR", self.dir.join("tmp"))
             .env(
                 "PATH",
@@ -7713,7 +7717,13 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
     assert!(fake::launcher().len() < 4096, "{}", fake::launcher().len());
     assert!(
         fs::symlink_metadata(case.dir.join("bin/campaign")).is_err(),
-        "a `campaign` stands on the host's `PATH`"
+        "a `campaign` stands in the directory the case puts on `PATH`"
+    );
+    assert!(
+        case.command(&[])
+            .get_envs()
+            .any(|(name, value)| name == "SHELLOPTS" && value.is_none()),
+        "the host inherits the harness's `SHELLOPTS`"
     );
     let program = case.dir.join("a build/campaign");
     fs::create_dir(program.parent().expect("the build's directory")).expect("the build");
@@ -7731,6 +7741,7 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
     let mut started = Command::new(&program)
         .args(words)
         .env(fake::CASE, &case.dir)
+        .env_remove("SHELLOPTS")
         .stdin(Stdio::null())
         .spawn()
         .expect("the launcher starts");
