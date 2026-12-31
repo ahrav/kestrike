@@ -1,10 +1,16 @@
 use std::sync::atomic::Ordering;
 
-use super::{Lands, content, fill_then_publish, policy, shard_record, staged_over, staged_over_on};
+use super::{
+    Lands, content, fill_then_publish, gets_over, policy, shard_record, staged_over,
+    staged_over_on, warm_volume_certified,
+};
 use crate::failover::records::{Ancestry, ShardRecord, Suffix};
 use crate::host::fallback::reach_tests::Host;
 use crate::host::fallback::{Fallback, fall_back};
-use crate::host::recover_tests::own_holds;
+use crate::host::incarnation::Fell;
+use crate::host::link::Link;
+use crate::host::recover_tests::{Identity, own_holds};
+use crate::host::serve::loop_tests::staged_unsettled_as;
 use crate::host::{Exit, HostGate};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::IO_UNIT;
@@ -163,4 +169,91 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
         after.checkpoint.map(|named| named.session),
         Some(named.session)
     );
+}
+
+/// What a cold open behind a committed fallback clear gives up: the entries of the refused checkpoint, and those that
+/// only the journal suffixes of its replay ancestry would recover. Object 1 is an entry of the checkpoint that the
+/// serving tenure loads. The entry of the test's fill of object 9 lands in that tenure's suffix, and the tenure
+/// publishes nothing, so no checkpoint holds it. A warm restart hits both. One byte of the checkpoint's data unit
+/// then changes on the media. The next load is refused, and its settlement clears the record's checkpoint, cut and
+/// ancestry. The byte is set back, and the media then holds every byte that the serving tenure left, so neither restart
+/// changed it and the clear alone is left. The restart behind it installs nothing and misses both.
+#[test]
+fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held()
+ {
+    let nine = content(9, 0x99);
+    let volume = warm_volume_certified(1);
+    let loaded = shard_record(&volume.0).checkpoint;
+    let filled = staged_over(volume, |mut stage| {
+        let object = (9, nine.as_slice(), false);
+        fill_then_publish(&mut stage, object, policy(), Lands::SuffixOverLoaded)
+    });
+    assert_eq!(
+        (filled.fill, filled.published),
+        (Some(Ok(())), 0),
+        "the fill lands in the suffix, and the tenure publishes no checkpoint"
+    );
+    let (store, media) = filled.volume;
+    let whole = media.borrow().clone();
+    let restarted = || {
+        let volume = (store.clone(), media.clone());
+        let registry = filled.registry.clone();
+        staged_over_on(
+            volume,
+            registry,
+            || storage(1),
+            |mut stage| {
+                let owner = stage.owner.as_ref().expect("the restart's owner");
+                let installed = owner.recovery_report().warm.installed;
+                (installed, gets_over(&mut stage, &[1, 9], || ()).0)
+            },
+        )
+    };
+    let hits = vec![
+        (1, Fetched::Complete, content(1, 1)),
+        (9, Fetched::Complete, nine),
+    ];
+    assert_eq!(
+        restarted(),
+        (5, hits),
+        "the warm restart ahead of the clear"
+    );
+    let before = shard_record(&store);
+    let named = before.checkpoint.expect("the record names a checkpoint");
+    assert_eq!(
+        (
+            before.checkpoint,
+            named.units,
+            before.ancestry.as_slice().len()
+        ),
+        (loaded, 2, 2),
+        "the record names the loaded checkpoint, of a header and one data unit, and two suffixes"
+    );
+
+    let flip = || media.borrow_mut()[row_unit(named, 0) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
+    flip();
+    let link = Link::default();
+    let over = ((store.clone(), media.clone()), filled.registry.clone());
+    let settled = staged_unsettled_as(Identity::owner(), over, &link, |staged| {
+        let settled = staged.err()?.settled(&link, &store);
+        Some((settled.cause.to_string(), settled.fallback))
+    });
+    let (cause, fallback) = settled.expect("the load over the changed unit ends short of Live");
+    assert_eq!(cause, "LoadRefusal::StaleWrite cause=Saved");
+    assert!(
+        matches!(fallback, Fell::Back(Fallback::Dropped(_))),
+        "{fallback:?}"
+    );
+    let cleared = shard_record(&store);
+    assert_eq!(
+        (cleared.checkpoint, cleared.cut, cleared.ancestry),
+        (None, 0, Ancestry::default())
+    );
+    flip();
+    assert!(
+        *media.borrow() == whole,
+        "the refused start and its settlement left the media as it was"
+    );
+    let misses = [1, 9].map(|n| (n, Fetched::Missing, Vec::new())).to_vec();
+    assert_eq!(restarted(), (0, misses), "the cold open behind the clear");
 }
