@@ -315,7 +315,19 @@
 //! `owner serves and nothing was stopped: unit=U start volume=V incarnation=N serving_us=T` and sends no
 //! signal of its own and asks its unit nothing while the standby's case runs
 //! `nominate --config FILE --former-runs`
-//! beside it. The former owner reads the end of its attach entry at its next view of the records and
+//! beside it. The standby's case has one waiting point, behind its readiness line and ahead of its one
+//! `nominate`. Where `KESTRIKE_NOMINATE_MINUTE` names a minute of UTC in the form `2026-12-31T18:40Z`,
+//! the case prints `standby waits for its minute: seconds=S`, waits until that minute begins, prints
+//! `nominate called: second=T`, the second of UTC at the call, and runs `nominate`: in that wait its
+//! caller reads that the former owner's child still serves with no end, that both bindings stand and
+//! that the client's load writes. Where the word is unset or holds no character the case does not
+//! wait, and every line reads as with no such word. A value in another form is refused by the word's
+//! name ahead of every act. Where the minute's last second has passed at the waiting point, or the
+//! minute begins more than 600 s behind the readiness line, the case runs no `nominate`: it prints
+//! `nominate skipped: the minute has passed` or
+//! `nominate skipped: the minute begins more than 600 s behind the readiness line`, stops its unit,
+//! releases its binding and fails, and the cycle is not met.
+//! The former owner reads the end of its attach entry at its next view of the records and
 //! withdraws. The owner's case reads its own supervisor's record: at the first look that shows the
 //! serving child withdrawn or ended it runs `kestrike-owner shard --config FILE` and prints its line
 //! behind `observe:`, and fails where that record names another owner than its host; it then holds that
@@ -4168,6 +4180,79 @@ fn hold_seconds(word: &dyn Fn(&str) -> Option<String>) -> Result<u64, String> {
     counted(word, "KESTRIKE_HOLD_SECONDS", HOLD_SECONDS)
 }
 
+/// The word that names the minute of the one nomination in the form with no stop.
+const NOMINATE_MINUTE: &str = "KESTRIKE_NOMINATE_MINUTE";
+
+/// The most seconds the standby's case of the form with no stop waits at its waiting point, from its
+/// readiness line to the first second of the minute that [`NOMINATE_MINUTE`] names.
+const NOMINATE_WAIT_SECONDS: u64 = 600;
+
+/// The second of UTC at the call, counted from 1 January 1970, by the host's clock.
+fn utc_second() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
+
+/// The first second of the minute of UTC that `text` names in its one form, `2026-12-31T18:40Z`,
+/// counted from 1 January 1970; `None` for every other text and for a date or a time of day that the
+/// calendar does not hold.
+fn minute_of(text: &str) -> Option<u64> {
+    let formed = |(byte, form): (u8, &u8)| match form {
+        b'd' => byte.is_ascii_digit(),
+        other => byte == *other,
+    };
+    let form = b"dddd-dd-ddTdd:ddZ";
+    if text.len() != form.len() || !text.bytes().zip(form).all(formed) {
+        return None;
+    }
+    let number = |digits: std::ops::Range<usize>| text[digits].parse::<u64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute) = (number(11..13)?, number(14..16)?);
+    let leap = u64::from(year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    let months = [31, 28 + leap, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let ahead = months.get(..usize::try_from(month).ok()?.checked_sub(1)?)?;
+    let held = (1..=*months.get(ahead.len())?).contains(&day);
+    // The days from 1 January 1970 to the year's first day: 365 a year and one for each leap year.
+    let years = 365 * (year.checked_sub(1970)?) + (year - 1969) / 4 - (year - 1901) / 100
+        + (year - 1601) / 400;
+    let days = years + ahead.iter().sum::<u64>() + day - 1;
+    (held && hour < 24 && minute < 60).then_some(days * 86_400 + hour * 3_600 + minute * 60)
+}
+
+/// The first second of the minute that [`NOMINATE_MINUTE`] names, as `word` gives it; `None` where the
+/// word is unset or holds no character, under which the case has no waiting point.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name, for a value in any other form than the word's one.
+fn nominate_minute(word: &dyn Fn(&str) -> Option<String>) -> Result<Option<u64>, String> {
+    let Some(text) = word(NOMINATE_MINUTE).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let refused =
+        || format!("{NOMINATE_MINUTE}={text} is no minute of UTC in the form 2026-12-31T18:40Z");
+    minute_of(&text).map(Some).ok_or_else(refused)
+}
+
+/// The seconds the standby's case of the form with no stop waits at its waiting point, behind its
+/// readiness line and ahead of its one `nominate`, for `minute`, a minute's first second: the seconds
+/// from `now`, the second of UTC at the call, to that second, and 0 inside the minute.
+///
+/// # Errors
+///
+/// The line of a nomination that is skipped, for a cycle that is not met: the minute's last second has
+/// passed, or the minute begins more than [`NOMINATE_WAIT_SECONDS`] behind the readiness line.
+fn nominate_wait(minute: u64, now: u64) -> Result<u64, String> {
+    match minute.saturating_sub(now) {
+        _ if now > minute + 59 => Err("nominate skipped: the minute has passed".to_owned()),
+        ahead if ahead > NOMINATE_WAIT_SECONDS => Err(format!(
+            "nominate skipped: the minute begins more than {NOMINATE_WAIT_SECONDS} s behind the \
+             readiness line"
+        )),
+        ahead => Ok(ahead),
+    }
+}
+
 /// The witness line of a takeover case's release, by the rule of the first owner-side cases: the bind
 /// tool ended at 0, its standard output `out` holds the one verdict `released` ([`released`]), and the
 /// mappings file is gone, which `absent` says. Status 0 and no mappings file alone are no release: the
@@ -4227,6 +4312,10 @@ fn succeeded(side: Side) {
     // The configuration loads, and its state directory is the stated one.
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    // The minute of the form with no stop: a value in another form is refused ahead of every act.
+    let minute = matches!(side, Side::Beside).then(|| nominate_minute(&self::word));
+    let minute = minute.and_then(|minute| minute.unwrap_or_else(|refused| panic!("{refused}")));
+    let mut unmet = None;
     let bind: Vec<&str> = bind.split(' ').collect();
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -4320,15 +4409,30 @@ fn succeeded(side: Side) {
         Side::Beside => {
             let waits = waiting(&out).expect("start printed a child that waits");
             eprintln!("standby supervised and waiting: {waits}");
-            let nominate = ["nominate", "--config", &config, "--former-runs"];
-            let (status, out) = ran(&binary, &nominate);
-            assert_eq!(status, Some(0), "nominate: {out}");
-            let nominated = opening_with(&out, "nominate");
-            eprintln!(
-                "observe: {}",
-                nominated.expect("nominate printed the child that serves")
-            );
-            std::thread::sleep(serve);
+            // The waiting point: with a minute given, the case waits for it ahead of its one nominate,
+            // and runs none where the minute has passed or lies beyond the limit.
+            unmet = minute.and_then(|minute| match nominate_wait(minute, utc_second()) {
+                Ok(seconds) => {
+                    eprintln!("standby waits for its minute: seconds={seconds}");
+                    std::thread::sleep(Duration::from_secs(seconds));
+                    eprintln!("nominate called: second={}", utc_second());
+                    None
+                }
+                Err(skipped) => Some(skipped),
+            });
+            if let Some(skipped) = &unmet {
+                eprintln!("{skipped}");
+            } else {
+                let nominate = ["nominate", "--config", &config, "--former-runs"];
+                let (status, out) = ran(&binary, &nominate);
+                assert_eq!(status, Some(0), "nominate: {out}");
+                let nominated = opening_with(&out, "nominate");
+                eprintln!(
+                    "observe: {}",
+                    nominated.expect("nominate printed the child that serves")
+                );
+                std::thread::sleep(serve);
+            }
             let (status, out) = ran(&binary, &["stop", "--config", &config]);
             assert_eq!(status, Some(0), "stop: {out}");
             waits
@@ -4343,6 +4447,13 @@ fn succeeded(side: Side) {
     );
     let witness = release_witnessed(status, &out, absent());
     eprintln!("{}", witness.unwrap_or_else(|failed| panic!("{failed}")));
+    // A nomination that was skipped ends the case behind its stop and its release: the cycle is not met.
+    if let Some(skipped) = unmet {
+        panic!(
+            "{skipped}: the cycle is not met, and the standby's unit is stopped and its binding \
+             released"
+        );
+    }
 }
 
 /// The owner's side of the profile `owner-standby-takeover` (the module's text states the inputs and the
@@ -4709,7 +4820,10 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
 /// form's 3,600 s, under which the lane would end a case behind a slow stop that proved, masked and
 /// bound, fails that comparison, and so does a later change of one term. The orderly standby's row is
 /// read from its own profile and held to the kill form's two numbers, which the hold rests on: a read
-/// that took the first line that names the standby's case would read the kill profile's row twice.
+/// that took the first line that names the standby's case would read the kill profile's row twice. The
+/// standby's row of the form with no stop holds the same two numbers, and its deadline holds the most
+/// that its case waits at its waiting point, [`NOMINATE_WAIT_SECONDS`], beside the fence's two settle
+/// times, the serve time and the kill form's reserve: a wait of 1,200 s would not fit.
 #[test]
 fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its_own_deadline() {
     let manifest = concat!(
@@ -4775,6 +4889,84 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     let reserve = owner.0 - (serve + UNIT_STATE_SECONDS + HOLD_SECONDS);
     assert_eq!((stop, reserve), (150, 120));
     assert_eq!(stopped, (serve + stop + HOLD_SECONDS + reserve, owner.1));
+    // The form with no stop: the standby's wait at its waiting point, the fence's two settle times of
+    // 300 s, the serve time and the kill form's reserve end inside its row's deadline.
+    let beside = budget(
+        "owner-standby-takeover-unstopped",
+        "the_standby_of_a_takeover_is_nominated_beside_an_owner_that_runs_serves_and_releases_its_volume",
+    );
+    assert_eq!((beside, NOMINATE_WAIT_SECONDS), (standby, 600));
+    assert!(NOMINATE_WAIT_SECONDS + 2 * 300 + serve + reserve <= beside.0);
+}
+
+/// The standby's case of the form with no stop has no waiting point where no minute is given: the word
+/// unset and the word with no character each give none, so the case calls `nominate` right behind its
+/// readiness line and prints what it printed. A reading that took an empty word for a value in another
+/// form would refuse a lane's run that hands the declared word with no character.
+#[test]
+fn the_standby_beside_an_owner_that_runs_has_no_waiting_point_where_no_minute_is_given() {
+    assert_eq!(nominate_minute(&|_| None), Ok(None));
+    assert_eq!(nominate_minute(&|_| Some(String::new())), Ok(None));
+    let asked = |name: &str| (name == NOMINATE_MINUTE).then(|| "2026-12-31T18:40Z".to_owned());
+    assert_eq!(nominate_minute(&asked), Ok(Some(1_798_742_400)));
+}
+
+/// With a minute given, the case waits to the minute's first second and no longer: 600 s for a minute
+/// that begins 600 s behind the readiness line, and none inside the minute, its last second among
+/// them. The seconds of the three minutes are the calendar's, worked outside this code: the first
+/// second of 1970, a leap day and the last hour of 2026. A value in another form is refused by the
+/// word's name, and so are a day, a month, an hour and a minute that the calendar does not hold: a
+/// reading that took 29 February of a common year would wait for 1 March, and one that waited to the
+/// minute's last second would call `nominate` 59 s late.
+#[test]
+fn the_standby_beside_an_owner_that_runs_waits_to_the_first_second_of_the_minute_it_is_given() {
+    for (text, second) in [
+        ("1970-01-01T00:00Z", 0),
+        ("2024-02-29T00:00Z", 1_709_164_800),
+        ("2026-12-31T18:40Z", 1_798_742_400),
+    ] {
+        assert_eq!(minute_of(text), Some(second), "{text}");
+    }
+    let minute = 1_798_742_400;
+    assert_eq!(nominate_wait(minute, minute - 600), Ok(600));
+    assert_eq!(nominate_wait(minute, minute - 1), Ok(1));
+    assert_eq!(nominate_wait(minute, minute), Ok(0));
+    assert_eq!(nominate_wait(minute, minute + 59), Ok(0));
+    for text in [
+        "18:40",
+        "2026-12-31T18:40:00Z",
+        "2026-12-31 18:40Z",
+        "2026-02-29T00:00Z",
+        "2026-04-31T00:00Z",
+        "2026-13-01T00:00Z",
+        "2026-00-10T00:00Z",
+        "2026-12-00T00:00Z",
+        "2026-12-31T24:00Z",
+        "2026-12-31T18:60Z",
+        "1969-12-31T23:59Z",
+    ] {
+        let refused =
+            format!("{NOMINATE_MINUTE}={text} is no minute of UTC in the form 2026-12-31T18:40Z");
+        let asked = |name: &str| (name == NOMINATE_MINUTE).then(|| text.to_owned());
+        assert_eq!(nominate_minute(&asked), Err(refused));
+    }
+}
+
+/// At its limit the case runs no `nominate`: a minute that begins more than [`NOMINATE_WAIT_SECONDS`]
+/// behind the readiness line, and one whose last second has passed, each give the line of a nomination
+/// that is skipped, under which the case stops its unit, releases its binding and fails as a cycle that
+/// is not met. A reading with no limit would hold the standby's host for a minute a day ahead, past
+/// its row's deadline, and one that nominated behind a minute that has passed would start a takeover
+/// that its caller no longer watches.
+#[test]
+fn the_standby_beside_an_owner_that_runs_skips_its_nomination_at_the_limit_of_its_wait() {
+    let minute = 1_798_742_400;
+    let beyond = "nominate skipped: the minute begins more than 600 s behind the readiness line";
+    assert_eq!(nominate_wait(minute, minute - 601), Err(beyond.to_owned()));
+    assert_eq!(nominate_wait(minute, 0), Err(beyond.to_owned()));
+    let passed = Err("nominate skipped: the minute has passed".to_owned());
+    assert_eq!(nominate_wait(minute, minute + 60), passed);
+    assert_eq!(nominate_wait(0, minute), passed);
 }
 
 /// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows
