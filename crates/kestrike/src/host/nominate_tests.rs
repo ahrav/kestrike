@@ -32,8 +32,8 @@ use crate::host::recover::Role;
 use crate::host::standby_tests::stood_with_no_handle;
 use crate::host::{Exit, Rerun, role};
 use crate::storage::gate_fixture::{bounds_of, limits};
-use crate::storage::store::sim::{MemLog, Point, Recorder, Request, Shared, hooked};
-use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::{client, shard};
 
 /// The zone whose census a lab cell's nomination writes, written out: zone 1. The cases read and write
@@ -624,6 +624,84 @@ fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
     assert_eq!(writes(&traced), ordered()[..4]);
     assert_eq!(slot(&store), Some(taken));
     assert_eq!(shard_now(&store).standby, None);
+}
+
+/// A store over `inner`, which reaches `store`, in which one write ends unknown, as a write that timed
+/// out: the write of `key` that `ahead` further writes of that key precede. The store takes that write
+/// where `commit` and never otherwise, and its answer is lost in both.
+struct LosesAnswer<S> {
+    inner: S,
+    store: Shared,
+    key: Key,
+    ahead: Option<usize>,
+    commit: bool,
+}
+
+impl<S: Store> Store for LosesAnswer<S> {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if *key == self.key
+            && let Some(ahead) = self.ahead
+        {
+            if ahead == 0 {
+                let commit = self.commit;
+                self.store.schedule(Arm::Timeout { commit });
+            }
+            self.ahead = ahead.checked_sub(1);
+        }
+        self.inner.write(key, write)
+    }
+}
+
+/// REFUSAL-ENDS for a write whose answer is lost. The write of the fence's mark ends unknown in two rows:
+/// in the first the store took it, in the second it never did. In both the nomination ends with the
+/// fence's error, which holds the store's unknown outcome. It looks for no service, waits no further time,
+/// writes no second witness and sends no request behind the mark's, and the volume's record holds the
+/// owner's mark in the first row alone. A nomination that started again behind the unknown answer finds
+/// its own committed mark in the first row, takes it for a mark that stood and goes on to its look and its
+/// report; in the second row it waits both settle times again and writes the mark a second time. The
+/// word's usage discards the cycle of a nomination whose write ended unknown.
+#[test]
+fn a_mark_whose_write_ends_unknown_ends_the_nomination_with_the_fence_s_error_and_no_look() {
+    for commit in [true, false] {
+        let store = served();
+        let traced = Recorder::new(&store);
+        // The mark is the nomination's third write of the volume's record, behind its attach record and
+        // the end of the owner's entry: the standby's enrollment goes through a client of its own.
+        let over = LosesAnswer {
+            inner: traced.clone(),
+            store: store.clone(),
+            key: Key::Volume(volume_id()),
+            ahead: Some(2),
+            commit,
+        };
+        let (ended, beheld) = nominated(&store, over, Some(&traced), |_| {});
+        let unknown = ReconcileError::Store(StoreError::Unknown);
+        assert!(
+            matches!(&ended, Err(Unnominated::Fence(refused)) if *refused == unknown),
+            "commit={commit}: {ended:?}"
+        );
+        assert_eq!(beheld.witnesses, [witness(ATTEMPTS)], "commit={commit}");
+        assert_eq!(
+            (beheld.looks, beheld.waits),
+            (0, 1 + 4 + 600),
+            "commit={commit}"
+        );
+        assert_eq!(writes(&traced), ordered(), "commit={commit}");
+        let marked = volume_now(&store).deposed(owner_host());
+        assert_eq!(marked.is_some(), commit, "the mark stored");
+    }
 }
 
 /// A nomination ends by name ahead of its first write where the records do not show the pair it is given:
