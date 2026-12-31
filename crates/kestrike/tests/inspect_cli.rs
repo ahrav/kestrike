@@ -3318,7 +3318,7 @@ mod plan_word {
   exit 0 with --config and no --layout is the word of a plan over a new volume or a new range; with --layout the plan is held to the layout that the option states and to no other record of the volume; it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, each of which can refuse the start
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
-  exit 2: an argument, a configuration or a mappings file that cannot be read, or an answer that cannot be written";
+  exit 2: an argument, a configuration that cannot be read, a mappings file that cannot be read or names no volume, or an answer that cannot be written; standard error names the cause where it can be written";
 
     fn run(words: &[&OsStr]) -> (Option<i32>, String, String) {
         let output = inspect(&[&[OsStr::new("plan")], words].concat());
