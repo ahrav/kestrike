@@ -21,8 +21,8 @@ value's bytes. A refusal that a case words itself keeps the case's words.
 
 ## What the cell must supply
 
-A cell starts the gated cases `wipe`, `prepare`, `start`, `check` and, in a cycle of the exercise `replacement`,
-`replace` with `env`, one `NAME=VALUE` word for each input,
+A cell starts the gated cases `wipe`, `prepare`, `start`, `check`, under an instant `fill`, and, in a cycle of the
+exercise `replacement`, `replace` with `env`, one `NAME=VALUE` word for each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
@@ -180,7 +180,10 @@ the cache's own owner.
   with nothing: a gated open takes the laid record's own, so any word of the form passes.
 - **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text and, with an
   instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below. `!start`, the start behind the
-  interruption, makes the reading stated below ahead of its bind. Both run one build of the test executable:
+  interruption, makes the reading stated below ahead of its bind. The cycle's first `start` under
+  `activation-write` or `root-slot-write` is a held start: it prints `HELD` and the state's name and exits 0
+  with its owner's unit at the hold, as [The held start and the case fill](#the-held-start-and-the-case-fill)
+  states. Both run one build of the test executable:
   a cycle ends with the build that seeded it. The cycle's first tenure seeds the volume record with the layout
   it sized, and a later tenure whose own sizing needs another entry cap is refused `sizing-carried`, ahead of
   recovery. An unchanged workload file can meet such a record, since the entry cap is the greater of twice the
@@ -215,6 +218,11 @@ the cache's own owner.
 - **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
   `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
   them, and exits 0. A fill that ends with another status prints no such line.
+- **`fill@instant`** runs the case `storage::device::spdk::hardware_tests::gated::commands::fill` with the
+  words of both starts. The cell's host step starts it as a unit of the service manager with its standard
+  output kept, waits until that output holds the line `INSTANT` and the state's name, and ends; where the
+  case ends first, the step ends with the case's status and cuts the cycle. Behind its line the case does
+  not end by itself: the interruption, or a signal, ends it.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
@@ -1123,13 +1131,13 @@ write, which the hold's count of the writes ahead of its own then lacks, so the 
 take passes on behind an `unheld` line that says so. The two segment states hold
 the tenure's first payload write, so they need every class of the workload to give a record longer than the
 shape's buffer, 16,384 bytes by default: a first fill of one write command would have its header's write
-held as a later segment. The two header states need a fill of more than one write command. No command of
-this tree refuses a workload that falls short of either: the refusal at `start` comes with the held start.
+held as a later segment. The two header states need a fill of more than one write command. A `start` refuses
+a workload that falls short of the segment states' bound, and no command refuses one that falls short of the
+header states': [The held start and the case fill](#the-held-start-and-the-case-fill) states both.
 
-At this tree no command waits for `cell-trip` or prints a line for a hold. A cycle armed under an instant
-holds its write, and its owner's unit then stays at the hold with nothing printed: a state that stands in
-the first `start` and a state of the fill both end at the cell's limit, or at the interruption. The held
-start and the case that runs the fill beside the trip record come with the change on top of this one.
+Two commands wait for `cell-trip` and print a line for a hold: the `start` whose own tenure holds, and the
+case `fill`. That section states them. A cycle armed under an instant holds its write, and its owner's unit
+then stays at the hold until the interruption, or a `stop`, ends it.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
@@ -1385,6 +1393,51 @@ the device as an earlier cycle left it. Every row of this table is a row of one 
 
 The first two rows are the cases of a cycle of `activation-write` over the record an earlier cycle left and
 over a unit of zeros; the others are the rows of the case of a start past its activation.
+
+## The held start and the case fill
+
+Two commands wait for the hold and print a line behind it. Each line stands on a line of its own, behind an
+empty line, and is printed only behind the cycle's trip record: the record of a hold of the command's
+instant, of its run and cycle, that is the hold of the tenure `cell-writes` states.
+
+**The held start.** A gated `start` of this kind that hands its owner's unit a state of the write path runs
+the cell's own launch, and its wait for the owner's open record also ends once the trip record of the
+tenure it launched stands: a trip record of that state that names this start by its ordinal and by the
+digest of its start record. The start then prints `HELD <name>` and exits 0. It stops
+no unit and releases no device: the owner's unit stays at its hold, with no open record, until the
+interruption or a `stop` ends it. Its error stream holds two lines of the cell's launch, that the tenure's
+hold stands and that the start releases nothing while the unit may run. The cell's usage text says that
+`start` exits 1 for a unit that ended with no open record; a held start's unit has not ended, so the
+start's status is 0 and its line is `HELD` in the place of `OPEN`. With no trip record the start ends as the
+cell's does: with the `OPEN` line of an accepted open, or with 1 at a refused open, at a unit that ended
+with no open record, or at the limit, behind the unit's stop and the device's release. Only the hold of
+the start's own tenure counts: the cycle's second `start`, which finds the first tenure's trip record,
+prints no `HELD` line. A start that hands its unit no state of the write path looks for no hold, and its
+launch is the cell's: a start with no instant, one under `control`, one with a crash's instant and one with
+a point of `KESTRIKE_CELL_POINT`. The starts of the other kinds, of a returned owner and of a successor run
+the cell's launch over their own units.
+
+**The case `fill`.** With a state of a fill (the segment's, the header's and the suffix's two each) the case
+runs the cell's fill beside a watcher of the state directory. Once the cycle's trip record stands, the
+watcher prints `INSTANT <name>`, once. The owner stands at its hold and answers no request, so the cell's
+fill ends at its own limit; behind the printed line the case does not end. A fill whose operations ended
+beside no trip record prints no line and ends with the cell fill's status, or 1 where that is 0: a state
+that is not reached is no pass. A trip record that stands when the case begins is another fill's: the case
+runs no fill and ends 1. With a state whose hold stands in the cycle's first start (`activation-write`,
+`root-slot-write`) the case runs no fill, since the owner is at its hold. Behind the cycle's trip record
+it publishes the pattern record `cell-pattern` as the cell's fill would, which the cell's check demands of
+an opened owner, and prints the line; it ends 1 beside no trip record, and beside a pattern record that
+stands, since the cycle's fill then ran. Under `control`, and with no instant, the case is the cell's fill
+and prints no line.
+
+**What a fill must be for a state to be reached.** The two segment states hold the tenure's first payload
+write as a later segment of a fill's record. A `start` under one of them exits 2 where a class of the
+workload gives a record, its metadata with its body, that is no longer than the shape's buffer (16,384
+bytes at the default) or longer than one extent's payload, 253,952 bytes: the first payload write is then
+no such segment. The exercise's workload file holds every class inside that bound, and the exercise gives
+the key count (`KESTRIKE_CELL_KEYS`). The two header states need a fill of more than one write command as
+well; with a fill of one command no write starts below the one before it, no hold stands, and the fill
+ends 1 ahead of any line.
 
 ## The reading
 
