@@ -18,7 +18,7 @@
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -27,7 +27,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::linux::{End, Markers, ended, parent_by, pieces, read_of, run_tool, send};
+use super::linux::{End, Markers, ended, parent_by, pieces, read_of, run_tool, section, send};
 use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
@@ -549,6 +549,17 @@ fn fault(taken: Result<(), End>) -> String {
     }
 }
 
+/// The markers that a [`Markers`] wrote to `spool`, each behind a line feed and ahead of one, as the
+/// judge's text is to hold it.
+fn found(spool: &[u8]) -> Vec<&str> {
+    let text = std::str::from_utf8(spool).expect("a marker is UTF-8 text");
+    let lines: Vec<&str> = text.split_terminator('\n').collect();
+    assert!(text.is_empty() || text.ends_with('\n'), "{text:?}");
+    let marker = |lines: &[&'_ str]| matches!(lines, ["", _]);
+    assert!(lines.chunks(2).all(marker), "{text:?}");
+    lines.into_iter().skip(1).step_by(2).collect()
+}
+
 /// A line of a standard-error file of more bytes than the bound is a fault at the piece that would
 /// pass the bound, ahead of the line's end, so the tool holds no more of a line than the bound. With
 /// a bound of 8 bytes, two pieces of 4 bytes are taken and a ninth byte is the fault; a piece that
@@ -558,17 +569,19 @@ fn fault(taken: Result<(), End>) -> String {
 #[test]
 fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() {
     let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
-    let mut open = Markers::within(8);
+    let mut unread = io::sink();
+    let mut open = Markers::within(8, &mut unread);
     open.take(b"1234").unwrap();
     open.take(b"5678").unwrap();
     assert_eq!(fault(open.take(b"9")), said);
-    let mut ended = Markers::within(8);
+    let mut ended = Markers::within(8, &mut unread);
     assert_eq!(fault(ended.take(b"a line\n123456789\n")), said);
-    let mut whole = Markers::within(10);
+    let mut spool = Vec::new();
+    let mut whole = Markers::within(10, &mut spool);
     whole.take(b"Terminated\nTermi").unwrap();
     whole.take(b"nated").unwrap();
     whole.close().unwrap();
-    assert_eq!(whole.found(), ["Terminated", "Terminated"]);
+    assert_eq!(found(&spool), ["Terminated", "Terminated"]);
 }
 
 /// The bound counts a line as the judge's reader cuts one: a carriage return and each other line
@@ -587,23 +600,27 @@ fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() 
 fn the_bound_counts_a_line_up_to_each_line_break_of_the_judge_s_reader() {
     let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
     for written in [&b"Killed\rKilled\r"[..], b"Killed\x0cKilled\x1c"] {
-        let mut returned = Markers::within(8);
-        returned.take(written).unwrap();
-        assert_eq!(returned.found(), ["Killed", "Killed"], "{written:?}");
+        let mut spool = Vec::new();
+        Markers::within(8, &mut spool).take(written).unwrap();
+        assert_eq!(found(&spool), ["Killed", "Killed"], "{written:?}");
     }
-    let mut long = Markers::within(8);
+    let mut unread = io::sink();
+    let mut long = Markers::within(8, &mut unread);
     assert_eq!(fault(long.take(b"Killed\r123456789\r")), said);
     for wide in ["\u{85}", "\u{2028}", "\u{2029}"] {
         let written = format!("Killed{wide}Killed\n");
-        let mut both = Markers::within(8);
+        let mut spool = Vec::new();
+        let mut both = Markers::within(8, &mut spool);
         both.take(written.as_bytes()).unwrap();
-        assert_eq!(both.found(), ["Killed", "Killed"], "{wide:?}");
+        assert_eq!(found(&spool), ["Killed", "Killed"], "{wide:?}");
     }
-    assert_eq!(fault(Markers::within(8).take(b"Killed\x85Killed\n")), said);
+    let mut lone = Markers::within(8, &mut unread);
+    assert_eq!(fault(lone.take(b"Killed\x85Killed\n")), said);
     let inside = "a worker of \u{c5} exited (signal: 9, SIGKILL)\n";
-    let mut whole = Markers::within(64);
+    let mut spool = Vec::new();
+    let mut whole = Markers::within(64, &mut spool);
     whole.take(inside.as_bytes()).unwrap();
-    assert_eq!(whole.found(), [inside.trim_end()]);
+    assert_eq!(found(&spool), [inside.trim_end()]);
 }
 
 /// What two test programs write to one standard-error file is two lines for the bound where the
@@ -624,11 +641,12 @@ fn two_outputs_that_meet_at_a_line_break_of_more_bytes_are_two_lines_for_the_bou
     );
     let joined = [first.as_bytes(), second.as_bytes()].concat();
     for at in 0..=joined.len() {
-        let mut markers = Markers::within(10);
+        let mut spool = Vec::new();
+        let mut markers = Markers::within(10, &mut spool);
         markers.take(&joined[..at]).unwrap();
         markers.take(&joined[at..]).unwrap();
         markers.close().unwrap();
-        assert_eq!(markers.found(), ["Terminated"], "two pieces cut at {at}");
+        assert_eq!(found(&spool), ["Terminated"], "two pieces cut at {at}");
     }
 }
 
@@ -644,21 +662,24 @@ fn two_outputs_that_meet_at_a_line_break_of_more_bytes_are_two_lines_for_the_bou
 #[test]
 fn bytes_that_open_a_character_at_a_piece_s_end_are_held_to_the_bound_once_they_end_no_line() {
     let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes";
-    let opened = || {
-        let mut markers = Markers::within(8);
+    fn opened(spool: &mut dyn Write) -> Markers<'_> {
+        let mut markers = Markers::within(8, spool);
         markers.take(b"1234567\xe2\x80").unwrap();
         markers
-    };
-    assert_eq!(fault(opened().close()), said);
-    assert_eq!(fault(opened().take(b"8")), said);
-    let mut ended = opened();
+    }
+    let mut unread = io::sink();
+    assert_eq!(fault(opened(&mut unread).close()), said);
+    assert_eq!(fault(opened(&mut unread).take(b"8")), said);
+    let mut spool = Vec::new();
+    let mut ended = opened(&mut spool);
     ended.take(b"\xa8Killed").unwrap();
     ended.close().unwrap();
-    assert_eq!(ended.found(), ["Killed"]);
-    let mut lone = Markers::within(16);
+    assert_eq!(found(&spool), ["Killed"]);
+    let mut spool = Vec::new();
+    let mut lone = Markers::within(16, &mut spool);
     lone.take(b"Killed\xe2").unwrap();
     lone.close().unwrap();
-    assert!(lone.found().is_empty(), "{:?}", lone.found());
+    assert!(spool.is_empty(), "{spool:?}");
 }
 
 /// The reader finds the markers of the judge's reader however its file is cut into two pieces.
@@ -692,11 +713,12 @@ fn the_reader_finds_in_two_pieces_the_markers_of_the_whole_text() {
                 let whole = String::from_utf8_lossy(&text);
                 let expected = whole.split(ends).filter(|line| *line == "Killed").count();
                 for at in 0..=text.len() {
-                    let mut markers = Markers::within(selector::READ_BYTES);
+                    let mut spool = Vec::new();
+                    let mut markers = Markers::within(selector::READ_BYTES, &mut spool);
                     markers.take(&text[..at]).unwrap();
                     markers.take(&text[at..]).unwrap();
                     markers.close().unwrap();
-                    assert_eq!(markers.found().len(), expected, "{text:?} cut at {at}");
+                    assert_eq!(found(&spool).len(), expected, "{text:?} cut at {at}");
                 }
             }
         }
@@ -712,10 +734,56 @@ fn the_reader_finds_in_two_pieces_the_markers_of_the_whole_text() {
 fn a_line_that_passes_the_bound_once_decoded_is_a_fault_ahead_of_its_copy() {
     let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes \
                 once its bytes that are no UTF-8 text read as the replacement character";
-    assert_eq!(fault(Markers::within(8).take(b"\xff\xff\xff\xff\n")), said);
-    let mut within = Markers::within(8);
+    let mut unread = io::sink();
+    let mut longer = Markers::within(8, &mut unread);
+    assert_eq!(fault(longer.take(b"\xff\xff\xff\xff\n")), said);
+    let mut spool = Vec::new();
+    let mut within = Markers::within(8, &mut spool);
     within.take(b"\xff\xff\nKilled\n").unwrap();
-    assert_eq!(within.found(), ["Killed"]);
+    assert_eq!(found(&spool), ["Killed"]);
+}
+
+/// The function that writes a stream's standard-error section returns the fault of a line that the
+/// reader of the markers cannot take, so the tool ends at it and hands the judge no text that lacks a
+/// marker of that line. The case gives [`section`] a file of three bytes that are each no UTF-8 text and
+/// no line end, under a bound of 8 bytes: the line is within the bound, and reads as 9 bytes once
+/// decoded, which the function finds as it closes the file's last line. The case runs in a process of
+/// its own and turns descriptor 1 there to a file, which holds the tool's line on the section and the
+/// three bytes behind it: no byte of the section reaches the test executable's standard output. A
+/// section that drops the fault returns as if the file held no such line.
+#[test]
+fn a_section_returns_the_fault_of_a_line_that_passes_the_bound_once_decoded() {
+    if !alone("a_section_returns_the_fault_of_a_line_that_passes_the_bound_once_decoded") {
+        return;
+    }
+    let scratch = Scratch::new("suite-section");
+    let [errors, printed] = ["tools.err", "printed.txt"].map(|name| scratch.0.join(name));
+    fs::write(&errors, b"\xff\xff\xff").unwrap();
+    let mut errors = File::open(&errors).expect("the section's file opens");
+    let sink = File::create(&printed).expect("the case's file is made");
+    let own = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("standard output is copied");
+    let turn = |to: BorrowedFd<'_>| {
+        // SAFETY: `dup2` takes two descriptor numbers. The process runs this one case, whose own
+        // thread alone writes between the two turns of descriptor 1.
+        let turned = unsafe { libc::dup2(to.as_raw_fd(), 1) };
+        assert_eq!(turned, 1, "{}", io::Error::last_os_error());
+    };
+    let mut spool = Vec::new();
+    turn(sink.as_fd());
+    let returned = section("tools", &mut errors, &mut Markers::within(8, &mut spool));
+    turn(own.as_fd());
+    assert_eq!(
+        fault(returned),
+        "cannot look for a marker: a line of a standard-error file holds more than 8 bytes once its \
+         bytes that are no UTF-8 text read as the replacement character"
+    );
+    let line = "suite-with-selection: what the test programs of the stream tools wrote to standard \
+                error, apart from the judged text:\n";
+    let printed = fs::read(&printed).expect("the case's file is read");
+    assert_eq!(printed, [line.as_bytes(), b"\xff\xff\xff"].concat());
 }
 
 /// A work file that holds fewer bytes than it held is a fault of the copy that finds it so. A copy
@@ -988,18 +1056,20 @@ fn a_carried_marker_is_a_marker_that_the_judge_s_reader_leaves_as_it_stands() {
         ("  Killed \r\n", "Killed"),
     ];
     for (written, kept) in rows {
-        let mut markers = Markers::within(selector::READ_BYTES);
+        let mut spool = Vec::new();
+        let mut markers = Markers::within(selector::READ_BYTES, &mut spool);
         markers.take(written.as_bytes()).unwrap();
-        assert_eq!(markers.found(), [kept], "{written:?}");
+        assert_eq!(found(&spool), [kept], "{written:?}");
         assert!(judged_as_it_stands(kept), "{written:?}");
     }
     assert!(!judged_as_it_stands("##[error]x \u{1b}[timed out"));
     // A byte sequence that is no UTF-8 text reads as the replacement character, and the line is
     // read for a marker with it: it is no line that the tool passes over.
-    let mut undecoded = Markers::within(selector::READ_BYTES);
+    let mut spool = Vec::new();
+    let mut undecoded = Markers::within(selector::READ_BYTES, &mut spool);
     undecoded
         .take(b"##[error]\xff was canceled\n")
         .expect("a line that is no UTF-8 text is read");
-    assert_eq!(undecoded.found(), ["##[error]\u{fffd} was canceled"]);
+    assert_eq!(found(&spool), ["##[error]\u{fffd} was canceled"]);
     assert!(judged_as_it_stands("##[error]\u{fffd} was canceled"));
 }

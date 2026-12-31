@@ -211,11 +211,11 @@
 //! not reached, and each standard-error section it had not written, go with the work directory. The
 //! tool copies each file to its streams 65,536 bytes at a time, so the copy's memory does not grow with
 //! what the suite prints; for the markers it holds one line of a standard-error file at a time, a
-//! line being what stands between two line breaks of the selector's reader, with what that reader
-//! and the selector's parser make of it, and
-//! each marker it has found, and it gives no bound on their sum. The
-//! judge, in this process, then reads the joined text and the two listings
-//! whole, each within the selector's bound on a file it reads.
+//! line being what stands between two line breaks of the selector's reader, in five copies at most
+//! with those that the selector's parser makes of it. It holds no marker it has found: it writes each
+//! to a work file of their own as it finds it, and copies that file behind the last stream's text into
+//! the judge's text, in pieces as every other. The judge, in this process, then reads the joined text
+//! and the two listings whole, each within the selector's bound on a file it reads.
 //!
 //! Behind the judge's lines the tool writes one line on standard error that names the four statuses and
 //! the status they give, `exit N`. A status is a command's exit status, or 128 plus the number of the
@@ -229,7 +229,8 @@
 //! `tools.txt` and `tools.err` for the first; `arch.txt`, what `uname -m` prints; `run.txt`, the judge's text, which the tool makes ahead of
 //! the build step and to which it appends each piece of a stream's file behind the write that prints
 //! it, so the judge reads the bytes that standard output holds for the streams, and behind them the
-//! cancel and timeout markers of the standard-error sections; and the listings
+//! cancel and timeout markers of the standard-error sections; `markers.txt`, which takes those markers
+//! until the last stream's text stands whole in `run.txt`; and the listings
 //! `list.txt` and `ignored.txt`. The tool makes each file once, under a name that holds no entry: an
 //! entry that stands at a work file's name, a link among them, is a fault, and the tool neither follows
 //! nor cuts it. It reads each file it prints through the descriptor it made the file with, by that
@@ -390,7 +391,7 @@ pub use linux::{refused, run};
 mod linux {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
-    use std::io::{self, Read, Seek, Write};
+    use std::io::{self, BufWriter, Read, Seek, Write};
     use std::ops::Range;
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::os::unix::fs::{FileExt, MetadataExt};
@@ -870,8 +871,8 @@ mod linux {
         Ok(())
     }
 
-    /// The lines of the streams' standard-error files that the judge reads as a cancel or timeout
-    /// marker, in the order the tool printed them.
+    /// The reader of the lines of the streams' standard-error files that the judge reads as a cancel or
+    /// timeout marker. It writes each to `spool` as it finds it, in the order the tool printed them.
     ///
     /// Under one command such a line stands in the run's text, and the judge refuses the run for it.
     /// The tool holds a test program's standard error apart from the judged text, so it carries each
@@ -902,55 +903,50 @@ mod linux {
     /// reader takes the control sequences out in one pass, which can leave an escape character that
     /// stood ahead of a whole sequence, and in a second pass that character would open a sequence with
     /// the text behind it: of `ESC ESC [ m [ t i m e d` the first pass leaves `ESC [ t i m e d`, and a
-    /// second would take `ESC [ t` out. So a marker is kept with the replacement character in the place
-    /// of each escape character the pass left. The kept line holds no escape character, so the
+    /// second would take `ESC [ t` out. So a marker is written with the replacement character in the
+    /// place of each escape character the pass left. The written line holds no escape character, so the
     /// judge's reader leaves it as it stands, and it is the marker it was: a marker's rule names no
     /// escape character, and the character it reads in the place of one is any character.
     ///
-    /// A byte sequence that is no UTF-8 text is
-    /// read as the replacement character. The tool holds one line of a standard-error file at a time
-    /// for this, and each marker it has found, and a line holds no more bytes than the selector's
-    /// reader takes of an input. The tool gives no bound on the sum of what it holds for a line: the
-    /// selector's reader and parser copy the line, and a kept marker holds
-    /// three bytes in the place of each escape character the pass left. The parser's refusal of a line,
-    /// as a summary or as a marker, quotes a bounded count of the line's characters. A line of more
+    /// A byte sequence that is no UTF-8 text is read as the replacement character. The tool holds one
+    /// line of a standard-error file at a time for this and no marker it has found, and a line holds no
+    /// more bytes than the selector's reader takes of an input. It holds a line in five copies at most:
+    /// the text that the selector's reader gives, the line without the space around it, the two copies
+    /// that the selector's parser makes of that line, and the name or the count that the parser takes
+    /// from it. The parser's refusal of a line, as a summary or as a marker, quotes a bounded count of
+    /// the line's characters. A line of more
     /// bytes is a fault ahead of the piece that would pass the bound, so what the tool holds does not
     /// grow with a file that holds no line end. A line that passes the bound once it is decoded
     /// is a fault as well, ahead of the decoded copy. Neither is ever read as a line with
     /// no marker, since the
     /// judge refuses a run's text of that size from one command.
-    pub(super) struct Markers {
+    pub(super) struct Markers<'s> {
         /// The bytes behind the last line end of the pieces taken so far, less those held apart.
         open: Vec<u8>,
         /// The last bytes taken, where they open a character of more bytes than one and do not
         /// end it: two at most, which stand in no line yet.
         apart: Vec<u8>,
-        /// The markers found, each without the space around it and without a line end.
-        found: Vec<String>,
+        /// Takes the markers found, as [`Markers::keep`] writes them.
+        spool: &'s mut dyn Write,
         /// The most bytes of one line that `open` holds.
         bound: u64,
     }
 
-    impl Markers {
+    impl<'s> Markers<'s> {
         /// No marker yet, with the selector's bound on an input,
         /// [`READ_BYTES`](crate::selector::READ_BYTES), as the most bytes of a line.
-        fn new() -> Self {
-            Self::within(crate::selector::READ_BYTES)
+        fn new(spool: &'s mut dyn Write) -> Self {
+            Self::within(crate::selector::READ_BYTES, spool)
         }
 
         /// No marker yet, with `bound` as the most bytes of a line.
-        pub(super) fn within(bound: u64) -> Self {
+        pub(super) fn within(bound: u64, spool: &'s mut dyn Write) -> Self {
             Self {
                 open: Vec::new(),
                 apart: Vec::new(),
-                found: Vec::new(),
+                spool,
                 bound,
             }
-        }
-
-        /// The markers found so far, in the order of the pieces taken.
-        pub(super) fn found(&self) -> &[String] {
-            &self.found
         }
 
         /// Takes the next piece of a standard-error file, and returns the fault of a line in it that
@@ -1019,7 +1015,8 @@ mod linux {
         /// that copy, and a count above the bound is the fault this returns, with no copy made. The
         /// selector's reader then refuses neither more bytes than its bound,
         /// [`READ_BYTES`](crate::selector::READ_BYTES), nor bytes that are no UTF-8 text; a refusal
-        /// of it is a fault all the same.
+        /// of it is a fault all the same. The judge's parser gets each line of the text that the reader
+        /// gives, by its range there and without the space around it, one at a time.
         pub(super) fn close(&mut self) -> Result<(), End> {
             let apart = std::mem::take(&mut self.apart);
             self.hold(&apart)?;
@@ -1049,9 +1046,13 @@ mod linux {
             let source = "a line of a standard-error file";
             let text = crate::selector::read_bytes(source, decoded.into_bytes())
                 .map_err(|refusal| End::Fault(format!("cannot look for a marker: {refusal}")))?;
-            for line in text.splitlines() {
-                let line = line.strip();
-                let refused = match crate::selector::parse_summaries(&line) {
+            let read = text
+                .to_str()
+                .expect("a text read from UTF-8 bytes holds no lone surrogate");
+            for range in text.line_ranges() {
+                let line = crate::text::strip_str(&read[range]);
+                let refused = match crate::selector::parse_summaries(&crate::text::Text::from(line))
+                {
                     Err(crate::selector::Error::Refused(refusal)) => Some(refusal),
                     _ => None,
                 };
@@ -1059,14 +1060,32 @@ mod linux {
                     .as_ref()
                     .and_then(|refusal| refusal.reason().to_str())
                     .is_some_and(|reason| reason.starts_with("cancel or timeout marker: "));
-                if let (true, Some(line)) = (marks, line.to_str()) {
-                    // The judge's reader takes the carried line through its input processing once
-                    // more, and an escape character that the first pass left would there open a
-                    // control sequence with the text behind it.
-                    self.found.push(line.replace('\u{1b}', "\u{fffd}"));
+                if marks {
+                    self.keep(line).map_err(|error| {
+                        End::Fault(format!("cannot write the marker lines: {error}"))
+                    })?;
                 }
             }
             Ok(())
+        }
+
+        /// Writes `marker` to the spool as the judge's text is to hold it: a line feed, which ends a
+        /// last line that the text ahead of it left open, the marker and a line feed. The judge's
+        /// reader takes the carried line through its input processing once more, and an escape
+        /// character that the first pass left would there open a control sequence with the text behind
+        /// it, so the replacement character is written in the place of each. The write goes through a
+        /// buffer of a fixed size, which holds nothing when `keep` returns.
+        fn keep(&mut self, marker: &str) -> io::Result<()> {
+            let mut spool = BufWriter::new(&mut *self.spool);
+            spool.write_all(b"\n")?;
+            for (at, part) in marker.split('\u{1b}').enumerate() {
+                if at > 0 {
+                    spool.write_all("\u{fffd}".as_bytes())?;
+                }
+                spool.write_all(part.as_bytes())?;
+            }
+            spool.write_all(b"\n")?;
+            spool.flush()
         }
     }
 
@@ -1124,9 +1143,13 @@ mod linux {
     /// the file `errors` from its position onward: one line of the tool's that says whose text follows
     /// and that it stands apart from the judged text, the file's bytes, and a line end where the last
     /// of them is none. It writes nothing for a file that holds no byte. It gives `markers` the bytes
-    /// it writes, and ends the file's last line there; a line that `markers` cannot read is the fault
-    /// it returns.
-    fn section(name: &str, errors: &mut File, markers: &mut Markers) -> Result<(), End> {
+    /// it writes, and ends the file's last line there; a line that `markers` cannot read, or a marker
+    /// that it cannot write, is the fault it returns.
+    pub(super) fn section(
+        name: &str,
+        errors: &mut File,
+        markers: &mut Markers<'_>,
+    ) -> Result<(), End> {
         let mut last = None;
         pieces(errors, |piece| {
             if last.is_none() {
@@ -1148,10 +1171,19 @@ mod linux {
     }
 
     /// What one chain leaves for standard output: the chain's file, opened for reading, and for a
-    /// stream its name with its standard-error file, opened for reading.
+    /// stream, whose chain comes with [`Judged`], its name with its standard-error file, opened for
+    /// reading.
     struct Text {
         written: File,
         apart: Option<(&'static str, File)>,
+    }
+
+    /// What the judge is to read of the streams: its text, the reader of the markers of their
+    /// standard-error files, and the file which that reader writes, opened for reading.
+    struct Judged<'f> {
+        text: &'f mut File,
+        markers: Markers<'f>,
+        spooled: File,
     }
 
     /// `shown` runs the chains of `chains` side by side, as [`ended`] does, and writes each chain's
@@ -1170,18 +1202,17 @@ mod linux {
     /// copy of a chain that still runs get none. What stands between two calls of one chain is in the
     /// chain's file ahead of the copy, the line feed of [`ended`] in a stream's file among it.
     ///
-    /// Each piece of a chain's file that goes to standard output is appended to `judged`, where one is
-    /// given, behind the write that printed it. No other byte of a standard-error file is, but each of
-    /// its lines that the judge reads as a cancel or timeout marker, as [`Markers`] finds them: behind
-    /// the last chain's text, `judged` takes each such line of the printed sections as a line of its
-    /// own, in the sections' order. The bytes of `judged` are then the chains' texts as standard output
-    /// holds them, in the chains' order, each with the line feed that `shown` wrote behind it, and
-    /// behind them those lines.
-    fn shown(chains: Vec<(Chain, Text)>, mut judged: Option<&mut File>) -> Result<Vec<i32>, End> {
+    /// Each piece of a chain's file that goes to standard output is appended to the text of `judged`,
+    /// where one is given, behind the write that printed it. No other byte of a standard-error file is,
+    /// but each of its lines that the judge reads as a cancel or timeout marker, as [`Markers`] finds
+    /// them: behind the last chain's text, that text takes the file of the markers, which holds each such
+    /// line of the printed sections as a line of its own, in the sections' order. Its bytes are then the
+    /// chains' texts as standard output holds them, in the chains' order, each with the line feed that
+    /// `shown` wrote behind it, and behind them those lines.
+    fn shown(chains: Vec<(Chain, Text)>, mut judged: Option<Judged<'_>>) -> Result<Vec<i32>, End> {
         let unjudged =
             |error: io::Error| End::Fault(format!("cannot write the judge's text: {error}"));
         let (mut chains, mut texts): (Vec<_>, Vec<_>) = chains.into_iter().unzip();
-        let mut markers = Markers::new();
         let mut at = 0;
         let count = texts.len();
         // The last byte of the pieces of the chain at `at`, across every copy of that chain's file, a
@@ -1196,9 +1227,9 @@ mod linux {
                 pieces(&mut text.written, |piece| {
                     last = piece.last().copied().or(last);
                     put(OUT, piece)?;
-                    judged
-                        .as_mut()
-                        .map_or(Ok(()), |judged| judged.write_all(piece).map_err(unjudged))
+                    judged.as_mut().map_or(Ok(()), |judged| {
+                        judged.text.write_all(piece).map_err(unjudged)
+                    })
                 })?;
                 if !whole {
                     break;
@@ -1212,11 +1243,11 @@ mod linux {
                 if open && at + 1 < count {
                     put(OUT, b"\n")?;
                     if let Some(judged) = judged.as_mut() {
-                        judged.write_all(b"\n").map_err(unjudged)?;
+                        judged.text.write_all(b"\n").map_err(unjudged)?;
                     }
                 }
-                if let Some((name, errors)) = &mut text.apart {
-                    section(name, errors, &mut markers)?;
+                if let (Some((name, errors)), Some(judged)) = (&mut text.apart, judged.as_mut()) {
+                    section(name, errors, &mut judged.markers)?;
                 }
                 at += 1;
             }
@@ -1224,13 +1255,10 @@ mod linux {
         };
         let statuses = ended(&mut chains, &mut pass)?;
         pass(&vec![true; statuses.len()])?;
-        if let Some(judged) = judged {
-            // The line end ahead of a marker ends a last line that a chain's text left open.
-            for line in markers.found() {
-                judged
-                    .write_all(format!("\n{line}\n").as_bytes())
-                    .map_err(unjudged)?;
-            }
+        if let Some(mut judged) = judged {
+            pieces(&mut judged.spooled, |piece| {
+                judged.text.write_all(piece).map_err(unjudged)
+            })?;
         }
         Ok(statuses)
     }
@@ -1338,7 +1366,8 @@ mod linux {
     /// among the streams in the table's order. `runner` gives the runner word of a stream from the
     /// stream's standard-error file. It appends to `judged` the streams' files in the table's order as
     /// it prints them and, behind them, each cancel or timeout marker of the standard-error sections
-    /// it prints, the text the judge reads, and nothing where no stream ran.
+    /// it prints, the text the judge reads, and nothing where no stream ran. The markers stand in a file
+    /// of `work` until then.
     fn suite(
         work: &str,
         words: &Words<'_>,
@@ -1365,6 +1394,13 @@ mod linux {
             let (calls, written, shared) = chain(&text, words.stream(calls, &runner(&errors)))?;
             streams.push(((calls, Some(shared)), Text { written, apart }));
         }
+        let path = under("markers.txt");
+        let mut spool = made(&path)?;
+        let judged = Judged {
+            text: judged,
+            spooled: read_of(&spool, &path)?,
+            markers: Markers::new(&mut spool),
+        };
         Ok(first(&shown(streams, Some(judged))?))
     }
 

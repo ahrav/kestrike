@@ -4574,6 +4574,117 @@ fn the_tool_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
     case.checked();
 }
 
+/// What the tool holds for the markers of its standard-error sections is one line of a section at a time,
+/// whatever the count of the markers and their bytes together. In each row the first stream waits behind its
+/// first line for the case, which reads the tool's peak resident memory there, `VmHWM` of
+/// `/proc/PID/status`, and lets the run go on. The first listing's first call waits behind its first line as
+/// well, and the case reads the peak again: the streams have ended by then, the markers stand behind their
+/// texts in the judge's text, and no judge has read that text, which the judge reads whole. The peak has
+/// grown by less than the row's bound.
+///
+/// - The test programs of two streams write 131,072 lines `Killed` each. A tool that keeps a text for each
+///   marker until the last stream has ended holds some tens of bytes for each beside its six. The
+///   judge's text holds each marker as a line of its own behind the streams' texts.
+/// - A test program writes one marker line of 8 MiB that is escape characters but for its two ends. In the
+///   judge's text three bytes stand in the place of each: a tool that builds that text of the line ahead of
+///   its write holds three times the line beside the copies it has of it.
+/// - A test program writes one line of 8 MiB that is no marker. A tool that collects the line's pieces and
+///   then trims each in a copy of its own holds one copy of the line more.
+///
+/// The judge refuses the first two runs for their marker and credits the third.
+#[test]
+fn the_tool_holds_one_line_of_a_standard_error_file_and_no_marker_it_has_found() {
+    const MIB: u64 = 1 << 20;
+    let line = 8 << 20;
+    let killed = "Killed\n".repeat(1 << 17);
+    let escaped = format!("##[error]{} was canceled\n", "\u{1b}".repeat(line));
+    let plain = format!("{}\n", "x".repeat(line));
+    let rows = [
+        (
+            "many markers",
+            [killed.clone(), killed],
+            8 * MIB,
+            Some("'Killed'"),
+        ),
+        (
+            "a marker of escape characters",
+            [escaped, String::new()],
+            37 * MIB,
+            Some("'##[error]"),
+        ),
+        ("one long line", [plain, String::new()], 37 * MIB, None),
+    ];
+    for (what, written, bound, marker) in rows {
+        let case = Case::new();
+        let [go, listing, judge, kept] =
+            ["go", "listing", "judge", "judged"].map(|name| case.dir.join(name));
+        let mut planned = passing();
+        planned.step("tools").release = Some(go.clone());
+        for (stream, text) in ["tools", "library"].into_iter().zip(&written) {
+            if !text.is_empty() {
+                let chunks = &mut planned.step(stream).chunks;
+                chunks.push(chunk(Writer::Program, text.clone()));
+            }
+        }
+        let listed = planned.step("list-tools");
+        listed.ready = Some(listing.clone());
+        listed.release = Some(judge.clone());
+        listed.keep = Some(kept.clone());
+        let lead = planned.lead();
+        let mut started = case.start(&planned, &[]);
+        let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
+        let reader = led(reader, &lead);
+        let before = peak(started.id());
+        let printed = std::thread::spawn(move || text_of(reader));
+        File::create(&go).expect("the first stream goes on");
+        until(
+            || listing.exists().then_some(()),
+            "the first listing did not start",
+        );
+        let grown = peak(started.id()).saturating_sub(before);
+        File::create(&judge).expect("the listing goes on");
+        assert!(
+            grown < bound,
+            "{what}: the tool's peak resident memory grew by {grown} bytes"
+        );
+        let err = rest(started.stderr.take().expect("standard error is a pipe"));
+        let code = ends(&mut started, "its last listing");
+        let out = lead + &printed.join().expect("standard output is read");
+        let judged = report(&planned, &out);
+        assert_eq!(
+            (code, field(&judged, &["credited"])),
+            match marker {
+                Some(_) => (4, &Value::Bool(false)),
+                None => (0, &Value::Bool(true)),
+            },
+            "{what}: {err}"
+        );
+        if let Some(marker) = marker {
+            let reason = word(field(&judged, &["reason"]));
+            let refused = format!("cancel or timeout marker: {marker}");
+            assert!(reason.starts_with(&refused), "{what}: {reason}");
+        }
+        let streams: String = STREAMS
+            .iter()
+            .map(|(_, calls)| planned.text(calls))
+            .collect();
+        let carried: String = match marker {
+            Some(_) => written
+                .iter()
+                .flat_map(|text| text.lines())
+                .map(|line| format!("\n{}\n", line.replace('\u{1b}', "\u{fffd}")))
+                .collect(),
+            None => String::new(),
+        };
+        let judged = fs::read_to_string(kept).expect("the listing call copied the judged text");
+        assert!(
+            judged == streams + &carried,
+            "{what}: the judge's text is the streams' texts and each marker as a line of its own"
+        );
+        case.checked();
+    }
+}
+
 /// Sets the modification time of the directory `path` to one second behind the epoch and returns that
 /// time. An entry that is made in the directory or removed from it moves the time to the present, so a
 /// directory that still reads this time has had no entry made in it.
@@ -5107,6 +5218,35 @@ fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
         });
         assert!(!listed, "{what}: a listing started");
     }
+}
+
+/// A write to the file of the markers that fails is a fault: the tool ends 1 behind a line that names the
+/// marker lines, and starts no listing and no judge. The tool runs under a soft file size limit of 65,536
+/// bytes, and a test program of the first stream writes one marker line of 30,000 escape characters. The
+/// stream's standard-error file holds them within the limit, and three bytes stand in the place of each in
+/// the file of the markers, which passes it. No text of a stream is written, so a tool that drops the
+/// error hands the judge a text that lacks the marker.
+#[test]
+fn a_failed_write_of_a_marker_ends_the_tool_1_and_starts_no_listing() {
+    let case = Case::new();
+    let mut planned = plan(&[], &[], 0);
+    let escapes = "\u{1b}".repeat(30_000);
+    planned.step("tools").chunks.push(chunk(
+        Writer::Program,
+        format!("##[error]{escapes} was canceled\n"),
+    ));
+    let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+    assert_eq!(
+        (ended.code, ended.err.as_str()),
+        (
+            1,
+            "suite-with-selection: cannot write the marker lines: File too large (os error 27)\n"
+        )
+    );
+    let listed = steps(&ended.records)
+        .iter()
+        .any(|step| LIST.contains(&step.as_str()) || IGNORED.contains(&step.as_str()));
+    assert!(!listed, "a listing started");
 }
 
 /// A work directory that the tool cannot remove ends the tool 1 behind a line that names the directory
