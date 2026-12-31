@@ -686,7 +686,7 @@ type Reached = Vec<(Option<String>, PathBuf)>;
 /// file it opens to that top ([`module_file`]). One build holds one module of a name: the
 /// walk counts the declarations of each module that its build holds ([`compiled_once`]) and
 /// refuses a second one of a module on the way to the test, and a second one of the last
-/// module where one of the two has no file.
+/// module where one of the two gives no scope.
 fn walked(
     first: Input,
     names: &[&str],

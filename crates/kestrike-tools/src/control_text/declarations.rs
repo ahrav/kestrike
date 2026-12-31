@@ -141,7 +141,7 @@ pub(super) fn opens_inner(source: &str) -> bool {
 
 /// Whether `source`, the text of an included file with its interpreter line blank, opens
 /// with an inner attribute in either form the compiler reads: `#` and `!` ([`opens_inner`]),
-/// or an inner doc comment, `//!` or `/*!`, behind blanks and plain comments. The compiler
+/// or an inner doc comment, `//!` or `/*!`, behind blanks and other comments. The compiler
 /// refuses both in an included file, wherever its include stands.
 pub(super) fn opens_with_inner(source: &str) -> bool {
     let head = behind_trivia(source, true);

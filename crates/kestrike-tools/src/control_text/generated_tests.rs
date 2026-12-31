@@ -1117,8 +1117,8 @@ fn an_including_file_whose_code_holds_a_bare_name_of_its_call_elsewhere_is_refus
 /// script's output, so the reader, which lists the tools package's directory, refuses the
 /// including file there with its path. A reader that takes the package from the including
 /// file's path alone lists a directory that the compiled package's script did not write
-/// from. The tools package's own roots read the same files as before, also where a `path`
-/// attribute of theirs names the including file.
+/// from. The tools package's own roots read their including files with the list, also
+/// where a `path` attribute of theirs names one.
 #[test]
 fn an_including_file_that_another_package_s_root_reaches_is_refused() {
     let top = planted("generated-other-package");
