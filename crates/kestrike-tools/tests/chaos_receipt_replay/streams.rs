@@ -44,6 +44,8 @@ fn pipe_of(wanted: usize) -> (OwnedFd, OwnedFd, usize) {
     pipe_with(wanted, 0)
 }
 
+/// A new pipe and the capacity that the kernel gave it, which is less than `wanted` where the user's
+/// quota of pipe pages (`/proc/sys/fs/pipe-user-pages-soft`) is spent.
 fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
     let mut fds = [0; 2];
     // SAFETY: `pipe2` writes two new descriptors into the two slots of `fds`.
@@ -422,16 +424,18 @@ fn a_packet_mode_pipe_takes_the_tool_s_text_in_packets_of_a_page_where_the_reade
     let tree = Tree::new(COPY);
     let page = page();
     let (read, write, capacity) = pipe_with(4 * page, libc::O_DIRECT);
-    assert_eq!(capacity, 4 * page, "the pipe holds four packets");
+    let full = capacity / page - 1;
+    assert!(full > 0, "the pipe holds two packets: {capacity}");
     let line = 102 + 6;
-    let count = (3 * page + page / 2) / line;
-    let bytes = count * line;
+    let count = (full * page + page / 2) / line;
+    let mut lengths = vec![page; full];
+    lengths.push(count * line - full * page);
     named_runs(&tree, count, 6);
     let (run, packets) = packets_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
     assert_eq!(
         packets.iter().map(Vec::len).collect::<Vec<_>>(),
-        [page, page, page, bytes - 3 * page],
+        lengths,
         "the kernel cuts one write into packets of a page"
     );
     assert_eq!(packets.concat(), named_refusals(count, 6).into_bytes());
