@@ -3,7 +3,7 @@
 use super::entry::{Error, Mapping, Op, Place, Refused, Stored};
 use super::pages::{BODY, Codec, END, Page, PageId, Pages, id_word};
 use crate::block_volume::format::{BLOCK, MAX_BLOCKS, get32, get64, put32, put64, zero_until_seal};
-use crate::block_volume::layout::{LEAF, MAX_LEVEL, RADIX_BITS, map_pages};
+use crate::block_volume::layout::{BLOCK_BITS, LEAF, MAX_LEVEL, RADIX_BITS, map_pages};
 use crate::storage::Crc32c;
 
 const ENTRY: usize = 20;
@@ -12,8 +12,6 @@ const MAP_KIND: u32 = 16;
 // A bounded span touches at most two leaves. Their paths share the root.
 const MAX_CHANGES: usize = 2 * MAX_LEVEL as usize + 1;
 const _: () = assert!(MAX_BLOCKS <= LEAF + 1);
-/// The bits of a leaf entry's first word that hold the place's block, which is the place's address in bytes over the size of a block.
-const BLOCK_BITS: u32 = 36;
 /// The bits of the view that follow the block in the first word. The view's bits above them stand above the birth.
 const VIEW_LOW_BITS: u32 = 26;
 /// The bits of a leaf entry's last word that hold the birth.
@@ -53,7 +51,7 @@ const fn span(level: u8) -> u64 {
 #[derive(Clone, Copy)]
 pub struct Tree {
     codec: Codec,
-    pub(super) blocks: u64,
+    blocks: u64,
     level: u8,
 }
 
@@ -68,8 +66,8 @@ impl Tree {
         })
     }
 
-    pub(super) fn check_run(&self, first: u64, len: usize, most: usize) -> Result<(), Refused> {
-        if (1..=most).contains(&len)
+    fn check_run(&self, first: u64, len: usize) -> Result<(), Refused> {
+        if (1..=LEAF).contains(&len)
             && first
                 .checked_add(len as u64)
                 .is_some_and(|end| end <= self.blocks)
@@ -87,8 +85,14 @@ impl Tree {
         level: u8,
         base: u64,
     ) -> Result<Page, Error<P::Fault>> {
-        self.codec
-            .read(pages, id, MAP_KIND + u32::from(level), base)
+        let page = self
+            .codec
+            .read(pages, id, MAP_KIND + u32::from(level), base)?;
+        // The entries of a leaf end at its seal. Behind the children of a directory only zeros stand; a byte there would be copied into each later version and keep an emptied directory in the map.
+        if level > 0 && !zero_until_seal(&page, BODY + (8 << RADIX_BITS)) {
+            return Err(Error::Corrupt);
+        }
+        Ok(page)
     }
 
     fn leaf<P: Pages>(
@@ -119,7 +123,7 @@ impl Tree {
         first: u64,
         out: &mut [Option<Mapping>],
     ) -> Result<(), Error<P::Fault>> {
-        self.check_run(first, out.len(), LEAF)?;
+        self.check_run(first, out.len())?;
         let mut done = 0;
         while done < out.len() {
             let address = first + done as u64;
@@ -147,7 +151,7 @@ impl Tree {
         first: u64,
         entries: &[Option<Mapping>],
     ) -> Result<(Option<PageId>, ChangedPages), Error<P::Fault>> {
-        self.check_run(first, entries.len(), LEAF)?;
+        self.check_run(first, entries.len())?;
         // Checked ahead of the first page write, so a refusal leaves the store as it was.
         if !entries.iter().flatten().all(fits) {
             return Err(Refused::Entry.into());

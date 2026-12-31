@@ -8,6 +8,7 @@
 //! A matching word is no evidence that the block is the newest one, and a key or a word that leaves the engine ends the bound.
 
 use super::format::{BLOCK, Lineage};
+use super::map::Op;
 use crate::carryless;
 
 /// Words of the lineage, the address and the writing index.
@@ -22,8 +23,8 @@ pub(crate) const KEY_WORDS: usize = 1 + HEAD_WORDS + BLOCK / 8;
 pub struct CellKey(pub(crate) [u64; KEY_WORDS]);
 
 impl CellKey {
-    /// The word of `block` as request `index` of `lineage` wrote it at logical block `address`.
-    pub fn word(&self, lineage: Lineage, address: u64, index: u64, block: &[u8; BLOCK]) -> u32 {
+    /// The word of `block` as the log entry `index` of `lineage` wrote it at logical block `address`.
+    pub fn word(&self, lineage: Lineage, address: u64, index: Op, block: &[u8; BLOCK]) -> u32 {
         self.word_by(carryless::sum, lineage, address, index, block)
     }
 
@@ -33,11 +34,11 @@ impl CellKey {
         kernel: impl Fn(&[u64], &[[u8; 8]]) -> Option<u128>,
         lineage: Lineage,
         address: u64,
-        index: u64,
+        index: Op,
         block: &[u8; BLOCK],
     ) -> u32 {
         let [constant, weights @ ..] = &self.0;
-        let context = [address.to_le_bytes(), index.to_le_bytes()];
+        let context = [address.to_le_bytes(), index.0.to_le_bytes()];
         let mut weights = &weights[..];
         let input = [lineage.0.as_chunks().0, &context, block.as_chunks().0];
         let sum = input.into_iter().fold(0, |sum, words| {

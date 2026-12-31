@@ -2,6 +2,7 @@
 
 use super::format::{BLOCK, Lineage};
 use super::images::{self, KEY};
+use super::map::Op;
 use super::word::{CellKey, KEY_WORDS, plain};
 use crate::carryless;
 
@@ -17,8 +18,8 @@ fn draws(mut x: u64) -> impl FnMut() -> u64 {
 
 /// The word that the member gets, which every way to it must give: with the detected kernel, and with the detection forced off.
 fn agreed(key: &CellKey, lineage: Lineage, address: u64, index: u64, block: &[u8; BLOCK]) -> u32 {
-    let word = key.word(lineage, address, index, block);
-    let without = key.word_by(|_, _| None, lineage, address, index, block);
+    let word = key.word(lineage, address, Op(index), block);
+    let without = key.word_by(|_, _| None, lineage, address, Op(index), block);
     assert_eq!(word, without, "the kernel and the plain sums differ");
     word
 }
