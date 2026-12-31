@@ -1392,6 +1392,11 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
 /// pages, a store that lacks page 0 serves the sixteen page reads of the first call and none of page 16; one that
 /// lacks page 16 serves all seventeen; neither serves a write (the third part). A fence that reads every page ahead
 /// of its checks serves seventeen in both, and one that reads a page a call serves one in the first.
+///
+/// A page that the store returns and the form check refuses, the second of three, withdraws as malformed for that
+/// page: the store serves the three page reads of the one store call and no write, so the page ahead of it, whose
+/// read passed its check, stands as created, and so do the refused page and the page behind it (the fourth part).
+/// The refused page reads saturated beside one entry of a key of its own, which no other clause of the check refuses.
 #[test]
 fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_error() {
     let counted = |store: &Shared| {
@@ -1488,6 +1493,38 @@ fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_er
             (opened.0 + reads, opened.1),
             "the store lacks page {lacking}: page reads and page writes"
         );
+    }
+
+    let own_key = super::key_on(1, three.pages, 0);
+    let malformed = CoveragePage {
+        saturated: true,
+        entries: super::encode_entries(&[(own_key, entry(1, 5, 9).1)]),
+        ..empty.clone()
+    };
+    let stored = [(0, &empty), (1, &malformed), (2, &empty)];
+    let store = Shared::new();
+    for (at, value) in stored {
+        let created = store
+            .clone()
+            .write(&Key::Page(shard(), at), &Write::Create(value.encode()));
+        assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    }
+    let (mut client, requests) = counted(&store);
+    let mut fencing = Fencing::new(&three, &later(), INTERVALS).unwrap();
+    let opened = requests.seen();
+    assert_eq!(
+        fencing.fence_all(&mut client),
+        Err(Withdraw::Malformed { page: 1 }),
+        "page 1 reads saturated and holds an entry"
+    );
+    assert_eq!(
+        requests.seen(),
+        (opened.0 + 3, opened.1),
+        "behind malformed page 1: the three page reads of one store call and no page write"
+    );
+    for (at, value) in stored {
+        assert!(fencing.known(at).is_none(), "page {at} is unknown");
+        assert_eq!(page(&store, at), *value, "page {at} stands as created");
     }
 }
 
@@ -1699,24 +1736,13 @@ fn each_page_awaits_its_own_request_and_a_later_request_replaces_that_of_its_pag
 /// re-read ahead of the saturated write, the same page answers the same regression.
 #[test]
 fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
-    let store = seeded();
-    let mut fencing = fenced(&mut process(&store, &MemLog::default()), &earlier());
-    let known = fencing.known(0).cloned();
-    let lower = CoveragePage {
-        fence: below(),
-        ..page(&store, 0)
-    };
-    plant(&store, &lower);
-    let mut lane = process(&store, &MemLog::default());
-    let covered = fencing.cover_page(&mut lane, &[entry(0, 5, 9)]);
-    assert!(
-        matches!(covered, Err(Withdraw::Store(StoreError::Regression(_)))),
-        "{covered:?}"
-    );
-    assert_eq!(fencing.known(0), known.as_ref());
-    assert!(fencing.coverage().is_none(), "the regression latches");
-    let limit = Some(page_len(0));
-    reread_of_a_planted_page_withdraws("rejected", &record(), limit, lower, regressed());
+    for (road, limit) in roads() {
+        let lower = CoveragePage {
+            fence: below(),
+            ..CoveragePage::default()
+        };
+        reread_of_a_planted_page_withdraws(road, &record(), Some(limit), lower, regressed());
+    }
 }
 
 /// A re-read under the tenure's own fence that lacks an interval the tenure's acknowledged write stored is a store
