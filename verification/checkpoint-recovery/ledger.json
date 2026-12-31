@@ -474,7 +474,7 @@
         "new": "place(&self.layout, &[], rows).map_err(ReserveRefusal::Placement)",
         "expect": "the outage filled both unnamed slots"
       },
-      "oracle": "Record recovery-history-saturation-witnesses of verification/obligations.json, whose invariant reads: \"in the outage the store record, its commit count and the named slot's bytes stay at every step as the last acknowledged write left them\". The expected record, cut and entries are the ones the last acknowledged Publish of each case wrote, and the suffix inserts are the ones the case appended.",
+      "oracle": "Record recovery-history-saturation-witnesses of verification/obligations.json, whose invariant reads: \"in the outage the store record, its commit count and the named slot's bytes stay at every step as the last acknowledged write left them\". The outage test samples the store record and commit count after suffix reservation, compares the named slot with its pre-outage image after draining, and expects the staged entries plus successful inserts. After release the held-Publish test expects the first held capture's name and entries. The late-cut test expects capture 2's staged entries plus the insert at the cut returned by `log.seal_cut()`; its earlier-cut control adds the insert below that cut.",
       "status": "open"
     },
     {
@@ -879,7 +879,7 @@
         "new": "damaged: true || below || passed,",
         "expect": "the successor's load ends open"
       },
-      "oracle": "Record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill of verification/obligations.json, whose invariant reads: \"an asynchronous device write of a tenure's own that completes late or is lost with its owner leaves unchanged what a recovery reads, the checkpoint that the store names and the journal above its cut, save the held operation, which the recovery reads whole or not at all\". The expected load and answers of a held arm are the ones of the arm whose write ended, less the held operation where it was lost, and the expected bytes are the seeded and published ones.",
+      "oracle": "Record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill of verification/obligations.json, whose invariant reads: \"an asynchronous device write of a tenure's own that completes late or is lost with its owner leaves unchanged what a recovery reads, the checkpoint that the store names and the journal above its cut, save the held operation, which the recovery reads whole or not at all\". The checkpoint test takes the held arms' expected hits and installed count from Completed. The journal test expects Landed to serve objects 1–7 and Lost to miss the picked block's fills. The payload test expects both Landed and Lost to serve 1–4 and miss the unpublished fill. Expected hit bytes are generated from the key and label.",
       "status": "open"
     },
     {
@@ -1281,11 +1281,11 @@
     {
       "id": "e-owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal",
       "property": {
-        "text": "After a planned handoff, the successor serves exactly the membership that was eligible at the withdrawal.",
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
         "agreed": "owner",
         "source": {
           "kind": "owner",
-          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 3"
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
         }
       },
       "kind": "harness",
@@ -1295,7 +1295,7 @@
         "text": "fn stage_one_refuses_a_begin_and_serves_hits_and_invalidates() {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row e-owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal --job workspace --record owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal",
-      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; the 24 tests of the record owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal, with its 3 controls in the live run and not under the mutant, over an owner on the simulated device with two scripted clients and the store double, the report's exit tracker and one test of the host's duties; of the invariant the row states the admission that a planned handoff rests on: in stage 1 no PUT BEGIN is admitted while hits and INVALIDATEs are served, in stage 2 no INVALIDATE is acknowledged, and a resume reopens admission ahead of the withdrawal alone; no transfer lands and no successor runs, so what a successor serves is the claim of other rows; under the mutant, which admits a BEGIN in both stages, the first test fails at the answer of the BEGIN",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; the 24 tests of the record owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal, with its 3 controls in the live run and not under the mutant, over an owner on the simulated device with two scripted clients and the store double, the report's exit tracker and one test of the host's duties; of the invariant the row states what an owner in a drain serves and removes ahead of any recovery: in stage 1 a hit returns the stored bytes and an INVALIDATE removes its key and is answered behind one page commit, while no PUT BEGIN is admitted; in stage 2 no INVALIDATE is acknowledged; no transfer lands, no recovery runs and no successor serves, so the membership at a withdrawal is the claim of other rows; under the mutant, which admits a BEGIN in both stages, the first test fails at the answer of the BEGIN",
       "assumptions": [
         "the simulated device and the store double stand for the device and the store below their seams"
       ],
