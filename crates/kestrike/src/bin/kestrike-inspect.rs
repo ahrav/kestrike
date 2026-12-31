@@ -1620,14 +1620,14 @@ mod plan_word {
     use super::format_words::put;
 
     const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
-  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
-  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
@@ -1638,6 +1638,10 @@ mod plan_word {
         parsed
             .filter(|count| *count >= least && count.to_string() == given)
             .ok_or_else(|| format!("{name} needs a decimal count from {least} to {}", u64::MAX))
+    }
+
+    fn lacks(tails: Option<u64>) -> String {
+        tails.map_or_else(|| "-".to_owned(), |bytes| bytes.to_string())
     }
 
     fn figures(sizing: &Sizing) -> String {
@@ -1651,12 +1655,14 @@ mod plan_word {
             delta_blocks,
             engine_charge,
             kept_places,
+            tails_lack,
             engine_budget,
             allowance,
             headroom,
             budgets,
             placed_bytes,
             rest,
+            fills,
             journal,
             arena_bytes,
             arena_page,
@@ -1671,11 +1677,12 @@ mod plan_word {
         let pages = arena_bytes / arena_page;
         format!(
             "layout units={units} slots={slots} slot_units={slot_units} entries={entries} delta_blocks={delta_blocks}\n\
-             engine charge_bytes={engine_charge} budget_bytes={engine_budget} kept_places={kept_places}\n\
+             engine charge_bytes={engine_charge} budget_bytes={engine_budget} kept_places={kept_places} tails_lack_bytes={}\n\
              budgets start_bytes={allowance} headroom_bytes={headroom} sum_bytes={budgets}\n\
-             rest objects={rest} placed_bytes={placed_bytes}\n\
+             rest objects={rest} placed_bytes={placed_bytes} fills_a_second={fills}\n\
              journal{}\n\
              arena pages={pages} page_bytes={arena_page} bytes={arena_bytes}\n{queue}",
+            lacks(tails_lack),
             journal.concat()
         )
     }
@@ -1704,10 +1711,11 @@ mod plan_word {
             format!(" open_writes_at_64_entries={short}")
         });
         Ok(format!(
-            "shape={} kind={} body_check_threads={}{short}\n",
+            "shape={} kind={} body_check_threads={} tails_lack_bytes={}{short}\n",
             plan.run_bounds(),
             mapped.kind,
-            plan.body_checkers()
+            plan.body_checkers(),
+            lacks(plan.tails_lack())
         ))
     }
 
@@ -1763,7 +1771,7 @@ mod plan_word {
         };
         let counts = count(names[0], &volume, 0).and_then(|volume| {
             let (keys, object) = (count(names[1], &keys, 0)?, count(names[2], &object, 0)?);
-            let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine, 0))?;
+            let engine = (engine.map(|engine| count(names[3], &engine, 0))).transpose()?;
             let rates = rates.map(|(iops, bytes)| {
                 Ok::<_, String>((count(names[4], &iops, 1)?, count(names[5], &bytes, 1)?))
             });
@@ -1785,7 +1793,8 @@ mod plan_word {
         let kind = kind.as_ref();
         let planned = kind.map_or_else(String::new, |entry| format!(" kind={}", entry.kind));
         let asked = format!(
-            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}{stated}{planned}\n"
+            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={}{stated}{planned}\n",
+            engine.unwrap_or(ENGINE_BYTES)
         );
         match Sizing::on_kind(volume, keys, object, engine, rates, kind) {
             Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),

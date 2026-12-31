@@ -78,6 +78,7 @@ use super::lines::{
     Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
     tell_passes,
 };
+use super::relayed::relayed;
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
     left, mapped, on, over, permits_format, settled,
@@ -269,6 +270,7 @@ const MARK: &str = "cell-unstopped";
 /// The bytes the plan's budgets admit to one owner: 268,435,456 for the storage's engine, 1,073,741,824 for
 /// the start and 1,073,741,824 for the capture's headroom.
 const BUDGETS: u64 = 2_415_919_104;
+const NVME_BUDGETS: u64 = 2_416_005_120;
 /// A `meminfo` text whose `MemAvailable` is [`BUDGETS`]: 2,359,296 kB.
 const HELD_MEMINFO: &str = "MemTotal:       16000000 kB\nMemAvailable:    2359296 kB\n";
 
@@ -546,7 +548,7 @@ pub(super) fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 /// The configuration at `config` with `from` replaced by `to`, as the private file `name` beside it.
-pub(super) fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
+pub(crate) fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
     let text = std::fs::read_to_string(config).expect("the configuration's text");
     assert!(text.contains(from), "{from:?} stands in the configuration");
     let path = config.with_file_name(name);
@@ -1091,7 +1093,7 @@ fn several_run_over(
             metadata: &Unread,
             cpus: &|| Ok(cpus),
             mapped: &|_| Ok(drive.clone()),
-            memory: &|| Ok(BUDGETS),
+            memory: &|| Ok(NVME_BUDGETS),
             entered: &|_, _, _, sample| {
                 let said = vec!["body checks: what the seat lacks".to_owned()];
                 seated(sample).map(|seat| Seated { said, ..seat })
@@ -1131,7 +1133,7 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
     let two = changed(&config, "two.conf", "port=4000\n", "port=4000\nowners=2\n");
     let (status, lines) = several_run(&two, &drive, two_cpus, &table);
     let cost = "kestrike-owner: run: 2 owners of the mapped nvme device 0000:00:1f.0 take 171966464 bytes of \
-                arena on 82 hugepages of 2 MiB, 4831838208 bytes of budgets, 8198 blocks of delta region, 60 \
+                arena on 82 hugepages of 2 MiB, 4832010240 bytes of budgets, 8198 blocks of delta region, 60 \
                 units a capture pass and 10 processors\n";
     let short =
         "kestrike-owner: run: owner 0 of this start's 2 owners takes 5 processors of its share";
@@ -1314,12 +1316,14 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     );
     record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
-    let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
+    let (status, lines, _) = planned_run(&config, Some(planned), NVME_BUDGETS);
     let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
     let slots = loaded.expect("the lab configuration loads").1.keys_max + 64 + 68;
     let other = format!(
         "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
          storage's {slots} slots\n\
+         kestrike-owner: run: places of the payload that take new records at once: 1, and 8 from a payload of \
+         48 GiB\n\
          kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
          kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
@@ -1599,11 +1603,8 @@ fn a_first_start_of_one_owner_that_its_client_would_refuse_makes_no_store() {
     removed([files, state]);
 }
 
-/// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
-/// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
-/// not: they wait for the host's boot.
 #[test]
-fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
+fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_the_mode_of_their_directory() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let _locks = locking();
@@ -4433,6 +4434,64 @@ fn a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iom
         );
         removed([files, state]);
     }
+}
+
+#[test]
+fn a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last_status_the_pipe_did_not_take()
+ {
+    use kestrike::bind::supervise::frames::{Next, Relayed, next, pipe};
+    use kestrike::failover::records::VolumeId;
+    use kestrike::failover::report::Phase;
+    use kestrike::host::gone::Named;
+    use kestrike::host::link::{Status, StatusCell};
+    use kestrike::net::ownership::Shard;
+
+    let named =
+        [(1, "vol-0123456789abcd20"), (2, "vol-0123456789abcd21")].map(|(shard, range)| Named {
+            shard: Shard::new(shard).expect("a shard"),
+            volume: VolumeId::new(range).expect("a range's name"),
+            process: Incarnation::new(3).expect("an incarnation"),
+        });
+    let status = |named: Named| {
+        let run = (1, Incarnation::new(5).expect("an incarnation"));
+        Status::idle(named.shard, named.volume, run, Phase::Starting)
+    };
+    let ran = |status_pipe: Option<&std::fs::File>| {
+        let cells = [StatusCell::default(), StatusCell::default()];
+        let owners: Vec<Relayed<'_>> = (cells.iter().zip(named))
+            .map(|(cell, named)| Relayed { cell, named })
+            .collect();
+        let err = Kept::default();
+        let lines = patient(io::sink(), err.clone()).expect("the handoffs");
+        let ran = relayed(&owners, status_pipe, &lines.err, || {
+            for (cell, named) in cells.iter().zip(named) {
+                while !cell.publish(status(named)) {}
+            }
+            7
+        });
+        assert_eq!(ran, 7, "the run's own value");
+        lines.finish();
+        err.text()
+    };
+    let (mut reader, writer) = pipe().expect("a status pipe");
+    let writer = std::fs::File::from(writer);
+    assert_eq!(ran(Some(&writer)), "");
+    let frames = [next(&mut reader), next(&mut reader)];
+    let wanted = named.map(|named| Next::Frame(Ok(Box::new(status(named)))));
+    assert_eq!(frames, wanted);
+    assert_eq!(ran(None), "", "a run with no status pipe relays nothing");
+    drop(reader);
+    let named_both = |said: &String| {
+        named.iter().enumerate().all(|(owner, named)| {
+            let range = named.volume.as_str();
+            said.contains(&format!(
+                "kestrike-owner: run: owner {owner}: the status pipe did not take the last status of range \
+                 {range}: "
+            ))
+        })
+    };
+    let said = (0..200).map(|_| ran(Some(&writer))).find(named_both);
+    assert_eq!(said.expect("both ranges named").lines().count(), 2);
 }
 
 /// The length in bytes of the lexeme that opens `rest`, and whether it is a token of the code: white space

@@ -12,6 +12,7 @@ use crate::bind::{
     BudgetsRefusal, DEVICE_LOCKS, DeviceKind, Host, NvmeBinding, OwnerBudgets, Seating, Short,
 };
 use crate::failover::identity::Split;
+use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
@@ -46,6 +47,34 @@ pub(crate) fn ranges(owners: u8) -> Several {
         Ok(Road::Ranges(several)) => several,
         other => panic!("{owners} owners plan the ranges of the drive: {other:?}"),
     }
+}
+
+#[test]
+fn a_supervisor_s_ranges_are_the_drive_s_name_with_the_count_and_each_index_and_a_drive_that_splits_into_none_is_refused_under_owners()
+ {
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    assert_eq!(
+        super::volumes(&configured(), &drive),
+        Ok(Vec::new()),
+        "a file of one owner names no range"
+    );
+    let names = [
+        "vol-0123456789abcd30",
+        "vol-0123456789abcd31",
+        "vol-0123456789abcd32",
+    ];
+    let ranges = names.map(|name| VolumeId::new(name).expect("a range's name is a volume's"));
+    assert_eq!(super::volumes(&shared_by(3), &drive), Ok(ranges.to_vec()));
+    let whole = entry(DeviceKind::Nvme, "vol-0b");
+    let refused = super::volumes(&shared_by(2), &whole).expect_err("the entry names no drive");
+    assert_eq!(refused.keys, ["owners"]);
+    let words = refused.to_string();
+    assert!(
+        words.starts_with(
+            "the values of owners are refused: the mapped entry names no drive that splits into 2 ranges"
+        ),
+        "{words}"
+    );
 }
 
 #[test]
@@ -1302,6 +1331,7 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
         },
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
+        ended: None,
         time: &Source::INITIAL,
         stop: &stop,
         now_us: &mut now_us,

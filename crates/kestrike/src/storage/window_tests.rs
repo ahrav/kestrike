@@ -1154,7 +1154,7 @@ fn a_full_volume_of_four_sizes_gives_each_of_four_open_fills_its_run_inside_the_
     );
 }
 
-/// A payload of 48 GiB, the least that takes parts, holds eight: the first ends at unit 1,638,384, a share of
+/// A payload of 48 GiB holds eight: the first ends at unit 1,638,384, a share of
 /// 6 GiB and a step of 256 MiB less the prefix's 16 units. With eight times the keys for 7.6 times the units, the
 /// fills refuse none, as on the volume of one part.
 #[test]
@@ -2351,6 +2351,59 @@ fn runs_named_for_two_uploads_stand_as_out_while_a_reader_in_grace_holds_their_s
         domain.placeable_units >= 8 || domain.longest_run >= KEPT,
         "{domain:?}"
     );
+}
+
+#[test]
+fn a_removed_object_that_a_lease_alone_holds_leaves_no_run_of_waiting_uploads_on_its_way() {
+    let body = KEPT as usize * IO_UNIT - 2048;
+    let storage = storage_capped(UNITS, Some(watermarks(8, 1)), body);
+    for n in 1..=31u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    free(&storage, &[2, 10, 18, 26]);
+    refuse_four(&storage);
+    let pool = storage.live_pool().unwrap();
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(6), RETRIES).unwrap();
+    storage.await_runs(2, 0, 0);
+    invalidate(&storage, &key(6)).unwrap();
+    let round = |block: u64| {
+        let position = block << LSN_SHIFT;
+        pool.suffix_tail.store(position + 1, Ordering::Release);
+        let evicted = evicted_by(&storage, 60);
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        for slot in 0..pool.records().len() {
+            if pool.gate_state(slot).0 == SlotState::Retired
+                && tables.journal().position(slot) == NO_RECORD
+            {
+                tables.journal().retire(slot, Some(position), None);
+                tables.order(slot);
+            }
+        }
+        access.release();
+        pool.journal_words()
+            .prefix
+            .store(block + 1, Ordering::Release);
+        storage.returns.certain.store(block + 1, Ordering::Release);
+        let _ = storage.certify(&mut generous()).unwrap();
+        storage.service(&mut generous()).unwrap();
+        evicted
+    };
+    let named = round(1);
+    for n in [40, 41] {
+        publish(&storage, key(n), u64::MAX, &vec![n; body]);
+    }
+    let again: Vec<_> = (2..=5).map(&round).collect();
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (named, again, domain.detached),
+        (6, vec![7, 0, 0, 0], 1),
+        "two uploads took the runs that the first round made, and two more wait: the next round makes theirs while \
+         the lease holds the removed object: {domain:?}"
+    );
+    assert_eq!(storage.returns.held_from(), None, "{domain:?}");
+    drop(lease);
 }
 
 #[test]
