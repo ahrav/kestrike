@@ -11388,7 +11388,8 @@
             "running_file::two_runs_print_equal_lines_in_the_command_line_s_order_and_write_nothing",
             "running_file::the_word_ends_0_with_its_lines_and_1_where_standard_output_refuses_them",
             "running_file::a_refused_command_line_ends_2_with_the_usage_and_nothing_on_standard_output",
-            "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line"
+            "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line",
+            "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file"
           ]
         }
       }
