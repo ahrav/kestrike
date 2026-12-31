@@ -521,7 +521,7 @@ impl Replay {
     }
 
     /// The writer's traces over `joins`, the text of `joins.qnt`: the projection's module under the recipe's length as
-    /// its bound, with the recipe behind it. Quint refuses a run whose witness fails at the last state or holds ahead of it.
+    /// its bound, with the recipe behind it.
     pub(crate) fn writer_traces(&self, joins: &str) -> Result<Vec<fixtures::Trace>, String> {
         let row = self.row();
         let module = module_text(joins, row.module).map_err(|refusal| refusal.0)?;
@@ -536,10 +536,22 @@ impl Replay {
             let case = instance(&module, row, REPLAY_MODULE, &bound, &turned(Some(&recipe)));
             let case = case.ok_or("the projection's module holds no closing brace")?;
             let (name, recipe) = (witness.to_owned(), steps(&recipe));
-            let trace = fixtures::Trace::directed(name, REPLAY_SEED, recipe, case, Vec::new());
-            Ok(trace.holding(format!("safety and ({witness} iff turn == {bound})")))
+            Ok(fixtures::Trace::directed(
+                name,
+                REPLAY_SEED,
+                recipe,
+                case,
+                Vec::new(),
+            ))
         };
         self.recipes().map(trace).collect()
+    }
+
+    /// What Quint checks in every state of the run of `trace`, one of [`writer_traces`](Self::writer_traces): the model's
+    /// safety, and that the witness the trace is named for holds at the last state and at no earlier one.
+    pub(crate) fn reached(trace: &fixtures::Trace) -> String {
+        let steps = trace.recipe().map_or(0, <[String]>::len);
+        format!("safety and ({} iff turn == {steps})", trace.name())
     }
 
     fn declaration(&self) -> Result<Declaration, Refusal> {

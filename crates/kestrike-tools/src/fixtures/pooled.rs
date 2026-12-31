@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -56,6 +56,9 @@ pub struct Pooled<'a> {
     /// The model files that the case text imports beside the model. The writer reads each once and lays an unchanged
     /// copy beside the model's in every work directory.
     pub sources: &'a [Source],
+    /// What Quint checks in every state of a trace's run, and `safety` where it is `None`: a name or an expression over
+    /// the trace's case text.
+    pub invariant: Option<fn(&Trace) -> String>,
 }
 
 pub type Validate = fn(&Object, &Trace) -> Result<(), String>;
@@ -413,14 +416,18 @@ impl Job<'_> {
         write::write_inputs(model, trace, &directory, self.text, close)?;
         for (source, bytes, _) in &self.sources {
             let path = directory.join(source.file);
-            write::laid(&path, bytes, close).map_err(at(&path))?;
+            laid(&path, bytes).map_err(at(&path))?;
         }
         let (main, init) = match self.pool.style {
             PoolStyle::Standard => (None, None),
             PoolStyle::Tenure => (Some("coreCase"), Some("caseInit")),
         };
         let raw = Path::new("quint.itf.json");
-        let argv = write::arguments_with_frame(model, trace, raw, main, init);
+        let mut argv = write::arguments_with_frame(model, trace, raw, main, init);
+        if let Some(invariant) = self.pool.invariant {
+            let flag = argv.iter().position(|word| word == "--invariant");
+            argv[flag.expect("the arguments name an invariant") + 1] = invariant(trace).into();
+        }
         unsignalled()?;
         started(self.quint, &argv, &directory, Stdio::null, self.limit)
             .map_err(|error| format!("{}: {}", trace.name(), told(&error)))?;
@@ -464,6 +471,14 @@ impl Job<'_> {
         trace_fields(&mut record, self.pool.style, trace);
         record
     }
+}
+
+/// `laid` writes `bytes` to a new file at `path`.
+fn laid(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write::fits(bytes.len())?;
+    let mut new = fs::File::create_new(path)?;
+    let written = new.write_all(bytes);
+    written.and(close(new))
 }
 
 /// `told` formats `failure` for the job report.

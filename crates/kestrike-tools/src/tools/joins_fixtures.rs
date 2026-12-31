@@ -30,6 +30,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             output: OutputPolicy::Empty,
             style: PoolStyle::Standard,
             sources: join::CAPTURE_SUFFIX.sources,
+            invariant: Some(join::Replay::reached),
         },
         top,
         args,
