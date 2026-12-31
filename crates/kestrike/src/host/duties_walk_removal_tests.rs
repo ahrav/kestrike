@@ -1,9 +1,11 @@
 //! An INVALIDATE inside the walk of a capture pass, ahead of the walk's visit to the member, leaves the member's row in
 //! the checkpoint that the pass publishes. The cases judge a restart that loads this checkpoint and learns of the
 //! removal from the journal's REMOVE alone. Further cases count the states of a pass that a sweep cuts behind: over the
-//! warm sweeps together, and for one pass of one tenure. That pass is then cut at three places inside a turn.
+//! warm sweeps together, over the sweeps that a takeover follows, and for one pass of one tenure. That pass is then cut
+//! at three places inside a turn.
 
 use super::*;
+use crate::host::duties::capture::Unit;
 use crate::host::duties::capture_tests::step_of;
 use crate::storage::CaptureError;
 
@@ -16,6 +18,8 @@ struct Stood {
     of: PassOf,
     /// Counted from 0 at `Walking` to 6 at `Finishing`.
     state: usize,
+    /// Whether the pass waits for the read-back of a unit.
+    reading: bool,
     /// The ledger's length when the pass began, ahead of the change of that turn.
     began: usize,
 }
@@ -25,6 +29,8 @@ struct Stood {
 pub(in super::super) struct AtCut {
     of: PassOf,
     state: usize,
+    /// Whether a read-back of the pass was out on the device.
+    reading: bool,
     changes: [usize; 2],
     /// The pass's Publish where the store was asked for it, and the checkpoint that the cut's record names.
     publish: Option<Asked>,
@@ -56,9 +62,11 @@ impl PassNotes {
         self.stood = pass.and_then(|pass| {
             let of = (session, counter_of(pass)?);
             let before = self.stood.filter(|stood| stood.of == of);
+            let (state, unit) = step_of(pass);
             Some(Stood {
                 of,
-                state: usize::from(step_of(pass).0) - 1,
+                state: usize::from(state) - 1,
+                reading: matches!(unit, Some(Unit::Reading(..))),
                 began: before.map_or(ledger, |stood| stood.began),
             })
         });
@@ -117,31 +125,136 @@ pub(in super::super) fn pass_at(left: &Left) -> Option<AtCut> {
     Some(AtCut {
         of: stood.of,
         state: stood.state,
+        reading: stood.reading && left.reading,
         changes: [fills, since.len() - fills],
         publish: left.publishes.iter().rfind(own).copied(),
         named: left.record.checkpoint,
     })
 }
 
+/// The cuts of a sweep's tenures behind each state of a pass, from `Walking` to `Finishing`, with a change acknowledged
+/// since the pass began, and those with a FILL and with an INVALIDATE among them.
+#[derive(Debug, Default)]
+struct Counts {
+    states: [usize; 7],
+    kinds: [usize; 2],
+    /// The cuts with a unit's read-back out, with a change or with none.
+    reading: usize,
+}
+
+impl Counts {
+    fn of(name: &str, shape: Shape, tenures: &[(u64, usize)]) -> Self {
+        let mut counts = Self::default();
+        for &(seed, prior) in tenures {
+            let swept = swept(seed, prior, 4, shape, Base::Warm);
+            unmarked(name, &swept);
+            for pass in swept.rows.iter().filter_map(|row| row.pass) {
+                let AtCut { state, changes, .. } = pass;
+                counts.states[state] += usize::from(changes != [0, 0]);
+                counts.kinds[0] += usize::from(changes[0] > 0);
+                counts.kinds[1] += usize::from(changes[1] > 0);
+                counts.reading += usize::from(pass.reading);
+            }
+        }
+        counts
+    }
+
+    /// Holds the tenures to a cut behind each of the seven states and to a cut with each kind of change.
+    fn each_reached(&self) {
+        let Self { states, kinds, .. } = self;
+        let counts = format!(
+            "cuts with a change acknowledged since the pass began, by its state from Walking to Finishing: {states:?}; \
+             with a FILL and with an INVALIDATE among them: {kinds:?}"
+        );
+        println!("{counts}");
+        let reached = states.iter().chain(kinds).all(|cuts| *cuts > 0);
+        assert!(reached, "premise: {counts}");
+    }
+}
+
 #[test]
 fn the_warm_sweeps_cut_behind_each_state_of_a_pass_with_a_change_acknowledged_since_it_began() {
-    let (mut states, mut kinds) = ([0; 7], [0; 2]);
-    for (seed, prior) in [(1, 0), (2, 0), (1, 1), (3, 2)] {
-        let swept = swept(seed, prior, 4, PLAIN, Base::Warm);
-        unmarked("warm", &swept);
-        for AtCut { state, changes, .. } in swept.rows.iter().filter_map(|row| row.pass) {
-            states[state] += usize::from(changes != [0, 0]);
-            kinds[0] += usize::from(changes[0] > 0);
-            kinds[1] += usize::from(changes[1] > 0);
-        }
-    }
-    let counts = format!(
-        "cuts with a change acknowledged since the pass began, by its state from Walking to Finishing: {states:?}; \
-         with a FILL and with an INVALIDATE among them: {kinds:?}"
+    Counts::of("warm", PLAIN, &[(1, 0), (2, 0), (1, 1), (3, 2)]).each_reached();
+}
+
+const TAKEN: Shape = Shape {
+    takeover: true,
+    ..PLAIN
+};
+
+#[test]
+fn the_standby_takes_over_behind_each_state_of_a_pass_with_a_change_acknowledged_since_it_began_and_behind_a_read_back_that_is_out()
+ {
+    let counts = Counts::of("takeover", TAKEN, &[(1, 0), (2, 1), (1, 3)]);
+    counts.each_reached();
+    println!("cuts with a unit's read-back out: {}", counts.reading);
+    assert!(
+        counts.reading > 0,
+        "premise: a cut falls while the device holds the read-back of a unit"
     );
-    println!("{counts}");
-    let reached = states.iter().chain(&kinds).all(|cuts| *cuts > 0);
-    assert!(reached, "premise: {counts}");
+}
+
+/// A takeover of a tenure whose store answers some requests with a fault.
+const UNANSWERED_STORE: Shape = Shape {
+    faults: Some(7),
+    ..TAKEN
+};
+
+/// The first seed whose uncut tenure has a Publish that the store answers with a timeout, with its write committed as
+/// `commit` says.
+fn timed_out(commit: bool) -> u64 {
+    let asks = |seed: &u64| {
+        let _run = crate::storage::device::sim::Run::hold(*seed);
+        let whole = tenure_of(*seed, UNANSWERED_STORE, None);
+        let arm = Some(Arm::Timeout { commit });
+        whole.publishes.iter().any(|asked| asked.arm == arm)
+    };
+    let found = crate::host::serve::tests::inline(|| (1..=SEEDS).find(asks));
+    found.unwrap_or_else(|| {
+        panic!("premise: one of {SEEDS} seeds has a Publish that times out with its write committed: {commit}")
+    })
+}
+
+#[test]
+fn the_standby_takes_over_behind_a_publish_that_timed_out_with_its_write_committed_and_with_it_not_applied()
+ {
+    const PUBLISHING: usize = 5;
+    for commit in [true, false] {
+        let seed = timed_out(commit);
+        let swept = swept(seed, 0, 4, UNANSWERED_STORE, Base::Warm);
+        unmarked("takeover under store faults", &swept);
+        let unanswered = |pass: &AtCut| {
+            let arm = Some(Arm::Timeout { commit });
+            let names = |asked: Asked| match commit {
+                true => Some(asked.to),
+                false => asked.from,
+            };
+            pass.state == PUBLISHING
+                && pass.named.is_some()
+                && pass.publish.filter(|asked| asked.arm == arm).map(names) == Some(pass.named)
+        };
+        let passes = swept.rows.iter().filter_map(|row| row.pass);
+        let cuts = passes.filter(unanswered).count();
+        println!("seed {seed}: {cuts} cuts behind a Publish that timed out, committed: {commit}");
+        assert!(
+            cuts > 0,
+            "premise: seed {seed}: a cut in Publishing whose record names the pass's own checkpoint where the write \
+             committed and the earlier one where it did not: committed {commit}"
+        );
+    }
+}
+
+#[test]
+fn control_a_replay_that_excludes_nothing_fails_the_takeover_sweep() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    let unexcluded = under(Planted::Replay(ReplayPlant::NoExclusion), TAKEN);
+    let failure = failure_of("takeover", &unexcluded);
+    assert!(
+        failure.contains("PREFIX: the served set equals no prefix"),
+        "{failure}"
+    );
 }
 
 const WALKED: Shape = Shape {

@@ -84,6 +84,8 @@ struct Left {
     publications: u64,
     record: ShardRecord,
     publishes: Vec<Asked>,
+    /// Whether the device held a read that had moved no byte.
+    reading: bool,
     /// The writes of the shard record by the suffix step of the turn ahead of a cut inside it.
     steps: usize,
     covers: Vec<u8>,
@@ -509,6 +511,8 @@ fn paged_in(store: &Shared) -> Vec<u8> {
 struct Asked {
     from: Option<NamedCheckpoint>,
     to: NamedCheckpoint,
+    /// The arm that the store was given for the write.
+    arm: Option<Arm>,
 }
 
 fn asked_by(store: &Shared, key: &Key, write: &crate::storage::store::Write) -> Option<Asked> {
@@ -519,7 +523,8 @@ fn asked_by(store: &Shared, key: &Key, write: &crate::storage::store::Write) -> 
     };
     let next = ShardRecord::decode(value).expect("a written shard record decodes");
     let (from, to) = (stored_record(store).checkpoint, next.checkpoint?);
-    (from != Some(to)).then_some(Asked { from, to })
+    let arm = None;
+    (from != Some(to)).then_some(Asked { from, to, arm })
 }
 
 struct Faulty {
@@ -547,7 +552,7 @@ impl crate::storage::store::Store for Faulty {
         key: &Key,
         write: &crate::storage::store::Write,
     ) -> crate::storage::store::Outcome {
-        let asked = asked_by(&self.inner, key, write);
+        let mut asked = asked_by(&self.inner, key, write);
         if let Some(arms) = self.arms.as_mut()
             && arms.next(6) == 0
         {
@@ -562,6 +567,10 @@ impl crate::storage::store::Store for Faulty {
                 Arm::Hold,
                 Arm::Duplicate,
             ][arms.next(9) as usize];
+            asked = asked.map(|asked| Asked {
+                arm: Some(arm),
+                ..asked
+            });
             self.inner.schedule(arm);
         }
         self.publishes.borrow_mut().extend(asked);
@@ -708,6 +717,7 @@ struct Fell {
     image: Vec<u8>,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
+    reading: bool,
     released: usize,
 }
 
@@ -720,6 +730,8 @@ fn fall(
     (turn, seed): (u64, u64),
 ) -> Result<Fell, String> {
     let waiting = waiting_on(control)?;
+    let reading =
+        (control.held().iter()).any(|held| held.operation == Operation::Read && !held.moved);
     let mut landed: Vec<u64> = match shape.blocks {
         true => {
             let due = turn * ROUND_US + shape.late.unwrap_or(0) + 1;
@@ -742,6 +754,7 @@ fn fall(
         image: image_of(media, &waiting),
         waiting,
         landed,
+        reading,
         released,
     })
 }
@@ -924,6 +937,7 @@ fn tenure_or_cut(
                     released: fell.released,
                     publications: publications.get(),
                     publishes: publishes.borrow().clone(),
+                    reading: fell.reading,
                     steps: 0,
                     covers: covers.borrow().clone(),
                     covers_acked: covers_acked.borrow().clone(),
@@ -1239,6 +1253,7 @@ fn tenure_or_cut(
                 publications: publications.get(),
                 record: stored_record(&stage.store),
                 publishes: publishes.take(),
+                reading: false,
                 steps: 0,
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
