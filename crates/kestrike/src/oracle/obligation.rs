@@ -506,7 +506,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
     ObligationSpec {
         obligation: Obligation::Restart,
         alias: "O-RESTART",
-        rule: "A restart starts a new tenure; an activation naming a retained cut restores every entry of its retained set outside the damage set, and an activation naming no cut, or a cut no capture recorded, after a capture replaces the retained cut with a cold start, which only whole-volume damage recorded before the tenure's first lookup permits; a recovered candidate needs separate persistence, identity, ownership, freshness and expiry evidence, abstract under a hypothesis or qualified under a profile, recorded before the latest restart its lookup follows; recovery-safe exclusions survive every later restart and admission; live acknowledgment establishes no persistence.",
+        rule: "A restart starts a new tenure; an activation naming a retained cut restores every entry of its retained set outside the damage set except each one that its warm load omits for a saturated coverage page, which stays in the set and is counted, and an activation naming no cut, or a cut no capture recorded, after a capture replaces the retained cut with a cold start, which only whole-volume damage recorded before the tenure's first lookup permits; a recovered candidate needs separate persistence, identity, ownership, freshness and expiry evidence, abstract under a hypothesis or qualified under a profile, recorded before the latest restart its lookup follows; recovery-safe exclusions survive every later restart and admission; live acknowledgment establishes no persistence.",
         operation_path: "abstract or qualified persistence, admission and restart rows under a hypothesis or a qualified profile",
         checkpoint: "each recovered lookup, at the latest restart before it",
         permitted: &[
@@ -514,6 +514,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
             "a withheld recovered candidate missing freshness or clock authority",
             "B or a miss after stated exclusion evidence, under its hypothesis or any qualified profile",
             "the omission of a captured live-only entry: one publication or more of its key and label that may take hold below the activated tenure carries the script's witness of an untrusted provider reading, and each of them carries it, or each one without it is covered in every legal order by an acknowledged invalidation below the activated tenure",
+            "the omission of a retained entry at the warm load for its saturated coverage page: an earlier tenure stored the page of its key saturated, as a row ahead of the activation records, the activated tenure did not restore it, the preservation account counts it as omitted, at a planned handoff as after a host loss, and such a handoff is not exact",
         ],
         forbidden: &[
             "durable eligibility derived from a write completion",
@@ -521,7 +522,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
             "admission with fewer than its four facts",
             "fresh A after a recovery-safe exclusion and restart",
             "readmission of a mapping a recovery-safe exclusion excluded",
-            "a retained entry outside every damage set lost on host loss, even when every lookup misses",
+            "a retained entry outside every damage set, whose coverage page no row ahead of the activation records as saturated, lost on host loss, even when every lookup misses",
             "a recovery-time stale refusal standing in for a recorded eviction",
             "a restore of an entry its cut never captured",
             "a restore of a captured live-only entry, recorded or shown by a hit or an expired lookup that no publication of the activated tenure, invoked before the lookup's response, explains",
