@@ -25,7 +25,7 @@ use super::super::cell::measure::{Steps, clock_us};
 use super::super::cell::medium::Medium;
 use super::super::cell::ops::{Class, Op, Request, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
-use super::super::cell::pattern::Pattern as Acts;
+use super::super::cell::pattern::{Act, Pattern as Acts};
 use super::super::cell::rules::{Clock, Event, Opening};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
@@ -609,14 +609,35 @@ fn rows(unit: &[u8], keys: u64) -> Vec<(u64, u64)> {
     (0..keys).filter_map(fill).collect()
 }
 
+/// The fills that the acts from the one at `lsn` on insert or remove, in the fixture's journal, where each act is one
+/// record in the block of its own LSN: a fill inserts its version and removes the key's standing one, and an
+/// invalidation removes that one.
+fn mutated(acts: &[Act], lsn: u64) -> Vec<(u64, u64)> {
+    let (mut live, mut fills) = (BTreeMap::new(), BTreeSet::new());
+    for (at, act) in (0..).zip(acts) {
+        let own = (act.op == Op::Fill).then_some((act.key, act.version));
+        let gone = match own {
+            Some((key, version)) => live.insert(key, version),
+            None => live.remove(&act.key),
+        };
+        if at >= lsn {
+            fills.extend(own);
+            fills.extend(gone.map(|version| (act.key, version)));
+        }
+    }
+    fills.into_iter().collect()
+}
+
 /// P-DM-1. The step changes the four bytes behind the header's bound in one unit, and that unit is the recorded one;
 /// the word `none` changes no byte of the device. The damaged unit of the slot is the lowest that holds a row of one
 /// fill while another stands on other units, and the step lists the fills with a row there, both as the slot's own
-/// bytes show them. Over a volume record whose prefix ends inside the slot the step refuses, since the slot's later
-/// units are payload there.
+/// bytes show them. For a block of the journal the list is what the pattern's own acts from there on insert or remove.
+/// Over a volume record whose prefix ends inside the slot the step refuses, since the slot's later units are payload
+/// there.
 ///
 /// Rejects a step that damages nothing, one that writes outside its target, one that writes past the prefix, one that
-/// takes another unit than the lowest, and one that lists what a load of the damaged slot loses.
+/// takes another unit than the lowest, one that lists what a load of the damaged slot loses, and one that leaves out an
+/// act behind the damaged block.
 #[test]
 fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_changes_no_byte() {
     use Word::{CheckpointUnit, JournalCertified, JournalUncertified};
@@ -667,6 +688,10 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
             };
             let (start, end) = (unit * IO_UNIT as u64, (unit + 1) * IO_UNIT as u64);
             assert_eq!(damage.range, [start, end], "{word:?}");
+            if let Target::Lsn(lsn) = damage.target {
+                let acts = mutated(&cell.cycle.acts.acts(), lsn);
+                assert_eq!((damage.takes, damage.refilled), (acts, vec![]), "{word:?}");
+            }
             let at = start as usize + 128;
             assert_eq!(changed, (at..at + 4).collect::<Vec<_>>(), "{word:?}");
             assert!(
