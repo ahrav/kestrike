@@ -1665,6 +1665,16 @@ fn a_run_of_kind_hdd_names_an_st1_volume_by_its_id_and_a_directly_attached_disk_
     for added in [&[][..], &WHOLE] {
         assert_eq!(words_of(&laid_run("hdd", BENCH, VOLUME, added)), HDD_RUN);
     }
+    let short = "vol0123aBcD";
+    let pairs = [
+        (
+            "_ADMITTED_SERIAL=vol0123456789abcdef0\n",
+            "_ADMITTED_SERIAL=vol0123aBcD\n",
+        ),
+        ("_VOLUME=vol0123456789abcdef0\n", "_VOLUME=vol0123aBcD\n"),
+    ];
+    let found = words_of(&laid_run("hdd", BENCH, short, &[]));
+    assert_eq!(found, changed(HDD_RUN, &pairs));
     let direct = |serial: &str| {
         let admitted = format!("_ADMITTED_SERIAL={serial}\n");
         let stated = format!("_SEED=3\nKESTRIKE_CELL_SERIAL={serial}\n");
