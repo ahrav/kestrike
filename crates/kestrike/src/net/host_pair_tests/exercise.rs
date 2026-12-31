@@ -6079,6 +6079,28 @@ fn nominate_wait(minute: u64, now: u64) -> Result<u64, String> {
     }
 }
 
+/// The waiting point of the standby's case of the form with no stop, for `minute`, a minute's first
+/// second: the wait to that second ([`nominate_wait`]) and, behind it, one more reading of the clock
+/// held to the minute by the same function, since a wait can end late. `now` reads the second of UTC
+/// and `pause` waits the seconds it is given. Gives the second read behind the wait, inside the minute.
+///
+/// # Errors
+///
+/// The line of a nomination that is skipped, ahead of the wait or behind it: behind a wait that ended
+/// outside the minute the case runs no `nominate`.
+fn nominate_in(
+    minute: u64,
+    now: &mut dyn FnMut() -> u64,
+    pause: &mut dyn FnMut(u64),
+) -> Result<u64, String> {
+    pause(nominate_wait(minute, now())?);
+    let woke = now();
+    match nominate_wait(minute, woke)? {
+        0 => Ok(woke),
+        _ => Err("nominate skipped: the wait ended ahead of the minute".to_owned()),
+    }
+}
+
 /// The witness line of a takeover case's release, by the rule of the first owner-side cases: the bind
 /// tool ended at 0, its standard output `out` holds the one verdict `released` ([`released`]), and the
 /// mappings file is gone, which `absent` says. Status 0 and no mappings file alone are no release: the
@@ -8253,16 +8275,16 @@ fn succeeded(side: Side) {
             eprintln!("standby supervised and waiting: {waits}");
             // The waiting point: with a minute given, the case waits for it ahead of its one nominate,
             // and runs none where the minute has passed or lies beyond the limit.
-            not_nominated =
-                nominate_at.and_then(|minute| match nominate_wait(minute, utc_second()) {
-                    Ok(seconds) => {
-                        eprintln!("standby waits for its minute: seconds={seconds}");
-                        std::thread::sleep(Duration::from_secs(seconds));
-                        eprintln!("nominate called: second={}", utc_second());
-                        None
-                    }
-                    Err(skipped) => Some(skipped),
-                });
+            not_nominated = nominate_at.and_then(|minute| {
+                let mut pause = |seconds: u64| {
+                    eprintln!("standby waits for its minute: seconds={seconds}");
+                    std::thread::sleep(Duration::from_secs(seconds));
+                };
+                let second = nominate_in(minute, &mut utc_second, &mut pause);
+                second
+                    .map(|second| eprintln!("nominate called: second={second}"))
+                    .err()
+            });
             if let Some(skipped) = &not_nominated {
                 eprintln!("{skipped}");
             } else {
@@ -9133,6 +9155,22 @@ fn the_standby_beside_an_owner_that_runs_skips_its_nomination_at_the_limit_of_it
     let passed = Err("nominate skipped: the minute has passed".to_owned());
     assert_eq!(nominate_wait(minute, minute + 60), passed);
     assert_eq!(nominate_wait(0, minute), passed);
+    // Behind its wait the case reads the clock once more: a wait that ended behind the minute's last
+    // second, or ahead of the minute, nominates nothing.
+    let woke = |second: u64| {
+        let (mut read, mut waited) = (0, 0);
+        let mut now = || {
+            read += 1;
+            [minute - 9, second][usize::from(read > 1)]
+        };
+        let ended = nominate_in(minute, &mut now, &mut |seconds| waited = seconds);
+        (ended, waited)
+    };
+    let skipped = |why: &str| Err(format!("nominate skipped: {why}"));
+    assert_eq!(woke(minute + 59), (Ok(minute + 59), 9));
+    assert_eq!(woke(minute + 60), (skipped("the minute has passed"), 9));
+    let early = skipped("the wait ended ahead of the minute");
+    assert_eq!(woke(minute - 1), (early, 9));
 }
 
 /// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows
