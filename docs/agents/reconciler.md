@@ -15,7 +15,8 @@ takes the absolute path of the configuration file. `check`
 and `install` also take the absolute path of a candidate directory file
 and, where given, of a kept copy to compare it with, and `install` takes
 the candidate's digest and the absolute path of the directory lock file.
-`sealed` also takes, where given, the name of one field of the zone part,
+`sealed` also takes, where given, the name of one field of the zone part
+or of the seal's stamp,
 and `report` the absolute path of one host report file:
 
 ```sh
@@ -29,6 +30,7 @@ kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --cand
 kestrike-reconciler format-set
 kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json --field zones.gate.state
+kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json --field sealed_at_us
 kestrike-reconciler report --config /etc/kestrike-reconciler/config.json <the absolute path of a host report file>
 kestrike-reconciler running-file
 kestrike-reconciler running-file --kept <the absolute path of a kept executable>
@@ -810,7 +812,21 @@ configuration, and no command ends by that signal.
   `zones.gate.state` or `zones.blockers.store-unavailable`. Under a gauge,
   `used` and `limit` are names, and a member below a gauge that reads
   `null` prints `null`. `zones.rows` prints the rows whole, and no name
-  stands below it. The command line is judged first: a name of no field
+  stands below it. Five names more give the stamp of the status that the
+  part stands in, the names that the contract holds outside `zones.`:
+  `sealed_at_us` prints the seal time in microseconds since the Unix
+  epoch, `sequence` the count of the writer boot's seals, from 1,
+  `writer.boot` the boot's nonce as 32 hexadecimal digits in a JSON
+  string, `writer.host` the configuration's `writer`, and `writer` the
+  object of both. The stamp and the part are of the one status that the
+  one read accepted. The status files stay in the state directory after a
+  run ends, and a part carries no time: read `sealed_at_us` ahead of a
+  field, since the stamps of one state directory do not fall
+  ([Status output](#status-output)) and the field read behind it is then
+  of a status sealed at that stamp or later. The stamp is the writer's
+  wall clock at its seal, which a step of the clock moves. A status that
+  holds no part of the configuration's zone ends 1 for a name of the
+  stamp as for every other. The command line is judged first: a name of no field
   ends 2 with the usage ahead of any read. The word hands the file's bytes
   to the status reader under the `writer` of the configuration and the key
   of its status key file, so the part it prints is that of a status whose
@@ -4405,7 +4421,8 @@ completed; it is no handle on the files. The two paths always hold the
 latest tick's files, so a later tick can replace either file before a
 reader opens it. A reader that pairs the two requires the document's
 `tick` to equal the sealed zone part's `tick` and its `observed_at_us` to
-equal the seal's `sealed_at_us`. A tick stamps its seal with the wall-clock
+equal the seal's `sealed_at_us`, which the word `sealed` prints behind
+`--field sealed_at_us`. A tick stamps its seal with the wall-clock
 reading in its document's `observed_at_us`, or with a higher stamp its run
 holds: the run's previous stamp, or one microsecond above the stamp of the
 `status.sealed` that the run read in the state directory at its start. Two

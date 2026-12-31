@@ -778,6 +778,7 @@ one field as the contract names it:
 ```sh
 sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} 2> <capture>
 sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.<path> 2> <capture>
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field sealed_at_us 2> <capture>
 ```
 
 `<capture>` stands for a fresh file that only the operator can read, made
@@ -790,7 +791,23 @@ The first line prints the part whole, the object that `part` holds in the
 document of the same tick, and the second prints the one field on one
 line, a label inside quotation marks: `zones.gate.state` prints `"held"`
 for a held gate, and a member below a gauge that reads `null` prints
-`null`. No name stands below `zones.rows`, which prints whole. The word
+`null`. No name stands below `zones.rows`, which prints whole. The third
+line prints one member of the seal's stamp, under one of the five names
+that the contract holds outside `zones.`: `sealed_at_us`, the seal time
+in microseconds since the Unix epoch; `sequence`, the count of the writer
+boot's seals, from 1; `writer.boot`, the boot's nonce as 32 hexadecimal
+digits inside quotation marks; `writer.host`, the `writer` of `{config}`;
+and `writer`, the object of both. A part and a field of it carry no time,
+and the file stays in `{state_dir}` after a run ends, so a field alone
+does not show whether it is ten seconds or ten days old. Read
+`sealed_at_us` ahead of a field: the stamps of one state directory do not
+fall, so the field read behind it is of a status sealed at that stamp or
+later. For a seal that pairs with a document the stamp equals the
+document's `observed_at_us` or lies above it
+([the reconciler guide](../../agents/reconciler.md#status-output)). The
+stamp is the writer's wall clock at its seal, which is weak evidence
+against a stepped clock: it is one read beside this section's proof of a
+publish and stands in no place of it. The word
 runs as `{reconciler_user}` on `{reconciler_host}`, since it loads the
 status key file and the directory file, which stay unreadable to the read
 role: each command line that a step runs needs a sudo rule of its own
