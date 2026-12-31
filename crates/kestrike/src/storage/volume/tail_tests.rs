@@ -1327,16 +1327,21 @@ fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
             let (kept, places) = (pool.kept(), pool.tail_places());
             let words = [kept.0.get(slot * kept.1.words()), places.0.get(slot)];
             let set = words.map(|word| word.is_some_and(|word| word.load(Ordering::Relaxed) != 0));
-            let named = (kept.len(id), places.get(slot));
+            let mut bytes = [0; TAIL];
+            let row = (kept.copy(id, TAIL as u8, &mut bytes)).then_some(bytes);
+            let named = (row, places.get(slot));
             gate.release();
             (named, set)
         };
-        let row = (kept > 0).then_some(TAIL as u8);
+        let row = (kept > 0).then(|| body(1)[UNIT - HEADER..].try_into().unwrap());
         let held = ((row, Some(page)), [kept > 0, true]);
         if page_first {
             end_pages(&mut dev);
             emptied(&storage, &mut dev, &[]);
             assert_eq!(in_the_slot(), held, "{case}: the lease holds");
+            let landed = (kept == 0).then(|| page_byte(&storage, page));
+            let reads: Vec<_> = [own].into_iter().chain(landed).collect();
+            assert_eq!(hit(&mut dev, &lease), reads, "{case}: behind its page");
         }
         drop(lease);
         if !page_first {
@@ -1349,7 +1354,7 @@ fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
         assert_eq!(
             in_the_slot(),
             ((None, None), [false; 2]),
-            "{case}: both words are zero"
+            "{case}: no kept tag and no page"
         );
         assert_eq!(write_holds(&storage), (Vec::new(), 0), "{case}");
         assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
