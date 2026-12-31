@@ -2326,11 +2326,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "takeover",
         ],
     ),
-    (
-        "report",
-        "entries.phase",
-        &["starting", "held", "standby", "closing"],
-    ),
+    ("report", "entries.phase", &["starting", "held", "standby"]),
     (
         "report",
         "entries.metadata",

@@ -901,6 +901,69 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     assert_eq!(retiring, None, "a request to retire");
 }
 
+/// The row `metadata-unsupported` over the entries that the host's own builders make, which name no tenure.
+/// The decision on the row rules that it reads the label `unsupported` in phase `recovering`, `withdrawn` and
+/// `closing`, on one report, and the catalog that a run of matching reports is one firing. The entry of a hold
+/// over an unsupported root fires the row once in each of the three phases, which are the phases the
+/// builder's table above states for it. Three successive reports that carry that entry in phase `recovering`,
+/// then `closing`, then `withdrawn` fire the row once, on the first report: a row that names two phases ends
+/// its run at the closing entry and fires twice, and so does this row beside a second row that reads the
+/// phase `closing` in its place. The entry of a first format held back under a closed authority reads
+/// `unformatted` in phase `closing`, as its builder's table states, and names no tenure either. It fires
+/// neither this row nor `first-format-held`: a row that read every entry of phase `closing` with no tenure as
+/// an unsupported root fires on it, while the catalog's own table of labels and phases, whose entries name a
+/// tenure, stays silent under such a row.
+#[test]
+fn the_row_of_an_unsupported_root_fires_once_over_a_hold_s_own_entries_of_three_phases_and_on_no_held_back_format()
+ {
+    use crate::failover::report::alarm_tests::fired_on_entries as fired;
+    use crate::host::recover::held_back_status;
+    let fixed = inputs();
+    let key = (fixed.holder(), fixed.shard(), run(2));
+    let at = Target::of(&fresh_tests::shard_record(1));
+    let held = Exit::Held { recovery: at };
+    let mut completed = running(RecoveryKind::Restart);
+    completed.complete();
+    let root = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    let own = |status: Option<Status>| {
+        let status = status.expect("the hold's final status");
+        status.entry.expect("the final status holds an entry")
+    };
+    let phases = [
+        (State::Recovering, Phase::Recovering),
+        (State::Closed, Phase::Closing),
+        (State::Withdrawn, Phase::Withdrawn),
+    ];
+    let entries = phases.map(|(state, phase)| {
+        let entry = own(unsupported_status(key, &held, (state, root), completed, 7));
+        assert_eq!(
+            (entry.metadata, entry.phase, entry.tenure),
+            (Some(Metadata::Unsupported), Some(phase), None),
+            "{state:?}"
+        );
+        assert_eq!(fired("metadata-unsupported", &[entry]), 1, "{state:?}");
+        entry
+    });
+    let first = fired("metadata-unsupported", &entries[..1]);
+    assert_eq!(first, 1, "the first report of the three");
+    let whole = fired("metadata-unsupported", &entries);
+    assert_eq!(
+        whole, 1,
+        "one run of matching reports across the three phases"
+    );
+    let held_back = own(held_back_status(key, &held, State::Closed, completed, 7));
+    assert_eq!(
+        (held_back.metadata, held_back.phase, held_back.tenure),
+        (Some(Metadata::Unformatted), Some(Phase::Closing), None)
+    );
+    for id in ["metadata-unsupported", "first-format-held"] {
+        assert_eq!(fired(id, &[held_back]), 0, "{id}");
+    }
+}
+
 /// The final status of a fresh first acquisition whose bump the client did not send and that reruns, as that
 /// end's own builder makes it (`recover::fresh_rerun_status`) for the run `key` names: from the recovery
 /// status that one refused attempt of kind `fresh` leaves, read at the time its attempt started. Its entry

@@ -157,8 +157,15 @@ fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_re
 /// Each row reads its one label and its filter's phases, and stays silent beside them. With every filtered field
 /// as the control's, `retirement-parked-fresh` stays silent on an exit label other than `retire`, a rerun's or a
 /// fault's, and `fresh-refused` on an outcome that reads unavailable. `metadata-unsupported` fires on one report
-/// of an `unsupported` entry in phase `recovering` and in phase `withdrawn`, and stays silent on that entry in
-/// every other phase and with no phase.
+/// of an `unsupported` entry in phase `recovering`, in phase `withdrawn` and in phase `closing`, and stays silent
+/// on that entry in every other phase and with no phase. It stays silent as well on an entry of phase `closing`
+/// that reads another label, `unformatted` or `open`, each judged alone: a row that fired on every entry of
+/// that phase fires here. `first-format-held`, which names the phases `recovering` and `withdrawn`, stays silent
+/// on the `unformatted` one too. Three successive reports of the `unsupported` entry in phase `recovering`, then
+/// `closing`, then `withdrawn` are one run of matching reports and fire the row once, on the first: a row that
+/// names two phases ends its run at the closing entry and fires twice. These entries stand on the catalog's
+/// fixture, which names a tenure; the case beside the host's builders judges the entries they build, which name
+/// none.
 #[test]
 fn each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases() {
     let catalog = catalog();
@@ -178,7 +185,7 @@ fn each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases() {
         (Some(Phase::Parked), None, 0),
         (Some(Phase::Starting), None, 0),
         (Some(Phase::Standby), None, 0),
-        (Some(Phase::Closing), Some(State::Closed), 0),
+        (Some(Phase::Closing), Some(State::Closed), 1),
         (None, None, 0),
     ];
     for (phase, serving, fires) in phases {
@@ -194,6 +201,36 @@ fn each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases() {
             "{phase:?}"
         );
     }
+    let closing = |metadata| VolumeEntry {
+        metadata: Some(metadata),
+        phase: Some(Phase::Closing),
+        serving: Some(State::Closed),
+        ..controls::owner()
+    };
+    for other in [Metadata::Unformatted, Metadata::Open] {
+        assert_eq!(
+            fired_on_entries("metadata-unsupported", &[closing(other)]),
+            0,
+            "{other:?} in phase closing"
+        );
+    }
+    let held_back = closing(Metadata::Unformatted);
+    assert_eq!(fired_on_entries("first-format-held", &[held_back]), 0);
+    let phases = [
+        (Phase::Recovering, State::Recovering),
+        (Phase::Closing, State::Closed),
+        (Phase::Withdrawn, State::Withdrawn),
+    ];
+    let mixed = phases.map(|(phase, serving)| VolumeEntry {
+        metadata: Some(Metadata::Unsupported),
+        phase: Some(phase),
+        serving: Some(serving),
+        ..controls::owner()
+    });
+    let first = fired_on_entries("metadata-unsupported", &mixed[..1]);
+    assert_eq!(first, 1, "the first report of the three");
+    let whole = fired_on_entries("metadata-unsupported", &mixed);
+    assert_eq!(whole, 1, "one run of matching reports");
 }
 
 /// A report field and the values a row names for it.
@@ -236,7 +273,7 @@ const READS: [(&str, &[&str], &[Named]); 6] = [
     (
         "metadata-unsupported",
         &["unsupported"],
-        &[("entries.phase", &["recovering", "withdrawn"])],
+        &[("entries.phase", &["recovering", "withdrawn", "closing"])],
     ),
     (
         "device-refused",

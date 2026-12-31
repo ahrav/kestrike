@@ -5399,8 +5399,8 @@ fn sealed_run(
 /// test evaluator as its contract view, in the order the file held them, under the catalog's own row. The
 /// evaluator's time for a report is the report's sequence number. The three rows of these cases count
 /// reports and read no time, so a firing names the sequence of the report it fired on. A row with a window
-/// in time keeps every rise in its window under such a clock: no rise leaves its sum, so a silence the
-/// control reads of such a row stands, and no latch clears, so two bursts can read as one firing and no
+/// in time keeps every rise in its window under such a clock: no rise leaves its sum, so a silence that a
+/// case reads of such a row stands, and no latch clears, so two bursts can read as one firing and no
 /// case counts the firings of such a row.
 fn fired(id: &str, reports: &[HostReport]) -> Vec<Fired> {
     let record = |report: &HostReport| Input::Record {
@@ -6031,14 +6031,18 @@ fn short_rise_run(
 }
 
 /// `metadata-unsupported` fires once on the reports a supervised host sealed from a short rise over an
-/// unsupported root, in each of the row's two phases: under an authority that stands the end's own builder
-/// makes a final status of phase `Recovering`, and under one that withdrew, of phase `Withdrawn`. A stub
+/// unsupported root, in each of the row's three phases: under an authority that stands the end's own builder
+/// makes a final status of phase `Recovering`, under one that withdrew, of phase `Withdrawn`, and under one
+/// that reads closed, of phase `Closing`. A stub
 /// child writes its `Starting` status and that final status and exits as a hold, and the next child waits
 /// for the script's word, writes its `Starting` status and idles. The reports the script read, from the
 /// supervision's first to two behind the successor's first status, are one boot's with no gap in their
 /// sequence, the entry they carry is the builder's, and it stands in the boot's second report alone
-/// ([`displaced`]). The catalog's test evaluator, given each report's contract view under the catalog's own
-/// row, fires once, on that second report. No later report carries the entry: the agent drops the copy it
+/// ([`displaced`]). The catalog's test evaluator, given each report's contract view under each report row of
+/// the shipped catalog, fires `metadata-unsupported` and no other row, and fires it once, on that second
+/// report: a second row that read the entry in one of the three phases fires beside it and fails the first of
+/// the two, and a row that names fewer phases fires no time in the phase it leaves out.
+/// No later report carries the entry: the agent drops the copy it
 /// keeps of such a final status apart from its volume's row once a sealed report carried the entry
 /// (LATEST-INSTALLED of `agent` states each end of that keep), and the successor's status holds the row
 /// from its receipt, which the script's word puts behind that report. The seal is a test
@@ -6046,22 +6050,28 @@ fn short_rise_run(
 /// deployment does. The plant of this case is its clean twin's supervision, whose child is this one's with
 /// the final status withheld.
 #[test]
-fn a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each_of_its_two_phases()
-{
+fn a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each_of_its_three_phases()
+ {
     exact_child::run(
-        "bind::supervise::tests::a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each_of_its_two_phases",
+        "bind::supervise::tests::a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each_of_its_three_phases",
         CHILD_DEADLINE,
         || {
             let phases = [
                 ("recovering", serving::State::Recovering, Phase::Recovering),
                 ("withdrawn", serving::State::Withdrawn, Phase::Withdrawn),
+                ("closing", serving::State::Closed, Phase::Closing),
             ];
+            let catalog = catalog();
+            let rows = catalog["rows"].as_array().expect("the catalog's rows");
+            let of_reports = rows.iter().filter(|row| row["source"] == "report");
+            let ids: Vec<&str> = of_reports.filter_map(|row| row["id"].as_str()).collect();
             for (name, state, phase) in phases {
                 let tag = format!("supervise-row-unsupported-{name}");
                 let (sealed, entry) = short_rise_run(&tag, (state, UNSUPPORTED), &ended_early(4));
                 let reports = &sealed.reports;
                 let entry = entry.expect("the builder's final status");
                 assert!(unsupported(&entry, phase), "{entry:?}");
+                assert_eq!(unbroken(reports), Ok(()), "{name}: {}", shown(reports));
                 let carried = carrying(reports, |own| *own == entry);
                 assert_eq!(
                     carrying(reports, |_| true),
@@ -6070,6 +6080,15 @@ fn a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each
                     shown(reports)
                 );
                 assert!(displaced(&sealed, &carried), "{name}: {}", shown(reports));
+                let firing: Vec<&str> = (ids.iter().copied())
+                    .filter(|id| !fired(id, reports).is_empty())
+                    .collect();
+                assert_eq!(
+                    firing,
+                    ["metadata-unsupported"],
+                    "{name}: {}",
+                    shown(reports)
+                );
                 assert_eq!(
                     fired_once("metadata-unsupported", reports),
                     Ok(2),
@@ -6122,46 +6141,6 @@ fn a_short_rise_over_open_metadata_leaves_no_entry_in_the_sealed_reports_and_met
                 Err("metadata-unsupported fired 0 times on the sealed reports".to_owned())
             );
             assert_eq!(sealed.told, told_of_a_hold(None));
-        },
-    );
-}
-
-/// The control of phase `closing`: the short rise over an unsupported root where the authority reads
-/// closed, for which the end's own builder makes a final status of phase `Closing`. A stub child writes its
-/// `Starting` status and that final status and exits as a hold, and the next child waits for the script's
-/// word, writes its `Starting` status and idles. The reports the script read, from the supervision's first
-/// to two behind the successor's first status, are one boot's with no gap in their sequence, and the
-/// builder's entry, which reads `unsupported` in phase `closing`, stands in the boot's second report alone
-/// ([`displaced`]). No report row of the shipped
-/// catalog fires on them: `metadata-unsupported` reads the phases `recovering` and `withdrawn` alone, and no
-/// other row reads this entry.
-#[test]
-fn control_an_unsupported_root_under_a_closed_authority_seals_a_closing_entry_and_no_report_row_fires()
- {
-    exact_child::run(
-        "bind::supervise::tests::control_an_unsupported_root_under_a_closed_authority_seals_a_closing_entry_and_no_report_row_fires",
-        CHILD_DEADLINE,
-        || {
-            let risen = (serving::State::Closed, UNSUPPORTED);
-            let (sealed, entry) =
-                short_rise_run("supervise-row-unsupported-closing", risen, &ended_early(4));
-            let reports = &sealed.reports;
-            let entry = entry.expect("the builder's final status");
-            assert!(unsupported(&entry, Phase::Closing), "{entry:?}");
-            assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
-            let carried = carrying(reports, |own| *own == entry);
-            assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
-            assert!(displaced(&sealed, &carried), "{}", shown(reports));
-            let catalog = catalog();
-            let rows = catalog["rows"].as_array().expect("the catalog's rows");
-            let of_reports = rows.iter().filter(|row| row["source"] == "report");
-            let ids: Vec<&str> = of_reports.filter_map(|row| row["id"].as_str()).collect();
-            assert!(ids.contains(&"metadata-unsupported"), "{ids:?}");
-            let firing: Vec<&str> = (ids.into_iter())
-                .filter(|id| !fired(id, reports).is_empty())
-                .collect();
-            assert_eq!(firing, [""; 0], "{}", shown(reports));
-            assert_eq!(sealed.told, told_of_a_hold(Some(Phase::Closing)));
         },
     );
 }
