@@ -31,6 +31,7 @@ use kestrike_tools::text::Text;
 
 use super::standins::{CARGO, GIT, RECORDED, SLEEPER};
 use crate::main_ref_support::on_path;
+use crate::process_support::Pinned;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const SOURCE: &str = "crates/kestrike/src";
@@ -327,8 +328,8 @@ fn reader(stream: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
     })
 }
 
-/// A tool started in the background. Dropping it kills a tool that still runs and a sleeper of the
-/// stand-in that `grandchild.pid` names while `/proc/<pid>/cmdline` still names the sleeper. A tool
+/// A tool started in the background. Dropping it kills a tool that still runs and, by [`end_sleeper`], a
+/// sleeper that its stand-in left running. A tool
 /// started by [`Start::own_group`] leads a process group. When `try_wait` returns `Ok(None)`,
 /// [`Runner::kill`] sends SIGKILL to that group, which holds the tool and the Git children of its input
 /// checks.
@@ -421,19 +422,28 @@ pub fn names_sleeper(pid: libc::pid_t) -> bool {
     })
 }
 
+/// `end_sleeper` kills the sleeper of the stand-ins that `grandchild.pid` under `state` names. The number
+/// can belong to another process once that sleeper has ended, the sleeper of another fixture among them,
+/// so the process is held by a pidfd and to the entry `FAKE_STATE=<state>` of its environment, which the
+/// fixture's own sleeper inherits, and the signal goes through the pidfd. A process without the entry
+/// gets no signal.
+pub fn end_sleeper(state: &Path) {
+    let pid = fs::read_to_string(state.join("grandchild.pid"))
+        .ok()
+        .and_then(|pid| pid.trim().parse().ok());
+    if let Some(pid) = pid.filter(|&pid: &libc::pid_t| pid > 0 && names_sleeper(pid)) {
+        // A pinned process gets SIGKILL where its pin is dropped, and a refusal holds no pin.
+        drop(Pinned::carrying(pid, "FAKE_STATE", state.as_os_str()));
+    }
+}
+
 impl Drop for Runner {
     fn drop(&mut self) {
         self.kill();
         if let Some(child) = self.child.as_mut() {
             let _ = child.wait();
         }
-        let pid = fs::read_to_string(self.state.join("grandchild.pid"))
-            .ok()
-            .and_then(|pid| pid.trim().parse().ok());
-        if let Some(pid) = pid.filter(|&pid: &libc::pid_t| pid > 0 && names_sleeper(pid)) {
-            // SAFETY: `kill` takes two integers; the pid names the stand-ins' sleeper.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+        end_sleeper(&self.state);
     }
 }
 

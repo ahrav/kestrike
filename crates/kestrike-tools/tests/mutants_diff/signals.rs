@@ -5,6 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -18,8 +19,10 @@ use kestrike_tools::tools::mutants_diff::{self, INTERRUPT, Run};
 use crate::restart::{Start, bounded, started_again, without_token, without_token_under};
 
 use super::fixture::{
-    self, Fixture, HANGUP_PAUSE, MARKER_LIMIT, Plan, RUN_LIMIT, SOURCE, lib_rs, listed, two_mutants,
+    self, Fixture, HANGUP_PAUSE, MARKER_LIMIT, Plan, RUN_LIMIT, SOURCE, end_sleeper, lib_rs,
+    listed, names_sleeper, two_mutants,
 };
+use super::standins::SLEEPER;
 
 /// The variable that names the window a re-started test executable runs.
 const ROLE: &str = "MUTANTS_DIFF_WINDOW";
@@ -535,8 +538,11 @@ struct Sleeper(std::process::Child);
 
 impl Sleeper {
     fn start(tag: &str) -> Self {
-        let child = Command::new("sleep")
-            .arg(tag)
+        Self::started(Command::new("sleep").arg(tag))
+    }
+
+    fn started(command: &mut Command) -> Self {
+        let child = command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -574,4 +580,36 @@ fn the_window_s_sleeper_is_told_from_the_sleeper_of_another_start() {
     drop(own);
     assert!(within(false), "this start's sleeper is gone");
     assert!(decoy_runs.exists(), "the other start's sleeper still runs");
+}
+
+/// The number in a fixture's `grandchild.pid` can have gone to the sleeper of another fixture. The
+/// cleanup then sends that sleeper nothing, and it kills a sleeper that carries the fixture's own state
+/// directory.
+#[test]
+fn the_cleanup_kills_its_own_fixture_s_sleeper_and_no_other() {
+    let fx = Fixture::new("sleepers");
+    let start = |state: &OsStr| {
+        let mut command = Command::new("sleep");
+        let sleeper = Sleeper::started(command.arg(SLEEPER).env("FAKE_STATE", state));
+        let pid = libc::pid_t::try_from(sleeper.0.id()).expect("a process id fits pid_t");
+        let begun = Instant::now();
+        while !names_sleeper(pid) && begun.elapsed() < MARKER_LIMIT {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(names_sleeper(pid), "the sleeper runs");
+        sleeper
+    };
+    let cleaned = |sleeper: &Sleeper| {
+        let marker = fx.state.join("grandchild.pid");
+        fs::write(marker, sleeper.0.id().to_string()).expect("the marker is written");
+        end_sleeper(&fx.state);
+    };
+    let mut other = start(OsStr::new("/the/state/of/another/fixture"));
+    cleaned(&other);
+    let mut own = start(fx.state.as_os_str());
+    cleaned(&own);
+    let ended = own.0.wait().expect("the own sleeper is waited for");
+    assert_eq!(ended.signal(), Some(libc::SIGKILL));
+    let left = other.0.try_wait().expect("the other sleeper is looked at");
+    assert_eq!(left, None, "the other fixture's sleeper still runs");
 }
