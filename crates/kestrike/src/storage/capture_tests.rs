@@ -400,32 +400,60 @@ fn panicked(row: &str, ended: std::thread::Result<()>) -> String {
     super::attempt_tests::refusal(|| std::panic::resume_unwind(panic))
 }
 
-/// A publication with no pass in flight and no suffix required copies no entry: under the capture mutex the incumbent, if the key has one, leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. A capture starts and ends right ahead of each planted panic, so nothing but that panic refuses the later start.
+/// Under the capture mutex a publication hands over the incumbent's saved entry if a pass in flight still needs it, the incumbent, if the key has one, leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. The log of a recorded fill is closed behind the panic, ahead of any later taker of the mutex. A capture starts right ahead of each planted panic, and ends there unless the row hands an entry over to it, so nothing but that panic refuses the later start.
 ///
-/// A fill panics at two points of its change: in `capture_rows` as the incumbent leaves, and between the index store and the commit. The publication of test builds has no cut to panic at, so it panics in `capture_rows` alone, as the incumbent leaves or as the candidate joins. The case does not see a guard that is armed late but ahead of the first point, or disarmed between the last point and the commit.
+/// A fill panics at four points of its change: at the hand-over, in `capture_rows` as the incumbent leaves, between the index store and the commit, and in the commit as the shard's counters move. The first and the last are overflows of a count the case plants, which a build without debug assertions leaves unchecked. The publication of test builds panics in `capture_rows` alone, as the incumbent leaves or as the candidate joins, so the case does not see its guard disarmed between the join and the commit.
 #[test]
 fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unwinding() {
+    use super::attempt_tests::shard_control;
     use super::held::DIRECT_UNITS;
     use super::publication::{CUT, Cut};
     use super::publication_tests::{DEADLINE, drain, filled, publish, ready_with};
+    use super::recovery::checkpoint::COUNTED;
     use super::volume_fixture::{Device, arena_with};
-    const NEITHER: &str = "a member's locator names neither an extent nor a sequence";
-    const CUT_TEXT: &str = "publication cut at MidStores";
+    use std::sync::atomic::Ordering::Relaxed;
+    #[derive(Clone, Copy, PartialEq)]
+    enum By {
+        Fill,
+        RecordedFill,
+        Publish,
+        Replace,
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum At {
+        HandOver,
+        Locator,
+        Stores,
+        Counters,
+    }
     let (held, vacant) = (key(1), key(2));
-    let mid = Some(Cut::MidStores);
     let rows = [
-        ("fill, incumbent leaves", true, held, None, NEITHER),
-        ("fill, ahead of the commit", true, held, mid, CUT_TEXT),
-        ("fill of a vacant key", true, vacant, mid, CUT_TEXT),
-        ("test build, incumbent leaves", false, held, None, NEITHER),
-        ("test build of a vacant key", false, vacant, None, NEITHER),
+        ("fill, hand-over", By::Fill, held, At::HandOver),
+        ("fill, incumbent leaves", By::Fill, held, At::Locator),
+        ("fill, ahead of the commit", By::Fill, held, At::Stores),
+        ("fill of a vacant key", By::Fill, vacant, At::Stores),
+        ("fill, in the commit", By::Fill, vacant, At::Counters),
+        ("recorded fill", By::RecordedFill, held, At::Stores),
+        ("replace, incumbent leaves", By::Replace, held, At::Locator),
+        ("replace of a vacant key", By::Replace, vacant, At::Locator),
+        ("publish of a vacant key", By::Publish, vacant, At::Locator),
     ];
     let mut usable = Vec::new();
-    for (row, fills, published, cut, text) in rows {
+    for (row, by, published, at) in rows {
+        let text = match at {
+            At::Locator => "a member's locator names neither an extent nor a sequence",
+            At::Stores => "publication cut at MidStores",
+            At::HandOver | At::Counters if !cfg!(debug_assertions) => continue,
+            At::HandOver | At::Counters => "attempt to add with overflow",
+        };
+        let fills = matches!(by, By::Fill | By::RecordedFill);
         for unwinding in [false, true] {
             let s = ready_with(4, 16, 8);
             let buffers = arena_with(4, 5);
             let mut dev = Device::new(&s, &buffers);
+            if by == By::RecordedFill {
+                open_suffix(&s, 4);
+            }
             let member = publish(&s, &mut dev, &held, &[1; 20]).unwrap();
             drain(&s);
             let mut moved = member.id();
@@ -438,33 +466,49 @@ fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unw
                 if published == vacant {
                     moved = owner.id();
                 }
-                Box::new(move || drop(owner.replace(TRIES, &mut budget())))
+                Box::new(move || match by {
+                    By::Publish => drop(owner.publish(TRIES, &mut budget())),
+                    _ => drop(owner.replace(TRIES, &mut budget())),
+                })
             };
             super::lookup_tests::ticks(&s, &[Some(1)]);
             s.start_capture(8, true, 8).expect(row);
-            finish(&s);
+            if at != At::HandOver {
+                finish(&s);
+            }
             let record = &s.pool().records()[moved.slot_index()];
             let intact = record.locator();
-            if cut.is_none() {
-                let neither = super::ExtentLocator::new(intact.start_unit(), DIRECT_UNITS + 1);
-                record.set_locator(neither.unwrap());
+            let visible = &shard_control(&s).visible;
+            let counted = visible.load(Relaxed);
+            match at {
+                At::HandOver => COUNTED.set(u64::MAX),
+                At::Locator => {
+                    let neither = super::ExtentLocator::new(intact.start_unit(), DIRECT_UNITS + 1);
+                    record.set_locator(neither.unwrap());
+                }
+                At::Stores => CUT.set(Some(Cut::MidStores)),
+                At::Counters => visible.store(usize::MAX, Relaxed),
             }
             // A panic in the publication of test builds abandons its owner. Under this hold the owner parks its slot; a retirement would read the planted locator and panic out of the owner's destructor.
             let _gate = (!fills).then(|| s.pool().lock().unwrap());
-            CUT.with(|at| at.set(cut));
             let ended = from_a_destructor(unwinding, publication);
             record.set_locator(intact);
+            visible.store(counted, Relaxed);
+            COUNTED.set(0);
             assert_eq!(panicked(row, ended), text, "premise: {row}");
             let started = s.start_capture(8, true, 8);
-            if started != Err(CaptureError::Poisoned) {
-                usable.push((row, unwinding, started));
+            let open = (s.pool().capture_membership_lock().unwrap())
+                .suffix
+                .is_open();
+            if (started, open) != (Err(CaptureError::Poisoned), false) {
+                usable.push((row, unwinding, started, open));
             }
         }
     }
     assert_eq!(
         usable,
         [],
-        "(row, unwinding, start) of each capture that a publication's panic did not refuse"
+        "(row, unwinding, start, open log) of each capture that a publication's panic left usable"
     );
 }
 
@@ -501,14 +545,13 @@ fn open_suffix(s: &super::owner::Storage<super::test_platform::TestPlatform>, qu
     assert_eq!(opened, Ok(true), "premise: the log opens");
 }
 
-/// Under a required suffix log a fill appends its record ahead of its first membership word. A panic between the two leaves a record of an object that no lookup finds, so no capture starts behind it and the log takes no further record, in a plain call and in a fill published by a destructor of an unwinding thread.
+/// Under a required suffix log a fill appends its record ahead of its first membership word. A panic between the two leaves a record of an object that no lookup finds, so no capture starts behind it and the log is closed behind it, ahead of any later taker of the mutex, in a plain call and in a fill published by a destructor of an unwinding thread.
 ///
 /// The panic is the append's own check that the pool's published due time is the log's, which reads the words behind the log's record. The first fill opens a block and publishes its due time; the case then changes the word, and the second fill's record joins the open block and publishes none. The check stands in a build with debug assertions, and so does the case.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panic_behind_a_fill_s_append_poisons_captures_and_closes_the_log_even_during_unwinding() {
     use super::publication_tests::{DEADLINE, filled, publish, ready_with};
-    use super::recovery::suffix::SuffixRefusal;
     use super::volume_fixture::{Device, arena_with};
     use std::sync::atomic::Ordering::Relaxed;
     for unwinding in [false, true] {
@@ -525,6 +568,7 @@ fn a_panic_behind_a_fill_s_append_poisons_captures_and_closes_the_log_even_durin
         assert!(pool.capture_lock().is_ok(), "premise: a usable capture");
         let members = || (pool.insert_step.load(Relaxed), pool.eligible.load(Relaxed));
         let before = members();
+        let next = s.with_suffix(|log| log.next_seq()).unwrap();
         pool.suffix_due.store(u64::MAX, Relaxed);
         let ended = from_a_destructor(
             unwinding,
@@ -539,16 +583,16 @@ fn a_panic_behind_a_fill_s_append_poisons_captures_and_closes_the_log_even_durin
             "premise: the fill panics behind its append and ahead of its first membership word"
         );
         let started = s.start_capture(8, true, 8);
-        let mut capture = pool.capture_membership_guard().unwrap();
+        let left = pool.capture_membership_lock().unwrap();
         assert_eq!(
-            (started, capture.suffix.append(2, &another_insert())),
-            (Err(CaptureError::Poisoned), Err(SuffixRefusal::Closed)),
-            "unwinding={unwinding}"
+            (started, left.suffix.is_open(), left.suffix.next_seq()),
+            (Err(CaptureError::Poisoned), false, next + 1),
+            "(start, open log, next record's number), unwinding={unwinding}"
         );
     }
 }
 
-/// A fill whose record the suffix log refuses changes nothing, so the capture stays usable: the next capture starts, and the log takes a record once its queue drains. The queue holds one sealed block that no writer took, which the log reads at the append itself.
+/// A fill whose record the suffix log refuses publishes no record and no member and leaves the capture usable: the next capture starts, and the log takes a record once its queue drains. The queue holds one sealed block that no writer took, which the log reads at the append itself.
 #[test]
 fn a_fill_whose_append_is_refused_leaves_captures_usable() {
     use super::publication_tests::{DEADLINE, filled, publish, ready_with};
