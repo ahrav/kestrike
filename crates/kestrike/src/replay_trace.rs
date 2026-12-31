@@ -279,11 +279,30 @@ fn wrapped_span(model: &str, (action, choice): (&str, &str)) -> Option<(usize, R
 
 /// Whether `line` is one complete draw of an argument, `nondet NAME = EXPRESSION.oneOf()`, with
 /// nothing behind it. A condition on that line, or on a line of its own, would stand ahead of what
-/// follows the draws. A draw in another layout is none here.
+/// follows the draws, and so would one that parts two draws of one line. A draw in another layout is
+/// none here.
 fn draws(line: &str) -> bool {
     let draw = line.trim_start().strip_prefix("nondet ");
     let draw = draw.and_then(|draw| draw.strip_suffix(".oneOf()")?.split_once(" = "));
-    draw.is_some_and(|(name, drawn)| !name.contains(' ') && !drawn.contains(".oneOf()"))
+    draw.is_some_and(|(name, drawn)| {
+        !(name.contains(' ') || drawn.contains(".oneOf()") || drawn.contains("nondet"))
+    })
+}
+
+/// The name of the action that `item` of a choice takes: the item is that name, alone or with its
+/// arguments in one pair of brackets behind it. `None` where the item goes on behind that, as by a
+/// `.then`, or opens otherwise.
+fn taken(item: &str) -> Option<&str> {
+    let item = item.trim();
+    let (name, arguments) = item.split_at(item.find('(').unwrap_or(item.len()));
+    let mut depth = 0;
+    let close = arguments.find(|mark: char| {
+        depth += i32::from(mark == '(') - i32::from(mark == ')');
+        depth == 0
+    });
+    let whole = close.map_or(0, |close| close + 1) == arguments.len();
+    let word = |mark: char| mark.is_alphanumeric() || mark == '_';
+    (whole && !name.is_empty() && name.chars().all(word)).then_some(name)
 }
 
 /// The places in `text` where the first item of each choice opens, an outer choice's ahead of those
@@ -319,10 +338,11 @@ fn items(text: &str, mut from: usize) -> (Vec<Range<usize>>, usize) {
     panic!("premise: the choice closes: {text}")
 }
 
-/// The names of the actions that `step` chooses among. It returns `None` where one name stands twice,
-/// since a step of that name would then stand for two choices, and where `step` holds anything but
-/// complete draws, by [`draws`], ahead of its one choice, or anything behind it: under a condition
-/// the names would no longer be all that `step` can do.
+/// The names of the actions that `step` chooses among, by [`taken`]. It returns `None` where one name
+/// stands twice, since a step of that name would then stand for two choices, where a choice goes on
+/// behind its action, and where `step` holds anything but complete draws, by [`draws`], ahead of its
+/// one choice, or anything behind it: under a condition the names would no longer be all that `step`
+/// can do.
 pub(crate) fn choices(step: &str) -> Option<BTreeSet<&str>> {
     let from = *opened_choices(step).first()?;
     let (items, close) = items(step, from);
@@ -331,9 +351,8 @@ pub(crate) fn choices(step: &str) -> Option<BTreeSet<&str>> {
         && ahead.next_back().map(str::trim_start) == Some("any {")
         && ahead.all(draws)
         && step[close..].split_whitespace().eq(["}", "}"]);
-    let names: Vec<&str> = (items.into_iter())
-        .filter_map(|item| step[item].trim().split('(').next())
-        .collect();
+    let names = items.into_iter().map(|item| taken(&step[item]));
+    let names = names.collect::<Option<Vec<&str>>>()?;
     let once: BTreeSet<&str> = names.iter().copied().collect();
     (alone && once.len() == names.len()).then_some(once)
 }
@@ -385,7 +404,8 @@ fn blocked(text: &str) -> String {
 /// its lines in `wrapped` it asserts that `wrapped_choice` refuses these texts of `model`:
 ///
 /// - the lines hold one more item of a choice, or lack one;
-/// - a condition stands ahead of them, on a line of its own or behind the last draw;
+/// - a condition stands ahead of them, on a line of its own, behind the last draw or between two
+///   draws of one line;
 /// - they stand in line comments or in a block comment alone;
 /// - they stand twice, or as an inner choice behind which the outer one goes on;
 /// - a line goes on behind them between two line comments that name the marks of a block, or behind
@@ -418,12 +438,17 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
             let changed = grown(choice).into_iter().chain(lessened(choice));
             let changed = changed.map(|live| ("another choice", with(&live)));
             let condition = "    if (true) init else\n";
+            let branch = "    nondet reset = oneOf(Set(true, false)) if (reset) init else nondet other = Set(0).oneOf()\n";
             let drawn = span.start - 1..span.start;
             for (what, text) in changed.chain([
                 ("a condition", with(&format!("{condition}{choice}"))),
                 (
                     "a condition behind a draw",
                     replaced(&model, &drawn, condition),
+                ),
+                (
+                    "a condition between two draws",
+                    with(&format!("{branch}{choice}")),
                 ),
                 ("line comments", with(&(commented(choice) + "    init"))),
                 ("a block", with(&(blocked(choice) + "    init"))),
