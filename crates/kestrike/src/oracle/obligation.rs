@@ -514,7 +514,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
             "a withheld recovered candidate missing freshness or clock authority",
             "B or a miss after stated exclusion evidence, under its hypothesis or any qualified profile",
             "the omission of a captured live-only entry: one publication or more of its key and label that may take hold below the activated tenure carries the script's witness of an untrusted provider reading, and each of them carries it, or each one without it is covered in every legal order by an acknowledged invalidation below the activated tenure",
-            "the omission of a retained entry at the warm load for its saturated coverage page: an earlier tenure stored the page of its key saturated, as a row ahead of the activation records, the activated tenure did not restore it, the preservation account counts it as omitted, at a planned handoff as after a host loss, and such a handoff is not exact",
+            "the omission of a retained entry at the warm load for its saturated coverage page: before activation, a PageSaturated row for its key records the earlier tenure's store under the activation's hypothesis, or under the same qualified profile and identity at that profile's required boundary. No row of the activated tenure shows the entry resident. The preservation account lists it as omitted if no hit serves it and no recorded damage excuses it. This applies after host loss and at a planned handoff; a handoff with such an omission is not exact",
         ],
         forbidden: &[
             "durable eligibility derived from a write completion",
