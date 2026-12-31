@@ -1307,9 +1307,13 @@ tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
 Before starting a full gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
-base commit, pull request heads, merged tree and gate profile with the result.
-Check them again before publishing to `main`.
+queue under [Landing](../DECISIONS.md#landing). Record the assigned
+worker, batch order, base commit, pull request heads, merged tree, gate
+profile and required commands. When the run ends, the assigned worker
+adds the path and SHA-256 digest of its completed record to the result
+for that reservation. Before publishing to `main`, read the worker's
+original record, check its digest against the result and match the run
+to the reservation. A missing record or a mismatch holds the batch.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
