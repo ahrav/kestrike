@@ -2056,7 +2056,9 @@ fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
 /// `linux/userfaultfd.h`, the library `numa` and the pkg-config metadata of `openssl`. For each
 /// one found the configuration writes a line into `rte_build_config.h`, which the records'
 /// digests cover, so a build without one would end at `record`, behind the whole build, on
-/// headers no record holds. Each row gives `build` a `cc` that refuses the probes of the row's
+/// headers no shipped record holds. The refusal speaks of the shipped records: a private
+/// checkout can hold a record of an install built without one of these files, and the line
+/// claims nothing of such a record. Each row gives `build` a `cc` that refuses the probes of the row's
 /// headers or of `-lnuma`, answers every other probe at exit 0 and takes every other start with
 /// the host's compiler, so no row reads what the test host holds, and a `pkg-config`
 /// that knows the package or does not. Where the host lacks one, `build` exits 1 with one line
@@ -2129,10 +2131,10 @@ fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahe
             .filter(|line| line.starts_with("install.sh: "))
             .collect();
         let opening = format!(
-            "install.sh: the build host lacks {lacking}, which the host of each install record \
-             holds: DPDK's configuration looks each up and writes what it finds into \
+            "install.sh: the build host lacks {lacking}, which the host of each shipped install \
+             record holds: DPDK's configuration looks each up and writes what it finds into \
              rte_build_config.h, a header the records' digests cover, so this build would end \
-             at its last step on other headers than a record holds; "
+             at its last step on other headers than a shipped record holds; "
         );
         assert!(
             matches!(own_lines.as_slice(), [line] if line.starts_with(&opening)),

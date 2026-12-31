@@ -246,7 +246,12 @@
 # record of this repository holds. For each one it finds, the configuration
 # writes a line into rte_build_config.h, a header the records' digests cover,
 # so a build on a host that lacks one would end at `record`, behind the whole
-# build, on other headers than a record holds.
+# build, on other headers than a shipped record holds. The pinned build
+# itself ends without execinfo.h, linux/userfaultfd.h or OpenSSL's metadata:
+# the refusal holds a build to what the shipped records' hosts hold, and it
+# closes one route, to build on a host without one of these files and then
+# regenerate a local record from that install in a private checkout. Such a
+# host installs the development files first.
 #
 #   H1  A header of HOST_HEADERS. The compiler preprocesses the presence test
 #       of Meson's `cc.has_header`, `__has_include("NAME")`, or includes
@@ -728,7 +733,8 @@ build() {
   map="-ffile-prefix-map=$tree=$TREE_NAME -fdebug-prefix-map=$tree=$TREE_NAME"
   [ "$physical" = "$tree" ] \
     || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
-  # Rows H1 to H3, ahead of the clone: a host that lacks one of the lookups would build headers no record holds.
+  # Rows H1 to H3, ahead of the clone: a host that lacks one of the lookups would build headers no shipped record
+  # holds.
   # The word exits 1 with the names of what the host lacks, and any other status means that the probes did not
   # run, as where the launcher does not start. The probes run in a directory of their own in the scratch tree.
   mkdir -- "$tree/probes"
@@ -736,7 +742,7 @@ build() {
   [ "$status" -eq 0 ] || [[ $status -eq 1 && -n $lacking ]] \
     || die "the probes of what the build host holds of DPDK's lookups did not run (exit $status)"
   [ "$status" -eq 0 ] \
-    || die "the build host lacks $lacking, which the host of each install record holds: DPDK's configuration looks each up and writes what it finds into rte_build_config.h, a header the records' digests cover, so this build would end at its last step on other headers than a record holds; install the development files that hold each, libnuma's and OpenSSL's with its pkg-config metadata among them, and run build again"
+    || die "the build host lacks $lacking, which the host of each shipped install record holds: DPDK's configuration looks each up and writes what it finds into rte_build_config.h, a header the records' digests cover, so this build would end at its last step on other headers than a shipped record holds; install the development files that hold each, libnuma's and OpenSSL's with its pkg-config metadata among them, and run build again"
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto
