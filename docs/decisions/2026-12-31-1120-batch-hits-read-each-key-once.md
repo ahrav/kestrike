@@ -36,5 +36,6 @@ This replaces no decision. The entry of 2026-12-15 in
 [Decisions](../DECISIONS.md) that commits the measure stands as
 written: no figure of a run is a target, a baseline or a limit. The
 entry of 2026-12-26 there on the variable stands as well: the cell's
-measure command keeps it optional, and compares nothing where it is
-unset.
+measure command keeps it optional and compares nothing where it is
+unset, but for a run of the shipped owner on an `ebs` volume, which
+refuses to start without it.

@@ -386,7 +386,7 @@ impl Seated {
 impl Several {
     /// Reads the words of a run of several owners, and `None` where one owner runs.
     ///
-    /// At its end the run replaces a regular file at the record's path in full. So the reader refuses a record path in or below the path of `STATE`, where that word is set, or of `OWNERS_STATE`, below which each owner's state directory stands. It compares the paths by their components as given and opens no file: it follows no link, and it refuses a `..` component in either of the owners' two paths. A state directory of another run of the cell is the caller's to keep apart.
+    /// At its end the run replaces a regular file at the record's path in full. So the reader refuses a record path in or below the path of `STATE`, where that word is set, or of `OWNERS_STATE`, below which each owner's state directory stands. It compares the paths by their components as given and opens no file: it follows no link, and it refuses a `..` component in either of the owners' two paths. A state directory of another run of the cell is the caller's to keep apart, and so is a path that reaches one of this run's directories under another name: the writer follows a link in the path's parent.
     fn asked(var: Var<'_>) -> Result<Option<Self>, String> {
         let reader = Reader(var);
         let refused = |name: &str, said: &str, rule: &str| Reader::refused(name, said, rule);
