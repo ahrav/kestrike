@@ -27,7 +27,7 @@ use super::super::cell::tools::children_awaited;
 use super::given::given;
 use super::given_tests::{EBS, EBS_SHA256, Inputs, held_refusal, on_a_thread, pair};
 use super::judged_tests::{self, opened};
-use super::measure::{Closing, REFUSAL, admitted, bound, measured, recorded, sealed};
+use super::measure::{Closing, REFUSAL, admitted, bound, measured, probed, recorded, sealed};
 use super::record;
 use super::requests::{Hits, Row};
 use super::run::{self, Bench};
@@ -46,7 +46,7 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row, a refused count, the hits' word in another case and a shape path that is relative exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command through the cell's `on_low_cpus`, on a thread of the three lowest permitted CPUs below the driver's lcore bound, or of both where two qualify: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
+/// A missing variable, an unknown row, a refused count, the hits' word in another case, an unset admitted serial, the empty word in its place and a shape path that is relative exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command through the cell's `on_low_cpus`, on a thread of the three lowest permitted CPUs below the driver's lcore bound, or of both where two qualify: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(
@@ -64,6 +64,18 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             (Inputs::new("ebs").without("SEED"), unset("SEED")),
             (Inputs::new("ebs").without("FILLS"), unset("FILLS")),
             (Inputs::new("ebs").without("HITS"), unset("HITS")),
+            (
+                Inputs::new("ebs").without("ADMITTED_SERIAL"),
+                unset("ADMITTED_SERIAL"),
+            ),
+            (
+                Inputs::new("ebs").with("ADMITTED_SERIAL", ""),
+                worded(
+                    "ADMITTED_SERIAL",
+                    "",
+                    "the serial of the admitted volume, not empty",
+                ),
+            ),
             (Inputs::new("ebs").without("WORKLOAD"), unset("WORKLOAD")),
             (Inputs::new("ebs").without("STATE"), unset("STATE")),
             (
@@ -839,6 +851,144 @@ fn an_abandoned_claim_mark_that_is_no_input_is_still_removed_by_the_admission() 
     assert_eq!(gone, Err(std::io::ErrorKind::NotFound), "the mark");
     let line = identity(&given.base, SERIAL, NODE);
     assert_eq!(state::read(&state, IDENTITY).unwrap(), Some(line));
+}
+
+/// The node of the one volume that [`noded`] shows.
+const SHOWN: &str = "nvme1n1";
+
+/// A host of the case's own under `root` that shows one EBS volume: the controller `nvme1` at the address 0000:00:1f.0 with the namespace [`SHOWN`] of 64 GiB, whose serial reads `serial` in the controller's attribute and under the node's name, each padded to 20 bytes as the kernel shows a serial. The tree holds what the cell's probe reads of a node that is yet to be bound and what the binder's resolution of the serial reads.
+fn noded(root: &Path, serial: &str) -> Host {
+    let host = Host::rooted(root, "i-0123456789abcdef0", BOOT);
+    let written = |path: std::path::PathBuf, text: String| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let sys = host.sys();
+    let pci = sys.join("bus/pci/devices/0000:00:1f.0");
+    written(pci.join("vendor"), "0x1d0f\n".to_owned());
+    written(pci.join("device"), "0x8061\n".to_owned());
+    let class = sys.join("class/nvme/nvme1");
+    written(class.join("serial"), format!("{serial:<20}\n"));
+    let model = "Amazon Elastic Block Store";
+    written(class.join("model"), format!("{model:<40}\n"));
+    std::os::unix::fs::symlink(&pci, class.join("device")).unwrap();
+    let namespace = class.join(SHOWN);
+    written(namespace.join("nsid"), "1\n".to_owned());
+    let sectors = (64u64 << 30) / 512;
+    written(namespace.join("size"), format!("{sectors}\n"));
+    let block = namespace.join("queue/logical_block_size");
+    written(block, "512\n".to_owned());
+    let node = sys.join("block").join(SHOWN).join("device/serial");
+    written(node, format!("{serial:<20}\n"));
+    host
+}
+
+/// What the command's admission left over a state directory of the case's own: its status where it was refused, the refusal it returned, the identity record, whether the three entries that an earlier run left stand as they stood, and the names of the directory's other entries.
+struct Probed {
+    refused: Option<i32>,
+    refusal: Option<String>,
+    identity: Option<String>,
+    kept: bool,
+    others: Vec<String>,
+}
+
+/// The inputs of a run on the node [`SHOWN`] whose caller admits `word`, over a state directory that stands.
+fn naming(word: &str) -> Inputs {
+    let inputs = Inputs::new("ebs").with("DEVICE", format!("/dev/{SHOWN}"));
+    private_dir(&inputs.state());
+    inputs.with("ADMITTED_SERIAL", word)
+}
+
+/// Makes the command's admission for `given`, by [`admitted`] over the probe [`probed`] as `bound` hands it, on a host whose node shows the serial `shown`. The state directory holds the record of an earlier run of the run and cycle and the cell's record and samples, which `bound` retires and removes behind an admission that passed.
+fn admitted_over(inputs: &Inputs, given: &super::given::Given, shown: &str) -> Probed {
+    let _quiet = binding::spawn_quiet();
+    let state = inputs.state();
+    let earlier = [
+        record::name(&given.base.run, given.base.cycle),
+        RECORD.to_owned(),
+        SAMPLES.to_owned(),
+    ];
+    for name in &earlier {
+        std::fs::write(state.join(name), "an earlier run\n").unwrap();
+    }
+    let entries =
+        || -> Vec<_> { (earlier.iter().map(|name| entry_of(&state.join(name)))).collect() };
+    let stood = entries();
+    let host = noded(&inputs.dir().join("host"), shown);
+    REFUSAL.set(None);
+    let ended = admitted(given, own_euid(), probed(given, &host));
+    let refused = ended.as_ref().err().copied();
+    drop(ended);
+    let mut others: Vec<String> = (std::fs::read_dir(&state).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !earlier.contains(name) && !name.ends_with(".lock"))
+        .collect();
+    others.sort();
+    Probed {
+        refused,
+        refusal: REFUSAL.take(),
+        identity: state::read(&state, IDENTITY).unwrap(),
+        kept: entries() == stood,
+        others,
+    }
+}
+
+/// A volume of another serial than the one the caller admitted is refused with nothing written, bound or retired. The node shows the serial `vol0123456789abcdef0`, and the caller admits another serial of the same form, or that serial with one space behind it. The command's admission ends with the command's status 2 in the cell's own words under the device's variable, which state the serial the node shows. The state directory holds no identity record and no claim mark, no mappings record of a bind, and beside its lock files no entry but the three an earlier run left, each with its device, inode, links and bytes: the retirement of that run's record and the removal of the cell's record and samples stand in `bound` behind an admission that passed. A probe that compares nothing passes both callers and claims the directory for the run.
+#[test]
+fn a_volume_of_another_serial_than_the_admitted_one_is_refused_with_nothing_written_bound_or_retired()
+ {
+    for word in ["vol0123456789abcdef2", "vol0123456789abcdef0 "] {
+        let inputs = naming(word);
+        let given = given(&inputs.var(), pair()).expect("premise: the first gate passes");
+        assert_eq!(given.admitted_serial, word, "premise: the word as stated");
+        let left = admitted_over(&inputs, &given, SERIAL);
+        assert_eq!(left.refused, Some(2), "{word:?}: the command's status");
+        let named = format!(
+            "KESTRIKE_CELL_DEVICE: the volume's serial reads {SERIAL:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        );
+        assert_eq!(left.refusal, Some(named), "{word:?}: the cell's words");
+        assert_eq!(left.identity, None, "{word:?}: no identity record");
+        assert!(left.kept, "{word:?}: the earlier run's entries stand");
+        let none: [&str; 0] = [];
+        assert_eq!(left.others, none, "{word:?}: nothing written or bound");
+    }
+}
+
+/// A volume of the serial the caller admitted passes the probe: the command's admission returns its lock with no refusal, and the identity record holds the run's line with that serial and the node. The admission retires nothing: the three entries of an earlier run stand for `bound`, which retires and removes them behind it. A comparison that refuses every serial would end this admission with the command's status 2.
+#[test]
+fn a_volume_of_the_admitted_serial_passes_the_probe_and_is_claimed_for_the_run() {
+    let inputs = naming(SERIAL);
+    let given = given(&inputs.var(), pair()).expect("premise: the first gate passes");
+    let left = admitted_over(&inputs, &given, SERIAL);
+    assert_eq!((left.refused, left.refusal), (None, None), "the admission");
+    let line = identity(&given.base, SERIAL, SHOWN);
+    assert_eq!(left.identity, Some(line), "the run's claim");
+    assert!(left.kept, "the admission retires nothing");
+    assert_eq!(left.others, [IDENTITY], "the identity record alone");
+}
+
+/// An unset admitted serial and the empty word are refused by the variable's name, ahead of the probe. Unset, the variable is refused as each needed variable is. The empty word is refused by a rule of its own and not left to the comparison, which would pass it: over a node whose serial reads empty, a run whose admitted serial is the empty word, which `given` hands out for no caller, is not refused by the comparison.
+#[test]
+fn an_unset_admitted_serial_and_the_empty_word_are_refused_by_the_variable_s_name() {
+    let unset = given(&naming(SERIAL).without("ADMITTED_SERIAL").var(), pair());
+    let named = "KESTRIKE_CELL_ADMITTED_SERIAL is not set".to_owned();
+    assert_eq!(unset.err(), Some(named), "unset");
+    let empty = given(&naming("").var(), pair());
+    let named = "KESTRIKE_CELL_ADMITTED_SERIAL: : the serial of the admitted volume, not empty";
+    assert_eq!(empty.err(), Some(named.to_owned()), "the empty word");
+    let inputs = naming(SERIAL);
+    let given = given(&inputs.var(), pair()).expect("premise: the first gate passes");
+    let blank = super::given::Given {
+        admitted_serial: String::new(),
+        ..given
+    };
+    let left = admitted_over(&inputs, &blank, "");
+    let compared = "KESTRIKE_CELL_ADMITTED_SERIAL names another";
+    let refusal = left.refusal.unwrap_or_default();
+    assert!(
+        !refusal.ends_with(compared),
+        "premise: the comparison passes the empty word: {refusal}"
+    );
 }
 
 /// Where the case's other directory takes the state directory's path: at no point; ahead of the tenure, as a move between the command's admission and its tenure would; within the binder's `bound`, ahead of its lock, as a move behind the frame's read of that path would; or behind that lock, as a move behind the binder's own check of the path would.
