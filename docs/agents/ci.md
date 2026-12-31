@@ -618,8 +618,8 @@ Pull requests and pushes to `main` run, in dependency order:
    three times its run, and that of clippy, 39 minutes, is the least whole minute that
    holds twice its run. With them and with the deadlines of the steps
    behind the suite, which the end of this item states, the lane's
-   deadlines stand above the workflow's step, by the minutes that the
-   paragraph on the sum below states.
+   deadlines fill the workflow's step, as the paragraph on the sum below
+   states.
    Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -720,41 +720,32 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 435 minutes, 132 minutes above the
-   workflow's 303-minute step. Thirteen Git reads of the lane's commit, each of up
-   to 60 seconds, stand outside that sum. The job holds
-   323. The workflow's file stays as it is while the workflow is switched
-   off. So the workflow's `timeout` stands behind every deadline of the
-   lane no longer: a run whose every step went to its deadline would be
-   ended by the workflow ahead of the last ones. The row judge holds the
-   same 303 minutes a second time, and it runs while the workflow is
-   switched off: the recipe of `bash scripts/tool.sh verify-receipts row`
-   for a row of the workspace lane (`RECIPE` of
+   `same_features` among them, sum to 435 minutes. With 13 Git reads of the
+   lane's commit, each of up to 60 seconds, and 5 minutes of margin, they
+   fill the workflow's 453-minute step. The job holds 473. So a run whose
+   every step went to its deadline ends by the lane's own deadline, which
+   the step's log states, and the workflow's `timeout` stands behind it. The
+   row judge states the same limit a second time, and it runs while the
+   workflow is switched off: the recipe of
+   `bash scripts/tool.sh verify-receipts row` for a row of the workspace
+   lane (`RECIPE` of
    `crates/kestrike-tools/src/verify_receipts/row_workspace.rs`) starts
-   the lane under `timeout --kill-after=60s 303m` where `EVIDENCE` names
-   no stored run of the lane, as [The row judge](#the-row-judge) states. A row run
-   whose every step went to its deadline is ended by that limit ahead of
-   the last ones as well, and reads as a timeout. The lane's self-test,
+   the lane under that `timeout` where `EVIDENCE` names no stored run of
+   the lane, as [The row judge](#the-row-judge) states. The lane's
+   self-test,
    `the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract`
    of `crates/kestrike-tools/tests/rust_lane_text.rs`, counts the
-   deadlines and holds the sentence above, the one such sentence of this
-   guide, to its count:
-   the sum, the minutes of that sum above the workflow's step, and the
-   step. A deadline whose move changes the sum without that sentence
-   fails the case, and
-   so does a workflow step that moves without it. Until 2026-12-26 the
-   case also held five minutes of margin between the sum and the step;
-   it holds none now. When the workflow is switched on again, its step
-   takes the minutes that the sentence states and those of the Git reads,
-   and five more where
-   the margin is kept, and the job's `timeout-minutes` moves with the
-   step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
-   holds the job ten minutes above the budgets of its steps. The row
-   judge's recipe moves in the same change: a case of the verifier holds
-   its two commands to the workflow's, word for word, and
-   `verification/invariants/project.yaml` states the limit of 303
-   minutes among the row judge's premises. The workflow's file and the
-   verifier's sources are frozen paths, so the three move by that
+   deadlines and the Git reads in the script and holds four texts to the
+   count: the sentence above, the one such sentence of this guide, the
+   workflow's step, and the limit that `verification/invariants/project.yaml`
+   and the claim beside it state among the row judge's premises. It asks
+   for five minutes of margin at the least. A deadline whose move changes
+   the sum fails the case until these texts move with it. A case of the
+   verifier holds the row judge's two commands to the workflow's, word for
+   word, and the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
+   holds the job ten minutes above the budgets of its steps. The lane's
+   script, the workflow's file, the project file and the verifier's
+   sources are frozen paths of a verification ledger, so they move by that
    route.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,

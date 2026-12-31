@@ -88,10 +88,9 @@ mod tests;
 
 /// The link that names the image this process runs, which starts the reproducer.
 const SELF_IMAGE: &str = "/proc/self/exe";
-/// The lane's steps ahead of its receipt step, as the hosted workflow's `workspace` job runs
-/// them: the lane under its limit of 303 minutes, then its summary.
+/// `RECIPE` mirrors the hosted `workspace` job's steps before receipt generation.
 const RECIPE: [&str; 2] = [
-    "exec timeout --kill-after=60s 303m bash scripts/rust-lane.sh workspace",
+    "exec timeout --kill-after=60s 453m bash scripts/rust-lane.sh workspace",
     "exec bash scripts/rust-lane.sh summary workspace",
 ];
 /// The count of Cargo's jobs that the hosted workflow gives the lane's step, the one count at
