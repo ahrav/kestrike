@@ -180,7 +180,8 @@ pub(crate) enum Inconclusive {
         op: OpId,
     },
     /// `op` is a captured entry of a key that no one legal order decides,
-    /// or the later attempt at a label that no capture names,
+    /// or the later attempt at a label that no capture names, or an end
+    /// that answers behind an activation where no capture names its label,
     /// for one of the eight reasons of the retention module's list. Beside a
     /// witnessed publication of a captured label that the cut can hold, a
     /// captured label has an acknowledged publication that the cut cannot
@@ -213,7 +214,9 @@ pub(crate) enum Inconclusive {
     /// order is asked inside one activation, so no one legal order says
     /// which publication a row of the label names, and the key's captured
     /// entries are neither required nor live-only; an entry whose restore
-    /// damage excuses stays required.
+    /// damage excuses stays required. Where an end answers behind an
+    /// activation, what is open is the time of the end, and not which
+    /// publication the label names.
     Republished {
         op: OpId,
     },

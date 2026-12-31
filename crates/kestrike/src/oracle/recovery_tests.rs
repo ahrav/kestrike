@@ -6004,9 +6004,10 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// attempt of A and a cover of versions two and three and restores A, and
 /// T2 from the same cut ends B: the restore needs the cover refused and
 /// the end needs it landed. So do T1's end of B and T2's restore of A, in
-/// that order. T1's attempt of A is a second one behind B's attempt and
-/// behind T1's start from the cut, and the reading at such a point parts
-/// from the rows as they stand. Two more pass where a loss is due, each
+/// that order. T1's attempt of A is a second one behind B's attempt, and
+/// the reading at B's attempt parts from the rows as they stand; A was
+/// captured ahead of T1's start, so that start gives no reading where
+/// the rows as they stand pass. Two more pass where a loss is due, each
 /// with an unknown exclusion for its account: the earlier tenure restores,
 /// uses and ends nothing of the key. T1 from the first cut times out an
 /// attempt of A, a cover of versions three and four and an attempt of B
@@ -6299,8 +6300,9 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     assert_eq!(shown(&s.finish()), Some((lost, superseded)));
 
     // Two activations, and a label that the cut did not capture. In the
-    // first two T1 attempts A again, behind B's attempt and its own start
-    // from the cut, each a point between A's two attempts: `check` is
+    // first two T1 attempts A again behind B's attempt, a point between
+    // A's two attempts; A was captured ahead of T1's start, which gives
+    // no reading on a pass. `check` is
     // undecided, where a loss is due. `check` passes the next two, where
     // a loss is due, and their account is an unknown exclusion.
     let second = CutId(CUT.0 + 1);
@@ -8161,7 +8163,10 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
         judges(case, &s.finish(), due);
     }
     // Version three is open across T0's eviction, across version five
-    // and across B's acknowledged publication, and a cover of versions
+    // and across B's acknowledged publication, and version five stays
+    // open until behind B's acknowledgment: neither attempt at A ended
+    // ahead of B's publication, the earliest is the acknowledged version
+    // three, and that point is not asked. A cover of versions
     // three to four times out behind both captures; T1 restores A and
     // names B nowhere. The key is undecided, as it is with no second
     // copy of a point's reading.
@@ -8172,12 +8177,12 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
     let mut late = s.begin_publish(K, A, BODY, None);
     late.set_version(5);
     late.set_clock(ClockSample::Seconds(4));
-    s.close_custody(late, TIMED_OUT);
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
     let mut other = s.begin_publish(K, B, BODY, None);
     other.set_version(4);
     other.set_clock(ClockSample::Seconds(5));
     s.close(other, Some(ACK));
+    s.close_custody(late, TIMED_OUT);
     s.close(early, Some(ACK));
     s.captured(RECOVERED, (K, B), CUT, (1, 2));
     let mut cover = s.begin_invalidate(K);

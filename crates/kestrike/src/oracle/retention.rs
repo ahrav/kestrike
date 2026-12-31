@@ -443,24 +443,31 @@
 //!   no version is
 //!   refused in that point's reading for a failure alone: where the rows
 //!   as they stand pass the omission behind the invalidation, a loss may
-//!   be due. Inside a cover that names versions it is refused where the
+//!   be due. Inside a cover with a range of versions it is refused where the
 //!   rows as they stand pass as well. A later attempt counts only where
 //!   it can land below an
 //!   activation from a cut.
 //! - A cancelled or timed-out invalidation of the key that a live row
 //!   shows to have taken no hold, forced out of every segment where it
-//!   could land as the rows stand, gives each point one reading more, in
-//!   which it records nothing: in the point's own reading the row that
-//!   shows it may record nothing, and the cover takes a later attempt's
-//!   version out. Where the rows as they stand refuse the later attempt
-//!   and pass the omission, the key is undecided where a loss is due.
+//!   could land as the rows stand, need not reach the later attempt. Each
+//!   point gives one copy of its reading more, in which every such cover
+//!   of the key records nothing, all of them together: in the point's own
+//!   reading the row that shows it may record nothing. Only where the two
+//!   copies part is the key undecided, as where the rows as they stand
+//!   refuse the later attempt and pass the omission and a loss is due.
 //! - An end of a label that was invoked ahead of an activation from a cut
 //!   and answers behind it ends no residence below that activation as the
-//!   rows stand ([`ended_below`]). One reading more has it answer just
-//!   ahead of the activation, where it does ([`answered_behind`]). Where
+//!   rows stand ([`ended_below`]). One reading more moves the end's
+//!   response to stand just ahead of the activation and asks again
+//!   ([`answered_behind`]). Where
 //!   the two part the key is undecided: a pass is due where the end took
 //!   effect in its own tenure, and a loss where a row shows that it took
-//!   effect behind the activation.
+//!   effect behind the activation. An end that is open across the capture
+//!   as well stays uncounted where the moved response does not stand
+//!   behind the capture's, and the loss stands where a pass may be due.
+//!   Such ends are tried one at a time: where two captured entries each
+//!   have one, every reading loses the other entry, and the failure
+//!   stands.
 //! - An acknowledged publication behind the capture refuses every other
 //!   publication of its label in the reading of the key's other label as
 //!   well. An entry that the captured one superseded is then required, and
@@ -4352,17 +4359,19 @@ pub(super) fn retained_without(
 /// tenure that overlaps the end, gives one, in which the
 /// restore undoes the end whatever it brought ([`restored_in_doubt`]).
 /// A cancelled or timed-out invalidation that a live row shows to have
-/// taken no hold gives each point one reading more, in which it records
+/// taken no hold gives each point one copy of its reading more, in which
+/// every such cover of the key records
 /// nothing, and an end that was invoked ahead of an activation from a cut
-/// and answers behind it gives one in which it answers ahead of it
-/// ([`answered_behind`]).
+/// and answers behind it gives one in which its response stands ahead of
+/// it ([`answered_behind`]).
 ///
 /// Where every reading fails, the first one's failure is reported. Where
 /// every reading passes with no reason, the history passes. In every
 /// other case the verdict is Inconclusive: by the reason of a reading that
 /// stopped or was undecided, or by [`Inconclusive::Republished`] at the
 /// capture of the label, or at the later attempt where no capture names
-/// it. So the other readings turn a pass or a failure into undecided and
+/// it, or at an end across an activation where no capture names its
+/// label. So the other readings turn a pass or a failure into undecided and
 /// nothing else. The obligation counts are the first reading's. A history
 /// with no second publication row of a label has no reading at a point,
 /// and one with no recorded restore, or no recorded end but an expiry,
@@ -4426,11 +4435,14 @@ pub(crate) fn judge_retention(
 }
 
 /// The readings in which an end of a label that was invoked ahead of an
-/// activation from a cut and answered behind it took effect ahead of that
-/// activation: the copy of the end's row has its response just ahead of
-/// the activation. As the rows stand such an end ends no residence below
-/// the activation ([`ended_below`]), though its tenure is below the
-/// activated one and it may have taken effect there. Each reading comes
+/// activation from a cut and answered behind it has its response just
+/// ahead of that activation: the copy of the end's row is moved so, and
+/// [`ended_below`] is asked again. As the rows stand such an end ends no
+/// residence below
+/// the activation, though its tenure is below the
+/// activated one and it may have taken effect there. The ends are tried
+/// one at a time, and one whose moved response does not stand behind the
+/// capture's stays uncounted. Each reading comes
 /// with the first recorded capture of the end's label, or with the end
 /// where no capture names the label.
 fn answered_behind<'r>(rows: &[&'r Row], log: &ActivationLog) -> Vec<(Vec<(&'r Row, Row)>, OpId)> {
@@ -4523,8 +4535,8 @@ enum Asked {
 /// opened ahead of the point's response, and that one alone. One that
 /// opened inside the window of an invalidation need not have landed
 /// ahead of it, so there the invalidation is asked as a point behind a
-/// capture is, and where the first reading passes only if it names
-/// versions. The reading has
+/// capture is, and where the first reading passes only if it has a range
+/// of versions. The reading has
 /// each row of the label that opened at or ahead of the point's
 /// response, a restore and a hit among them, as recording nothing. Every
 /// other publication of the label that did not end ahead of the point is
