@@ -6360,8 +6360,10 @@ impl Unmet<'_> {
     /// start could write, the state directory's, read again while no owner holds its lock: `lock free`,
     /// `held` or `unread`; the watermark log, `this-cycle` where it holds shard 1's mark at generation 1
     /// and its coverage pages alone, whatever attempts the cycle's own opens left; the local record,
-    /// `this-cycle` where one stands, behind a look ahead of the start that showed none; and the state
-    /// directory, `this-cycle` only where both read so, the record read and the lock is free.
+    /// `this-cycle` where one stands, behind a look ahead of the start that showed none, and `new`
+    /// where none does, the record's staging entry alone among them, which is no record; and the state
+    /// directory, `this-cycle` only where both read so, the record read and the lock is free, and `new`
+    /// where the log or the local record reads `new` and neither holds another's.
     fn rows(&self) -> Vec<String> {
         let unit = match self.unit {
             Some("inactive" | "failed") => "stopped",
@@ -6374,9 +6376,13 @@ impl Unmet<'_> {
             None => "unread",
         };
         let log = self.state.log(true);
-        let record = match self.state.record() {
-            Place::Other => Place::ThisCycle,
-            read => read,
+        let staging = [crate::bind::AUTHORITY_NAME, ".tmp"].concat();
+        let stands =
+            |name: &String| name.starts_with(crate::bind::AUTHORITY_NAME) && *name != staging;
+        let record = match self.state.entries {
+            None => Place::Unread,
+            Some(names) if names.iter().any(stands) => Place::ThisCycle,
+            Some(_) => Place::New,
         };
         let unread = self.runs.is_none() || self.held.is_none();
         let state = match (log, record) {
@@ -6384,7 +6390,8 @@ impl Unmet<'_> {
             _ if unread => Place::Unread,
             (Place::Other, _) => Place::Other,
             _ if self.held == Some(true) => Place::Other,
-            _ => Place::ThisCycle,
+            (Place::ThisCycle, Place::ThisCycle) => Place::ThisCycle,
+            _ => Place::New,
         };
         let mut rows = start_rows(self.runs, self.running);
         rows.extend([
@@ -9534,6 +9541,24 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         ..unmet
     };
     assert_eq!(tail(unlogged), last("stopped", "free", "unread", "unread"));
+    // The state directory is this cycle's only where the log and the local record both read so. A
+    // start that wrote no record, and one that left the record's staging entry alone, which is no
+    // record, read `new` in both rows; so does the directory under the reset's own log.
+    let places = |log: &[u8], names: &[&str]| {
+        let entries = names.iter().map(|name| (*name).to_owned());
+        let entries = entries.collect::<Vec<_>>();
+        let (log, entries) = (Some(log), Some(entries.as_slice()));
+        let state = Ahead { log, entries };
+        let rows = Unmet { state, ..unmet }.rows().split_off(6);
+        let word = |row: &String| row.rsplit('\t').next().map(str::to_owned);
+        rows.iter().filter_map(word).collect::<Vec<_>>()
+    };
+    let reset = logged_behind(&[], false);
+    assert_eq!(places(&opened, &[]), ["this-cycle", "new", "new"]);
+    let staged = places(&opened, &["authority.tmp"]);
+    assert_eq!(staged, ["this-cycle", "new", "new"]);
+    assert_eq!(places(&reset, &["authority"]), ["new", "this-cycle", "new"]);
+    assert_eq!(places(&reset, &[]), ["new", "new", "new"]);
     // A record that did not read: the starts' one row reads `unread`, and the state directory is
     // not shown to be this cycle's, with every other read as it stood.
     let unrecorded = Unmet {
