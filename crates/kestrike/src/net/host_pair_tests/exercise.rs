@@ -5751,7 +5751,10 @@ struct Retained<'r> {
     stored: Option<usize>,
     /// The volume that the case read as zeros whole ahead of its `start` ([`Cleared`]), `None` where
     /// it made no such read.
-    cleared: Option<&'r str>,
+    cleared: Option<&'r Cleared>,
+    /// The serial and the capacity of the nvme entry of the state directory's mappings record, which
+    /// the bind behind the case's start wrote; `None` where the record did not read or holds none.
+    bound: Option<(&'r str, u64)>,
 }
 
 impl Retained<'_> {
@@ -5899,22 +5902,35 @@ impl Retained<'_> {
             None => return Err(unshown("the file store's directory does not list")),
         }
         match (self.cleared, self.volume()) {
-            (Some(read), Some(served)) if read == served => {}
+            (Some(read), Some(served)) if read.volume == served => {}
             (None, _) => return Err(unshown("the volume was not read ahead of the start")),
             (Some(read), served) => {
-                let served = served.as_deref().unwrap_or("none");
+                let (read, served) = (&read.volume, served.as_deref().unwrap_or("none"));
                 return Err(altered(format!(
                     "the volume that the case read as zeros whole, {read}, is not the one that \
                      the serving child's open file and registrant file name, {served}"
                 )));
             }
         }
+        // The device that the case read is the one that the bind bound, by its serial and capacity.
+        match self.cleared.zip(self.bound) {
+            Some((read, bound)) if (read.serial.as_str(), read.capacity) == bound => {}
+            Some((read, (serial, capacity))) => {
+                return Err(altered(format!(
+                    "the device that the case read as zeros whole, serial={} of {} bytes, is not \
+                     the one of the mappings record, serial={serial} of {capacity} bytes",
+                    read.serial, read.capacity
+                )));
+            }
+            None => return Err(unshown("the mappings record names no device that reads")),
+        }
         Ok(format!(
             "observe: retained state: none: the supervisor's record holds the one child of the \
              readiness line, volume={volume} incarnation={incarnation}; its open is a fresh one at \
              tenure 1.2; the reservation's holder is its own pair; it holds the owner lock of the \
              state directory; {kill}; no file store stands; its volume is the one that the \
-             case read as zeros whole ahead of its start; not shown: that no other process \
+             case read as zeros whole ahead of its start, by its name and by the serial and the \
+             capacity of the mappings record; not shown: that no other process \
              held that lock between the look ahead of the start and this child's own lock, where the \
              bind tool of the case's start takes it and gives it back; not read: the store's table"
         ))
@@ -6364,20 +6380,31 @@ fn bind_device<'b>(bind: &[&'b str]) -> Option<crate::bind::DeviceRequest<'b>> {
 }
 
 /// Reads `source` to its end in pieces of the length of `piece`, holds every byte it reads to zero and
-/// the count of those bytes to `size`, and gives that count with the seconds the read took. `elapsed`
+/// the count of those bytes to the device's size, and gives that count with the seconds the read took.
+/// `end` is the end of the opened device and `capacity` the capacity that the device's resolution
+/// gave: the two are held equal ahead of the read, and a size of 0 is no volume. `elapsed`
 /// gives the seconds since the read began, and the read ends where they pass [`CLEARED_SECONDS`].
 ///
 /// # Errors
 ///
-/// Why the source is not shown to hold `size` bytes of zeros: the bound that was passed, a read that
+/// Why the source is not shown to hold its capacity in bytes of zeros: an end that is not the
+/// capacity, a capacity of 0, the bound that was passed, a read that
 /// failed, the place of the first byte that is not zero, or the byte at which the read ended where that
-/// is not `size`.
+/// is not the size.
 fn cleared(
     source: &mut dyn std::io::Read,
     piece: &mut [u8],
-    size: u64,
+    (end, size): (u64, u64),
     elapsed: &mut dyn FnMut() -> u64,
 ) -> Result<(u64, u64), String> {
+    if end != size {
+        return Err(format!(
+            "the device ends at byte {end} and its capacity reads {size}"
+        ));
+    }
+    if size == 0 {
+        return Err("the device holds no byte: a capacity of 0 is no volume".to_owned());
+    }
     let zeros = vec![0_u8; piece.len()];
     let mut read = 0_u64;
     loop {
@@ -6406,12 +6433,15 @@ fn cleared(
 }
 
 /// What a kill form's read of its whole volume showed ahead of its `start`: the volume's ID in its
-/// `vol-` form, as the bind command's word gives it, the bytes read as zeros, and the seconds.
+/// `vol-` form, as the bind command's word gives it, the bytes read as zeros, and the seconds; and the
+/// device that was read, by the serial and the capacity that its resolution gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cleared {
     volume: String,
     bytes: u64,
     seconds: u64,
+    serial: String,
+    capacity: u64,
 }
 
 /// The row of the volume: `this-cycle cleared-whole` with the volume's ID, the bytes and the seconds
@@ -6434,7 +6464,9 @@ fn volume_row(cleared: Option<&Cleared>) -> String {
 /// Reads the whole volume that the bind command `bind` names, ahead of a kill form's `start`, and gives
 /// what it showed with its line. The device is found by the bind tool's own resolution of the bind
 /// command's volume, and held by the tool's own claim: the namespace's node, opened for reading alone
-/// and exclusively, on the device number that sysfs names. The read goes through a second open of
+/// and exclusively, on the device number that sysfs names. Under the claim the volume is resolved once
+/// more, and the two resolutions are held equal whole, so the device that is held is the one that was
+/// found. The read goes through a second open of
 /// that same device past the page cache, in pieces of [`PIECE_BYTES`]. Three figures are held equal:
 /// the resolution's capacity, the end of the opened device, and the bytes read. Both descriptors close
 /// with this call, ahead of the bind.
@@ -6456,6 +6488,12 @@ fn volume_read(bind: &[&str]) -> Result<(Cleared, String), String> {
     let (namespace, serial) = (found.namespace.as_str(), found.serial.as_str());
     let claim = host.check_unused(namespace);
     let claim = claim.map_err(|refused| format!("the claim of {namespace}: {refused:?}"))?;
+    if host.resolve(&request).ok().as_ref() != Some(&found) {
+        return Err(format!(
+            "the resolution of {volume} under the claim of {namespace} does not give the device \
+             that was found"
+        ));
+    }
     let unopened = |error: std::io::Error| format!("the direct open of {namespace}: {error}");
     let mut options = std::fs::OpenOptions::new();
     options.read(true).custom_flags(libc::O_DIRECT);
@@ -6464,18 +6502,13 @@ fn volume_read(bind: &[&str]) -> Result<(Cleared, String), String> {
         .map_err(unopened)?;
     let end = device.seek(std::io::SeekFrom::End(0)).map_err(unopened)?;
     device.rewind().map_err(unopened)?;
-    if end != found.capacity {
-        return Err(format!(
-            "{namespace} ends at byte {end} and its capacity reads {}",
-            found.capacity
-        ));
-    }
     // A buffer on the boundary of a page, inside a vector that is one page longer than a piece.
     let mut space = vec![0_u8; PIECE_BYTES + 4096];
     let at = space.as_ptr().align_offset(4096);
     let since = Instant::now();
     let piece = &mut space[at..at + PIECE_BYTES];
-    let (bytes, seconds) = cleared(&mut device, piece, end, &mut || since.elapsed().as_secs())?;
+    let sizes = (end, found.capacity);
+    let (bytes, seconds) = cleared(&mut device, piece, sizes, &mut || since.elapsed().as_secs())?;
     let line = format!(
         "observe: volume cleared whole: {volume} on {namespace} serial={serial}: {bytes} bytes read \
          as zeros in {seconds} s"
@@ -6484,6 +6517,8 @@ fn volume_read(bind: &[&str]) -> Result<(Cleared, String), String> {
         volume,
         bytes,
         seconds,
+        serial: serial.to_owned(),
+        capacity: found.capacity,
     };
     Ok((cleared, line))
 }
@@ -6796,6 +6831,10 @@ fn reserve_exclusive(
         Err(_) => None,
     };
     let note = crate::bind::supervise::killed(state).ok();
+    // The device that the bind behind the start bound, as the mappings record states it.
+    let bound = crate::bind::Mappings::ruled_at(state).ok();
+    let bound = bound.as_ref().and_then(|mappings| mappings.nvme.as_ref());
+    let bound = bound.map(|nvme| (nvme.serial.as_str(), nvme.capacity));
     let kept = Retained {
         serving,
         runs: runs.as_deref(),
@@ -6804,7 +6843,8 @@ fn reserve_exclusive(
         files: files.each_ref().map(Option::as_deref),
         kill: note.as_ref().map(Option::as_ref),
         stored,
-        cleared: Some(&cleared.volume),
+        cleared: Some(cleared),
+        bound,
     };
     let mark = |boot: &str| {
         marked(
@@ -8105,6 +8145,15 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         after_us: 131,
     };
     let (killed, left) = (noted(41, 100), noted(40, 90));
+    // The volume that the case read ahead of its start, and the device of the mappings record.
+    let zeroed = |volume: &str| Cleared {
+        volume: volume.to_owned(),
+        bytes: 137_438_953_472,
+        seconds: 612,
+        serial: "S4EWNX0R".to_owned(),
+        capacity: 137_438_953_472,
+    };
+    let (read, strayed) = (zeroed("vol-0a"), zeroed("vol-0b"));
     let shown = Retained {
         serving,
         runs: Some(&one),
@@ -8113,14 +8162,16 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         files: [Some(&fresh), Some(&own)],
         kill: Some(None),
         stored: Some(0),
-        cleared: Some("vol-0a"),
+        cleared: Some(&read),
+        bound: Some(("S4EWNX0R", 137_438_953_472)),
     };
     let line = shown.shown().expect("this cycle's state alone");
     let opening = "observe: retained state: none: the supervisor's record holds the one child of the \
                    readiness line, volume=vol-0a incarnation=2; its open is a fresh one at tenure 1.2; ";
     assert!(line.starts_with(opening), "{line}");
     let unread = "it holds the owner lock of the state directory; no kill file stands; no file store \
-                  stands; its volume is the one that the case read as zeros whole ahead of its start; \
+                  stands; its volume is the one that the case read as zeros whole ahead of its start, \
+                  by its name and by the serial and the capacity of the mappings record; \
                   not shown: that no other process held that lock between the look ahead of \
                   the start and this child's own lock, where the bind tool of the case's start takes \
                   it and gives it back; not read: the store's table";
@@ -8305,13 +8356,44 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         ),
         (
             Retained {
-                cleared: Some("vol-0b"),
+                cleared: Some(&strayed),
                 ..shown
             },
             format!(
                 "{altered}the volume that the case read as zeros whole, vol-0b, is not the one \
                  that the serving child's open file and registrant file name, vol-0a"
             ),
+        ),
+        // The device that was read is the bound one by its serial and its capacity: zeros read on
+        // one device are not credited to another of the same name.
+        (
+            Retained {
+                bound: Some(("S4EWNX0S", 137_438_953_472)),
+                ..shown
+            },
+            format!(
+                "{altered}the device that the case read as zeros whole, serial=S4EWNX0R of \
+                 137438953472 bytes, is not the one of the mappings record, serial=S4EWNX0S of \
+                 137438953472 bytes"
+            ),
+        ),
+        (
+            Retained {
+                bound: Some(("S4EWNX0R", 274_877_906_944)),
+                ..shown
+            },
+            format!(
+                "{altered}the device that the case read as zeros whole, serial=S4EWNX0R of \
+                 137438953472 bytes, is not the one of the mappings record, serial=S4EWNX0R of \
+                 274877906944 bytes"
+            ),
+        ),
+        (
+            Retained {
+                bound: None,
+                ..shown
+            },
+            format!("{unshown}the mappings record names no device that reads"),
         ),
     ];
     for (read, clause) in rows {
@@ -8930,6 +9012,17 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         .into_bytes()
     };
     let (own, elsewhere) = (registrant("vol-0a"), registrant("vol-0b"));
+    let zeros = Cleared {
+        volume: "vol-0a".to_owned(),
+        bytes: 137_438_953_472,
+        seconds: 612,
+        serial: "S4EWNX0R".to_owned(),
+        capacity: 137_438_953_472,
+    };
+    let moved_read = Cleared {
+        volume: "vol-0b".to_owned(),
+        ..zeros.clone()
+    };
     let kept = Retained {
         serving,
         runs: Some(&one),
@@ -8938,14 +9031,10 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         files: [Some(&fresh), Some(&own)],
         kill: Some(None),
         stored: Some(0),
-        cleared: Some("vol-0a"),
+        cleared: Some(&zeros),
+        bound: Some(("S4EWNX0R", 137_438_953_472)),
     };
     let shown: Result<String, String> = Ok("observe: exclusive use: shown".to_owned());
-    let zeros = Cleared {
-        volume: "vol-0a".to_owned(),
-        bytes: 137_438_953_472,
-        seconds: 612,
-    };
     let look =
         |owners, sole: Option<&Result<String, String>>, custody, kept: Option<&Retained<'_>>| {
             let held = kept.map(Retained::shown);
@@ -9079,19 +9168,15 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     );
     // A read of another volume than the serving child's: the volume's row reads `unread`.
     let strayed = Retained {
-        cleared: Some("vol-0b"),
+        cleared: Some(&moved_read),
         ..kept
     };
     let held = strayed.shown();
-    let other = Cleared {
-        volume: "vol-0b".to_owned(),
-        ..zeros.clone()
-    };
     let stray = look_rows(
         Some(1),
         (Some(&shown), Place::ThisCycle),
         Some((&strayed, &held)),
-        Some(&other),
+        Some(&moved_read),
         Some(boot),
         Some(false),
     );
@@ -9418,7 +9503,7 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
             last = looks.next().unwrap_or(last);
             last
         };
-        cleared(&mut device, &mut [0_u8; 4096], size, &mut clock)
+        cleared(&mut device, &mut [0_u8; 4096], (size, size), &mut clock)
     };
     let zeros = vec![0_u8; 10_000];
     assert_eq!(read(&zeros, 10_000, &[0, 1, 2, 3, 7]), Ok((10_000, 7)));
@@ -9440,6 +9525,11 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
         read(&zeros, 10_000, &[0, 1_500, 1_501]),
         Err("the read passed its bound of 1500 s at byte 8192 of 10000".to_owned())
     );
+    // A device of no byte is no volume that was read: an empty file passes every other holding.
+    assert_eq!(
+        read(&[], 0, &[0]),
+        Err("the device holds no byte: a capacity of 0 is no volume".to_owned())
+    );
     std::fs::remove_dir_all(&dir).unwrap();
     struct Failing;
     impl std::io::Read for Failing {
@@ -9448,8 +9538,13 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
         }
     }
     assert_eq!(
-        cleared(&mut Failing, &mut [0_u8; 4096], 10_000, &mut || 0),
+        cleared(&mut Failing, &mut [0_u8; 4096], (10_000, 10_000), &mut || 0),
         Err("the read failed at byte 0: the device is gone".to_owned())
+    );
+    // A device whose end is not the capacity that its resolution gave is not read at all.
+    assert_eq!(
+        cleared(&mut Failing, &mut [0_u8; 4096], (8_192, 10_000), &mut || 0),
+        Err("the device ends at byte 8192 and its capacity reads 10000".to_owned())
     );
 
     let bind = [
@@ -9489,6 +9584,8 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
         volume: "vol-0a".to_owned(),
         bytes: 137_438_953_472,
         seconds: 612,
+        serial: "S4EWNX0R".to_owned(),
+        capacity: 137_438_953_472,
     };
     assert_eq!(
         volume_row(Some(&read)),
