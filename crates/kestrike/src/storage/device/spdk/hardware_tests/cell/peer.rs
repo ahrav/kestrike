@@ -397,6 +397,18 @@ struct Mail {
     gone: bool,
 }
 
+/// The advance that a case plants for the first thread's first session. Outside a test build the member holds no value: a member behind `#[cfg(test)]` among a macro's tokens is an element whose end the receipt verifier's census cannot read, so the member stands in both builds and its type differs. [`Turns`] follows the same rule.
+#[cfg(test)]
+type EarlyNs = std::sync::atomic::AtomicU64;
+#[cfg(not(test))]
+type EarlyNs = ();
+
+/// The turn of a scene's clock that a joined watcher takes.
+#[cfg(test)]
+type Turns = Option<loads::turns::Seat>;
+#[cfg(not(test))]
+type Turns = ();
+
 #[derive(Default)]
 pub(super) struct Shared {
     go: AtomicBool,
@@ -406,8 +418,14 @@ pub(super) struct Shared {
     state: AtomicU8,
     most: [AtomicU32; 3],
     mail: Mutex<Mail>,
-    #[cfg(test)]
-    early_ns: std::sync::atomic::AtomicU64,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case plants the advance and a test build takes it; outside one the member holds no value"
+        )
+    )]
+    early_ns: EarlyNs,
 }
 
 impl Shared {
@@ -513,8 +531,14 @@ struct Joined {
     watcher: Watcher,
     shared: Arc<Shared>,
     /// The turn of a scene's clock that this watcher takes, as a thread of its own would.
-    #[cfg(test)]
-    turns: Option<loads::turns::Seat>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a test build takes the turn and gives it back; outside one the member holds no value"
+        )
+    )]
+    turns: Turns,
 }
 
 static BOARDS: Mutex<Vec<Arc<Board>>> = Mutex::new(Vec::new());
@@ -529,8 +553,12 @@ impl Board {
         let one = Joined {
             watcher,
             shared: Arc::clone(shared),
-            #[cfg(test)]
+            turns: Turns::default(),
+        };
+        #[cfg(test)]
+        let one = Joined {
             turns: loads::turns::another(),
+            ..one
         };
         if let Some(board) = boards.iter().find(|board| board.cpu == cpu) {
             board.waiting().push(one);
@@ -580,13 +608,12 @@ impl Board {
                 } else {
                     let one = &mut held[at];
                     #[cfg(test)]
-                    loads::turns::hold(one.turns.take());
+                    let () = loads::turns::hold(one.turns.take());
                     one.watcher.round(&watched_clock);
                     #[cfg(test)]
-                    {
-                        loads::turns::read();
-                        one.turns = loads::turns::leave();
-                    }
+                    let _ = loads::turns::read();
+                    #[cfg(test)]
+                    let () = one.turns = loads::turns::leave();
                     at += 1;
                 }
             }
@@ -664,13 +691,13 @@ impl<'s> Peer<'s> {
                     .name("cell-watch".to_owned())
                     .spawn_scoped(scope, move || {
                         #[cfg(test)]
-                        loads::turns::hold(turns);
+                        let () = loads::turns::hold(turns);
                         if let Err(failed) = seat(Some(cpu)) {
                             state.mail().failed.get_or_insert(failed);
                         }
                         watcher.run(watched_clock, || {
                             #[cfg(test)]
-                            loads::turns::read();
+                            let _ = loads::turns::read();
                             state.stopped()
                         });
                     })?;
@@ -693,7 +720,7 @@ impl<'s> Peer<'s> {
                 .name("cell-peer".to_owned())
                 .spawn_scoped(scope, move || {
                     #[cfg(test)]
-                    loads::turns::hold(turns);
+                    let () = loads::turns::hold(turns);
                     let load = (bodies, classes);
                     let ran = match form {
                         Form::Client => run(theirs, &wire, load, (cpu, ttl_ms), &state),
@@ -1702,7 +1729,7 @@ impl loads::Peer for Peer<'_> {
         let begin = begins(now.saturating_add(LEAD_NS));
         let until = span_ns.map(|span| from.unwrap_or(begin).saturating_add(span));
         #[cfg(test)]
-        loads::turns::idle_until(begin.saturating_add(sends.first().map_or(0, |send| send.at)));
+        let () = loads::turns::idle_until(begin.saturating_add(sends.first().map_or(0, |send| send.at)));
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
             .collect();
