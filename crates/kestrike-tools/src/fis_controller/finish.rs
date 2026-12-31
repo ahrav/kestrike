@@ -9,8 +9,8 @@
 //! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
 //! read stops at the host module's budget of a receipt, and a longer file is no readable receipt:
 //! the lane writes the receipt with the run's authority, and the budget guards the controller's
-//! memory. The scan of the log keeps one line at a time and no more of it than a path can be
-//! long. Invalid UTF-8
+//! memory. The scan of the log keeps one line at a time, and of it no more than the prefix
+//! `receipt: `, [`RECEIPT_PATH_BYTES`] bytes of path and one byte more. Invalid UTF-8
 //! sequences, including surrogate encodings, make the receipt unreadable. The JSON reader refuses
 //! a leading byte order mark, so a receipt that starts with one is unreadable. Under `O_NONBLOCK`
 //! the open fails at once for a file under another process's write lease, and that file yields no
