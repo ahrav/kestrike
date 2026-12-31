@@ -64,13 +64,13 @@ use super::crash::{Handed, failed, reported, window};
 use super::instants::{line, recorded};
 use super::status;
 use crate::failover::records::{
-    FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD,
+    FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD, VolumeId,
     VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Phase, VolumeEntry};
 use crate::index::KeyHasher;
 use crate::native::Environment;
-use crate::net::ownership::session_of;
+use crate::net::ownership::{Shard, session_of};
 use crate::storage::device::BlockWrite;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
@@ -242,10 +242,18 @@ pub(super) struct Damaged {
     pub(super) damage: Option<Struck>,
     /// The rows of the ledger at the step. They hold every act of the pattern.
     pub(super) lines: u64,
+    /// The shard of the record that the step read, and the volume that it names active.
+    pub(super) shard: u32,
+    pub(super) volume: String,
 }
 
 impl Damaged {
-    fn of(base: &Base, (ordinal, lines): (u64, u64), word: Word, found: Found) -> Self {
+    fn of(
+        base: &Base,
+        (ordinal, lines): (u64, u64),
+        (word, shard): (Word, &ShardRecord),
+        found: Found,
+    ) -> Self {
         Self {
             form: FORM,
             run: base.run.clone(),
@@ -257,13 +265,19 @@ impl Damaged {
             changed: found.damage.as_ref().map_or(0, |_| BURST as u64),
             damage: found.damage,
             lines,
+            shard: shard.shard.get(),
+            volume: shard.active.as_str().to_owned(),
         }
     }
 
     /// Whether the members are ones that the step writes together over `pattern`.
     fn formed(&self, pattern: &Pattern) -> bool {
+        let named = Shard::new(self.shard).is_some() && VolumeId::new(&self.volume).is_some();
+        if !named || self.units == 0 {
+            return false;
+        }
         let Some(damage) = &self.damage else {
-            return self.word == Word::None && self.changed == 0 && self.units > 0;
+            return self.word == Word::None && self.changed == 0;
         };
         let below = |lsn| self.certified.is_some_and(|certified| lsn < certified);
         // A slot's unit stands no lower than behind the units of the same slot ahead of it.
@@ -283,7 +297,6 @@ impl Damaged {
             text.len() == 64 && text.bytes().all(digit)
         };
         placed
-            && self.units > 0
             && self.changed == BURST as u64
             && start % UNIT == 0
             && start / UNIT >= FIRST_SLOT_UNIT + lowest
@@ -898,6 +911,24 @@ fn plain(exercise: &Exercise) -> Result<(), String> {
     }
 }
 
+/// The open of start `ordinal`, which the cache's owner accepted.
+///
+/// # Errors
+///
+/// The reason, for a start with no start record, with none that reads or with no such open.
+fn accepted(dir: &Path, base: &Base, ordinal: u64) -> Result<Opening, String> {
+    let open = match ordinal {
+        0 => None,
+        _ => {
+            started(dir, ordinal, base)?;
+            opening(dir, ordinal, base)?.map(|(open, _)| open)
+        }
+    };
+    let cached = |open: &Opening| matches!(open.composition, Composition::Cache { .. });
+    open.filter(|open| open.open != Opened::Refused && cached(open))
+        .ok_or_else(|| format!("start {ordinal} left no accepted open of the gated owner"))
+}
+
 /// The ordinal of the start that follows the step, in a cycle whose last start opened as the cache's owner and in which
 /// no step went ahead of a write (ONE-DAMAGE).
 ///
@@ -910,19 +941,7 @@ fn following(exercise: &Exercise) -> Result<u64, String> {
     plain(exercise)?;
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     none_above(dir, last)?;
-    let open = match last {
-        0 => None,
-        _ => {
-            started(dir, last, base)?;
-            opening(dir, last, base)?.map(|(open, _)| open)
-        }
-    };
-    let cached = |open: &Opening| matches!(open.composition, Composition::Cache { .. });
-    if !open.is_some_and(|open| open.open != Opened::Refused && cached(&open)) {
-        return Err(format!(
-            "start {last} left no accepted open of the gated owner"
-        ));
-    }
+    accepted(dir, base, last)?;
     let next = last
         .checked_add(1)
         .ok_or("the cycle's starts are past u64")?;
@@ -1066,7 +1085,8 @@ pub(super) fn stepped<U: Units>(
         Err(Unstruck::Refused(why)) => return usage(&why),
         Err(Unstruck::Failed(why)) => return failed(&why),
     };
-    let record = Damaged::of(base, (ordinal, lines), word, found);
+    let shard = &stepping.stored.shard;
+    let record = Damaged::of(base, (ordinal, lines), (word, shard), found);
     let name = record_name(RECORD, ordinal);
     if let Err(error) = state::lodged_first(dir, &name, line(&record).as_bytes()) {
         return failed(&format!("{name}: {:?}", error.kind()));
@@ -1314,7 +1334,7 @@ impl<C: Call> Call for Noting<'_, C> {
 }
 
 /// What the owner of a judged start said of its load: its open record, and the last status that it published with
-/// the entry of its volume.
+/// the entry of its volume. A status or an entry of another shard, volume or tenure is none of that owner's.
 struct Account {
     ordinal: u64,
     open: Opening,
@@ -1328,21 +1348,31 @@ struct Account {
 }
 
 impl Account {
-    fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Self, String> {
+    /// The account of start `ordinal` for the shard and the volume that `record` names.
+    fn read(dir: &Path, base: &Base, ordinal: u64, record: &Damaged) -> Result<Self, String> {
         started(dir, ordinal, base)?;
         let name = record_name("open", ordinal);
         let read = opening(dir, ordinal, base)?;
         let (open, line) = read.ok_or_else(|| format!("{name} is missing"))?;
         let stated: Value =
             serde_json::from_str(&line).map_err(|error| format!("{name}: {error}"))?;
-        let read = status::last(dir, base, ordinal);
+        let status = record_name(status::STATUS, ordinal);
+        let own = |shard: Shard, volume: &VolumeId| {
+            (shard.get(), volume.as_str()) == (record.shard, record.volume.as_str())
+        };
+        let read = status::last(dir, base, ordinal).and_then(|(read, ended)| {
+            let entry = read.entry.as_ref();
+            let one = own(read.shard, &read.volume)
+                && entry.is_none_or(|entry| own(entry.shard, &entry.volume));
+            let other = || format!("{status} is of another shard or volume than the step's");
+            one.then_some((read, ended)).ok_or_else(other)
+        });
         let bare = read.as_ref().is_ok_and(|(status, ended)| {
             *ended && status.phase == Phase::Starting && status.entry.is_none()
         });
-        let entry = read.and_then(|(status, _)| {
-            let name = record_name(status::STATUS, ordinal);
-            let lacks = || format!("{name}, of phase {:?}, holds no entry", status.phase);
-            status.entry.ok_or_else(lacks)
+        let entry = read.and_then(|(read, _)| {
+            let lacks = || format!("{status}, of phase {:?}, holds no entry", read.phase);
+            read.entry.ok_or_else(lacks)
         });
         Ok(Self {
             ordinal,
@@ -1351,6 +1381,28 @@ impl Account {
             entry,
             bare,
         })
+    }
+
+    /// Takes the entry away where its tenure is not this start's. An accepted open names its session. A refused one
+    /// names none of its own: its tenure stands behind that of the accepted open `ahead` of the step and ahead of the
+    /// `next` start's.
+    fn tenured(&mut self, ahead: Option<u64>, next: Option<u64>) {
+        let Ok(entry) = &self.entry else {
+            return;
+        };
+        let tenure = entry.tenure;
+        let session =
+            tenure.map(|(generation, epoch)| session_of(generation.get() as u32, epoch.get()));
+        let own = match self.open.open {
+            Opened::Refused => session > ahead && next.is_none_or(|next| session < Some(next)),
+            Opened::Warm | Opened::Cold => session.is_some() && session == self.open.session,
+        };
+        if !own {
+            let name = record_name(status::STATUS, self.ordinal);
+            self.entry = Err(format!(
+                "{name} holds the entry of another tenure: {tenure:?}"
+            ));
+        }
     }
 
     /// # Errors
@@ -1609,7 +1661,8 @@ impl Judging<'_> {
 ///
 /// # Errors
 ///
-/// The reason why the cycle gets no verdict: a cycle that is not [`plain`], a record of the step that is absent, that
+/// The reason why the cycle gets no verdict: a cycle that is not [`plain`], too few starts for the word, a start ahead
+/// of the step with no [`accepted`] open, a record of the step that is absent, that
 /// [`Damaged::read`] refuses or that does not stand ahead of the starts its word asks for, another record of the step
 /// in the cycle, an attempt of the step other than the one of a record that states damage, a start whose open record does not read, and a warm start over a reading of the clock by which the
 /// cache holds no entry of an earlier process.
@@ -1617,13 +1670,14 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     plain(exercise)?;
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    let first = (last.saturating_add(1)).saturating_sub(word.starts());
-    if first < 2 {
+    let first = last.checked_sub(word.starts() - 1);
+    let first = first.filter(|first| *first > 1).ok_or_else(|| {
         let (word, starts) = (word.word(), word.starts());
-        return Err(format!(
+        format!(
             "the last start is {last}, and {word} takes one ahead of the step and {starts} behind it"
-        ));
-    }
+        )
+    })?;
+    let ahead = accepted(dir, base, first - 1)?;
     let (pattern, _) = exercise.loaded()?;
     let record = Damaged::read(dir, base, first, (word, &pattern))?;
     let listed = |kind: &str| {
@@ -1644,8 +1698,13 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
             word.word()
         ));
     }
-    let starts = (first..=last).map(|ordinal| Account::read(dir, base, ordinal));
-    let starts: Vec<Account> = starts.collect::<Result<_, _>>()?;
+    let starts = (first..=last).map(|ordinal| Account::read(dir, base, ordinal, &record));
+    let mut starts: Vec<Account> = starts.collect::<Result<_, _>>()?;
+    let mut next = None;
+    for start in starts.iter_mut().rev() {
+        start.tenured(ahead.session, next);
+        next = start.open.session;
+    }
     match starts.iter().find(|start| start.open.emptied()) {
         Some(start) => Err(format!(
             "start {} opened over an untrusted reading of the clock and holds no entry of an earlier process",

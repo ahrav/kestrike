@@ -39,10 +39,11 @@ use super::owner::{TIME_CEILING_NS, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, shape, shard_read, tenured_by};
 use super::status;
 use crate::failover::records::{
-    Ancestry, Layout, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
+    Ancestry, Layout, Record, ShardRecord, Suffix, VolumeId, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Metadata, Phase, Retention, VolumeEntry};
 use crate::host::link::Status;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::{BufferArena, IO_UNIT};
 
 use crate::storage::owner_fixture::TestPlatform;
@@ -787,6 +788,12 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             ),
             ("a serving phase", |status, _| status.phase = Phase::Serving),
             ("no end", |_, ended| *ended = false),
+            ("another shard", |status, _| {
+                status.shard = Shard::new(2).unwrap();
+            }),
+            ("another volume", |status, _| {
+                status.volume = VolumeId::new("vol-0fedcba9876543210").unwrap();
+            }),
         ] {
             let start = status(2, edit);
             assert_eq!(start, (2, None), "{word:?}: no entry beside {what}");
@@ -820,6 +827,31 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     holds(&control, "opened warm", Value::Null);
 }
 
+/// The tenure of `epoch` in the shard's one generation: the starts of a cycle take the epochs 2, 4 and 6 in their order.
+fn tenure(epoch: u32) -> Option<(ShardGeneration, ActivatedEpoch)> {
+    ShardGeneration::new(1).zip(ActivatedEpoch::new(epoch))
+}
+
+/// A change of one member of an entry.
+type Changed = fn(&mut VolumeEntry);
+
+/// The changes that make a judged start's entry another owner's.
+const OTHERS: [(&str, Changed); 5] = [
+    ("another shard", |entry| {
+        entry.shard = Shard::new(2).unwrap()
+    }),
+    ("another volume", |entry| {
+        entry.volume = VolumeId::new("vol-0fedcba9876543210").unwrap();
+    }),
+    ("the tenure ahead of the step", |entry| {
+        entry.tenure = tenure(2)
+    }),
+    ("a tenure behind the last start", |entry| {
+        entry.tenure = tenure(8)
+    }),
+    ("no tenure", |entry| entry.tenure = None),
+];
+
 /// The account of a warm load that met no damage.
 const CLEAN: Retention = Retention {
     first_damage: None,
@@ -841,9 +873,10 @@ const CLEAN: Retention = Retention {
 };
 
 /// Where the refused start's status holds an entry, that entry is its account: it states the refusal, its cause and
-/// the one damaged suffix, and the cold start's entry states the fallback.
+/// the one damaged suffix, and the cold start's entry states the fallback. Each entry is of its own start's tenure.
 ///
-/// Rejects a check that reads the open record alone beside an entry that says otherwise.
+/// Rejects a check that reads the open record alone beside an entry that says otherwise, and one that takes the entry
+/// of another start, shard or volume for the judged owner's.
 #[test]
 fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suffix() {
     let behind = Behind::of(Left::Suffix, Word::JournalCertified);
@@ -851,6 +884,7 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
     let own = own.0.entry.expect("the cold start's entry");
     let stale = (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved));
     let refused = VolumeEntry {
+        tenure: tenure(4),
         metadata: Some(Metadata::Unloadable),
         load_refusal: stale.0,
         load_cause: stale.1,
@@ -879,6 +913,24 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
     assert_eq!(passed, (0, Some("opened cold".to_owned())));
     let report = behind.cycle.report(3);
     assert_eq!(report["damage"]["account"], Value::Null, "{report}");
+
+    let edited = |entry: VolumeEntry, edit: fn(&mut VolumeEntry)| {
+        let mut entry = entry;
+        edit(&mut entry);
+        entry
+    };
+    for (what, edit) in OTHERS {
+        let first = judged(edited(refused, edit), fell);
+        assert_eq!(first, (2, None), "the refused start's entry is of {what}");
+        let second = judged(refused, edited(fell, edit));
+        assert_eq!(second, (2, None), "the cold start's entry is of {what}");
+    }
+    let second = judged(edited(refused, |entry| entry.tenure = tenure(6)), fell);
+    assert_eq!(
+        second,
+        (2, None),
+        "the entry of the second start as the first's"
+    );
 
     let kept = |edit: fn(&mut Retention)| {
         let mut entry = refused;
@@ -987,8 +1039,8 @@ fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
 
 /// P-DM-5. The check gives no verdict, exits 2 and publishes no report where the damage is not shown for the starts it
 /// judges: a record that is absent, malformed, of another run, cycle or start, or of another word than the
-/// variable's, a second record, and a judged start with no entry. A cycle with no step's record is the standing
-/// check's to judge (P-DM-7).
+/// variable's, a second record, a start ahead of the step that opened nothing, and a judged start with no entry or
+/// with another owner's. A cycle with no step's record is the standing check's to judge (P-DM-7).
 ///
 /// Rejects a verdict on a cycle whose damage is the check's assumption.
 #[test]
@@ -1058,6 +1110,22 @@ fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
         let judged = behind.changed(&[("status", 2, change)], &behind.served);
         assert_eq!(judged, (2, None), "a judged start with no entry");
     }
+    for (what, edit) in OTHERS {
+        let other = |_: &str| behind.status(2, |status, _| edit(status.entry.as_mut().unwrap()));
+        let judged = behind.changed(&[("status", 2, &other)], &behind.served);
+        assert_eq!(judged, (2, None), "an entry of {what}");
+    }
+    for kind in ["start", "open"] {
+        let judged = behind.changed(&[(kind, 1, &|_| None)], &behind.served);
+        assert_eq!(judged, (2, None), "no {kind} record ahead of the step");
+    }
+    let refused = |text: &str| {
+        edited(text, |open| {
+            (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
+        })
+    };
+    let judged = behind.changed(&[("open", 1, &refused)], &behind.served);
+    assert_eq!(judged, (2, None), "a refused start ahead of the step");
     let untrusted = |text: &str| {
         edited(text, |open| {
             let reason = "UnorderedWriter";
@@ -1088,6 +1156,34 @@ fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
     let (exit, out) = checked(&replacing, behind.word, served);
     assert_eq!((exit, out.as_str()), (2, ""), "a cycle with an event");
     holds(&behind, "opened warm", Value::Null);
+}
+
+/// The last start that a cycle can number is judged as every other: the step's record and the start ahead of it stand
+/// below it.
+///
+/// Rejects a check that counts the starts behind the step past the last ordinal.
+#[test]
+fn a_cycle_whose_last_start_has_the_last_ordinal_is_judged() {
+    let behind = Behind::of(Left::Slot, Word::CheckpointUnit);
+    let (dir, served) = (behind.cycle.dir(), behind.served.clone());
+    std::fs::remove_file(dir.join(record_name("check", 2))).unwrap();
+    std::fs::write(dir.join(LEDGER), &behind.ledger).unwrap();
+    for (own, last) in [(1, u64::MAX - 1), (2, u64::MAX)] {
+        let ordinal = |ordinal: u64| format!("\"ordinal\":{ordinal}");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let Some(kind) = name.strip_suffix(&format!(".{own}")) else {
+                continue;
+            };
+            let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+            let text = text.replacen(&ordinal(own), &ordinal(last), 1);
+            std::fs::write(dir.join(format!("{kind}.{last}")), text).unwrap();
+            std::fs::remove_file(dir.join(&name)).unwrap();
+        }
+    }
+    let connect = |_: &Exercise, _: &Acts, _: &Opening| Ok(served);
+    let (exit, out) = checked(&behind.cycle.exercise, behind.word, connect);
+    assert_eq!((exit, coded(&out).as_deref()), (0, Some("opened warm")), "{out}");
 }
 
 /// P-DM-5. A record that names the cycle and its start gives no verdict where no step writes its members together, and

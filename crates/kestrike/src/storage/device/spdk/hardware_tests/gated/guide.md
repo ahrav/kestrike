@@ -3771,6 +3771,7 @@ that is the program's rendering of it. The ordinal is that of the start that fol
 | `damage.takes` | for a unit, each key and version of the pattern with a row on it; for a block, each key and version of the pattern that a record at or behind it in the suffix inserts or removes |
 | `damage.refilled` | for a unit, the fills that a whole record of a suffix makes for a key of `takes` where that record is the key's last; empty for a block |
 | `lines` | the rows of the ledger at the step, which hold every act of the pattern |
+| `shard`, `volume` | the shard of the record that the step read, and the volume that it names active |
 
 ### damage_check
 
@@ -3823,8 +3824,12 @@ starts it judges:
   hold the range to the device's layout, or the lists to the device;
 - an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage;
 - the cycle has an event or a peer, or is a takeover's;
-- the cycle holds another record of the step, or too few starts for the word;
-- a judged start's status is absent, does not decode or holds no entry of the volume, but on the road above;
+- the cycle holds another record of the step, too few starts for the word, or a start ahead of the step that opened
+  nothing as the cache's owner;
+- a judged start's status is absent, does not decode or holds no entry of the volume, but on the road above. A
+  status or an entry of another shard or volume than the step's record names is none, and so is an entry of another
+  tenure than the start's. An accepted open names its session. The refused start's tenure stands behind that of the
+  accepted open ahead of the step and ahead of the last start's;
 - the ledger's rows ahead of the step, which the record counts, are gone or lack an act of the pattern;
 - a judged warm start states a clock reading by which the cache holds no entry of an earlier process.
 
