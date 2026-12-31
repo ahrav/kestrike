@@ -322,7 +322,22 @@ Pull requests and pushes to `main` run, in dependency order:
    of another package it places nothing, and one whose command the check does
    not read is refused; the entry of 2026-12-21 on `select-tests check` in
    `docs/DECISIONS.md` gives examples of the commands the check reads, what
-   it reads as no path, and its limits.
+   it reads as no path, and its limits. The path of a documentation step is
+   left unread as such where it stands behind `--doc` on a line that is
+   `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
+   `"${NAME[@]}"`, then `test`, any plain words, `--doc` and words to the line's
+   end, every word but those two quoted ones of letters, digits and
+   `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
+   `--lib` in the line's code. On a documentation step of another form the
+   check judges the paths left after its comment and `--skip` rules as the
+   sentence ahead of this one states, so a step of the kernel package that
+   writes out a path of `host` or `storage` as its filter in another form is
+   refused until its writer extends the form in `documented`
+   of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
+   [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
+   state that form, the one of a list's entry and their limits. The check reads
+   the script as it is written: it sees no path that Bash builds by an expansion
+   or out of quoted parts, as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -5826,7 +5841,10 @@ of the kernel package where, by the check's rules, no target that the
 command selects builds it, passes one on a command of another package, and
 refuses one whose command it does not read, as the entry of 2026-12-21 on
 `select-tests check` in `docs/DECISIONS.md` illustrates with examples of the
-commands it reads, what it reads as no path, and its limits,
+commands it reads, what it reads as no path, and its limits, with the two
+readings of a documentation case replaced by the
+[decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
+of 2026-12-31,
 and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
 each test of that target a `workspace` record cites; the pre-push hook
@@ -9728,7 +9746,7 @@ records with `"outcome": "timeout"`, without a class:
   job is disabled with no coverage credit until this runner is provisioned.
 
 The review workflow uses the `pull_request_target` trigger, so each review runs
-the base branch's copy of the workflow, and it runs for pull requests into
+the workflow as the default branch holds it, and it runs for pull requests into
 `main` from branches of this repository. The pinned action runs the review for
 an event of a person with write access to the repository or of the GitHub App
 `kestrike-swarm`, the one name its `allowed_bots` input holds, and fails the
