@@ -1262,7 +1262,7 @@ Give every client of a service the same slot order, count, key function and decl
 An owner spreads a session's fragments over eight source ports, and the network keeps no order between two of them. The client takes a fragment that up to 1,024 later frames of its session have passed. It refuses one that comes later still and counts it in `stale`. The get asks for that fragment again after 500 microseconds, so it ends late, or `Expired` at its deadline.
 
 - **What a rising `stale` means.** One flow between an owner and this client runs far behind the others. A few such frames are no fault. A count that rises for as long as the gets run is one: the owner sends the same fragments twice, and the client's rate falls.
-- **What to do.** Ask this client for fewer bytes a second, or give a part of the gets to a second client process with a network function of its own. Look at where the two hosts stand as well: outside a shared cluster placement group the provider holds one flow to 5 gigabits a second, so the eight flows of one owner to 40.
+- **What to do.** Ask this client for fewer bytes a second, or give a part of the gets to a second client process with a network function of its own.
 - **`received` tells a lost frame from a late one.** Where an owner sent more frames than `received` rose by, the network or the card lost the rest.
 
 ### The client port's counts

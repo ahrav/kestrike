@@ -1138,10 +1138,10 @@ the puts, and the start ends with the same words where the lower counts leave
 a client no place.
 
 A client process has one polling thread, and that thread bounds what the
-process reads. In one run it carried 16,958 bodies of 241,011 bytes a second,
-32.7 gigabits, on an i9g.48xlarge beside one owner on a local drive. A service
-that asks for more runs a second client process, with a network function of its
-own.
+process reads. In one run on an i9g.48xlarge, beside one owner on a local drive,
+it carried 16,938 bodies of 241,011 bytes a second where 17,000 were asked, 32.7
+gigabits, and 14,653 where 20,000 were. A service that asks for more than the
+first runs a second client process, with a network function of its own.
 
 **What a client may have open.** Of two or more clients each has gets of its
 own: half of an even share of the owner's gets, rounded up. No other client

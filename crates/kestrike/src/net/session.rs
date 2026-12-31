@@ -154,7 +154,7 @@ pub struct SessionReport {
 ///
 /// A sender spreads a session's DATA over eight source ports, and the network keeps no order between two of them, while one sequence runs over every request of the session. A receiver waits [`GAP_WAIT_US`](super::fetch::GAP_WAIT_US), 500 microseconds, for a fragment that others passed before it has the fragment sent again. In that time a link of 100 gigabits a second carries 742 full frames of 8,426 bytes; the count is the next power of two.
 ///
-/// The count is of frames and not of time. It spans those 500 microseconds up to some 2 million frames a second, which full frames reach on no link of 100 gigabits and short ones can pass. A frame that more than the window's numbers passed is refused as stale, and its fragment comes again by the receiver's own request.
+/// The count is of frames and not of time. It spans those 500 microseconds up to some 2 million frames a second, which full frames reach on no link of 100 gigabits and short ones can pass. It bounds no flow's delay: a frame that more than the window's numbers passed is refused as stale, whatever made it late, and its fragment comes again by the receiver's own request.
 const FLOWS_APART: usize = 1_024;
 
 /// A pending or active session's identity. Its epoch is at least 1: an owner issues epochs from 1, and the codec requires a nonzero epoch on every bootstrap kind but HELLO.
