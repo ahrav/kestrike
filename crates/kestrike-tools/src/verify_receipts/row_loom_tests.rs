@@ -578,12 +578,12 @@ fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two
 /// The two readings of Cargo's configuration start a Cargo in the copy's worktree, and files of
 /// the command follow each, the lane's receipt behind the second. A stand-in Cargo moves the
 /// worktree it runs in and leaves a link at its name, and each reading refuses the copy by that
-/// name. One that fails is not known to have ended, and each reading then ends with its own
-/// words and keeps the copy. The refusal is read of the reading itself: the copy's removal would
+/// name. One that fails has ended, and each reading then ends with its own
+/// words and leaves no copy. The refusal is read of the reading itself: the copy's removal would
 /// refuse the moved one in the same words, behind every file that the command had written by
 /// then. The control is a Cargo that prints an empty table.
 #[test]
-fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_keeps_it() {
+fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_is_refused() {
     let repository = repository("row-loom-config", &[("a.txt", b"a\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
@@ -599,7 +599,7 @@ fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_keeps_it() {
             Some("/tree is not the directory that the run made there"),
             1,
         ),
-        ("exit 7\n", Some("cannot be read, so no "), 1),
+        ("exit 7\n", Some("cannot be read, so no "), 0),
     ] {
         fs::write(&cargo, format!("#!/bin/sh\n{acts}echo '{{}}'\n")).expect("it is written");
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
@@ -616,20 +616,18 @@ fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_keeps_it() {
                     true => unlocked(&environ, copy),
                     false => configured(&environ, copy, "behind the lane"),
                 };
-                read = ended
-                    .as_ref()
-                    .map(|()| ())
-                    .map_err(|refused| refused.reason().to_string());
+                read = match &ended {
+                    Ok(()) => Ok(()),
+                    Err(refused) => Err(refused.reason().to_string()),
+                };
                 ended
             });
             assert_eq!(within.is_ok(), read.is_ok(), "{acts:?}, {unlocks}");
             match (said, read) {
                 (None, read) => assert_eq!(read, Ok(()), "{unlocks}"),
                 (Some(said), Err(reason)) => {
-                    assert!(
-                        reason.contains(said) && reason.contains(" is kept"),
-                        "{reason}"
-                    );
+                    let stays = reason.contains(" is kept");
+                    assert!(reason.contains(said) && stays == (kept == 1), "{reason}");
                 }
                 (Some(said), Ok(())) => panic!("{unlocks}: no refusal says {said}"),
             }

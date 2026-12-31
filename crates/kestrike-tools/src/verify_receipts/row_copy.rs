@@ -81,6 +81,7 @@ use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha1::Sha1;
 
@@ -89,6 +90,7 @@ use super::fault::Fault;
 use super::pointer_sides::Tree;
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
+use crate::json::Object;
 use crate::ownership::{foreign_toolchain_paths, real_uid};
 use crate::paths::realpath;
 use crate::red_green::tree::{
@@ -96,6 +98,7 @@ use crate::red_green::tree::{
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
+use crate::tools::cargo_config::{Unread, merged};
 use crate::tools::pre_push_checks::{Made, Stray, Worktree, scratch_refusal, strayed};
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
@@ -385,7 +388,7 @@ pub(super) struct Scratch<'a> {
     commit: String,
     entries: Entries,
     open: bool,
-    /// Whether the copy stays behind the run: set by [`Scratch::kept`] and [`Scratch::stands`].
+    /// Whether the copy stays behind the run: set by [`Scratch::stays`] and [`Scratch::stands`].
     keep: Cell<bool>,
 }
 
@@ -393,7 +396,7 @@ impl<'a> Scratch<'a> {
     /// `within` makes a scratch copy of `commit`, runs `work` on it and removes the copy: the
     /// end of `work` where the removal passed, and a refusal where it failed, which names both
     /// where both failed. A panic of `work` removes what it can. A copy that `work` marked
-    /// through [`Scratch::kept`] or [`Scratch::stands`] is not removed, and the run ends with
+    /// through [`Scratch::stays`] or [`Scratch::stands`] is not removed, and the run ends with
     /// the error of `work`, which names the copy.
     ///
     /// # Errors
@@ -640,6 +643,39 @@ impl<'a> Scratch<'a> {
         )
     }
 
+    /// `config` is the Cargo configuration in effect at the worktree's top, read by [`merged`]
+    /// under `environ`, within `limit`, by the toolchain that `STABLE` names there or by the
+    /// caller's own Cargo. `at` opens the sentence of a refusal, and `ruled` ends it: what a
+    /// configuration that was not read leaves open.
+    ///
+    /// # Errors
+    ///
+    /// The reading gave no table: behind [`Unread::Running`] the copy stays, by
+    /// [`Scratch::stays`], and behind [`Unread::Ended`] it is removed as behind any refusal. Or
+    /// the copy does not stand behind that Cargo, by [`Scratch::stands`].
+    pub(super) fn config(
+        &self,
+        environ: &Environ,
+        limit: Duration,
+        at: &str,
+        ruled: &str,
+    ) -> Result<Object, Fault> {
+        let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
+        let read = merged(environ, self.tree().as_os_str(), stable, limit);
+        let config = read.map_err(|unread| {
+            let stays = match unread {
+                Unread::Running(_) => format!("; {}", self.stays()),
+                Unread::Ended(_) => String::new(),
+            };
+            let why = String::from(unread);
+            refusal(format!(
+                "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so {ruled}: {why}{stays}"
+            ))
+        })?;
+        self.stands()?;
+        Ok(config)
+    }
+
     /// `differs` is the first path at which the copy's worktree differs from the commit's
     /// entries, or `None`. With `changed`, a tree-relative path and bytes, the commit's regular
     /// file at that path is compared as those bytes, so `None` says that the copy differs from
@@ -664,7 +700,7 @@ impl<'a> Scratch<'a> {
     }
 
     /// `close` removes the worktree and the scratch directory, and ends the copy: a copy that
-    /// could not be removed is not removed again at its drop. A copy that [`Scratch::kept`] or
+    /// could not be removed is not removed again at its drop. A copy that [`Scratch::stays`] or
     /// [`Scratch::stands`] marked stays as it stands.
     ///
     /// # Errors

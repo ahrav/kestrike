@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Bounds, Control, LIMIT, Reading, printed, supervised};
+use super::{Bounds, Control, LIMIT, Reading, Unread, printed, supervised};
 use crate::json::Object;
 use crate::process::{GRACE, Held, Interrupt, Interrupted, held};
 
@@ -55,7 +55,7 @@ impl Control for &mut Scripted {
     }
 }
 
-type Ended = Result<Result<Object, String>, Interrupted>;
+type Ended = Result<Result<Object, Unread>, Interrupted>;
 
 /// `watched` panics if the receive times out after [`WATCH`] or the worker disconnects before
 /// sending a value. The elapsed time includes thread startup and result delivery.
@@ -104,7 +104,9 @@ fn a_child_that_stays_unreaped_behind_sigkill_past_the_limit_is_an_explicit_refu
     let (ended, child) = ended(Scripted::default(), reading, Interrupt::new());
     assert_eq!(
         ended,
-        Ok(Err(format!("did not end within 0.05 seconds; {UNREAPED}")))
+        Ok(Err(Unread::Running(format!(
+            "did not end within 0.05 seconds; {UNREAPED}"
+        ))))
     );
     assert_eq!(child.kills, 1);
 }
@@ -115,7 +117,9 @@ fn a_child_that_stays_unreaped_behind_sigkill_at_a_recorded_signal_is_an_explici
     let (ended, child) = ended(Scripted::default(), reading, interrupted(libc::SIGTERM));
     assert_eq!(
         ended,
-        Ok(Err(format!("was interrupted by signal 15; {UNREAPED}")))
+        Ok(Err(Unread::Running(format!(
+            "was interrupted by signal 15; {UNREAPED}"
+        ))))
     );
     assert_eq!(child.kills, 1);
 }
@@ -126,7 +130,9 @@ fn a_child_that_stays_unreaped_behind_sigkill_at_a_failed_reader_start_is_an_exp
         let (ended, child) = ended(Scripted::default(), unstarted(), interrupt);
         assert_eq!(
             ended,
-            Ok(Err(format!("was not captured: no thread; {UNREAPED}")))
+            Ok(Err(Unread::Running(format!(
+                "was not captured: no thread; {UNREAPED}"
+            ))))
         );
         assert_eq!(child.kills, 1);
     }
@@ -142,7 +148,9 @@ fn a_child_reaped_inside_the_grace_ends_each_path_with_its_cause_alone() {
     let (ended_late, child) = ended(leaving(), reading, Interrupt::new());
     assert_eq!(
         ended_late,
-        Ok(Err("did not end within 0.05 seconds".to_owned()))
+        Ok(Err(Unread::Ended(
+            "did not end within 0.05 seconds".to_owned()
+        )))
     );
     assert_eq!(child.kills, 1);
     let (_idle, reading) = pending();
@@ -150,7 +158,10 @@ fn a_child_reaped_inside_the_grace_ends_each_path_with_its_cause_alone() {
     assert_eq!(stopped, Err(Interrupted(libc::SIGTERM)));
     assert_eq!(child.kills, 1);
     let (unread, child) = ended(leaving(), unstarted(), Interrupt::new());
-    assert_eq!(unread, Ok(Err("was not captured: no thread".to_owned())));
+    assert_eq!(
+        unread,
+        Ok(Err(Unread::Ended("was not captured: no thread".to_owned())))
+    );
     assert_eq!(child.kills, 1);
     let (stopped, child) = ended(leaving(), unstarted(), interrupted(libc::SIGHUP));
     assert_eq!(stopped, Err(Interrupted(libc::SIGHUP)));
@@ -169,10 +180,10 @@ fn a_kill_or_a_poll_that_fails_is_named_and_a_failed_poll_ahead_of_the_limit_sen
     let (ended_late, child) = ended(unkilled, reading, Interrupt::new());
     assert_eq!(
         ended_late,
-        Ok(Err(format!(
+        Ok(Err(Unread::Running(format!(
             "did not end within 0.05 seconds; it could not be sent SIGKILL: {}",
             denied()
-        )))
+        ))))
     );
     assert_eq!(child.kills, 1);
     let unread = Scripted {
@@ -182,10 +193,10 @@ fn a_kill_or_a_poll_that_fails_is_named_and_a_failed_poll_ahead_of_the_limit_sen
     let (unstarted_end, child) = ended(unread, unstarted(), interrupted(libc::SIGTERM));
     assert_eq!(
         unstarted_end,
-        Ok(Err(format!(
+        Ok(Err(Unread::Running(format!(
             "was not captured: no thread; its exit could not be read after SIGKILL: {}",
             lost()
-        )))
+        ))))
     );
     assert_eq!((child.kills, child.polls), (1, 1));
     let unread = Scripted {
@@ -194,7 +205,13 @@ fn a_kill_or_a_poll_that_fails_is_named_and_a_failed_poll_ahead_of_the_limit_sen
     };
     let (_idle, reading) = pending();
     let (unpolled, child) = ended(unread, reading, Interrupt::new());
-    assert_eq!(unpolled, Ok(Err(format!("was not captured: {}", lost()))));
+    assert_eq!(
+        unpolled,
+        Ok(Err(Unread::Running(format!(
+            "was not captured: {}",
+            lost()
+        ))))
+    );
     assert_eq!((child.kills, child.polls), (0, 1));
 }
 
@@ -219,7 +236,12 @@ fn a_host_child_that_runs_past_the_limit_is_killed_and_reaped_inside_the_grace()
     let pid = child.id();
     let limit = Duration::from_millis(200);
     let (ended, took) = watched(move || printed(child, limit, &Interrupt::new()));
-    assert_eq!(ended, Ok(Err("did not end within 0.2 seconds".to_owned())));
+    assert_eq!(
+        ended,
+        Ok(Err(Unread::Ended(
+            "did not end within 0.2 seconds".to_owned()
+        )))
+    );
     assert!(took >= limit && took < GRACE, "{took:?}");
     assert!(reaped(pid));
 }
@@ -260,13 +282,15 @@ fn a_host_child_that_exits_gives_its_table_or_its_code_and_a_held_pipe_ends_at_t
     assert!(table.get("build").is_some());
     assert_eq!(
         printed_by("printf '{}'; exit 3", limit),
-        Ok(Err(
+        Ok(Err(Unread::Ended(
             "exited 3; its standard error is withheld, since it can quote a configuration value"
                 .to_owned()
-        ))
+        )))
     );
     assert_eq!(
         printed_by("sleep 2 & exit 0", Duration::from_millis(200)),
-        Ok(Err("did not end within 0.2 seconds".to_owned()))
+        Ok(Err(Unread::Running(
+            "did not end within 0.2 seconds".to_owned()
+        )))
     );
 }

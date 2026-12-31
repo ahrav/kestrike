@@ -79,7 +79,7 @@ use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG
 use crate::selector::{self, Line, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
 use crate::text::strip_str;
-use crate::tools::cargo_config::{LIMIT, merged};
+use crate::tools::cargo_config::LIMIT;
 use crate::tools::weaken_orderings::{NATIVE, TERM, scalars};
 
 #[cfg(test)]
@@ -860,21 +860,14 @@ pub(super) fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 ///
 /// # Errors
 ///
-/// Cargo's configuration cannot be read, by a refusal of [`merged`], which does not show that its
-/// Cargo has ended, so the copy is kept; the copy does not stand behind that Cargo, by
-/// [`Scratch::stands`]; its `resolver` table
+/// Cargo's configuration is not read, or the copy does not stand behind the Cargo that reads it,
+/// by [`Scratch::config`]; its `resolver` table
 /// names a lock file or is no table; or its `env` table holds an entry under
 /// [`LOCKFILE_PATH`] or is no table. A refusal names its ground and no value of the
 /// configuration.
 pub(super) fn unlocked(environ: &Environ, copy: &Scratch<'_>) -> Result<(), Fault> {
-    let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
-    let config = merged(environ, copy.tree().as_os_str(), stable, LIMIT).map_err(|unread| {
-        refusal(format!(
-            "no lane run: the Cargo configuration in effect for the scratch copy cannot be read, so no lock file outside the copy is ruled out: {unread}; {}",
-            copy.stays()
-        ))
-    })?;
-    copy.stands()?;
+    let ruled = "no lock file outside the copy is ruled out";
+    let config = copy.config(environ, LIMIT, "no lane run", ruled)?;
     let named = match config.get("resolver") {
         None => false,
         Some(Value::Object(resolver)) => resolver.get("lockfile-path").is_some(),

@@ -19,7 +19,7 @@ use super::row_workspace::{
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
 use crate::python::hexdigest;
-use crate::tools::cargo_config::{LIMIT, merged};
+use crate::tools::cargo_config::LIMIT;
 use crate::tools::weaken_orderings::{TERM, loom_entries};
 
 #[cfg(test)]
@@ -127,14 +127,8 @@ fn overridden(config: &Value) -> Option<String> {
 }
 
 fn configured(environ: &Environ, copy: &Scratch<'_>, at: &str) -> Result<(), Fault> {
-    let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
-    let config = merged(environ, copy.tree().as_os_str(), stable, LIMIT).map_err(|unread| {
-        refusal(format!(
-            "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so no LOOM_ entry of its env table is ruled out: {unread}; {}",
-            copy.stays()
-        ))
-    })?;
-    copy.stands()?;
+    let ruled = "no LOOM_ entry of its env table is ruled out";
+    let config = copy.config(environ, LIMIT, at, ruled)?;
     match overridden(&Value::Object(config)) {
         Some(why) => Err(refusal(format!("{at}: {why}"))),
         None => Ok(()),

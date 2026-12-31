@@ -2008,13 +2008,12 @@ fn row_over(case: &Case, laid: &Laid) -> Ran {
     );
     // Under `move-copy`, `link-tree` and `lose-tree` a child moved the copy's worktree out of the
     // copy, and under the first two left a link at its name; under `swap-registration` it put
-    // another directory in the place of the one that Git keeps for the worktree, and under
-    // `unread-config` the Cargo that reads the configuration was not seen to end. The run leaves
+    // another directory in the place of the one that Git keeps for the worktree. The run leaves
     // its one copy as it stands, with the files of the worktree. The case then takes the link away
     // and removes the copy by the two commands that the refusal names, with the replaced
     // directory left where it is.
     let moved = ["move-copy", "link-tree", "lose-tree"].contains(&case.standin);
-    if moved || ["swap-registration", "unread-config"].contains(&case.standin) {
+    if moved || case.standin == "swap-registration" {
         let listed = fs::read_dir(&tmp).expect("the temporary directory lists");
         let left: Vec<PathBuf> = listed.map(|left| left.expect("it reads").path()).collect();
         let [copy] = &left[..] else {
@@ -2924,8 +2923,8 @@ const SCRATCH: &[Case] = &[
         shows: "the lane's own recipe: an env table that holds no entry under Cargo's name for a lock file's path is no ground of a refusal, whatever its values name, and the lane runs",
         stored: false, standin: "home-env-other", said: CREDITED, ..GOOD },
     Case { name: "a Cargo configuration that cannot be read",
-        shows: "one full commit: a lane run under a configuration that was not read: where Cargo gives no table, no lock file outside the copy is ruled out; exit 2 and no receipt ahead of the lane's first step, with the copy left whole, since the Cargo was not seen to end",
-        stored: false, standin: "unread-config", said: "is kept, since a process may still write there", ..REFUSED },
+        shows: "one full commit: a lane run under a configuration that was not read: where Cargo gives no table, no lock file outside the copy is ruled out; exit 2 and no receipt ahead of the lane's first step",
+        stored: false, standin: "unread-config", said: "cannot be read", ..REFUSED },
     Case { name: "a clean-tree run whose lane leaves no evidence",
         shows: "no credit without a judgment: exit 0 on a lane run that judged nothing",
         committed: NO_EVIDENCE, stored: false, said: "unit-one: workspace skipped: ", ..REFUSED },

@@ -5731,8 +5731,9 @@ directory of Git's, and the three directories are the ones that were made. The
 refusal names the first entry that it met, and there can be more. A bind
 mount of the copy's own file system below one of these directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
-the copy can stay behind in part. A copy whose Cargo configuration could not be
-read stays too, since the Cargo that read it was not seen to end.
+the copy can stay behind in part. A copy stays too where the Cargo that reads
+its configuration was not seen to end, or a process held that Cargo's output
+open to the reading's limit.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as

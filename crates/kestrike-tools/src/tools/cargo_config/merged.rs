@@ -26,6 +26,35 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 /// refuses an output longer than this.
 pub(crate) const CEILING: u64 = 1 << 20;
 
+/// Why there is no table, as the rest of a sentence that opens `cargo config get in DIR`, or that
+/// sentence whole.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// Cargo did not start or was reaped. Behind a kill at the limit or at a signal, no process
+    /// that Cargo started is looked for.
+    Ended(String),
+    /// Cargo was not seen to exit, or a process still held its standard output at the limit behind
+    /// its exit: one of the two can still run in Cargo's directory.
+    Running(String),
+}
+
+impl Unread {
+    fn worded(self, words: impl FnOnce(String) -> String) -> Self {
+        match self {
+            Self::Ended(reason) => Self::Ended(words(reason)),
+            Self::Running(reason) => Self::Running(words(reason)),
+        }
+    }
+}
+
+impl From<Unread> for String {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Ended(reason) | Unread::Running(reason) => reason,
+        }
+    }
+}
+
 /// `merged` returns the JSON table that `cargo [+TOOLCHAIN] -Zunstable-options config get --format
 /// json` prints on standard output when started in `directory` under `environ` with
 /// `RUSTC_BOOTSTRAP=1`, which makes a stable Cargo accept the `-Z` option.
@@ -40,10 +69,11 @@ pub(crate) fn merged(
     directory: &OsStr,
     toolchain: Option<&OsStr>,
     limit: Duration,
-) -> Result<Object, String> {
+) -> Result<Object, Unread> {
     let shown = Text::from_os(directory).repr();
     let refused = |words: String| format!("cargo config get in {shown} {words}");
-    refuse_ignored_sigchld().map_err(|words| refused(format!("was not started: {words}")))?;
+    let ended = |words: String| Unread::Ended(refused(words));
+    refuse_ignored_sigchld().map_err(|words| ended(format!("was not started: {words}")))?;
     let child = spawned(environ, "cargo", |cargo| {
         if let Some(toolchain) = toolchain {
             let mut selector = std::ffi::OsString::from("+");
@@ -59,10 +89,10 @@ pub(crate) fn merged(
             .stderr(Stdio::null());
         Ok(())
     })
-    .map_err(|error: io::Error| refused(format!("did not start: {error}")))?;
+    .map_err(|error: io::Error| ended(format!("did not start: {error}")))?;
     match printed(child, limit, &Interrupt::new()) {
-        Ok(read) => read.map_err(refused),
-        Err(stop) => Err(refused(format!("was interrupted by signal {}", stop.0))),
+        Ok(read) => read.map_err(|unread| unread.worded(refused)),
+        Err(stop) => Err(ended(format!("was interrupted by signal {}", stop.0))),
     }
 }
 
@@ -135,7 +165,7 @@ pub(crate) fn printed(
     mut child: Child,
     limit: Duration,
     interrupt: &Interrupt,
-) -> Result<Result<Object, String>, Interrupted> {
+) -> Result<Result<Object, Unread>, Interrupted> {
     let reading = reading(child.stdout.take());
     let bounds = Bounds {
         limit,
@@ -184,23 +214,27 @@ fn stopped(cargo: &mut impl Control, grace: Duration) -> Option<String> {
 /// key or a JSON value other than a table. Where [`stopped`] returns a clause, the inner error
 /// is the cause, `; ` and that clause, and the cause of a recorded signal reads `was interrupted
 /// by signal N`. A failed poll ahead of the limit sends no signal, since the process id may then
-/// name another process.
+/// name another process. An inner error is [`Unread::Running`] behind such a clause, behind a
+/// failed poll, and for an output that has not ended at the limit behind Cargo's exit.
 fn supervised(
     mut cargo: impl Control,
     reading: io::Result<Reading>,
     bounds: Bounds,
     interrupt: &Interrupt,
-) -> Result<Result<Object, String>, Interrupted> {
+) -> Result<Result<Object, Unread>, Interrupted> {
     let Bounds { limit, grace } = bounds;
     let uncaptured = |error: &dyn std::fmt::Display| format!("was not captured: {error}");
     let late = || format!("did not end within {} seconds", limit.as_secs_f64());
-    let left_unreaped = |cause: String, clause: String| format!("{cause}; {clause}");
+    let left_unreaped =
+        |cause: String, clause: String| Unread::Running(format!("{cause}; {clause}"));
     let cutoff = Instant::now().checked_add(limit);
     let receive = match reading {
         Ok(receive) => receive,
         Err(start) => {
             return match stopped(&mut cargo, grace) {
-                None => interrupt.check().map(|()| Err(uncaptured(&start))),
+                None => interrupt
+                    .check()
+                    .map(|()| Err(Unread::Ended(uncaptured(&start)))),
                 Some(clause) => Ok(Err(left_unreaped(uncaptured(&start), clause))),
             };
         }
@@ -218,12 +252,12 @@ fn supervised(
                 Err(Interrupted(signal)) => format!("was interrupted by signal {signal}"),
             };
             return match (stopped(&mut cargo, grace), stop) {
-                (None, Ok(())) => Ok(Err(cause)),
+                (None, Ok(())) => Ok(Err(Unread::Ended(cause))),
                 (None, Err(stop)) => Err(stop),
                 (Some(clause), _) => Ok(Err(left_unreaped(cause, clause))),
             };
         }
-        Err(error) => return Ok(Err(uncaptured(&error))),
+        Err(error) => return Ok(Err(Unread::Running(uncaptured(&error)))),
     };
     let mut pause = FIRST_PAUSE;
     let read = loop {
@@ -239,20 +273,20 @@ fn supervised(
     };
     let bytes = match read {
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(error)) => return Ok(Err(uncaptured(&error))),
-        Err(RecvTimeoutError::Timeout) => return Ok(Err(late())),
+        Ok(Err(error)) => return Ok(Err(Unread::Ended(uncaptured(&error)))),
+        Err(RecvTimeoutError::Timeout) => return Ok(Err(Unread::Running(late()))),
         Err(RecvTimeoutError::Disconnected) => {
-            return Ok(Err(uncaptured(
+            return Ok(Err(Unread::Ended(uncaptured(
                 &"the reader of its standard output ended without a result",
-            )));
+            ))));
         }
     };
     if u64::try_from(bytes.len()).map_or(true, |read| read > CEILING) {
-        return Ok(Err(format!(
+        return Ok(Err(Unread::Ended(format!(
             "printed more than {CEILING} bytes on standard output"
-        )));
+        ))));
     }
-    Ok(table(status, bytes))
+    Ok(table(status, bytes).map_err(Unread::Ended))
 }
 
 /// `table` reads `printed`, the whole standard output of a Cargo that ended with `status`, as one

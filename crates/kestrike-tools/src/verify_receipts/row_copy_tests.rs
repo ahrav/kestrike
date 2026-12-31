@@ -10,6 +10,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::contract::git_read;
 use super::row_copy::{closing, directories, git_path, mutated, outside, removal, temporary};
@@ -330,6 +331,51 @@ fn no_copy_stands_under_a_path_that_a_line_cannot_hold() {
     let opens = "no scratch copy: the path of the temporary directory is no UTF-8 or holds a control character";
     assert!(reason.starts_with(opens), "{reason}");
     assert_eq!(fs::read_dir(&tabbed).expect("it lists").count(), 0);
+}
+
+/// A copy stays behind a reading of the Cargo configuration only where the Cargo that read it, or
+/// a process that held its output, can still run and write there: the refusal then names the copy.
+/// A stand-in Cargo that fails leaves no copy, and its refusal says nothing of one; a stand-in
+/// that ends ahead of a process that it started leaves the copy.
+#[test]
+fn a_copy_stays_only_behind_a_reading_that_can_still_run() {
+    let Some(tmp) = Temporary::private("row-unread-") else {
+        return;
+    };
+    let (_base, top, ..) = copied();
+    let tools = Scratch::new("row-unread-tools");
+    let cargo = tools.0.join("cargo");
+    let mut path = tools.0.clone().into_os_string();
+    path.push(":/usr/bin:/bin");
+    let mut environ = environ();
+    crate::environ::set(&mut environ, "TMPDIR", tmp.0.clone().into());
+    crate::environ::set(&mut environ, "PATH", path);
+    let head = git(&top, &["rev-parse", "HEAD"]).stdout;
+    let head = String::from_utf8(head).expect("a commit's id is text");
+    for (acts, why, stays) in [
+        ("exit 7", "exited 7", 0),
+        (
+            "sleep 8 & exit 0",
+            "did not end within 2 seconds; the scratch copy ",
+            1,
+        ),
+    ] {
+        fs::write(&cargo, format!("#!/bin/sh\n{acts}\n")).expect("it is written");
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+        let limit = Duration::from_secs(2);
+        let ended = super::row_copy::Scratch::within(&top, &environ, head.trim(), |copy| {
+            copy.config(&environ, limit, "here", "that is open")
+                .map(|_| ())
+        });
+        let reason = ended.expect_err("no table is read").reason().to_string();
+        assert!(
+            reason.starts_with("here: ") && reason.contains(why),
+            "{reason}"
+        );
+        assert_eq!(reason.contains(" is kept"), stays == 1, "{reason}");
+        let left = fs::read_dir(&tmp.0).expect("it lists").count();
+        assert_eq!(left, stays, "{reason}");
+    }
 }
 
 /// A copy whose directories cannot be made leaves nothing of its own behind and takes nothing
