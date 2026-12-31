@@ -4591,17 +4591,12 @@ possibly named and consistent with the pending Publishes, and a tenure floor
 at the highest issued tenure; the version step is RESTORE's instance change,
 so a Publish issued to the rolled-back instance applies as a lost version race.
 
-No mechanized check that each step keeps `Preserved` stands, and none is
-claimed: a hand-encoded Apalache 0.62.1 probe built an arbitrary typed initial
-state over write ids 0 to 6, LSNs 0 to 3 and tenures 0 to 3, assumed
-`Preserved`, took one model step and checked `Preserved`; it returned no
-verdict in 29 minutes, was stopped, and is no registered case. Two searches
-check `Preserved` from the initial state within the model's constants:
-`preserve-safety` under the free scheduler at `BOUND = 9`, and
-`preserve-safety-damage`, which adds `corrupt` to that scheduler, at
-`BOUND = 8`. A claim that cites `Preserved` or `Retained` states the bound of
-the cases that its record names, and a case with a root, a recipe or a
-scheduler of its own has its own bound and not that of the two searches.
+A mechanized inductiveness check is an open obligation. A hand-encoded
+Apalache 0.62.1 probe built an arbitrary typed initial state over write ids 0
+to 6, LSNs 0 to 3 and tenures 0 to 3, assumed `Preserved`, took one model
+step and checked `Preserved`; it returned no verdict in 29 minutes and was
+stopped. It is not a registered case, and the native
+`quint verify --inductive-invariant` form remains to run.
 
 ### Cases and bounds
 
@@ -4828,22 +4823,17 @@ registry entry binds a hand-written test to its
 case, so these witnesses carry no trace-replay credit: a change to a model
 run or to its Rust scenario can leave both suites passing. Registered trace
 replay of these cases against the Rust steps, bound as the session and
-detection replays bind theirs, is not a per-case requirement of the readiness
-gate `trace-replay`, which is lifted for the committed traces. Of the
+detection replays bind theirs, is part of history-evidence's acceptance. Of the
 cases that the table below lists, the [preservation replay](#replay-against-the-takeover-histories)
 takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 `tombLost`, `faultLocal`, `faultRepaired` and `slotsExhausted` of that model to
 their last state by a registered trace. In that replay the removal record of
 `tombCompleted` is durable and not certified by the store, so the certified one
 of the table is a hand-written history's alone. No registered trace takes
-`faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin or either
-mutant of the table to its last state, and trace correspondence for those cases
-remains open. Their absence is not a remaining condition of the trace-replay
-gate: that gate was lifted for the committed traces, not for every model case. The
-[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
-takes the table's two suffix runs, `tombLost` and `wrapRefused`, to their last
-state; the refused append that ends `wrapRefused` reaches no call of the code
-there. In a hand-written history a tenure
+`faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin, a suffix
+run or a mutant of the table to its last state, and for those it remains open;
+the takeover record lists it among the activation blockers. In a hand-written
+history a tenure
 writes its payloads and its checkpoint through the volume, the takeover
 sequence runs over the store double, the reconciler's steps designate a fresh
 host, the successor attaches the same simulated media warm, and a client reads
@@ -5027,23 +5017,17 @@ write land and fails the ownership monitor's O1. Neither test establishes END
 for a command queued before the fence, and neither witnesses
 `run-deposedWrites`.
 
-No takeover history reaches the outcomes of the suffix model's
-`run-removeLostInsertRetained`, `run-sameLevelDamage` and
-`run-crossLevelDamage`. The
-[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
-takes each to its last state, a load refused for the damage: the model installs
-nothing there, the Rust warm load refuses, and the replay compares that refusal.
-It does not compare the set that the model's load computed, and no conformance
-to the model is claimed for that set. The model's `Retained` reads it, and loses
-to a damaged certified
+The suffix model's `run-removeLostInsertRetained`, `run-sameLevelDamage` and
+`run-crossLevelDamage` have their outcomes unreached, and no conformance to the
+model is claimed for them. The model's `Retained` loses to a damaged certified
 block only the entries that depend on it, which is more than the ruled bound
 keeps: by the entry of 2026-12-16 of `docs/DECISIONS.md` that opens "A recovery
 that meets damage keeps the behavior that the code had on 2026-12-15", a
 damaged journal history refuses the load. The Rust warm load refuses the whole
 slot on any damaged suffix history. Its replay reads past the damaged block,
-and the load then installs nothing of what the replay found. In the first two
-runs that set holds the entry that the damaged REMOVE removed, and in the third
-the successor's entry on the reused unit; the refused load installs neither. The test
+and the load then installs nothing of what the replay found. The first two runs
+recover the entry that the damaged REMOVE removed, and the third the successor's
+entry on the reused unit; the refused load installs neither. The test
 `a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_member_of_the_cut`
 builds none of the three schedules. It damages one lone removal block, or the
 replacement block: the successor
@@ -5074,25 +5058,20 @@ These preservation runs have no witness:
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; the code holds no such barrier, and END-self was measured false on `io2` with one host attached. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
 | `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal. |
-| `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. In this fixture, a fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights may return once the durable prefix and the store-acknowledged end pass the last block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The saturation tests check slot and log limits at the library seams. |
+| `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. A fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights may return once the durable prefix and the store-acknowledged end pass the block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The saturation tests check slot and log limits at the library seams. |
 | `releaseReuse`, `journalWrap`, `damageRepairedByCapture` | Each reuses a unit that an in-tenure barrier freed, and the code holds no such barrier. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. Each restores the store's record, and no store restoration stands in the code. |
 
-These suffix runs and mutant have no witness in a takeover history. A
-registered trace takes each run of the table to its last state, `logFull` in the
-[replay against the suffix log](#replay-against-the-suffix-log-and-its-store-steps)
-and the others in the
-[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain);
-the mutant has none:
+These suffix runs and mutant have no witness:
 
 | Runs | Reason |
 |---|---|
-| `replaceOther`, `splitCut`, `replaceWhole` | Each needs a record split across two blocks, with one landed or both; every record the takeover histories append or place seals one block, so the replacement test witnesses a one-block REPLACE only. |
-| `frontierBehindHole` | Needs a hole inside a landed suffix, which no takeover history builds. |
+| `replaceOther`, `splitCut`, `replaceWhole` | Each needs a record split across two blocks, with one landed or both; every record the tests append or place seals one block, so the replacement test witnesses a one-block REPLACE only. |
+| `frontierBehindHole` | Needs a hole inside a landed suffix, which no test builds. |
 | `midRegion`, `logFull`, `chainABC`, `ringReuse`, `exhaustedSuccessor`, `staleUnit` | Each needs a checkpoint publish, an extension or a successor's own suffix appends, which belong to the owner's capture and suffix writer. |
 | `mutant-release-before-durable` | Varies a rule of that writer. The test `a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved` writes the state it reaches as an injected end state. |
-| `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | No takeover history reaches their outcomes, as stated above. |
+| `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | Outcomes unreached, as stated above. |
 
 The other mutants have no witness: each varies the provider premise `END`, the
 model's own property, ghost or recipe guard, or a model rule (the barrier, the
@@ -5235,7 +5214,7 @@ sets and the LSN of a payload's write are compared nowhere.
 The code and the model differ at these points, each stated here and in the
 record `preserve-trace-correspondence` in the same words.
 
-- The model's quarantined payload units are compared with the units of the retired slots that have durable recorded removal blocks at or above the volume's certified end: at state 7 of `tombCompleted`, behind the `tombDone`, the model holds unit 0 quarantined and the evicted entry's slot holds that unit. The two sides end the wait on different events: the model at a barrier or a recovery, and `reusable` once the removal's block lies in the durable prefix and below a certified end that the service call reads under open admission after record adoption and the slot holds no right. No driven step reaches the second event, and the `recover` of `tombCompleted` reaches the first: at state 11 the model holds unit 0 free, and no slot of the load holds that unit. The model's `FreeUnexposed` does not cover the code's free set under a landing behind a completion: the record `durable-prefix-release-orders-persistence-before-reuse` holds the order of the release, the record `stale-attempt-on-a-reused-extent-serves-no-byte` holds in two simulated cases that, once a stale header write has landed so, the read of the refill ends in an identity refusal and serves no byte, and every attempt of a deposed tenure rests on the assumption END.
+- The model's quarantined payload units are compared with the units of the retired slots that have durable recorded removal blocks at or above the volume's certified end: at state 7 of `tombCompleted`, behind the `tombDone`, the model holds unit 0 quarantined and the evicted entry's slot holds that unit. The two sides end the wait on different events: the model at a barrier or a recovery, and `reusable` once the removal's block lies in the durable prefix and below a certified end that the service call reads under open admission after record adoption and the slot holds no right. No driven step reaches the second event, and the `recover` of `tombCompleted` reaches the first: at state 11 the model holds unit 0 free, and no slot of the load holds that unit. The model's `FreeUnexposed` does not cover the code's free set under a landing behind a completion: the record `durable-prefix-release-orders-persistence-before-reuse` holds the order of the release, the record `stale-attempt-on-a-reused-extent-serves-no-byte` holds that such a landing serves no byte, and every attempt of a deposed tenure rests on the assumption END.
 - The model's `ver` moves at a committing Publish, a takeover, a fallback and a reopen; the shard record's version also moves at the tenure's Confirm, Open, Step and Certify writes on the store lane and at a retried Publish, which are store steps of the suffix model and none of this one. `ver`, `known` and a Publish's `at` are compared as an order and not as numbers. Each of those writes is an own exact-version write, so a parked Publish that the model may still commit is refused behind it, and the model admits more there.
 - The model's `recover` checks each payload unit and counts an entry on a damaged one lost at the load; the warm load reads no payload unit, installs the entry and counts no failed unit for it, and a read of its key ends with its typed integrity failure and exposes no byte of the failed chunk. At state 10 of `faultLocal` the model's `recovered` is compared with the keys that a read serves and its `lost` with the keys whose read fails, beside the load's report. `LossIsFaultLocal` and `RecoveredInstalled` therefore hold for the served set and not for the installed set; `docs/durability-guarantees.md` states the difference under the eligible membership, and the records `takeover-history-holds-each-loads-report-to-its-rows` and `takeover-history-preserves-the-retained-set` hold the code's value.
 - `drop(k, "evict")` names its key and `Storage::evict_step` commits SIEVE's candidate, so the driver orders its fills until the candidate is the step's key. The model admits an eviction of any live key; the replay reaches the ones that order produces and shows nothing of the choice of the victim.
@@ -5711,35 +5690,15 @@ block packing, sequence continuity, the record codec, the slot half of the
 one-owner rule and the admission bounds are checked by the Rust tests of
 `storage::recovery::delta`, `delta_replay` and `suffix`. A released payload
 unit is held until its tombstone's block completes and is then reusable by
-the same tenure. The product also permits reuse within the tenure, under a
-different rule (`reusable` of
-`crates/kestrike/src/storage/recovery/durable.rs`): while admission is open,
-service may free the units of a retired slot once no right is left on it and,
-where it waits on a removal record, once the last block of the newest removal
-recorded when it retired lies below both the durable prefix and the certified
-end that the store acknowledged; a slot that waits on no record returns by its
-last right alone. Of a shared tail page, returning the slot releases its hold
-alone. The page unit is not reusable until its writer and all member holds have
-gone; a warm-load omission mark waits for acknowledgment of the replacement
-Publish or a Confirm that proves it committed. A page write ending in
-`Failure::Device` or `Failure::Short` leaves its unit taken. No shipped plan
-selects shared tails. Service adds no stale-attempt quarantine to units it
-frees, and the model has no quarantine for a stale payload attempt.
-The preservation model ends an earlier attempt, under its premise END, at a
-barrier inside a tenure or at a successor's fence, and frees such a unit at that
-barrier or at the recovery behind the fence; the product runs no
-barrier inside a tenure for a payload unit. That a write whose completion the
-device posted with a success status lands no later is
-COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md`, an external
-assumption that nothing in the repository establishes.
-[attempt.qnt](attempt.qnt)
+the same tenure; the model has no quarantine for a stale payload attempt, so
+that rule rests on the preservation model's barrier and on the record format's
+identity check at the hit. [attempt.qnt](attempt.qnt)
 ([Stale attempt at a reused unit](#stale-attempt-at-a-reused-unit)) puts the
-write right and the read's two checks in the barrier's place. Where the
-premise fails, a late landing can cost the later entry its hit, and the record
-`stale-attempt-on-a-reused-extent-serves-no-byte` bounds the fault at the hit
-in two simulated cases: once a stale header write has landed on a reused
-extent, the reads of the object that refilled the extent end in an identity
-refusal and serve no byte.
+write right and the read's two checks in the barrier's place. The record
+`stale-attempt-on-a-reused-extent-serves-no-byte` holds that check in two
+simulated cases: once a stale header write has landed on a reused extent, the
+reads of the object that refilled the extent end in an identity refusal and
+serve no byte.
 Unlike the preservation model, journal blocks may
 be damaged here: a damaged tombstone brings its entry back, in what a refused
 load computes or, above the certified end, in what a load installs, and the
@@ -5750,9 +5709,7 @@ that tombstone with the tail and brings its entry back the same way.
 `RecoveredIntact` names those two exceptions. The model's `recover` computes its load whatever the
 damage and installs none of it over a damaged history, and the Rust `SuffixReport::installable` is false for a load with a
 damage hole, so `Retained` and the `RecoveredIntact` exception describe the
-entries a replay computes. That is the first exception, over a damaged
-history. The second needs a load that reports no damage, and it excuses
-entries that the load installs.
+entries a replay computes.
 
 ### The ring of a tenure of single reach
 
@@ -6579,8 +6536,7 @@ capacity leaves. A split record's block is filled with removals of an entry that
 no trace holds, so that the record spans two blocks. A refused append reaches no
 call, so neither replay compares one behind a recovery: the replay against the
 suffix log compares the two that `logFull` and `uncertifiedCap` hold, and the one
-at the end of `wrapRefused` and the one at step 16 of `exhaustedSuccessor` stand
-behind its stop.
+at the end of `wrapRefused` stands behind its stop.
 
 A replay with the plant `OpenTail`, which reads a followed suffix whole, fails
 `removedAgain` at state 14 and `splitAtClosedEnd` at state 10 on the installed
