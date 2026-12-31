@@ -550,10 +550,7 @@ fn each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line() {
             );
             held += 1;
         }
-        assert!(
-            !expected.starts_with("kestrike-reconciler: expected "),
-            "{expected}"
-        );
+        assert!(!line.starts_with("expected "), "{line}");
         for word in ["invalid type", "invalid value", "unknown variant"] {
             assert!(!expected.contains(word), "{expected}");
         }
