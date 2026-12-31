@@ -98,6 +98,7 @@ pub(super) struct Child {
     pub(super) words: Vec<OsString>,
     /// The phase of the newest status the shell took from the child.
     pub(super) phase: Option<Phase>,
+    /// `reports_late` of the last entry that `Agent::own_entry` returned for a status of this child.
     pub(super) reports_late: Option<u32>,
     /// The withdrawal label of the child's last `status` line of the record, and `None` for a line that
     /// carried none.

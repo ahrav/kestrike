@@ -7509,6 +7509,81 @@ fn a_warm_load_links_its_members_by_reading_and_so_does_the_load_of_what_it_capt
     }
 }
 
+/// 200 entries of twenty readings, whose slots and places run apart, and their slots by age and by place inside an age.
+fn aged_in_twenty() -> (Media, Vec<CaptureEntry>, Vec<usize>) {
+    use super::super::super::extent::ExtentLocator;
+    let (store, mut entries, _) = written_in(many, 200);
+    for (at, entry) in entries.iter_mut().enumerate() {
+        entry.allocation = (at as u64 * 37 % 512) << 32 | 1;
+        entry.deadline_ns -= at as u64 % 20 * 1_000_000;
+    }
+    let mut wanted: Vec<(u64, u64, usize)> = (entries.iter())
+        .map(|entry| {
+            let place = ExtentLocator::from_bits(entry.extents[0]).start_unit();
+            (entry.deadline_ns, place, entry.slot())
+        })
+        .collect();
+    wanted.sort_unstable();
+    let wanted = wanted.into_iter().map(|(.., slot)| slot).collect();
+    (store, entries, wanted)
+}
+
+/// The older reading leaves the tail first, and the members of one reading leave it by their places, so what the hand
+/// returns adjoins. The parts take several steps, and a step whose worker the system refuses to start ends as another.
+#[test]
+fn a_warm_load_orders_the_members_of_one_age_by_place() {
+    let (store, entries, wanted) = aged_in_twenty();
+    for refused in [false, true] {
+        let list = relaunch_in(
+            many,
+            &store,
+            &[],
+            |storage, _| handed(storage, entries.clone()),
+            |storage, volume, control| {
+                reach(volume, control, Stage::Order);
+                assert_ne!(
+                    listed(storage),
+                    wanted,
+                    "premise: a first step orders some parts"
+                );
+                super::SPAWN_REFUSED.with(|flag| flag.set(refused));
+                while stage(volume) == Some(Stage::Order) {
+                    tick(volume, control);
+                }
+                super::SPAWN_REFUSED.with(|flag| flag.set(false));
+                settle(volume, control);
+                live(storage, volume);
+                listed(storage)
+            },
+        );
+        assert_eq!(list, wanted, "refused {refused}: from the tail on");
+    }
+}
+
+/// A stop asked inside a step is read by the tick behind it: that tick strings no part, and the list is whole.
+#[test]
+fn a_withdrawal_between_two_steps_of_the_order_in_parts_ends_withheld_over_a_whole_list() {
+    let (store, entries, wanted) = aged_in_twenty();
+    relaunch_in(
+        many,
+        &store,
+        &[],
+        |storage, _| handed(storage, entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Order);
+            let before = listed(storage);
+            assert_ne!(before, wanted, "premise: parts are left to order");
+            assert_eq!(storage.withdraw(), State::Withheld);
+            tick(volume, control);
+            assert_eq!(volume.readiness(), State::Withheld);
+            assert_ne!(stage(volume), Some(Stage::Publish));
+            assert_eq!(listed(storage), before);
+            assert_eq!(before.len(), 200, "every member is linked");
+            assert_eq!(writes(control), 0);
+        },
+    );
+}
+
 fn joined_order() -> Vec<u64> {
     let starts = joined_starts();
     starts[50..].iter().chain(&starts[..50]).copied().collect()

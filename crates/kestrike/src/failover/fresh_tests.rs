@@ -107,11 +107,23 @@ fn spare_id() -> VolumeId {
     shard_of().spare.unwrap().0
 }
 
+/// The shard's record that `store` holds, by one request of its own. A record whose bytes are those of the last call on this
+/// thread is that call's: the scripts of a tenure ask each round, and decode a value once.
 pub(crate) fn shard_now(store: &Shared) -> ShardRecord {
-    *client(store)
-        .read::<ShardRecord>(Key::Shard(shard()))
-        .unwrap()
-        .value()
+    use crate::failover::records::Record;
+    use crate::storage::store::Store;
+    thread_local! {
+        static LAST: RefCell<Option<(Vec<u8>, ShardRecord)>> = const { RefCell::new(None) };
+    }
+    let item = store.clone().read(&Key::Shard(shard())).unwrap();
+    let value = item.expect("the store holds the record").value;
+    LAST.with_borrow_mut(|last| match last {
+        Some((held, record)) if *held == value => *record,
+        _ => {
+            let record = ShardRecord::decode(&value).unwrap();
+            last.insert((value, record)).1
+        }
+    })
 }
 
 pub(crate) fn plane() -> Plane {

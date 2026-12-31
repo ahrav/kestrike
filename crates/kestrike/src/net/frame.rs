@@ -670,14 +670,31 @@ pub(super) fn following_put_data<'b>(
     holds.then_some(Frame { kind, head, rest })
 }
 
+const SHARED: [u8; HEADER_LEN] = {
+    let own = [
+        (SEQUENCE_AT, ALLOCATION_AT),
+        (INDEX_AT, COUNT_AT),
+        (OFFSET_AT + 2, GRANT_AT),
+        (HEADER_CRC_AT, EPOCH_AT),
+        (TAG_AT, HEADER_LEN),
+    ];
+    let mut shared = [u8::MAX; HEADER_LEN];
+    let mut field = 0;
+    while field < own.len() {
+        let (mut at, end) = own[field];
+        while at < end {
+            shared[at] = 0;
+            at += 1;
+        }
+        field += 1;
+    }
+    shared
+};
+
 #[inline(always)]
 pub(super) fn same_upload(before: &[u8; HEADER_LEN], head: &[u8; HEADER_LEN]) -> bool {
-    let same = |fields: std::ops::Range<usize>| before[fields.clone()] == head[fields];
-    same(0..SEQUENCE_AT)
-        && same(ALLOCATION_AT..INDEX_AT)
-        && same(COUNT_AT..OFFSET_AT + 2)
-        && same(GRANT_AT..HEADER_CRC_AT)
-        && same(EPOCH_AT..TAG_AT)
+    let apart = |at: usize| (before[at] ^ head[at]) & SHARED[at];
+    (0..HEADER_LEN).fold(0, |all, at| all | apart(at)) == 0
 }
 
 #[inline(always)]

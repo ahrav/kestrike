@@ -351,6 +351,32 @@ fn init_records_the_empty_watermark_once() {
     assert_eq!(state.log().unwrap().load().unwrap(), Watermark::default());
 }
 
+/// After creating the state directory, `State::create` opens its parent for reading to sync it. A mode-0300
+/// parent lets its owner create the entry. If the parent open fails with `PermissionDenied`, the create returns
+/// that error and leaves the new directory in place. If the test process can read the parent, `State::create`
+/// succeeds.
+#[test]
+fn a_new_state_directory_whose_parent_refuses_the_open_for_its_sync_is_not_opened() {
+    let scratch = Counted::new("unsynced-parent");
+    let parent = scratch.path().join("parent");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let reads = fs::read_dir(&parent).is_ok();
+    let created = State::create(&parent.join("state"));
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(parent.join("state").is_dir(), "the entry was made");
+    match (reads, created) {
+        (false, Err(StateError::Io(error))) => {
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}");
+        }
+        (true, Ok(_)) => {}
+        (reads, created) => panic!(
+            "a parent that its user reads: {reads}; the create ended {:?}",
+            created.map(|_| ())
+        ),
+    }
+}
+
 #[test]
 fn a_second_open_is_refused_while_the_first_holds_the_lock() {
     let scratch = Counted::new("lock");

@@ -315,6 +315,23 @@ pub(crate) fn watermarks(
     }
 }
 
+/// The limits of a suffix log that a case opens: the four values given, under a pacing deadline of 50 ms from an open block's first record.
+#[cfg(test)]
+pub(crate) fn suffix_limits(
+    flush_ns: u32,
+    queue_blocks: usize,
+    oldest_ns: u64,
+    uncertified: u64,
+) -> crate::storage::recovery::suffix::SuffixLimits {
+    crate::storage::recovery::suffix::SuffixLimits {
+        flush_ns,
+        queue_blocks,
+        oldest_ns,
+        uncertified,
+        rest_ns: 50_000_000,
+    }
+}
+
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> u32 {
@@ -443,6 +460,75 @@ macro_rules! forward_single_reach {
     };
 }
 pub(crate) use forward_single_reach;
+
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_write_list!`.
+macro_rules! forward_write_list {
+    () => {
+        fn long_write(&self) -> u32 {
+            self.disk.long_write()
+        }
+
+        fn long_read(&self) -> u32 {
+            self.disk.long_read()
+        }
+
+        unsafe fn submit_write_list(
+            &mut self,
+            token: crate::storage::CommandToken,
+            device: crate::storage::DeviceRange,
+            pieces: &[crate::storage::DmaRange],
+        ) -> Result<(), crate::storage::SubmitRefusal> {
+            self.admit(device)?;
+            #[cfg(test)]
+            if self.unlisted {
+                let reason = crate::storage::RefusalReason::Unsupported;
+                return Err(crate::storage::SubmitRefusal { reason, code: None });
+            }
+            // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+            unsafe { self.disk.submit_write_list(token, device, pieces) }?;
+            commanded(1);
+            (self.out).sent(token, device, || self.disk.geometry().queue_depth);
+            Ok(())
+        }
+
+        fn service_waits(&self) -> bool {
+            self.disk.service_waits()
+        }
+
+        fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {
+            self.disk.statistics_handle()
+        }
+
+        fn ring(&mut self) -> u32 {
+            self.disk.ring()
+        }
+
+        fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+            self.disk.write_lane(lane);
+        }
+    };
+}
+pub(crate) use forward_write_list;
+
+/// `Dry`'s `Disk` impl in `cell/shape.rs` invokes `dry_ring!`.
+macro_rules! dry_ring {
+    () => {
+        fn ring(&mut self) -> u32 {
+            0
+        }
+    };
+}
+pub(crate) use dry_ring;
+
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.
+macro_rules! forward_reaping_pick {
+    () => {
+        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {
+            self.disk.pick_arrived(sink)
+        }
+    };
+}
+pub(crate) use forward_reaping_pick;
 
 #[cfg(test)]
 mod forward_tests;
@@ -2413,6 +2499,13 @@ pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
     Ok(planned(kind, rated)?.kept_tails().is_some())
 }
 
+pub(crate) fn shares(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(false);
+    };
+    Ok(planned(kind, rated)?.shares_tails())
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].
@@ -2639,7 +2732,8 @@ pub(crate) fn product<D: crate::storage::Disk>(
     use crate::storage::{AttachShape, DriverGrant, ReadShape};
     let reads = volume.read_shape();
     let table = volume.table_mut();
-    let kind = table.attach_facts()?.kind;
+    let facts = table.attach_facts()?;
+    let (kind, most) = (facts.kind, facts.open_writes());
     let limits = table.reservation_limits();
     let plan = planned(kind, rated).ok()?;
     let driver = DriverGrant::of(table.geometry(), limits);
@@ -2667,7 +2761,7 @@ pub(crate) fn product<D: crate::storage::Disk>(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_commands: shaped.write_commands,
-        open_writes: shaped.open_writes,
+        open_writes: shaped.open_writes.min(most),
         write_join: shape.write_join,
         buffer_bytes: shape.buffer_bytes,
         read_buffers: shaped.read_buffers,
@@ -2916,3 +3010,123 @@ pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held,
 #[cfg(test)]
 pub(crate) const PARKS: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
+
+/// The config the bind step is asked at a table of `depth`: the one [`asked_of`] gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the lock reads no entry. If `mappings()` returns an error, `asked` uses `CONFIG.queue_pairs`.
+pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
+    use crate::storage::AttachShape;
+    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
+    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
+    super::device::asked_of(depth, pairs)
+}
+
+/// The queue pairs that the row of the attach facts' kind asks, beside the queue the controller granted. `None` where `facts` is `None` or states no grant.
+pub(crate) fn queue_granted(
+    facts: Option<&AttachFacts>,
+) -> Option<(u32, crate::storage::QueueGrant)> {
+    use crate::storage::AttachShape;
+    let facts = facts?;
+    Some((
+        AttachShape::queue_pairs(facts.kind),
+        facts.identify.queue()?,
+    ))
+}
+
+/// Writes the member `queue` of `io`, the pairs asked beside the grant's pairs, entries and commands, and answers whether the grant holds fewer pairs than asked. With no grant the member reads null and the answer is `true`.
+pub(crate) fn queue_noted(
+    mut io: serde_json::Value,
+    granted: Option<(u32, crate::storage::QueueGrant)>,
+) -> (serde_json::Value, bool) {
+    let Some((requested, queue)) = granted else {
+        io["queue"] = serde_json::Value::Null;
+        return (io, true);
+    };
+    io["queue"] = serde_json::json!({
+        "pairs_requested": requested,
+        "pairs": queue.pairs,
+        "entries": queue.entries,
+        "commands": queue.commands,
+    });
+    (io, queue.pairs < requested)
+}
+
+/// Locks the program's pages through the platform of `arena`. A refused lock is said in one line and refuses nothing.
+pub(crate) fn lock_program(arena: &crate::storage::BufferArena<TestPlatform>) {
+    use crate::storage::Platform;
+    if let Err(unlocked) = arena.platform().lock_program() {
+        let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
+        super::said::said(line);
+    }
+}
+
+#[cfg(test)]
+pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
+
+/// The words by which a start refuses `host` for its DMA posture ahead of its environment, by the crate's own admission; `None` where it admits the posture. `early` is the caller's allowance of a start with no IOMMU, which the policy takes. A refusal reads `registration: Frames:` and each road the rule of held frames does not show closed where `early` is set and the reading holds such roads, and `registration: Mode:` and the posture, its roads left out, in every other case.
+pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {
+    use crate::native::{DmaObserved, DmaPolicy};
+    let observed = DmaObserved::read(&host.0);
+    let policy = DmaPolicy {
+        allow_no_iommu: early,
+    };
+    if DmaObserved::admitted(observed, policy) {
+        return None;
+    }
+    let posture = DmaObserved {
+        movable: None,
+        ..observed
+    };
+    Some(match observed.movable.filter(|_| early) {
+        Some(roads) => format!("registration: Frames: {roads}"),
+        None => format!("registration: Mode: {posture:?}"),
+    })
+}
+
+/// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.
+pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
+    SpdkConfig {
+        queue_depth: super::device::queue_depth(depth),
+        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),
+        timeout_io_us: None,
+        ..super::super::CONFIG
+    }
+}
+
+/// The runs of `volume` that wait for a flush.
+#[inline]
+pub(crate) fn waiting_runs<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> u32 {
+    volume.waiting_runs()
+}
+
+/// Sets the volume's two switches of joined writes, `best_fit` and `hold_full`. Both act under a nonzero `write_join` alone: the volume's placement leaves address order under `best_fit`, and `hold_full` changes when a flush holds the newest open run.
+pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, hold_full: bool) {
+    (volume.best_fit, volume.hold_full) = (best_fit, hold_full);
+}
+
+/// Sets the parts the volume lays its payload in, which a shape's record states.
+pub(crate) fn parted(volume: &mut crate::storage::VolumeConfig, parts: u32) {
+    volume.payload_parts = parts;
+}
+
+/// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.
+pub(crate) fn fit(kind: &str) -> (bool, bool) {
+    let row = crate::storage::AttachShape::named(kind);
+    row.map_or((false, false), |row| (row.best_fit, row.hold_full))
+}
+
+/// The bytes of a kept tail that the attach shape's row states for `kind`, and `none` for a word that names no kind.
+pub(crate) fn kept_bytes(kind: &str, none: crate::storage::KeptBytes) -> crate::storage::KeptBytes {
+    let row = crate::storage::AttachShape::named(kind);
+    row.map_or(none, |row| row.kept_bytes)
+}
+
+/// The validated config with the tails the host's plan keeps over `config`, which validated to `validated` and whose engine charge beside `index` is `total`; `validated` itself where the plan keeps none.
+pub(crate) fn kept(
+    config: crate::storage::StorageConfig,
+    validated: crate::storage::ValidatedConfig,
+    index: &crate::index::ValidatedIndex,
+    total: usize,
+) -> crate::storage::ValidatedConfig {
+    crate::host::plan::keeping(config, validated, index, total).1
+}

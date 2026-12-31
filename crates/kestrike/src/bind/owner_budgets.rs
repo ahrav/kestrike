@@ -8,8 +8,11 @@
 //!   The kernel ends that lock when the owner's process ends. `enter` counts each locked entry.
 //! - WHAT-STANDS-COUNTS: `enter` counts the bytes of an unlocked entry while the start's directory named in
 //!   the file beside the entry contains an entry. `enter` treats the unlocked entry's
-//!   processor as free. `enter` also counts the unlocked entry's bytes when the file beside it contains
-//!   a malformed held-directory record.
+//!   processor as free. `enter` also counts the unlocked entry's bytes when the file beside it does not read or
+//!   contains a malformed held-directory record. Where such a file or such a
+//!   directory stands and the unlocked entry's own line does not read, or holds no line of an owner, the charge is not
+//!   known: the entry and the file stay, and the start is refused with the error. `enter` removes every other unlocked
+//!   entry with no read of its line.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
 //!   An entry names one start's directory, or its range's in a process of several owners, and `names_held` returns
@@ -129,6 +132,12 @@ struct Entered {
 
 thread_local! {
     static ENTERED: RefCell<Option<Entered>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A case fails the calling thread's next read of an ended owner's line with this errno.
+    pub(super) static UNREAD_ENTRY: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Drop for OwnerBudgets {
@@ -484,16 +493,29 @@ impl Display for BudgetsRefusal {
                     holder,
                     free,
                 } => {
+                    let alone = holder == asked;
                     let beside = match holder {
                         0 => "",
                         _ => " and the page of the thread that holds the drive",
                     };
-                    write!(
-                        f,
-                        "the arenas of this start's {owners} owners{beside} ask {asked} free 2 MiB hugepages \
-                         of node {node}, "
-                    )?;
+                    match alone {
+                        true => write!(
+                            f,
+                            "the page of the thread that holds the drive asks {asked} free 2 MiB hugepage of \
+                             node {node}, "
+                        )?,
+                        false => write!(
+                            f,
+                            "the arenas of this start's {owners} owners{beside} ask {asked} free 2 MiB \
+                             hugepages of node {node}, "
+                        )?,
+                    }
                     match free {
+                        Some(free) if alone => write!(
+                            f,
+                            "which reports {free}: that page stands on this node wherever the owners' arenas \
+                             stand"
+                        ),
                         Some(free) => write!(
                             f,
                             "which reports {free}: each owner's arena stands whole on one node, and no \
@@ -588,6 +610,18 @@ impl OwnerBudgets {
         &self.seat
     }
 
+    /// Whether the table's scan takes `name` for an entry of the table or for a file beside one, by the
+    /// table's rule of names ([`scanned`]). The scan unlinks an entry of the device lock directory under
+    /// such a name once it reads its owner as ended, whatever wrote the entry, so the lab provision's
+    /// admission refuses a configuration's files under such a name there.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the lab provision's admission alone calls it")
+    )]
+    pub(crate) fn scans(name: &[u8]) -> bool {
+        scanned(name).is_some()
+    }
+
     /// Binds the calling thread to the entry's processor through `bind`.
     pub fn rebind(
         &self,
@@ -642,7 +676,8 @@ impl OwnerBudgets {
     /// - [`BudgetsRefusal::Owners`] with [`Short::Memory`] when `bytes` for each owner plus the standing byte
     ///   counts exceeds `MemTotal`.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pages`] when a node has fewer free 2 MiB hugepages than its
-    ///   owners' arenas and the page of the thread that holds the drive map.
+    ///   owners' arenas and the page of the thread that holds the drive map. That page's node is judged where no
+    ///   owner sits on it as well.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pool`] when the reported total of free 2 MiB hugepages is
     ///   unavailable or falls below `arenas + holder + heap.div_ceil(HUGEPAGE)` (saturating addition).
     pub fn admits(
@@ -705,6 +740,16 @@ impl OwnerBudgets {
             standing.checks.push(Some(seat.checks));
             standing.ended.push(false);
         }
+        let beside = asked.get(&HOLDER_NODE).copied().unwrap_or(0);
+        let free = free_pages(host, HOLDER_NODE);
+        if holder > 0 && !free.is_some_and(|free| beside <= free) {
+            return Err(short(Short::Pages {
+                node: HOLDER_NODE,
+                asked: beside,
+                holder,
+                free,
+            }));
+        }
         let arenas = arena.saturating_mul(u64::from(owners));
         let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
         let beside = holder.saturating_add(heap.div_ceil(HUGEPAGE));
@@ -719,6 +764,24 @@ impl OwnerBudgets {
             }));
         }
         Ok(())
+    }
+
+    /// `nameable` returns the spelling of `owner` in an entry's line. A process of several owners asks it for each
+    /// owner beside [`OwnerBudgets::admits`], which takes their count alone.
+    ///
+    /// # Errors
+    ///
+    /// [`BudgetsRefusal::Table`] with `InvalidInput` for an empty name and for one whose line with `bytes` and the
+    /// longest processor exceeds [`ENTRY_BYTES`].
+    pub fn nameable(locks: &Path, owner: &Path, bytes: u64) -> Result<String, BudgetsRefusal> {
+        let name = owner.as_os_str().as_bytes().escape_ascii().to_string();
+        let longest = format!("{bytes} \"{}\" {name}\n", u32::MAX);
+        if name.is_empty() || !u64::try_from(longest.len()).is_ok_and(|len| len <= ENTRY_BYTES) {
+            let long = format!("the owner's name is empty or its line exceeds {ENTRY_BYTES} bytes");
+            let long = io::Error::new(io::ErrorKind::InvalidInput, long);
+            return Err(refused(locks)((None, long)));
+        }
+        Ok(name)
     }
 
     pub fn counted(locks: &Path) -> Result<Vec<Counted>, BudgetsRefusal> {
@@ -755,15 +818,8 @@ impl OwnerBudgets {
         wait: Duration,
     ) -> Result<Self, BudgetsRefusal> {
         let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
-        let name = owner.as_os_str().as_bytes().escape_ascii().to_string();
-        let longest = format!("{bytes} \"{}\" {name}\n", u32::MAX);
+        let name = Self::nameable(locks, owner, bytes)?;
         let at = refused(locks);
-        if name.is_empty() || !u64::try_from(longest.len()).is_ok_and(|len| len <= ENTRY_BYTES) {
-            let refused =
-                format!("the owner's name is empty or its line exceeds {ENTRY_BYTES} bytes");
-            let refused = io::Error::new(io::ErrorKind::InvalidInput, refused);
-            return Err(at((None, refused)));
-        }
         if let Some(address) = seating.controller.filter(|address| !canonical_bdf(address)) {
             let refused =
                 format!("the controller's address {address:?} is no canonical PCI address");
@@ -1195,6 +1251,20 @@ fn number(name: &[u8]) -> Option<u32> {
     super::canonical_number(name.strip_prefix(ENTRY_PREFIX.as_bytes())?)
 }
 
+/// The table's rule of names: the number of the entry that `name` spells, with `None` where `name` is the
+/// entry's own, [`ENTRY_PREFIX`] and a canonical decimal `u32`, and with the suffix where `name` is that of
+/// a file beside the entry, the entry's name with [`HELD_SUFFIX`] or [`CHECKS_SUFFIX`] behind it. `None` for
+/// every other name, under which the scan lists and unlinks nothing.
+fn scanned(name: &[u8]) -> Option<(u32, Option<&'static str>)> {
+    if let Some(at) = number(name) {
+        return Some((at, None));
+    }
+    [HELD_SUFFIX, CHECKS_SUFFIX].into_iter().find_map(|suffix| {
+        let entry = name.strip_suffix(suffix.as_bytes())?;
+        Some((number(entry)?, Some(suffix)))
+    })
+}
+
 type Stated = ((String, u64), Option<u32>);
 
 type Judged = (Stated, bool, Option<Vec<u32>>);
@@ -1325,10 +1395,10 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
     let listed = table.names_where(|name| {
-        numbers.extend(number(name));
-        for suffix in [HELD_SUFFIX, CHECKS_SUFFIX] {
-            let entry = name.strip_suffix(suffix.as_bytes());
-            beside.extend(entry.and_then(number).map(|at| (at, suffix)));
+        match scanned(name) {
+            Some((at, None)) => numbers.push(at),
+            Some((at, Some(suffix))) => beside.push((at, suffix)),
+            None => {}
         }
         false
     });
@@ -1357,37 +1427,49 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
             };
             let beside = opened(&held)?;
             let checks = opened(&checked)?;
-            let ended = |stated: Option<Stated>, beside: Option<&File>| {
+            // The bytes of an ended owner's entry are read where memory of it may stand, and nowhere else.
+            let ended = |stated: &dyn Fn() -> io::Result<Stated>, beside: Option<&File>| {
+                let dir = beside.map(|beside| {
+                    let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
+                    text.and_then(|text| read_held(&text))
+                });
+                let words = match dir {
+                    None => None,
+                    Some(Some(dir)) if !stands(&dir) => None,
+                    Some(Some(dir)) => Some(format!("its files stand under {}", dir.display())),
+                    Some(None) => Some(format!(
+                        "the file {held} beside its entry reads as no held directory"
+                    )),
+                };
+                let stated = words.map(|words| Ok::<_, io::Error>((stated()?, words)));
+                let stated = stated.transpose()?;
                 if checks.is_some() {
                     table.unlink(OsStr::new(&checked))?;
                 }
-                let stated = stated.zip(beside);
-                let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
-                    named.set(owner == start);
-                    let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
-                    let owner = match text.and_then(|text| read_held(&text)) {
-                        Some(dir) if stands(&dir) => {
-                            format!("{owner} (ended, its files stand under {})", dir.display())
-                        }
-                        Some(_) => return None,
-                        None => format!(
-                            "{owner} (ended, the file {held} beside its entry reads as no held directory)"
-                        ),
-                    };
-                    Some((((owner, bytes), processor), true, Some(Vec::new())))
-                });
-                if stood.is_none() {
+                let Some((((owner, bytes), processor), words)) = stated else {
                     if beside.is_some() {
                         table.unlink(OsStr::new(&held))?;
                     }
                     table.unlink(OsStr::new(&name))?;
-                }
-                Ok(stood)
+                    return Ok(None);
+                };
+                named.set(owner == start);
+                let owner = format!("{owner} (ended, {words})");
+                Ok(Some((((owner, bytes), processor), true, Some(Vec::new()))))
             };
             match entry.try_lock() {
                 Ok(()) => {
-                    let text = Host::fitting(&entry, ENTRY_BYTES).ok().flatten();
-                    ended(text.and_then(|text| read(&text)), beside.as_ref())
+                    let line = || {
+                        #[cfg(test)]
+                        if let Some(errno) = UNREAD_ENTRY.take() {
+                            return Err(io::Error::from_raw_os_error(errno));
+                        }
+                        let text = Host::fitting(&entry, ENTRY_BYTES)?;
+                        let other = "the ended entry holds another text than one line";
+                        let other = || io::Error::new(io::ErrorKind::InvalidData, other);
+                        text.and_then(|text| read(&text)).ok_or_else(other)
+                    };
+                    ended(&line, beside.as_ref())
                 }
                 Err(TryLockError::WouldBlock) => {
                     let line = Host::fitting(&entry, ENTRY_BYTES)?.and_then(|text| read(&text));
@@ -1400,7 +1482,7 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
                         match beside.try_lock() {
                             // Retrying `entry.try_lock()` detects a release between attempts so `ended` can inspect `beside` before cleanup.
                             Ok(()) => match entry.try_lock() {
-                                Ok(()) => return ended(Some(stated), Some(beside)),
+                                Ok(()) => return ended(&|| Ok(stated.clone()), Some(beside)),
                                 Err(TryLockError::WouldBlock) => table.unlink(OsStr::new(&held))?,
                                 Err(TryLockError::Error(error)) => return Err(error),
                             },

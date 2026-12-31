@@ -15,6 +15,7 @@ use super::super::super::statistics::{
 use super::super::super::statistics_tests;
 use super::super::super::withheld_tests;
 use super::cap::Capped;
+use super::counted::sealed;
 use super::counted::{ahead, asked, late_ns, logged, played, said, unattended};
 use super::loads::{Ask, Beside, Load, Pace, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
@@ -267,9 +268,9 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
 
 pub(super) struct Ground {
     setup: Setup,
-    plan: Plan,
-    store: Behind,
-    marks: Marks,
+    pub(super) plan: Plan,
+    pub(super) store: Behind,
+    pub(super) marks: Marks,
     registry: gate_fixture::Control,
     media: Option<Media>,
     lives: u64,
@@ -325,6 +326,29 @@ pub(super) fn lived_beside(
     loaded: (&mut Load, &[Ask<'_>], Beside<'_>),
     met: Option<(u32, Meets)>,
 ) -> Lived {
+    let ahead = ground.registry.borrow().reports();
+    let (lived, installed) = lived_keeping(ground, loaded, met, false);
+    let Tenure {
+        report,
+        phases,
+        cut,
+    } = lived.tenure;
+    Lived {
+        report: report.expect("the owner's report"),
+        phases,
+        cut,
+        installed,
+        reports: (ground.registry.borrow().reports() - ahead) as u64,
+    }
+}
+
+pub(super) fn lived_keeping(
+    ground: &mut Ground,
+    loaded: (&mut Load, &[Ask<'_>], Beside<'_>),
+    met: Option<(u32, Meets)>,
+    keeps: bool,
+) -> (sealed::Lived, Vec<Option<Role>>) {
+    let ahead = super::loads::clock().expect("a reading");
     ground.lives += 1;
     let plan = &ground.plan;
     let storage = plan.storage(TestPlatform::heap(4096)).expect("storage");
@@ -340,7 +364,7 @@ pub(super) fn lived_beside(
     }
     ground.media = Some(Rc::clone(&sim.media));
     let control = Control::default();
-    let ahead = ground.registry.borrow().reports();
+    sealed::readied(&mut *loaded.0, &control, loaded.1).expect("the load plans the life");
     ground.registry.borrow_mut().admin = None;
     let address = format!("scripted:seconds-{}", ATTACHED.fetch_add(1, Ordering::Relaxed));
     let admin = ScriptedAdmin::attached(&address, Some(bytes(counters(1))));
@@ -390,23 +414,18 @@ pub(super) fn lived_beside(
         Card::close(lived.transport)?;
         Ok(lived.report)
     };
-    let ran = played(&control, (far, wires), loaded, plan.seats(), owner, false);
-    let (tenure, _) = ran.expect("the load's thread returns");
-    let Tenure {
-        report,
-        mut phases,
-        cut,
-    } = tenure;
-    let report = report.expect("the owner's report");
-    logged(&report, &mut phases);
-    let reports = ground.registry.borrow().reports() - ahead;
-    Lived {
-        report,
-        phases,
-        cut,
-        installed: std::mem::take(&mut device.borrow_mut().installed),
-        reports: reports as u64,
+    let ran = played(&control, (far, wires), loaded, plan.seats(), owner, keeps);
+    let (mut tenure, rounds) = ran.expect("the load's thread returns");
+    if let Ok(report) = &tenure.report {
+        logged(report, &mut tenure.phases);
     }
+    let lived = sealed::Lived {
+        tenure,
+        rounds,
+        ahead,
+        command: super::loads::Flags::command(&control),
+    };
+    (lived, device.into_inner().installed)
 }
 
 pub(super) const KEYS: u64 = 64;

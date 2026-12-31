@@ -193,11 +193,13 @@ pub struct Unvisited {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CaptureEpoch(pub(crate) u64);
 
-/// A started pass: the counter every later call must present, and the `insert_step` reading the snapshot is cut at.
+/// A started pass: the counter every later call must present, the `insert_step` reading the snapshot is cut at, and the
+/// suffix LSN it sealed there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureStarted {
     pub counter: u32,
     pub t0: u64,
+    pub cut: u64,
 }
 // One in-flight pass. `saved` is the side list of removed, unvisited snapshot members and holds at most `cap` entries.
 #[derive(Debug)]
@@ -353,6 +355,10 @@ impl Capture {
             return Err(CaptureError::Superseded);
         }
         self.pass.running().ok_or(CaptureError::Idle).map(|_| ())
+    }
+    /// The suffix LSN that the pass in flight sealed at its `t0`.
+    pub(crate) fn cut(&self) -> Option<u64> {
+        self.pass.running().map(|pass| pass.cut)
     }
     /// Starts a pass over `slots` slots whose snapshot is the `entries` members with step `<= t0`, with a side list bounded by `cap`, and seals the suffix's cut for it. The pass records `epoch`, the storage's capture epoch.
     ///

@@ -209,18 +209,26 @@ fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
 
 #[test]
 fn each_checking_thread_of_an_owner_s_thread_carries_that_owner_s_index_in_its_name() {
-    let named = |calling: &str| {
-        let started = || {
+    let named = |calling: &str, own: String| {
+        let started = move || {
             let cpus = last_two();
             let ring = keyed(&KEY, 1);
             let set: BodyCheckers<'static, u32> =
                 Checkers::start(4, &cpus, &ring).expect("the set starts");
-            let names = std::fs::read_dir("/proc/self/task").expect("the process's tasks");
-            let names = names
-                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok());
-            let names: Vec<String> = names.map(|name| name.trim_end().to_owned()).collect();
+            let listed = || {
+                let tasks = std::fs::read_dir("/proc/self/task").expect("the process's tasks");
+                let names = tasks.filter_map(|task| {
+                    std::fs::read_to_string(task.ok()?.path().join("comm")).ok()
+                });
+                names.filter(|name| name.trim_end() == own).count()
+            };
+            let mut count = 0;
+            within(&format!("a listing of each thread named {own}"), || {
+                count = listed();
+                count >= cpus.len()
+            });
             assert!(set.end().is_empty());
-            (names, cpus.len())
+            (count, cpus.len())
         };
         let thread = std::thread::Builder::new().name(calling.to_owned());
         thread
@@ -230,18 +238,8 @@ fn each_checking_thread_of_an_owner_s_thread_carries_that_owner_s_index_in_its_n
             .expect("it ends")
     };
     for owner in ["2", "3"] {
-        let (names, threads) = named(&format!("owner-{owner}"));
-        let own = format!("body-check-{owner}");
-        assert_eq!(
-            names.iter().filter(|name| **name == own).count(),
-            threads,
-            "{names:?}"
-        );
+        let (count, threads) = named(&format!("owner-{owner}"), format!("body-check-{owner}"));
+        assert_eq!(count, threads, "owner {owner}");
     }
-    let (names, threads) = named("main-of-one");
-    let plain = names.iter().filter(|name| *name == "body-check").count();
-    assert!(
-        plain >= threads,
-        "one owner's threads keep their name: {names:?}"
-    );
+    named("main-of-one", "body-check".to_owned());
 }

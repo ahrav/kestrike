@@ -7,13 +7,19 @@
  *   c_client serve <the words of `kestrike-client serve`>
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
- * Beside the hosted program's words `serve` takes a second `--peer`. The
- * first peer is the owner of the words' one slot and a second its standby:
- * the record holds the peers in the words' order, a client for each, and the
- * slot's endpoints as those clients' indexes. Each client's record asks fetch
- * boxes of its own, WINDOW for each slot, and the library holds the receive
- * pool to the clients' sum at its driver stage, so the words of two peers
- * size that pool for both.
+ * `serve` takes the words of `kestrike-client serve`, for one owner or for an
+ * owner and its standby: `--peer` once or twice, the owner of the words' one
+ * slot first, and an `--endpoint` for each `--peer`, the identifier of the
+ * owner at the peer of the same place, the first the first peer's. A client
+ * opens no session with an owner under another identifier than that
+ * owner's. The record holds the peers in the words' order, a client for each
+ * under its identifier, and the slot's endpoints as those clients' indexes.
+ * A line that names another count of identifiers than of peers ends this
+ * program at status 2 with the usage line and no start attempted, where the
+ * hosted program's configuration refuses it at status 1 with a record. Each
+ * client's record asks fetch boxes of its own, WINDOW for each slot, and the
+ * library holds the receive pool to the clients' sum at its driver stage, so
+ * the words of two peers size that pool for both.
  *
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, takes its own, on the
@@ -72,10 +78,48 @@
  * The records hold no count behind a stage of the start, which no call of the
  * header gives, so the hosted program's `stop` and `check` do not read them.
  *
- * The answer of `status` holds, behind the facts of the steps the start
- * answered, the fact `peers`: the rows kestrike_counters_peers gives, as the
- * header gives them, a row for each peer in the words' order once a turn of
- * the polling thread has finished, and none until then.
+ * The step `put` is a caller that puts again, as the hosted program's is:
+ * behind an attempt that ended otherwise than published, stopped or contained
+ * it rests REST_US and submits the same key, version and bytes as a new
+ * write, by this program's decision and never by the library's, while that
+ * leaves time ahead of the step's deadline, until one attempt ends
+ * published. It puts again behind a failed put of each status alike, those
+ * that no new put clears among them, and with no reconciliation of an
+ * attempt that ended unknown, which the header has a caller make first: this
+ * program is the exercise's one writer of its keys and sends the same bytes
+ * each time, so where an earlier attempt had published unread, the owner
+ * publishes the later one as a second write of the same object, or refuses
+ * it while the earlier one stands open. That is right for the exercise and
+ * no pattern for a service. Its reply states the count of its attempts as
+ * `attempts` and, where no attempt ended published, as `refused` the owner's
+ * status of the latest attempt that ended failed with one, also where a later
+ * attempt ended otherwise at the step's limit. The put's fact names the last
+ * attempt's ending and `refused` the status of that attempt or of an earlier
+ * one, so a failed reply of more than one attempt does not say that the
+ * object is unpublished: an attempt that ended unknown may have published.
+ * For a put it published the service reads the completion's deciding
+ * endpoint and that endpoint's row, ahead of the submit of the request that
+ * published and behind its completion, and states the session only where
+ * both reads hold the same one.
+ *
+ * The answer of `status` holds the facts of the steps the start answered and,
+ * beside them, by the facts' keys in their byte order, what the hosted
+ * program's `check requests` reads of an owner change: `session`, the owners
+ * of the last two puts the start published, the later one last, each as
+ * `<object>:<endpoint>:<nonce>:<generation>.<epoch>`, the owner boot nonce as
+ * 32 hexadecimal digits and `-` for a value that was not read; and
+ * `first_hit_us`, the microseconds from the service's taking of a `put` that
+ * met an owner change to the end of the first complete get of the `get`
+ * step behind it, which the next `put` clears. A put meets an owner change
+ * where it was published at another endpoint than the put before it,
+ * whatever was read of the two sessions, or under another owner boot nonce
+ * or another tenure, each session read. Once the start saw such a change,
+ * its `get` passes a miss of an object put ahead of the change, the fill set
+ * among them, and of no object that a `put` published from the change on.
+ * Behind those facts stands the fact `peers`: the rows
+ * kestrike_counters_peers gives, as the header gives them, a row for each
+ * peer in the words' order once a turn of the polling thread has finished,
+ * and none until then.
  *
  * Words the program refuses end it at status 2 with the usage line, ahead of
  * any effect. A `serve` that cannot start ends at 1 with its reason on the
@@ -85,7 +129,9 @@
  * from the environment's through the port's attach, where the table reads
  * "may end": the stage's number alone shows the program no proven stop.
  * It keeps itself alive as well behind a stop whose report reads the
- * contained outcome, whose `end` record it attempts first, and behind a stop
+ * contained outcome, whose `end` record it attempts first, behind a stop
+ * whose report names the start's stages, which returned on a containment's
+ * notice and for which it writes no record, and behind a stop
  * that did not return KESTRIKE_OK, which shows no runtime down. A process that
  * called kestrike_start makes no copy of itself, for its life; a `stop` never
  * calls it.
@@ -135,6 +181,8 @@ static const uint32_t FILL[4] = { 8192, 15743, 200000, 241011 };
 #define VERSION 1
 /* How long a step waits ahead of a request it submits again. */
 #define AGAIN_US 1000
+/* How long a `put` rests ahead of the new write behind an attempt that did not publish. */
+#define REST_US 5000
 
 /* SHA-256 (FIPS 180-4), for the digest a get's fact carries. */
 struct sha256 {
@@ -274,13 +322,18 @@ static struct object filled(uint32_t seed, unsigned place)
  * returned its object's exact bytes, `us` runs between the two instants the
  * runtime stamped on the completion, its first attempt and its end, so it
  * leaves out the C call, the wait's return, the comparison and the release,
- * and `digest` is `-` but for a complete get.
+ * `end_us` is the second of those instants, and `digest` is `-` but for a
+ * complete get. `endpoint`, the peer whose reply decided the request, and
+ * `status`, the owner's, each say something only under their mark, as the
+ * completion's two members do under their presence members.
  */
 struct ended {
 	uint8_t outcome;
 	uint8_t cause;
-	int exact;
-	uint64_t us;
+	int exact, endpoint_read, status_read;
+	uint32_t endpoint;
+	uint16_t status;
+	uint64_t us, end_us;
 	char digest[65];
 };
 
@@ -314,7 +367,8 @@ static void stated(struct object object, const struct ended *ended, int digest, 
 }
 
 /*
- * Reads `completion` into `ended`: its outcome, its time and, for a complete
+ * Reads `completion` into `ended`: its outcome, its time, its deciding
+ * endpoint and its status where the completion holds them and, for a complete
  * get, the digest of what it returned, the SHA-256 over the metadata's length
  * as four big-endian bytes and then the bytes, and whether those are the exact
  * bytes of `object`, whose stream stands at `stream`, behind its metadata's
@@ -331,6 +385,11 @@ static void completed(const kestrike_completion *completion, struct object objec
 	struct sha256 hash = SHA256_INITIAL;
 
 	ended->outcome = completion->outcome;
+	ended->end_us = completion->end_us;
+	ended->endpoint_read = completion->endpoint_present == KESTRIKE_PRESENT;
+	ended->endpoint = completion->endpoint;
+	ended->status_read = completion->status_present == KESTRIKE_PRESENT;
+	ended->status = completion->status;
 	if (completion->end_us > completion->attempted_us)
 		ended->us = completion->end_us - completion->attempted_us;
 	if (completion->outcome != KESTRIKE_OUTCOME_COMPLETE)
@@ -381,21 +440,55 @@ static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const 
 }
 
 /*
- * Waits AGAIN_US ahead of a second submit of a request that did not start and
- * returns whether that leaves time ahead of `deadline_us`: a wait that ran
- * late gives no leave to submit at or behind the deadline.
+ * Waits `wait_us`, which is below a second, ahead of a request that is
+ * submitted again, AGAIN_US for one that did not start and REST_US for a
+ * put's new write, and returns whether that leaves time ahead of
+ * `deadline_us`: a wait that ran late gives no leave to submit at or behind
+ * the deadline.
  */
-static int again(kestrike_handle_token handle, uint64_t deadline_us)
+static int again(kestrike_handle_token handle, uint64_t deadline_us, uint64_t wait_us)
 {
-	struct timespec wait = { 0, AGAIN_US * 1000 };
+	struct timespec wait = { 0, (long)wait_us * 1000 };
 	uint64_t now_us;
 
-	if (kestrike_now_us(handle, &now_us) != KESTRIKE_OK || deadline_us < AGAIN_US ||
-	    now_us >= deadline_us - AGAIN_US)
+	if (kestrike_now_us(handle, &now_us) != KESTRIKE_OK || deadline_us < wait_us ||
+	    now_us >= deadline_us - wait_us)
 		return 0;
 	while (nanosleep(&wait, &wait) != 0 && errno == EINTR)
 		;
 	return kestrike_now_us(handle, &now_us) == KESTRIKE_OK && now_us < deadline_us;
+}
+
+/*
+ * The rows kestrike_counters_peers gave at one read, a row for each peer in
+ * the words' order, and their count: -1 where a call did not answer
+ * KESTRIKE_OK or counted more rows than PEERS, the most a start's words
+ * configure, and 0 for a runtime whose polling thread has finished no turn.
+ */
+struct rows {
+	kestrike_peer_row row[PEERS];
+	int count;
+};
+
+/*
+ * Reads the rows of `handle` into `rows` by the header's two calls, the count
+ * alone and then the rows, into an array whose pages are written here, ahead
+ * of the copy the library makes under the polling thread's lock.
+ */
+static void rowed(kestrike_handle_token handle, struct rows *rows)
+{
+	uint32_t count = 0;
+
+	memset(rows, 0, sizeof *rows);
+	rows->count = -1;
+	if (kestrike_counters_peers(handle, sizeof *rows->row, rows->row, 0, &count) != KESTRIKE_OK ||
+	    count > PEERS)
+		return;
+	if (count > 0 && (kestrike_counters_peers(handle, sizeof *rows->row, rows->row, PEERS,
+						  &count) != KESTRIKE_OK ||
+			  count > PEERS))
+		return;
+	rows->count = (int)count;
 }
 
 /*
@@ -405,10 +498,11 @@ static int again(kestrike_handle_token handle, uint64_t deadline_us)
  * REQUEST LOGIC: the request driver behind the handle decides each outcome. A
  * request that did not start, by a table with no free entry or an owner that
  * is unavailable, is submitted again while that leaves time ahead of
- * `deadline_us`.
+ * `deadline_us`. Where `ahead` is set, the rows are read into it ahead of each
+ * submit, so it holds the reading ahead of the submit that was sent.
  */
 static void settled(kestrike_handle_token handle, struct object object, int put,
-		    uint64_t deadline_us, struct ended *ended)
+		    uint64_t deadline_us, struct ended *ended, struct rows *ahead)
 {
 	/* The bytes of a put, which the service's one thread alone makes. */
 	static uint8_t bytes[METADATA + BODY_CAP];
@@ -427,6 +521,8 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 		memset(ended, 0, sizeof *ended);
 		strcpy(ended->digest, "-");
 		answer = kestrike_now_us(handle, &now_us);
+		if (ahead != NULL)
+			rowed(handle, ahead);
 		if (answer == KESTRIKE_OK && put)
 			answer = lent_put(handle, key, bytes, object.body, deadline_us, &submitted);
 		else if (answer == KESTRIKE_OK)
@@ -450,7 +546,7 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 		}
 	} while ((ended->cause == KESTRIKE_CAUSE_BUSY ||
 		  ended->outcome == KESTRIKE_OUTCOME_OWNER_UNAVAILABLE) &&
-		 again(handle, deadline_us));
+		 again(handle, deadline_us, AGAIN_US));
 }
 
 /*
@@ -560,12 +656,15 @@ static int asked(char *line, uint64_t *value)
 
 /*
  * What a served start keeps of the steps it answered, by the facts' keys in
- * their byte order: each step's fact as its last run left it, and a start's
- * puts in one fact. A fact that would pass a frame is kept as `over`, and
- * every line that would hold it is answered by the frame's code.
+ * their byte order: each step's fact as its last run left it, a start's puts
+ * in one fact, and the two facts an owner change is read from, `first_hit_us`
+ * and `session`. A fact that would pass a frame is kept as `over`, and every
+ * line that would hold it is answered by the frame's code.
  */
-enum { CONCURRENT, FILLED, GOT, MISSED, PUTS, FACTS };
-static const char *const FACT[FACTS] = { "concurrent", "fill", "get", "miss", "put" };
+enum { CONCURRENT, FILLED, FIRST_HIT, GOT, MISSED, PUTS, SESSION, FACTS };
+static const char *const FACT[FACTS] = {
+	"concurrent", "fill", "first_hit_us", "get", "miss", "put", "session",
+};
 static struct line facts[FACTS];
 /*
  * The objects this start's puts published, in their order. The puts' fact
@@ -577,6 +676,198 @@ static struct object published[FRAME / 16 + 1];
 static unsigned publishes;
 /* The facts a step has left so far, as bits: an empty fact is one too. */
 static unsigned kept;
+
+/*
+ * The owner that published a put, as a status states it: the put's deciding
+ * endpoint and, of that endpoint's active session, the owner boot nonce and
+ * the tenure, its generation and then its epoch, which is the order tenures
+ * stand in. Each says something only under its mark, and a status writes a
+ * value that was not read as `-`.
+ */
+struct publisher {
+	int endpoint_read, session_read;
+	uint32_t endpoint, epoch;
+	uint64_t generation;
+	uint8_t nonce[16];
+};
+
+/*
+ * What an owner change is read from: the last two puts the start published,
+ * the later one last, each with the owner that published it, which the fact
+ * `session` states; the place among `published` of the first object put from
+ * the latest change the start saw on, or -1 while it saw none; and, under
+ * `met`, the instant at which the service took the `put` that met that
+ * change, which the next `get` takes and the next `put` clears.
+ */
+static struct {
+	struct object object;
+	struct publisher by;
+} last[2];
+static unsigned lasts;
+static int changed = -1, met;
+static uint64_t met_us;
+
+/*
+ * Whether the two rows hold one session: the same count of activating READYs
+ * and the same active session, or none in both. The members of an absent
+ * session read zero, so they compare as the presence member does.
+ */
+static int same_session(const kestrike_peer_row *was, const kestrike_peer_row *is)
+{
+	return was->activations == is->activations && was->active_present == is->active_present &&
+	       was->shard == is->shard && was->tenure_generation == is->tenure_generation &&
+	       was->tenure_epoch == is->tenure_epoch &&
+	       memcmp(was->owner_nonce, is->owner_nonce, sizeof is->owner_nonce) == 0 &&
+	       memcmp(was->tenure_host, is->tenure_host, sizeof is->tenure_host) == 0;
+}
+
+/*
+ * The owner behind `ended`, a put that ended published: the endpoint whose
+ * reply decided it and that endpoint's session, read ahead of the submit of
+ * the request that published, in `ahead`, and behind its completion, in
+ * `behind`. A turn writes the rows ahead of the terminals it decided, so the
+ * row behind is of the completion's turn or of a later one, and a later one
+ * can hold the session of a successor that published nothing of this put. So
+ * the session is stated only where both readings hold a row of the endpoint
+ * and the two hold one session, which is active.
+ */
+static struct publisher published_by(const struct ended *ended, const struct rows *ahead,
+				     const struct rows *behind)
+{
+	struct publisher by = { .endpoint_read = ended->endpoint_read, .endpoint = ended->endpoint };
+	const kestrike_peer_row *was, *is;
+
+	if (!by.endpoint_read || (int64_t)by.endpoint >= ahead->count ||
+	    (int64_t)by.endpoint >= behind->count)
+		return by;
+	was = &ahead->row[by.endpoint];
+	is = &behind->row[by.endpoint];
+	if (!same_session(was, is) || is->active_present != KESTRIKE_PRESENT)
+		return by;
+	by.session_read = 1;
+	by.generation = is->tenure_generation;
+	by.epoch = is->tenure_epoch;
+	memcpy(by.nonce, is->owner_nonce, sizeof by.nonce);
+	return by;
+}
+
+/*
+ * The step `put`: puts `object` through `settled`, and behind each attempt
+ * that ended otherwise than published, stopped or contained rests REST_US and
+ * puts it again, the same key, version and bytes under the step's one
+ * deadline, while that leaves time ahead of `deadline_us`. THE WORDS HOLD NO
+ * REQUEST LOGIC: a put that is published is done, and a runtime that stopped
+ * or was contained takes no further request; behind every other ending this
+ * program, the library's caller, decides on a new write, and the library
+ * sends no put again. A request with no completion, as a submit the table
+ * refused for another cause than a full table, ends the step. Returns the
+ * last attempt's ending, with the owner that published it in `by` where it
+ * ended published, counts the attempts, each one call of `settled`, in
+ * `attempts`, and leaves in `refused` the owner's status of the latest
+ * attempt that ended failed with one, or -1 where none did.
+ */
+static struct ended put_again(kestrike_handle_token handle, struct object object,
+			      uint64_t deadline_us, struct publisher *by, uint32_t *attempts,
+			      int *refused)
+{
+	struct rows ahead, behind;
+	struct ended ended;
+
+	*attempts = 0;
+	*refused = -1;
+	for (;;) {
+		*attempts += *attempts < UINT32_MAX;
+		settled(handle, object, 1, deadline_us, &ended, &ahead);
+		if (ended.outcome == KESTRIKE_OUTCOME_PUBLISHED) {
+			rowed(handle, &behind);
+			*by = published_by(&ended, &ahead, &behind);
+			return ended;
+		}
+		if (ended.outcome == KESTRIKE_OUTCOME_FAILED && ended.status_read)
+			*refused = ended.status;
+		if (ended.outcome == 0 || ended.outcome == KESTRIKE_OUTCOME_STOPPED ||
+		    ended.outcome == KESTRIKE_OUTCOME_CONTAINED ||
+		    !again(handle, deadline_us, REST_US))
+			return ended;
+	}
+}
+
+/*
+ * Keeps `object`, which a put of this start published at `by`, the put's step
+ * taken at `took_us`: the object joins the published ones and the last two
+ * puts the fact `session` states. Where `by` shows an owner change against
+ * the owner that published the put before it, this object is the first put
+ * from an owner change on, and the time to the first hit counts from
+ * `took_us`. A change is two endpoints that were both read and differ,
+ * whatever was read of their sessions, or two sessions that were both read
+ * and differ in owner boot nonce or tenure. A restart whose session was not
+ * read stays unseen: its endpoint does not differ.
+ */
+static void keep(struct object object, const struct publisher *by, uint64_t took_us)
+{
+	const struct publisher *was = lasts > 0 ? &last[lasts - 1].by : NULL;
+	unsigned at, byte;
+
+	if (was != NULL &&
+	    ((was->endpoint_read && by->endpoint_read && was->endpoint != by->endpoint) ||
+	     (was->session_read && by->session_read &&
+	      (was->generation != by->generation || was->epoch != by->epoch ||
+	       memcmp(was->nonce, by->nonce, sizeof by->nonce) != 0)))) {
+		changed = (int)publishes;
+		met_us = took_us;
+		met = 1;
+	}
+	published[publishes++] = object;
+	if (lasts == 2)
+		last[0] = last[--lasts];
+	last[lasts].object = object;
+	last[lasts++].by = *by;
+
+	facts[SESSION] = (struct line){ 0 };
+	for (at = 0; at < lasts; at++) {
+		const struct publisher *owner = &last[at].by;
+
+		add(&facts[SESSION], "%s%u.%" PRIu32 ":", at > 0 ? "," : "", last[at].object.number,
+		    last[at].object.generation);
+		if (owner->endpoint_read)
+			add(&facts[SESSION], "%" PRIu32, owner->endpoint);
+		else
+			add(&facts[SESSION], "-");
+		if (!owner->session_read) {
+			add(&facts[SESSION], ":-:-");
+			continue;
+		}
+		add(&facts[SESSION], ":");
+		for (byte = 0; byte < sizeof owner->nonce; byte++)
+			add(&facts[SESSION], "%02x", (unsigned)owner->nonce[byte]);
+		add(&facts[SESSION], ":%" PRIu64 ".%" PRIu32, owner->generation, owner->epoch);
+	}
+	kept |= 1u << SESSION;
+}
+
+/*
+ * Whether a get at `place` of the step `get`'s walk, the fill set and then
+ * the published objects, may end missing: the start saw an owner change, and
+ * the place is the fill set's, or a published object's that was put at no
+ * place from that change on. A cold owner misses what an earlier tenure held
+ * alone: an object put from the change on, also one that was put ahead of it
+ * as well, is one it holds, so its get returns the bytes at each place the
+ * object stands.
+ */
+static int missable(unsigned place)
+{
+	const struct object *put;
+	unsigned later;
+
+	if (changed < 0 || place < 4)
+		return changed >= 0;
+	put = &published[place - 4];
+	for (later = (unsigned)changed; later < publishes; later++)
+		if (published[later].number == put->number &&
+		    published[later].generation == put->generation)
+			return 0;
+	return 1;
+}
 
 /* The instant `limit_ms` from now on the runtime's clock: a step's deadline. */
 static uint64_t deadline(kestrike_handle_token handle, uint64_t limit_ms)
@@ -591,21 +882,32 @@ static uint64_t deadline(kestrike_handle_token handle, uint64_t limit_ms)
 }
 
 /*
- * Runs one request of `object` for `step`, a put for the two steps that put
- * and else a get, and adds its fact to `text` and its time to `us`, each
- * behind a comma where the line holds one already. A get's fact holds its
- * digest; a miss's holds none.
+ * Adds the fact of `object`'s request, which ended as `ended`, to `text` and
+ * its time to `us`, each behind a comma where the line holds one already. A
+ * get's fact holds its digest, under `digest`; a put's and a miss's hold
+ * none.
+ */
+static void noted(struct object object, const struct ended *ended, int digest,
+		  struct line *text, struct line *us)
+{
+	char fact[READING];
+
+	stated(object, ended, digest, fact);
+	add(text, "%s%s", text->length > 0 ? "," : "", fact);
+	add(us, "%s%" PRIu64, us->length > 0 ? "," : "", ended->us);
+}
+
+/*
+ * Runs one request of `object` for `step`, a put for the fill and else a get,
+ * and notes its fact and its time in `text` and `us`.
  */
 static struct ended ran(kestrike_handle_token handle, struct object object, int step,
 			uint64_t deadline_us, struct line *text, struct line *us)
 {
 	struct ended ended;
-	char fact[READING];
 
-	settled(handle, object, step == FILL_SET || step == PUT_ONE, deadline_us, &ended);
-	stated(object, &ended, step == GET_ALL, fact);
-	add(text, "%s%s", text->length > 0 ? "," : "", fact);
-	add(us, "%s%" PRIu64, us->length > 0 ? "," : "", ended.us);
+	settled(handle, object, step == FILL_SET, deadline_us, &ended, NULL);
+	noted(object, &ended, step == GET_ALL, text, us);
 	return ended;
 }
 
@@ -680,7 +982,7 @@ static void *worked(void *given)
 		if (kestrike_now_us(tally.handle, &now_us) != KESTRIKE_OK ||
 		    now_us >= tally.deadline_us)
 			break;
-		settled(tally.handle, object, 0, tally.deadline_us, &ended);
+		settled(tally.handle, object, 0, tally.deadline_us, &ended, NULL);
 		stated(object, &ended, 1, fact);
 		pthread_mutex_lock(&tallying);
 		tally.exact += (uint32_t)ended.exact;
@@ -755,32 +1057,24 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 
 /*
  * Writes the fact `peers` into `text`, behind a space: the rows that
- * kestrike_counters_peers gives for `handle`, read by the header's two calls,
- * the count alone and then the rows, into an array whose pages are written
- * here, ahead of the copy the library makes under the polling thread's lock.
- * A row is its members in the header's order, a colon apart, each a decimal
- * number but the two of 16 bytes, which are 32 hexadecimal digits, and the
- * rows stand a comma apart. A runtime whose polling thread has finished no
- * turn holds no row, and the fact is then empty. Returns 0, with `text` as it
- * stood, where a call did not answer KESTRIKE_OK or counted more rows than
- * PEERS, the most a start's words configure.
+ * kestrike_counters_peers gives for `handle`, as `rowed` reads them. A row is
+ * its members in the header's order, a colon apart, each a decimal number but
+ * the two of 16 bytes, which are 32 hexadecimal digits, and the rows stand a
+ * comma apart. A runtime whose polling thread has finished no turn holds no
+ * row, and the fact is then empty. Returns 0, with `text` as it stood, where
+ * the rows were not read.
  */
 static int peered(kestrike_handle_token handle, struct line *text)
 {
-	kestrike_peer_row rows[PEERS];
-	uint32_t count = 0, at;
+	struct rows rows;
+	int at;
 
-	memset(rows, 0, sizeof rows);
-	if (kestrike_counters_peers(handle, sizeof *rows, rows, 0, &count) != KESTRIKE_OK ||
-	    count > PEERS)
-		return 0;
-	if (count > 0 &&
-	    (kestrike_counters_peers(handle, sizeof *rows, rows, PEERS, &count) != KESTRIKE_OK ||
-	     count > PEERS))
+	rowed(handle, &rows);
+	if (rows.count < 0)
 		return 0;
 	add(text, " peers=");
-	for (at = 0; at < count; at++) {
-		const kestrike_peer_row *row = &rows[at];
+	for (at = 0; at < rows.count; at++) {
+		const kestrike_peer_row *row = &rows.row[at];
 		const uint8_t *wide[2] = { row->owner_nonce, row->tenure_host };
 		unsigned member, byte;
 
@@ -802,7 +1096,10 @@ static int peered(kestrike_handle_token handle, struct line *text)
 /*
  * Answers `line`, a request's line, through `handle` into `reply`. WHAT A STEP
  * PASSES ON: a put passes only as published, a get only as complete with its
- * object's exact bytes, and a miss only as missing, which the owner decided. A
+ * object's exact bytes, and a miss only as missing, which the owner decided.
+ * One miss passes a `get`: once the start saw an owner change, an object
+ * that `missable` names may read missing, since a cache's owner that starts
+ * cold holds nothing an earlier tenure held. A
  * walk of gets starts no read at or behind the step's deadline, and a walk the
  * deadline cut fails its step. `status` answers the facts kept and, behind
  * them, the peers' rows, or the code `check:peers` where their read failed. A
@@ -814,10 +1111,12 @@ static int peered(kestrike_handle_token handle, struct line *text)
 static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 {
 	struct line text = { 0 }, us = { 0 };
-	uint64_t value[ASKS] = { 0 }, deadline_us, now_us;
-	int step = asked(line, value), passed = 1;
-	uint32_t seed = (uint32_t)value[SEED];
+	uint64_t value[ASKS] = { 0 }, deadline_us, now_us, took_us = 0;
+	int step = asked(line, value), passed = 1, refused;
+	uint32_t seed = (uint32_t)value[SEED], attempts;
 	struct object object = { ABSENT, seed, 0 };
+	struct publisher by;
+	struct ended ended;
 	unsigned at;
 
 	memset(reply, 0, sizeof *reply);
@@ -836,18 +1135,48 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		object.number = (uint8_t)(PUT_FIRST + value[PLACE]);
 		object.generation = (uint32_t)(value[SEED] + value[CYCLE]);
 		object.body = PUT;
-		passed = ran(handle, object, step, deadline_us, &text, &us).outcome ==
-			 KESTRIKE_OUTCOME_PUBLISHED;
+		/*
+		 * The step's own instant, ahead of its first submit: where its put
+		 * meets an owner change, the time to the first hit counts from
+		 * here. A first hit is of the `get` behind the put that met a
+		 * change, and this put is a later one.
+		 */
+		(void)kestrike_now_us(handle, &took_us);
+		kept &= ~(1u << FIRST_HIT);
+		met = 0;
+		ended = put_again(handle, object, deadline_us, &by, &attempts, &refused);
+		passed = ended.outcome == KESTRIKE_OUTCOME_PUBLISHED;
 		if (passed)
-			published[publishes++] = object;
+			keep(object, &by, took_us);
+		noted(object, &ended, 0, &text, &us);
 		answered(reply, passed, PUTS, &text, &us);
+		add(reply, " attempts=%" PRIu32, attempts);
+		/* The owner's status of the latest attempt that ended failed with one, which the put fact does not hold. */
+		if (!passed && refused >= 0)
+			add(reply, " refused=%d", refused);
 	} else if (step == GET_ALL) {
 		for (at = 0; at < 4 + publishes; at++) {
 			if (kestrike_now_us(handle, &now_us) != KESTRIKE_OK || now_us >= deadline_us)
 				break;
 			object = at < 4 ? filled(seed, at) : published[at - 4];
-			passed &= ran(handle, object, step, deadline_us, &text, &us).exact;
+			ended = ran(handle, object, step, deadline_us, &text, &us);
+			passed &= ended.exact ||
+				  (ended.outcome == KESTRIKE_OUTCOME_MISSING && missable(at));
+			/*
+			 * The time to the first hit behind an owner change: from the
+			 * `put` that met the change to the end of this step's first
+			 * complete get.
+			 */
+			if (met && ended.outcome == KESTRIKE_OUTCOME_COMPLETE) {
+				facts[FIRST_HIT] = (struct line){ 0 };
+				add(&facts[FIRST_HIT], "%" PRIu64,
+				    ended.end_us > met_us ? ended.end_us - met_us : 0);
+				kept |= 1u << FIRST_HIT;
+				met = 0;
+			}
 		}
+		/* The step takes the put's instant, with a complete get or none. */
+		met = 0;
 		answered(reply, passed && at == 4 + publishes, GOT, &text, &us);
 	} else if (step == MISS) {
 		passed = ran(handle, object, step, deadline_us, &text, &us).outcome ==
@@ -1314,6 +1643,15 @@ static int serve(struct start *start)
 	if (answer != KESTRIKE_OK) {
 		fprintf(stderr, "c_client: the stop returned %" PRId32 ", so the process stays alive\n",
 			answer);
+		stay_alive();
+	}
+	/*
+	 * A stop that returned on a containment's notice read no release, so
+	 * its report names the start's stages: no record is written for it,
+	 * and the process stays.
+	 */
+	if (report.stages_present == KESTRIKE_PRESENT) {
+		failed("the stop returned on a containment's notice, so the process stays alive", "");
 		stay_alive();
 	}
 	counted(kilobytes, counts[2]);
