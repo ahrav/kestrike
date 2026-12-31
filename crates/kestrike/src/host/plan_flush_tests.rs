@@ -801,9 +801,6 @@ fn a_restart_just_above_and_just_below_1024_delta_blocks_serves_what_a_tenure_un
     }
 }
 
-/// The fills a second the cases of a drive's rate offer. Each is a REMOVE of 73 bytes and an INSERT of 96, and a
-/// block of 3,980 payload bytes holds 22 or 23 of them with their part headers, so the journal seals 4,264 blocks
-/// a second: the rate at which the owner of a local drive was read, 4,250 blocks a second.
 const DRIVE_FILLS: u64 = 97_000;
 
 /// What the journal of an `nvme` owner answered the fills it was offered, and the most blocks it held past its
@@ -976,8 +973,8 @@ fn one_block_write_of_5_or_of_20_milliseconds_at_a_drive_s_rate_refuses_no_fill_
 /// The fixture's lane completes each job `store_us` microseconds after submission per store call the job issues.
 /// The case sets `store_us` to 20_000 and 50_000,
 /// for a store that answers in 20 and in 50 ms. A step goes out a margin under the reserved end: the `nvme` row's
-/// margin of 1,024 blocks is 240 ms of the drive's rate, which holds the job that is out and the step behind it
-/// at both, and the plan refuses no fill in three seconds. The row of 256 blocks, with its margin of 128, is 30
+/// margin of 1,024 blocks is 314 ms of the drive's rate, which holds the job that is out and the step behind it
+/// at both, and the plan refuses no fill in three seconds. The row of 256 blocks, with its margin of 128, is 39
 /// ms: under it a store of 20 ms refuses fills at the reserved end. The case fails on a plan that gives `nvme`
 /// that row.
 #[test]

@@ -64,7 +64,7 @@ less the slots that maintenance keeps free.** Those are the slots above
 `crates/kestrike/src/host/plan.rs`). The share is one slot in 1,024, up to
 1,024, on an EBS volume. On an NVMe device and a rotating disk it is one slot
 in 256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
-journal queue of 128 blocks on `nvme` hold 4,096 slots at 32 fills a block and
+journal queue of 128 blocks on `nvme` hold 4,224 slots at 33 fills a block and
 those of 1,100 blocks on a rotating disk 24,200 at 22, each above the share
 (`free_slot_share` in `crates/kestrike/src/storage/device/shape.rs`). A
 PUT takes a free slot while the slot of
@@ -2936,7 +2936,7 @@ every reach:
   The queue is what a cut finds unwritten. While one block's write is
   stalled the log goes on taking records until the queue is full, and a
   power cut or a killed process then loses the queue's blocks: at most 128
-  on an NVMe device, 4,096 fills where a block holds 32, 1,100 on a rotating
+  on an NVMe device, 4,224 fills where a block holds 33, 1,100 on a rotating
   disk, 24,200 fills where a block holds 22, and 8 blocks on
   an EBS volume, 176 fills, or 32 and 704 where both of its rates are stated. Each lost fill is a cached object that the next start
   reads missing. An acknowledged INVALIDATE is not among them: its coverage
