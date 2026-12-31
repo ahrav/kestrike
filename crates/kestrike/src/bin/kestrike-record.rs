@@ -216,8 +216,8 @@ fn line(out: &mut String, name: &str, value: impl Display) {
     out.push_str(&format!("{name}: {value}\n"));
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+fn hex(bytes: &[u8]) -> impl Display {
+    std::fmt::from_fn(move |out| bytes.iter().try_for_each(|byte| write!(out, "{byte:02x}")))
 }
 
 fn or_none<T>(value: Option<T>, shown: impl FnOnce(T) -> String) -> String {
