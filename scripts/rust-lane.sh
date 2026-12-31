@@ -220,7 +220,7 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
-# `status` and `launch`, of the exercise's four words and of `page`. The workspace receipt binds the step's
+# `status` and `launch`, of the exercise's four words, of `page` and of `ends`. The workspace receipt binds the step's
 # lab-test.txt, and `listed_gap` of the tool `verify-receipts` reads this declaration from this file's text for
 # the credit, so each case stands unquoted on a line of its own behind two spaces.
 LAB_CASES=(
@@ -286,6 +286,8 @@ LAB_CASES=(
   run::tests::a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error
   run::tests::an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end
   run::tests::a_line_that_standard_error_alone_refuses_takes_the_unwritten_status_and_is_named
+  run::tests::the_cause_of_a_run_s_exit_is_the_last_line_of_its_standard_output_as_the_exit_s_cause_prints_it
+  run::tests::a_cause_that_standard_output_s_handoff_refuses_is_offered_once_and_the_run_ends_unwritten
   run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status
   run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status
   run::tests::a_panic_s_place_and_message_are_kept_as_one_line
@@ -344,6 +346,8 @@ LAB_CASES=(
   supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
   supervise_tests::page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes
   supervise_tests::the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name
+  supervise_tests::ends_prints_every_end_of_the_record_in_its_order_with_the_cause_its_child_stated_and_then_the_newest_open_line
+  supervise_tests::ends_names_standard_output_and_ends_with_status_1_where_that_stream_takes_a_part_of_its_lines
 )
 readonly LAB_CASES
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
