@@ -366,6 +366,40 @@ fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding
     }
 }
 
+/// Makes `publication` from a destructor, of a thread that unwinds from another panic where `unwinding`, and returns how it ended. The destructor keeps the publication's panic for the caller to assert: a panic out of it would abort an unwinding thread.
+fn from_a_destructor<'a>(
+    unwinding: bool,
+    publication: Box<dyn FnOnce() + 'a>,
+) -> std::thread::Result<()> {
+    use std::{cell::Cell, panic::AssertUnwindSafe, panic::catch_unwind, thread};
+    struct PublishesOnDrop<'a>(
+        Option<Box<dyn FnOnce() + 'a>>,
+        &'a Cell<Option<thread::Result<()>>>,
+    );
+    impl Drop for PublishesOnDrop<'_> {
+        fn drop(&mut self) {
+            let publish = self.0.take().unwrap();
+            self.1.set(Some(catch_unwind(AssertUnwindSafe(publish))));
+        }
+    }
+    let ended = Cell::new(None);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let publisher = PublishesOnDrop(Some(publication), &ended);
+        if unwinding {
+            panic!("an unrelated panic with a live publisher");
+        }
+        drop(publisher);
+    }));
+    assert_eq!(outcome.is_err(), unwinding, "premise");
+    ended.take().unwrap()
+}
+
+/// The text of the panic that `ended` a publication. Panics with `row` where the publication returned.
+fn panicked(row: &str, ended: std::thread::Result<()>) -> String {
+    let panic = ended.expect_err(row);
+    super::attempt_tests::refusal(|| std::panic::resume_unwind(panic))
+}
+
 /// A publication with no pass in flight and no suffix required copies no entry: under the capture mutex the incumbent, if the key has one, leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. A capture starts and ends right ahead of each planted panic, so nothing but that panic refuses the later start.
 ///
 /// A fill panics at two points of its change: in `capture_rows` as the incumbent leaves, and between the index store and the commit. The publication of test builds has no cut to panic at, so it panics in `capture_rows` alone, as the incumbent leaves or as the candidate joins. The case does not see a guard that is armed late but ahead of the first point, or disarmed between the last point and the commit.
@@ -375,21 +409,8 @@ fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unw
     use super::publication::{CUT, Cut};
     use super::publication_tests::{DEADLINE, drain, filled, publish, ready_with};
     use super::volume_fixture::{Device, arena_with};
-    use std::{cell::Cell, panic::AssertUnwindSafe, thread};
     const NEITHER: &str = "a member's locator names neither an extent nor a sequence";
     const CUT_TEXT: &str = "publication cut at MidStores";
-    /// Keeps how the publication ended for the caller to assert: a panic out of this destructor would abort an unwinding thread.
-    struct PublishesOnDrop<'a>(
-        Option<Box<dyn FnOnce() + 'a>>,
-        &'a Cell<Option<thread::Result<()>>>,
-    );
-    impl Drop for PublishesOnDrop<'_> {
-        fn drop(&mut self) {
-            let publish = self.0.take().unwrap();
-            self.1
-                .set(Some(std::panic::catch_unwind(AssertUnwindSafe(publish))));
-        }
-    }
     let (held, vacant) = (key(1), key(2));
     let mid = Some(Cut::MidStores);
     let rows = [
@@ -431,19 +452,9 @@ fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unw
             // A panic in the publication of test builds abandons its owner. Under this hold the owner parks its slot; a retirement would read the planted locator and panic out of the owner's destructor.
             let _gate = (!fills).then(|| s.pool().lock().unwrap());
             CUT.with(|at| at.set(cut));
-            let ended = Cell::new(None);
-            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                let publisher = PublishesOnDrop(Some(publication), &ended);
-                if unwinding {
-                    panic!("an unrelated panic with a live publisher");
-                }
-                drop(publisher);
-            }));
+            let ended = from_a_destructor(unwinding, publication);
             record.set_locator(intact);
-            assert_eq!(outcome.is_err(), unwinding, "premise");
-            let panicked = ended.take().unwrap().expect_err(row);
-            let panicked = super::attempt_tests::refusal(|| std::panic::resume_unwind(panicked));
-            assert_eq!(panicked, text, "premise: {row}");
+            assert_eq!(panicked(row, ended), text, "premise: {row}");
             let started = s.start_capture(8, true, 8);
             if started != Err(CaptureError::Poisoned) {
                 usable.push((row, unwinding, started));
@@ -455,6 +466,125 @@ fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unw
         [],
         "(row, unwinding, start) of each capture that a publication's panic did not refuse"
     );
+}
+
+/// The INSERT of a one-extent object that no fill of these cases publishes.
+fn another_insert() -> super::recovery::delta::Record {
+    super::recovery::delta::Record::Insert(super::recovery::delta_tests::wide(1, 100, 1))
+}
+
+/// Opens the required suffix log of `s` with a queue of `queue_blocks` sealed blocks and four reserved ones. No flush comes due and no block stalls.
+fn open_suffix(s: &super::owner::Storage<super::test_platform::TestPlatform>, queue_blocks: usize) {
+    use super::recovery::delta_tests::{SESSION, shard};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    let limits = super::recovery::suffix::SuffixLimits {
+        flush_ns: u32::MAX,
+        queue_blocks,
+        oldest_ns: 1 << 50,
+        uncertified: 3,
+        rest_ns: 50_000_000,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 6,
+        slots: 0,
+        slot_units: 0,
+        entries: 64,
+    };
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 4,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+}
+
+/// Under a required suffix log a fill appends its record ahead of its first membership word. A panic between the two leaves a record of an object that no lookup finds, so no capture starts behind it and the log takes no further record, in a plain call and in a fill published by a destructor of an unwinding thread.
+///
+/// The panic is the append's own check that the pool's published due time is the log's, which reads the words behind the log's record. The first fill opens a block and publishes its due time; the case then changes the word, and the second fill's record joins the open block and publishes none. The check stands in a build with debug assertions, and so does the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_behind_a_fill_s_append_poisons_captures_and_closes_the_log_even_during_unwinding() {
+    use super::publication_tests::{DEADLINE, filled, publish, ready_with};
+    use super::recovery::suffix::SuffixRefusal;
+    use super::volume_fixture::{Device, arena_with};
+    use std::sync::atomic::Ordering::Relaxed;
+    for unwinding in [false, true] {
+        let s = ready_with(4, 16, 8);
+        let buffers = arena_with(4, 5);
+        let mut dev = Device::new(&s, &buffers);
+        open_suffix(&s, 4);
+        s.start_capture(8, true, 8).unwrap();
+        finish(&s);
+        drop(publish(&s, &mut dev, &key(1), &[1; 20]).unwrap());
+        let fill = filled(&s, &mut dev, &key(2), &[2; 20]);
+        let volume = &mut dev.volume;
+        let pool = s.pool();
+        assert!(pool.capture_lock().is_ok(), "premise: a usable capture");
+        let members = || (pool.insert_step.load(Relaxed), pool.eligible.load(Relaxed));
+        let before = members();
+        pool.suffix_due.store(u64::MAX, Relaxed);
+        let ended = from_a_destructor(
+            unwinding,
+            Box::new(move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()))),
+        );
+        assert_eq!(
+            (panicked("the fill", ended).as_str(), members()),
+            (
+                "a record that changes a published word publishes it",
+                before
+            ),
+            "premise: the fill panics behind its append and ahead of its first membership word"
+        );
+        let started = s.start_capture(8, true, 8);
+        let mut capture = pool.capture_membership_guard().unwrap();
+        assert_eq!(
+            (started, capture.suffix.append(2, &another_insert())),
+            (Err(CaptureError::Poisoned), Err(SuffixRefusal::Closed)),
+            "unwinding={unwinding}"
+        );
+    }
+}
+
+/// A fill whose record the suffix log refuses changes nothing, so the capture stays usable: the next capture starts, and the log takes a record once its queue drains. The queue holds one sealed block that no writer took, which the log reads at the append itself.
+#[test]
+fn a_fill_whose_append_is_refused_leaves_captures_usable() {
+    use super::publication_tests::{DEADLINE, filled, publish, ready_with};
+    use super::recovery::{delta::UNIT_LEN, suffix::SuffixRefusal};
+    use super::volume_fixture::{Device, arena_with};
+    use super::{FillPublishError, SuffixShort};
+    let s = ready_with(4, 16, 8);
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&s, &buffers);
+    open_suffix(&s, 1);
+    drop(publish(&s, &mut dev, &key(1), &[1; 20]).unwrap());
+    let fill = filled(&s, &mut dev, &key(2), &[2; 20]);
+    let full = s.with_suffix(|log| {
+        let sealed = log.seal_cut();
+        (sealed, log.append(1, &another_insert()))
+    });
+    assert_eq!(
+        full,
+        Ok((1, Err(SuffixRefusal::Queue))),
+        "premise: the append refuses a full queue"
+    );
+    let refused = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
+    assert_eq!(
+        refused.err(),
+        Some(FillPublishError::History(SuffixShort::Room))
+    );
+    assert_eq!(s.start_capture(8, true, 8), Ok(1));
+    finish(&s);
+    let appended = s.with_suffix(|log| {
+        let mut unit = Box::new([0; UNIT_LEN]);
+        while let Some(lsn) = log.take(&mut unit) {
+            log.written(lsn);
+        }
+        log.append(2, &another_insert()).is_ok()
+    });
+    assert_eq!(appended, Ok(true), "the log stays open");
 }
 
 /// The removal ends its mapping under the key's shard gate, so the same panic poisons that gate as well (`gate.rs`: "A holder that panics poisons the gate on release"), on a thread that is not unwinding and in a removal made by a destructor while its thread unwinds from another panic: the shard guard, taken during the unwind, would release open on drop.

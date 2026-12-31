@@ -770,21 +770,21 @@ fn install<'s, P: Platform>(
         serial: record.serial.get(),
     });
     // The record is appended after every other check passed and before any membership word moves, so a refused append, like every refusal here, publishes nothing (REFUSE-BEFORE-ACK); `sample` is the in-bracket sample `verdict` accepted.
-    let admitted = verdict
-        .and(membership)
-        .and_then(|(mut capture, saved, change)| {
+    let error = match verdict.and(membership) {
+        Ok((mut capture, saved, change)) => 'refused: {
+            // From the append through the commit, a panic interrupts the change: behind the append the log holds the record of a change that no lookup sees, and behind the first membership word the totals stand part way. The guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex. A refused append changed nothing, so its path disarms the guard.
+            let walk = PoisonOnUnwind(&mut capture);
             let recorded = change.is_some();
             if let Some((replaced, frame)) = change {
-                let now = sample.ok_or(FillPublishError::ClockUnavailable)?;
-                (pool.capture_record(&mut capture, now, evicting(&replaced), frame))
-                    .map_err(|_| unrecorded(&capture.suffix))?;
+                let appended = (sample.ok_or(FillPublishError::ClockUnavailable)).and_then(|now| {
+                    (pool.capture_record(walk.0, now, evicting(&replaced), frame))
+                        .map_err(|_| unrecorded(&walk.0.suffix))
+                });
+                if let Err(error) = appended {
+                    walk.returned();
+                    break 'refused error;
+                }
             }
-            Ok((capture, saved, recorded))
-        });
-    match admitted {
-        Ok((mut capture, saved, recorded)) => {
-            // A panic from here through the commit leaves the membership change part way; the guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex.
-            let walk = PoisonOnUnwind(&mut capture);
             match saved {
                 Some((step, Ok((entry, captured)))) => walk.0.removed(step, entry, captured.place),
                 Some((_, Err(_))) => walk.0.abandon(),
@@ -834,30 +834,29 @@ fn install<'s, P: Platform>(
             }
             let lease = ExtentLease::new(storage, id, record.key, Credit::Shared);
             preowned.transfer();
-            Ok(lease)
+            return Ok(lease);
         }
-        Err(error) => {
-            let sequence = busy.commit();
-            custody.advance(phase::REFUSED);
-            probe::event(Event::Committed { sequence });
-            cut(Cut::AfterEvenPreSettle);
-            slot_word.fetch_sub(mode.rights() as u64 * word::REF, Ordering::Release);
-            place_claim::refund(&tables.hold, control, &mut fills.places[position]);
-            return_credits(storage, held);
-            let error = refuse(error);
-            let candidate = ManuallyDrop::into_inner(candidate);
-            custody.release();
-            cut(Cut::SettledPreRelease);
-            guard.release();
-            cut(Cut::ReleasedPreRetirement);
-            #[cfg(test)]
-            if let Some(observe) = REFUSAL_WINDOW.with(|hook| hook.borrow_mut().take()) {
-                observe();
-            }
-            drop(candidate);
-            Err(error)
-        }
+        Err(error) => error,
+    };
+    let sequence = busy.commit();
+    custody.advance(phase::REFUSED);
+    probe::event(Event::Committed { sequence });
+    cut(Cut::AfterEvenPreSettle);
+    slot_word.fetch_sub(mode.rights() as u64 * word::REF, Ordering::Release);
+    place_claim::refund(&tables.hold, control, &mut fills.places[position]);
+    return_credits(storage, held);
+    let error = refuse(error);
+    let candidate = ManuallyDrop::into_inner(candidate);
+    custody.release();
+    cut(Cut::SettledPreRelease);
+    guard.release();
+    cut(Cut::ReleasedPreRetirement);
+    #[cfg(test)]
+    if let Some(observe) = REFUSAL_WINDOW.with(|hook| hook.borrow_mut().take()) {
+        observe();
     }
+    drop(candidate);
+    Err(error)
 }
 
 /// `Owed` holds the publication's `Shared` credits before custody names them and returns them on drop.
