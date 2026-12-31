@@ -1,7 +1,9 @@
 //! These tests exercise `Fresh::resume` when the first acquisition stops between its bump and Acquire.
 
 use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
+use super::twin::{Life, Seam, Stands};
 use super::*;
 use crate::failover::fresh::resume::Hold;
 use crate::failover::poll::Verdict;
@@ -1558,5 +1560,159 @@ fn a_late_fence_of_page_0_admits_a_standby_at_the_resume_s_acquire_and_the_resum
             (own_session, own_session),
             "the restart fences over the late fence"
         );
+    }
+}
+
+/// How a first start ends behind its fresh Report with no request for a flip.
+#[derive(Debug)]
+enum Ends {
+    /// The process ends at the read-back of the activation unit, ahead of the command's effect.
+    ReadBack,
+    /// The process ends at the `nth` write that `twin` names so, ahead of the write's effect.
+    Write(&'static str, usize),
+    Refuses(Check),
+}
+
+/// Each fence step of `page` reads it as unavailable, and the other two pages take their fences in the first.
+fn unresolved(store: &Shared, page: u16) {
+    let mut reads = [Arm::Pass; 3];
+    reads[usize::from(page)] = Arm::Unavailable;
+    let first = [Arm::Pass; 5].into_iter().chain(reads);
+    let later = (1..FENCE_ROUNDS).map(|_| Arm::Unavailable);
+    for arm in first.chain([Arm::Pass; 2]).chain(later) {
+        store.schedule(arm);
+    }
+}
+
+/// The first acquisition over `store`, whose requests are the acts of `life`.
+fn first_start(
+    store: &Shared,
+    life: &Rc<Life>,
+    local: &mut Records,
+    card: &mut Card,
+) -> Result<Activated, Refused> {
+    let seam = Seam {
+        life: Rc::clone(life),
+        inner: store.clone(),
+    };
+    let mut client = Client::open(seam, MemLog::default()).unwrap();
+    let refusals = &mut Refusals::default();
+    fresh().run(&mut client, &mut plane(), local, card, refusals)
+}
+
+/// Whether the enrollment of a standby on the spare's host passes the check of page 0's fence. The host has no
+/// attach, so an enrollment that passes refuses behind the check and writes nothing.
+fn admits_a_standby(store: &Shared) -> bool {
+    use crate::failover::reconcile::{StandbyRefusal, enroll_standby};
+    let standby = Holder {
+        host: Host::new(SPARE).unwrap(),
+        ..holder()
+    };
+    let refused = enroll_standby(
+        &StandbyGate::qualified(),
+        shard(),
+        &standby,
+        &bounds_of(limits()),
+        &mut client(store),
+        |_| panic!("a host with no attach persists nothing"),
+    );
+    match refused {
+        Err(StandbyRefusal::Tenure) => false,
+        Err(StandbyRefusal::Enrollment(Enrollment::Unattached)) => true,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A first start that ends behind its fresh Report and requests no flip leaves the volume to the restart
+/// sequence, wherever it ends: at its read-back, its Confirm or the fence of any page with the step's effect
+/// absent, or by the refusal of its activation write, its Confirm or a page. Each leaves `E = 1` with no
+/// retention, and a standby is admitted from page 0's fence on. The fresh path then requests nothing, and the
+/// restart takes the tenure at `E = 2` and fences every page of the record under its own session, those the
+/// first start fenced and those it did not.
+#[test]
+fn a_first_start_that_ends_behind_its_report_with_no_flip_leaves_no_retention_and_the_restart_fences_every_page()
+ {
+    let three = |attempts| ShardRecord {
+        pages: std::num::NonZeroU16::new(3).unwrap(),
+        ..shard_record(attempts)
+    };
+    let whole = Rc::new(Life::default());
+    let log = Log::default();
+    let store = self::store(three(0), volume_record());
+    first_start(&store, &whole, &mut records(&log), &mut Card::new(&log))
+        .expect("a first start that nothing ends activates");
+    let ending = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+    let deposed = Check::Write(Failed(Some(ending)));
+    let unsent = Check::Confirm(StoreError::Refused(Refusal::Unsent));
+    let page = |page| Ends::Refuses(Check::UnresolvedPage { page });
+    // Each end with the shard record's commits, whether the activation unit is written, and the pages fenced.
+    let rows = [
+        (Ends::ReadBack, 2, true, [0, 0, 0]),
+        (Ends::Write("write shard", 1), 2, true, [0, 0, 0]),
+        (Ends::Write("write page 0", 0), 3, true, [0, 0, 0]),
+        (Ends::Write("write page 1", 0), 3, true, [1, 0, 0]),
+        (Ends::Write("write page 2", 0), 3, true, [1, 1, 0]),
+        (Ends::Refuses(deposed), 2, false, [0, 0, 0]),
+        (Ends::Refuses(unsent), 2, true, [0, 0, 0]),
+        (page(0), 3, true, [0, 1, 1]),
+        (page(1), 3, true, [1, 0, 1]),
+        (page(2), 3, true, [1, 1, 0]),
+    ];
+    for (ends, commits, written, fenced) in rows {
+        let name = format!("{ends:?}");
+        let store = self::store(three(0), volume_record());
+        let (log, life) = (Log::default(), Rc::new(Life::default()));
+        let (mut card, mut local) = (Card::new(&log), records(&log));
+        match &ends {
+            Ends::ReadBack => {
+                card.on = Some(("read", Box::new(|| resume_unwind(Box::new(Stands)))));
+            }
+            Ends::Write(key, nth) => life.stands_at.set(Some(whole.at(key, *nth))),
+            Ends::Refuses(Check::Write(_)) => card.write_status = Some(ending),
+            Ends::Refuses(Check::Confirm(_)) => {
+                let arms = [Arm::Pass; 4].into_iter().chain([Arm::Unsent]);
+                arms.for_each(|arm| store.schedule(arm));
+            }
+            Ends::Refuses(Check::UnresolvedPage { page }) => unresolved(&store, *page),
+            Ends::Refuses(other) => panic!("no row refuses {other:?}"),
+        }
+        let start = || first_start(&store, &life, &mut local, &mut card).map(drop);
+        match (catch_unwind(AssertUnwindSafe(start)), ends) {
+            (Err(payload), Ends::ReadBack | Ends::Write(..)) if payload.is::<Stands>() => {}
+            (Err(payload), _) => resume_unwind(payload),
+            (Ok(Err(refused)), Ends::Refuses(check)) => {
+                assert_eq!(refused, Refused { check, flip: None });
+            }
+            (Ok(ended), _) => panic!("{name}: {ended:?}"),
+        }
+        let (first, second) = (session(generation(), 2), session(generation(), 4));
+        let fences = || [0, 1, 2].map(|page| fence_of(&store, page));
+        let committed = store.0.borrow().commit_count(&Key::Shard(shard()));
+        assert_eq!(
+            (committed, card.unit0.is_some(), fences()),
+            (commits, written, fenced.map(|fenced| fenced * first)),
+            "{name}: the shard record's commits, the activation unit and the page fences"
+        );
+        assert_eq!(shard_now(&store), three(1), "{name}");
+        assert!(!local.refused, "{name}: no retention");
+        assert_eq!(admits_a_standby(&store), fenced[0] == 1, "{name}");
+
+        log.borrow_mut().clear();
+        let again = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+        let (check, flip) = (Check::Restart, None);
+        assert_eq!(again, Refused { check, flip }, "{name}: the fresh path");
+        let restarted = restart_run(&store, &local, &mut card)
+            .unwrap_or_else(|refused| panic!("{name}: the restart refused {refused:?}"));
+        assert_eq!(
+            *log.borrow(),
+            ["start", "ready", "host", "report", "preempt", "report"],
+            "{name}"
+        );
+        assert_eq!(
+            (restarted.session().get(), fences(), shard_now(&store)),
+            (second, [second; 3], three(2)),
+            "{name}: the restart's session, the page fences and the record"
+        );
+        assert!(!local.refused, "{name}: no retention behind the restart");
     }
 }

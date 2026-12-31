@@ -19,7 +19,7 @@ const PAGES: usize = 14;
 const FENCE: usize = 16;
 const CLOSE: usize = 18;
 
-struct Stands;
+pub(crate) struct Stands;
 
 type Wake = Box<dyn FnOnce()>;
 
@@ -59,7 +59,7 @@ impl Life {
         self.act(live)
     }
 
-    fn at(&self, name: &str, nth: usize) -> usize {
+    pub(crate) fn at(&self, name: &str, nth: usize) -> usize {
         let names = self.names.borrow();
         let mut found = (0..names.len()).filter(|&at| names[at] == name);
         found
