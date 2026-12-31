@@ -53,12 +53,12 @@ or an input that cannot be judged, with standard output empty and one diagnostic
 error that names the file and the reason: a file that is absent or not read, a record that
 lacks a member of its form or holds one that is unknown or of another type, a figure that is
 not the median of its five runs' values or a spread that is not their greatest less their
-least, kinds that differ, a targets row that states no direction or no noise floor, a line
-that is no MEASURE line, a target that stands twice, or a line that carries the mark
-no_install or no_digests; or a report that standard output does not take whole, with one
-diagnostic that names the stream. A diagnostic is written as a best effort, and a path or a
-member's name that holds a line feed is written as it stands. A closed standard output takes
-no line and leaves the status as the rows give it.
+least, kinds that differ, a targets row that holds the retired key target or that states no
+direction or no noise floor, a line that is no MEASURE line, a target that stands twice, or a
+line that carries the mark no_install or no_digests; or a report that standard output does
+not take whole, with one diagnostic that names the stream. A diagnostic is written as a best
+effort, and a path or a member's name that holds a line feed is written as it stands. A
+closed standard output takes no line and leaves the status as the rows give it.
 Exit 2: a usage fault, with its cause and this text; a target other than 64-bit Linux on
 x86-64 or aarch64; or a SIGXFSZ that cannot be caught.
 ";

@@ -103,11 +103,16 @@ fn each_recorded_run_prints_its_whole_report_and_ends_at_its_status() {
 }
 
 /// One change of the passing run's files a line: a label, the file, a text that stands in the
-/// file once, the text in its place, and the reason of the refusal.
+/// file once, the text in its place, and the reason of the refusal. The two rows of the retired
+/// key hold `target` ahead of the first row's `id`, which a reader of `id` alone takes, and
+/// `target` in the place of the second row's `id`, which a check behind the read of `id`
+/// refuses in other words.
 const FAULTS: &str = r#"unformed|baseline.json|"form": 1,||form: the member is missing
 kinds|targets.json|"io2-served",|"io2",|kind: names another kind than the record's
 direction|targets.json|"direction": "below", ||targets[0]: states no direction
 floor|targets.json|, "noise_floor": 3000000||targets[1]: states no noise_floor
+retired|targets.json|{"id": "io2-served.hit-latency-p50"|{"target": "io2-served.hit-latency-p50", "id": "io2-served.hit-latency-p50"|targets[0].target: the key is retired; a row names itself under id
+retired-alone|targets.json|{"id": "io2-served.hit-throughput"|{"target": "io2-served.hit-throughput"|targets[1].target: the key is retired; a row names itself under id
 other-line|lines|MEASURE {"target": "io2-served.hit-t|GETS {"target": "io2-served.hit-t|line 2: is no MEASURE line
 twice|lines|io2-served.hit-throughput|io2-served.hit-latency-p50|line 2: repeats the target of an earlier line
 no-install|lines|{"owner_unstated": 1}|{"owner_unstated": 1, "no_install": 1}|line 2: carries the mark no_install
