@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use super::super::Storage;
 use super::super::allocation::AllocationId;
@@ -6,6 +7,7 @@ use super::super::budget::WorkBudget;
 use super::super::capture::PoisonOnUnwind;
 use super::super::device::{Buffer, DeviceRange, Disk, IO_UNIT, Refusal};
 use super::super::fill;
+use super::super::gate::Backoff;
 use super::super::kept::KeptTail;
 use super::super::lease::{ReadRight, release_right};
 use super::super::os::Platform;
@@ -23,6 +25,7 @@ use crate::failover::serving::Token;
 const ANSWERED_ROOM: usize = 4 * TAIL_ROWS as usize;
 pub(super) const RECORD_WAIT_US: u64 = 50_000;
 const LEAVE_WORK: usize = 1 << 12;
+const RELEASE_WAIT: Duration = Duration::from_micros(RECORD_WAIT_US);
 const UNIT: u32 = IO_UNIT as u32;
 
 pub(super) struct Page {
@@ -107,6 +110,11 @@ impl<P: Platform> Tails<'_, P> {
         self.held_row(id)?.as_ref()?.bytes()
     }
 
+    pub(super) fn awaits(&self, id: AllocationId) -> bool {
+        let open = |entry: &Answered<'_, P>| entry.id == id && entry.fate == Fate::Open;
+        self.answered.iter().any(open)
+    }
+
     pub(super) fn refuse_row(&mut self, id: AllocationId) {
         if let Some(row) = self.held_row(id) {
             *row = None;
@@ -114,7 +122,11 @@ impl<P: Platform> Tails<'_, P> {
     }
 }
 
-fn leave_index<P: Platform>(storage: &Storage<P>, entry: &Answered<'_, P>) -> bool {
+fn leave_index<P: Platform>(
+    storage: &Storage<P>,
+    entry: &Answered<'_, P>,
+    dropped: &mut u64,
+) -> bool {
     let Some(Held {
         right, fingerprint, ..
     }) = &entry.held
@@ -126,6 +138,7 @@ fn leave_index<P: Platform>(storage: &Storage<P>, entry: &Answered<'_, P>) -> bo
     match storage.remove_exact(*fingerprint, right.id(), step, 1, &mut budget) {
         Ok(retirement) => {
             retirement.record();
+            *dropped += 1;
             true
         }
         Err(refused) => !matches!(
@@ -259,9 +272,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(range) = self.descriptor.device_range(place.unit(), 0, UNIT) else {
             unreachable!("the allocator places a unit inside the volume")
         };
-        let index = match self.adjoining_run(range, token) {
+        let index = match self.adjoining_run(range, token, buffer.capacity()) {
             Some(index) => {
-                self.runs[index as usize].len += UNIT;
+                let run = &mut self.runs[index as usize];
+                if run.reach(0) < (run.len + UNIT) as usize {
+                    run.moves_into(buffer);
+                }
+                run.len += UNIT;
                 if self.segment_end == range.start() {
                     self.segment_end = range.end();
                 }
@@ -279,7 +296,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(index)
     }
 
-    fn adjoining_run(&self, range: DeviceRange, token: Option<Token>) -> Option<u32> {
+    fn adjoining_run(&self, range: DeviceRange, token: Option<Token>, wider: usize) -> Option<u32> {
         if self.page_wait_us > 0 {
             return None;
         }
@@ -291,7 +308,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && run.token == token
                 && run.start + u64::from(run.len) == range.start()
                 && len <= self.class_join(run.small)
-                && (run.buffer.as_ref()).is_some_and(|held| held.capacity() >= len as usize)
+                && run.reach(wider) >= len as usize
         })
     }
 
@@ -342,11 +359,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(super) fn page_stands_last(&mut self) -> Option<u32> {
         let index = self.held_page()?;
+        self.stand_last(index);
+        Some(index)
+    }
+
+    pub(super) fn stand_last(&mut self, index: u32) {
         if self.open_runs.back() != Some(&index) {
             self.open_runs.retain(|&at| at != index);
             self.open_runs.push_back(index);
         }
-        Some(index)
     }
 
     pub(super) fn tails_at(&mut self, now_us: u64) {
@@ -443,6 +464,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.tails.answered.iter().filter(published).count()
     }
 
+    /// The answered objects that no journal record names: those that a closed or lost volume took out of the index,
+    /// and those that still wait there for their INSERT. An object that an INVALIDATE or a later version took out
+    /// waits for none, though its entry stands until the page's end.
+    pub(crate) fn unrecorded_fills(&self) -> u64 {
+        let places = self.storage.pool().tail_places();
+        let waits =
+            |entry: &&Answered<'_, P>| entry.held.is_some() && places.pends(entry.id.slot_index());
+        self.report.rows_dropped + self.tails.answered.iter().filter(waits).count() as u64
+    }
+
     pub(crate) fn pages_stand(&self) -> bool {
         self.tails.live > 0 || !self.tails.answered.is_empty()
     }
@@ -460,26 +491,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let records = !self.closed && !self.lost;
+        let now_us = self.tails.now_us;
         if records {
             self.record_landed(pool);
         }
-        let storage = self.storage;
+        for entry in &mut self.tails.answered {
+            if let Fate::Landed { until_us } = entry.fate
+                && (!records || now_us >= until_us)
+            {
+                entry.fate = Fate::Lost;
+            }
+        }
+        let (storage, places) = (self.storage, pool.tail_places());
+        let mut dropped = 0;
         let Tails {
-            answered,
-            ended,
-            now_us,
-            ..
+            answered, ended, ..
         } = &mut self.tails;
         answered.retain(|entry| {
-            let leaves = match entry.fate {
-                Fate::Open => false,
-                Fate::Landed { until_us } => !records || *now_us >= until_us,
-                Fate::Lost => true,
-            };
-            let left = leaves && leave_index(storage, entry);
-            *ended -= usize::from(left);
+            let left = entry.fate == Fate::Lost && leave_index(storage, entry, &mut dropped);
+            if left {
+                places.unlist(entry.id.slot_index());
+                *ended -= 1;
+            }
             !left
         });
+        if !records {
+            self.report.rows_dropped += dropped;
+        }
     }
 
     fn record_landed(&mut self, pool: &Pool) {
@@ -501,7 +539,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let landed = matches!(entry.fate, Fate::Landed { .. });
             let settled =
                 landed && (pool.record_pending(walk.0, &mut access, (entry.id, now))).is_ok();
-            *ended -= usize::from(settled);
+            if settled {
+                pool.tail_places().unlist(entry.id.slot_index());
+                *ended -= 1;
+            }
             !settled
         });
         walk.returned();
@@ -543,7 +584,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(super) fn settle_released(&mut self) {
+        let (mut backoff, mut slept) = (Backoff::new(), Duration::ZERO);
         self.settle_answered();
+        while self.tails.ended > 0 && slept < RELEASE_WAIT {
+            slept += backoff.pause();
+            self.settle_answered();
+        }
         self.settle_tails(true);
     }
 

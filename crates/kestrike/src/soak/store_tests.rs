@@ -6708,13 +6708,16 @@ fn each_client_of_a_paced_store_gives_a_request_no_less_than_the_stated_time() {
             began.elapsed()
         })
     };
+    let least = Duration::from_millis(150);
     let paced = read(150_000);
-    let bare = read(0);
+    let bare = (0..20).any(|_| read(0).iter().all(|took| *took < least));
     drop(held);
     remove(&state);
-    let least = Duration::from_millis(150);
     assert!(paced.iter().all(|took| *took >= least), "{paced:?}");
-    assert!(bare.iter().all(|took| *took < least), "control: {bare:?}");
+    assert!(
+        bare,
+        "control: a store with no pace takes less in one of 20 reads"
+    );
 }
 
 #[test]

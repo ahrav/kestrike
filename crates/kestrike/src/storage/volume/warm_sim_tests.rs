@@ -241,8 +241,21 @@ pub(crate) fn storage_changed(
     storage_sized(65, change)
 }
 
+pub(crate) fn rows_held(storage: &Storage<TestPlatform>) -> usize {
+    let pool = storage.pool();
+    let slots = 0..pool.records().len();
+    slots
+        .filter(|&slot| pool.tail_places().get(slot).is_some())
+        .count()
+}
+
+pub(crate) fn permit_tails(storage: &Storage<TestPlatform>) {
+    storage.pool().tail_units().permit();
+}
+
 /// `storage` as over a volume whose named checkpoint is of the form that states places.
 pub(crate) fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    permit_tails(&storage);
     storage.pool().tail_units().formed();
     storage
 }

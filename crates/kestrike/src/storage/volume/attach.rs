@@ -8,9 +8,10 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::device::{
     AttachFacts, AttachShape, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken,
-    DeviceNotes, Disk, EbsCounters, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress,
-    Quiesced, ReadShare, Refusal, Rejected, SMALL_EXTENT, StatisticsHandle, TableReport, Terminal,
-    ValidDeviceGeometry, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+    DeviceNotes, Disk, EbsCounters, FewWrites, IO_UNIT, PersistenceProfile, PoolKind,
+    QuiesceProgress, Quiesced, ReadShare, Refusal, Rejected, SMALL_EXTENT, StatisticsHandle,
+    TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
+    reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::geometry::EXTENT_PAYLOAD;
@@ -113,6 +114,7 @@ pub(super) struct Mapped {
 pub(super) struct Plan {
     read_windows: u32,
     read_fine: Option<(u64, u32)>,
+    few: Option<FewWrites>,
     write_max: u32,
     write_part: u32,
     max_chunks: u32,
@@ -126,6 +128,7 @@ pub(super) struct Plan {
     cells: usize,
     /// Units one checkpoint-unit command carries at most.
     pass_run: u32,
+    joins_runs: bool,
     journal_run: u32,
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
@@ -137,6 +140,7 @@ pub(super) struct Plan {
     pages_out: Option<u32>,
     pages_part: u32,
     page_wait_us: u64,
+    writes_tails: bool,
     lends_large: bool,
     order: super::write::ReadOrder,
     pace: super::pace::Pace,
@@ -289,6 +293,7 @@ pub struct VolumeReport {
     pub kept_refused: u64,
     pub pages_read: u64,
     pub rows_waited: u64,
+    pub rows_dropped: u64,
     /// Bytes of arrived reads that ticks folded into their running header and chunk checksums, each tick within its `validate_bytes` budget.
     pub validated_bytes: u64,
     /// Reads whose `Done` carried `HeaderMismatch(Key)` at the first extent:
@@ -320,7 +325,6 @@ pub struct VolumeReport {
     pub following_ended: u64,
     pub holder_refused: u64,
     pub read_errors: u64,
-    /// Write commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
     pub write_errors: u64,
     /// `pairs_refused` counts read range-object pairs that `FailedWrites::record_read` refuses.
     pub pairs_refused: u64,
@@ -424,6 +428,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `max(1, min(maintenance buffer length, long, io.bulk_room()) / UNIT_LEN)` units, where `long` is
     /// `max(min(long_write, long_read), geometry.max_transfer())`.
     pub(super) pass_run: u32,
+    pub(super) joins_runs: bool,
     /// `journal_run` caps each suffix-block command at
     /// `max(1, min(maintenance buffer length, max(long_write, geometry.max_transfer())) / UNIT_LEN)` units.
     pub(super) journal_run: u32,
@@ -476,6 +481,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `write` module). An attach leaves it at `u32::MAX`, under which the shares and the lending alone bound the
     /// writes; [`bound_open_writes`](Self::bound_open_writes) sets it.
     pub(super) open_writes: u32,
+    pub(super) large: super::write::LargeWrites,
     pub(super) get_bytes: Option<u64>,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
@@ -536,8 +542,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `begin_write_turn` captures the hold at turn start; `owed_runs` and `first_stays` use that value throughout the turn.
     pub(super) pace: super::pace::Pace,
     pub(super) joins: u64,
-    /// The place of the segment that [`write_laid`](Volume::write_laid) joins, for the length of that call.
-    pub(super) laid: Option<super::write::Behind>,
+    pub(super) stalled_join: bool,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
@@ -681,6 +686,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Plan {
                 read_windows,
                 read_fine,
+                few,
                 write_max,
                 write_part,
                 max_chunks,
@@ -692,6 +698,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 io,
                 cells,
                 pass_run,
+                joins_runs,
                 journal_run,
                 unit_copy,
                 read_share,
@@ -702,6 +709,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 pages_out,
                 pages_part,
                 page_wait_us,
+                writes_tails,
                 lends_large,
                 order,
                 pace,
@@ -796,6 +804,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             Box::new((source, plan))
         });
+        if writes_tails {
+            storage.pool().tail_units().permit();
+        }
         Ok(Self {
             authority,
             storage,
@@ -816,6 +827,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_max,
             write_part,
             pass_run,
+            joins_runs,
             journal_run,
             max_chunks,
             max_units,
@@ -852,6 +864,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             order,
             write_held: 0,
             open_writes: u32::MAX,
+            large: super::write::LargeWrites::of(few, write_max),
             get_bytes: None,
             write_ends: 0,
             client_writes: super::write::ClientWrites::default(),
@@ -899,7 +912,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             run_opened_us: None,
             pace,
             joins: 0,
-            laid: None,
+            stalled_join: false,
             queue_full: false,
             #[cfg(test)]
             bound: written_room((
@@ -1148,6 +1161,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A read of several extents holds commands of more than one record, and each fills its buffers.
         let fine = row.fine_cut(composed.read_ahead, read_windows * chunk_len, read_windows);
         let read_fine = fine.filter(|_| largest.extents() == 1);
+        let few = row.few_cut(composed.read_ahead, write_max);
         let lends_large = row.lends_large;
         let pages_out = row.pages_out;
         let pages_part = match (pages_out, composed.pages_out) {
@@ -1248,19 +1262,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .filter(|plan| plan.envelope > 0)
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
+        let bytes = (run_units * UNIT_LEN) as u64;
+        let joins_runs = AttachShape::joins_runs(facts.kind)
+            && composed.recovery.io.part(bulk_max.max(2 * bytes)).is_some();
+        let bulk_max = if joins_runs {
+            bulk_max.max(2 * bytes)
+        } else {
+            bulk_max
+        };
         let io = super::super::recovery::IoShare::of(composed.recovery.io, bulk_max).ok_or(
             AttachError::RecoveryLimits {
                 unit: bulk_max as u32,
             },
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit command.
-        let bytes = (run_units * UNIT_LEN) as u64;
         let pass_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         let long = maintenance.min(driven.long_write.max(geometry.max_transfer()));
         let journal_run = (long as usize / UNIT_LEN).max(1) as u32;
         Ok(Plan {
             read_windows,
             read_fine,
+            few,
             write_max,
             write_part,
             max_chunks,
@@ -1272,6 +1294,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io,
             cells,
             pass_run,
+            joins_runs,
             journal_run,
             unit_copy,
             read_share: facts.read_share,
@@ -1282,11 +1305,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pages_out,
             pages_part,
             page_wait_us: AttachShape::facts(facts.kind).page_wait_us,
+            writes_tails: AttachShape::shares_tails(facts.kind),
             lends_large,
             order: super::write::ReadOrder::of(facts),
             pace: super::pace::Pace::of(
                 |length| AttachShape::near_full_rate(facts.kind, length),
-                geometry.capacity(),
+                facts.identity.capacity,
             ),
             following: super::following::Following::on(facts, read.limit()),
             lending,
@@ -2095,7 +2119,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let behind = behind.get_mut(..usize::from(len))?;
                     return pool.kept().copy(id, len, behind).then_some(len);
                 }
-                if !pool.tail_places().pends(id.slot_index()) {
+                if !pool.tail_places().is_listed(id.slot_index()) {
                     return None;
                 }
                 let row = self.tails.row(id)?;
@@ -2106,6 +2130,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let wants_page = wanted && row.is_none();
         if wants_page {
+            let unwritten = |(pool, id): (&Pool, AllocationId)| {
+                pool.tail_places().is_listed(id.slot_index()) && self.tails.awaits(id)
+            };
+            if (self.storage.live_pool().zip(record.right)).is_some_and(unwritten) {
+                return Err(Unsubmitted::Rewrite);
+            }
             let spare = (self.table.pools().acquire_unclaimed(PoolKind::ReadResponse))
                 .map_err(|_| Unsubmitted::Buffer)?;
             record.ahead.spare(spare);

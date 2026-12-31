@@ -1,5 +1,5 @@
 {
-  "jar": {"url": "https://api.github.com/repos/ahrav/kestrike/releases/assets/632585287", "sha256": "7beec0f04818732a62fa193731711a99aa4f11279499b2360a7d156c519ea78d", "version": "2.0 2026-10-06"},
+  "jar": {"url": "https://api.github.com/repos/ahrav/kestrike/releases/assets/972233064", "sha256": "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8", "version": "2.0 2026-12-27"},
   "java": {"url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz", "sha256": "ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94", "version": "21.0.12.1", "install": "8f6ea06c10a5f939894f7d1656c042894f5f85ff8936925b3aabad5c819909eb"},
   "workers": 8,
   "profiles": {
