@@ -4585,18 +4585,26 @@ fn the_tool_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
 /// - The test programs of two streams write 131,072 lines `Killed` each. A tool that keeps a text for each
 ///   marker until the last stream has ended holds some tens of bytes for each beside its six. The
 ///   judge's text holds each marker as a line of its own behind the streams' texts.
+/// - The same count of marker lines holds 16 MiB together, twice the bound. A tool that reads the file of
+///   the markers whole, for its copy into the judge's text, holds them all.
 /// - A test program writes one marker line of 8 MiB that is escape characters but for its two ends. In the
 ///   judge's text three bytes stand in the place of each: a tool that builds that text of the line ahead of
 ///   its write holds three times the line beside the copies it has of it.
 /// - A test program writes one line of 8 MiB that is no marker. A tool that collects the line's pieces and
 ///   then trims each in a copy of its own holds one copy of the line more.
 ///
-/// The judge refuses the first two runs for their marker and credits the third.
+/// The peak of the last two rows grows by 10 MB, and of the first two by 1.5 MB, on an aarch64 host with
+/// pages of 4 KiB, glibc's allocator and an optimized build. A host with larger pages or another allocator
+/// can hold more, and the bounds leave 6 MB for that.
+///
+/// The judge refuses the first three runs for their marker and credits the fourth.
 #[test]
 fn the_tool_holds_one_line_of_a_standard_error_file_and_no_marker_it_has_found() {
     const MIB: u64 = 1 << 20;
     let line = 8 << 20;
     let killed = "Killed\n".repeat(1 << 17);
+    // Each marker takes 65 bytes of the markers' file, with the line feed ahead of it.
+    let longer = format!("##[error]{} was canceled\n", "x".repeat(41)).repeat(1 << 17);
     let escaped = format!("##[error]{} was canceled\n", "\u{1b}".repeat(line));
     let plain = format!("{}\n", "x".repeat(line));
     let rows = [
@@ -4607,12 +4615,18 @@ fn the_tool_holds_one_line_of_a_standard_error_file_and_no_marker_it_has_found()
             Some("'Killed'"),
         ),
         (
-            "a marker of escape characters",
-            [escaped, String::new()],
-            37 * MIB,
+            "many markers of more bytes",
+            [longer.clone(), longer],
+            8 * MIB,
             Some("'##[error]"),
         ),
-        ("one long line", [plain, String::new()], 37 * MIB, None),
+        (
+            "a marker of escape characters",
+            [escaped, String::new()],
+            16 * MIB,
+            Some("'##[error]"),
+        ),
+        ("one long line", [plain, String::new()], 16 * MIB, None),
     ];
     for (what, written, bound, marker) in rows {
         let case = Case::new();
@@ -4649,7 +4663,8 @@ fn the_tool_holds_one_line_of_a_standard_error_file_and_no_marker_it_has_found()
         );
         let err = rest(started.stderr.take().expect("standard error is a pipe"));
         let code = ends(&mut started, "its last listing");
-        let out = lead + &printed.join().expect("standard output is read");
+        let printed = within("standard output did not end", move || printed.join());
+        let out = lead + &printed.expect("standard output is read");
         let judged = report(&planned, &out);
         assert_eq!(
             (code, field(&judged, &["credited"])),
@@ -4884,6 +4899,7 @@ fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_
         (1000, 0o040_700, 0, false),
         (65534, 0o040_700, 1000, false),
         (65534, 0o041_777, 1000, false),
+        (65534, 0o040_700, 65534, true),
     ] {
         assert_eq!(
             refused(owner, mode, user).is_none(),
@@ -5260,7 +5276,9 @@ fn a_failed_write_of_a_marker_ends_the_tool_1_and_starts_no_listing() {
 fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
     // SAFETY: `geteuid` takes no argument and always succeeds.
     if unsafe { libc::geteuid() } == 0 {
-        eprintln!("skipped: root removes a directory of mode 000, so the removal does not fail");
+        crate::restart::not_run(
+            "root removes a directory of mode 000, so the removal does not fail",
+        );
         return;
     }
     let case = Case::new();
@@ -5479,7 +5497,7 @@ fn the_runner_s_entry_takes_no_file_under_a_link_or_under_a_directory_others_can
     }
     // A directory of another user: the first of these whose owner the kernel reports as another
     // than the case's user. Root owns each on most hosts; where the case's user owns each, as
-    // where root runs the case, the case judges nothing here.
+    // where root runs the case, this one step is not run.
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     let user = unsafe { libc::geteuid() };
     let foreign = ["/", "/usr", "/etc"]
@@ -5492,6 +5510,8 @@ fn the_runner_s_entry_takes_no_file_under_a_link_or_under_a_directory_others_can
             entry(home),
             (Some(1), String::new(), unopened(home, why), false)
         );
+    } else {
+        crate::restart::not_run("the case's user owns each directory that could be another's");
     }
     let output = "made: a line on standard output\n";
     assert_eq!(
@@ -6274,15 +6294,16 @@ fn the_entry_s_open_for_appending_starts_its_program_with_four_descriptors_left(
 /// The tool makes each work file once, under a name that holds no entry, and an entry at such a name is
 /// a fault: the tool neither follows nor cuts it. Here the build step's first call leaves, beside its
 /// file, a link of a later work file's name to a file of the case's: the standard-error file of the
-/// first stream, the file of the last stream, and the first listing. The tool ends 1 behind the line
+/// first stream, the file of the last stream, the file of the markers, and the first listing. The tool ends 1 behind the line
 /// that names the file it could not make, with its directory removed, and the case's file holds its
-/// bytes. Where the name is a stream's, no call of a stream started; where it is the listing's, the
+/// bytes. Where the name is a stream's or the markers', no call of a stream started; where it is the listing's, the
 /// streams ran and no listing's call started.
 #[test]
 fn an_entry_at_a_work_file_s_name_ends_the_tool_1_and_is_neither_followed_nor_cut() {
     for (name, streams_ran) in [
         ("tools.err", false),
         ("others.txt", false),
+        ("markers.txt", false),
         ("list.txt", true),
     ] {
         let case = Case::new();

@@ -56,12 +56,13 @@ fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
     // SAFETY: `pipe2` gives the caller exclusive ownership of both descriptors, which `from_raw_fd`
     // transfers to the two `OwnedFd` values.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    let wanted = libc::c_int::try_from(wanted).expect("the size fits an int");
-    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer, and with
-    // `F_GETPIPE_SZ` the descriptor alone.
+    let wanted = libc::c_ulong::try_from(wanted).expect("the size fits a word");
+    let unused: libc::c_ulong = 0;
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and a size, and with
+    // `F_GETPIPE_SZ` the descriptor alone. A C library reads one word behind either command.
     let capacity = unsafe {
         libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, wanted);
-        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ)
+        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ, unused)
     };
     let capacity = usize::try_from(capacity).expect("the pipe's capacity reads");
     (read, write, capacity)

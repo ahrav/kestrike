@@ -230,10 +230,10 @@ fn system_call(pid: libc::pid_t) -> libc::ptrace_syscall_info {
 #[test]
 fn a_signal_while_the_ref_lines_are_checked_ends_the_push_before_git_starts_or_a_line_is_refused() {
     if let Some(refusal) = crate::restart::untraceable() {
-        println!(
-            "skipped: this host refuses a child's request to be traced by its parent ({refusal}), \
-             and the case stops the tool by that trace"
-        );
+        crate::restart::not_run(&format!(
+            "this host refuses a child's request to be traced by its parent ({refusal}), and the case \
+             stops the tool by that trace"
+        ));
         return;
     }
     let fx = Fixture::new();

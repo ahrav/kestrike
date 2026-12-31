@@ -53,7 +53,7 @@ pub(crate) use run::{
 pub(crate) use token::{TOKEN, claimed, claimed_by};
 pub(crate) use token::{expect_child, started_again, unclaimed};
 #[cfg(target_os = "linux")]
-pub(crate) use traced::{try_trace_me, untraceable};
+pub(crate) use traced::{not_run, try_trace_me, untraceable};
 #[cfg(target_os = "linux")]
 pub(crate) use work::bounded_by_work;
 

@@ -1473,9 +1473,12 @@ directory and the error and stands behind the line of the four statuses: a
 run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
 line. The tool
 ends 1 with one line, having started no command, where its effective user is
-the kernel's overflow id, as which every user with no mapping in the tool's
-user namespace reads, or where `/proc/sys/kernel/overflowuid` cannot be read or
-holds no user id, where the path of that
+the kernel's overflow id, whether that user has a mapping or not, since every
+user with no mapping in the tool's user namespace reads as that id, where that
+id is 0, as which such a user reads as root, or where
+`/proc/sys/kernel/overflowuid` cannot be read, stands on no process file system
+or holds no user id in decimal digits with no leading zero, as on a host that
+hides `/proc/sys`, where the path of that
 parent does not resolve or resolves to another directory, by device and
 inode, than a lookup of its spelling finds, where a user other than its
 own and root owns that parent, where the parent's group or other users can
@@ -1498,7 +1501,7 @@ ends as stated below. Where the kernel refuses a
 stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
-the error: the line goes to standard error in pieces, each once a `poll`
+the error, once every other command has its signal of that pass: the line goes to standard error in pieces, each once a `poll`
 that does not wait reports that the stream takes data. The tool writes each of
 its two streams, where the stream is a pipe, through a second open of that
 pipe that does not block, so neither this line nor a piece of the run's output
@@ -1517,13 +1520,18 @@ that the kernel refused. One command gets a further signal: a command that
 stops under a trace, whose stop the kernel reports to the tool's wait as a
 status that is no end. The tool sends that command SIGKILL, waits for nothing
 there and takes the stop as a fault, so each other command gets its SIGTERM at
-once. In the wait behind the fault it looks for the command's end as for the
-others', without blocking, and takes the end of each thread of the command
-that it traces as well: the kernel keeps such a thread until then, and reports
-the command's end behind that of its last thread. It sends the command nothing
+once; the fault's line names the stop where no other fault came first. In the
+wait behind the fault it looks for the command's end as for the
+others', without blocking. It takes the end of each thread that it traces as
+well, in that wait and ahead of a fault: in an exit of the whole command the
+kernel keeps such a thread until then, and reports the command's end behind
+that of its last thread. The kernel names the threads to the tool, which reads
+no `/proc` for them. It sends the command nothing
 further. Where the kernel refuses that SIGKILL, the tool tries the one line of
 a refused send for it as well, and waits until the command has ended by another
-hand. It sets no bound on that wait, so a job that runs the tool keeps a time
+hand. It sets no bound on that wait, and none on its wait for a command whose
+first thread runs on while another thread stops under a trace, so a job that
+runs the tool keeps a time
 limit of its own. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
 goes, in the wait
 behind that fault, to each other command the tool still waits for and has not sent
@@ -6471,7 +6479,9 @@ require:
   no pipe or a pipe that another user made, it writes on the stream it was
   given, behind a wait for room (`stream::writable`): a write to a pipe that
   another writer fills between the two can sleep until the pipe's reader takes
-  data, and a stop signal is read when that write returns. The doc of
+  data. The replay reads a stop signal at a later wait for room that times out
+  or is interrupted, or once it has written every line, and not at the return
+  of that write. The doc of
   `writable` names two callers with that wait; the suite tool, the TLC runner,
   `model-links`, `probe-fence` and this replay call it as well. A person runs
   the replay again from the tip's root with the pushing
@@ -7112,8 +7122,12 @@ there that breaks that case first fails in the workspace suite; a ref line
 with no comparison base starts the row at a tip that holds the tool's cases,
 as this guide says of such a line. The tool's unit cases, in `tests.rs` of its root directory, are cases of
 the library's test executable, which the row does not run:
-`cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them, as
-the workspace suite does. The cases of the row
+`cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them on a
+Linux host, as
+the workspace suite does; on another host the command selects no case. A host that
+refuses a trace request or a user namespace passes over the bodies that need
+one, each behind a line `not run:`, and `KESTRIKE_REQUIRE_BODY=1` fails such a
+case there. The cases of the row
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test

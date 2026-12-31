@@ -63,11 +63,43 @@ pub(crate) fn untraceable() -> Option<io::Error> {
             Err(io::Error::from_raw_os_error(libc::ECANCELED))
         });
     }
-    let error = probe.spawn().expect_err("the probe's hook fails its start");
+    let error = refused_start(probe);
     match error.raw_os_error() {
         Some(libc::ECANCELED) => None,
         Some(libc::EPERM | libc::EACCES | libc::ENOSYS) => Some(error),
         _ => panic!("the probe of the trace request: {error}"),
+    }
+}
+
+/// `not_run` says in one line that the host cannot run a case's body, for the reason `why`. The case then
+/// returns and libtest counts it as passed.
+///
+/// # Panics
+///
+/// `not_run` panics where `KESTRIKE_REQUIRE_BODY` is set: a run that asks for the body takes no pass from
+/// a host that did not run it.
+pub(crate) fn not_run(why: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {why}"
+    );
+    println!("not run: {why}");
+}
+
+/// `refused_start` returns the error with which the start of `probe`, whose hook between `fork` and
+/// `execve` always fails, ends.
+///
+/// # Panics
+///
+/// `refused_start` panics where the start returns a child, which it ends and waits for first.
+pub(crate) fn refused_start(mut probe: Command) -> io::Error {
+    match probe.spawn() {
+        Err(error) => error,
+        Ok(mut child) => {
+            let _ = child.kill();
+            let ended = child.wait();
+            panic!("the probe's hook fails its start, and a child ended: {ended:?}");
+        }
     }
 }
 

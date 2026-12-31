@@ -10,9 +10,11 @@ file of 2 GiB or more.
 
 Reasons:
 
-- Both limits end in a refusal of the read, and so of the lane, the
-  receipt or the start of a test program that asked for it, and never in a
-  credit.
+- A caller that needs the file refuses its read at either limit: the entry
+  of the suite command's runner then starts no test program. Two callers go
+  on without the file. `lane-read killed` writes its line of an unknown
+  outcome, and the walk of a crate's roots that is not strict leaves the
+  file out (`crates/kestrike-tools/src/control_text/roots.rs`).
 - The project builds no 32-bit target.
 - The file is one of the inputs that
   `verification/measurement/targets/workload-io2-served.json` lists by
