@@ -688,6 +688,7 @@ pub(super) fn storage_config(
         kept_bytes: KeptBytes::NONE,
         shared_tails: false,
         tails_short: None,
+        short_removals: false,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,

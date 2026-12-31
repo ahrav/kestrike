@@ -169,6 +169,8 @@ mod session_tests;
 #[cfg(test)]
 mod short_removal_tests;
 #[cfg(test)]
+mod short_writer_tests;
+#[cfg(test)]
 mod slot_counts_tests;
 #[cfg(test)]
 test_module! { mod stale_root_tests; }
@@ -176,7 +178,7 @@ test_module! { mod stale_root_tests; }
 test_module! { mod stored_generation_tests; }
 pub(crate) mod suffix;
 #[cfg(test)]
-mod suffix_invalidate_room_tests;
+pub(crate) mod suffix_invalidate_room_tests;
 #[cfg(test)]
 test_module! { mod suffix_margin_tests; }
 #[cfg(test)]

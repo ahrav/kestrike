@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full` and `payload_parts`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full`, `payload_parts` and `short_removals`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -561,6 +561,10 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "volume.payload_parts = parts;\n".to_owned(),
             "volume.payload_parts",
         ),
+        (
+            "volume.short_removals = short;\n".to_owned(),
+            "volume.short_removals",
+        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -645,7 +649,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
 }
 
-const HEAD_ONLY: [&str; 37] = [
+const HEAD_ONLY: [&str; 38] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -683,6 +687,7 @@ const HEAD_ONLY: [&str; 37] = [
     "service_waits",
     "statistics_handle",
     "volume.payload_parts",
+    "volume.short_removals",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -902,6 +907,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
+        ("owner.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("owners.rs".to_owned(), 1),
@@ -3802,6 +3808,10 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "    Ok(planned(kind, rated)?.shares_tails())\n",
             "}\n",
             "\n",
+            "pub(crate) fn shortens(kind: &str) -> bool {\n",
+            "    DeviceKind::parse(kind).is_some_and(crate::storage::AttachShape::shortens_removals)\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -4321,6 +4331,10 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "\n",
             "pub(crate) fn shares(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
             "    Ok(false)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn shortens(_kind: &str) -> bool {\n",
+            "    false\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",

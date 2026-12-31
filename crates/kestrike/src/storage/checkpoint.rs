@@ -73,7 +73,7 @@ pub use super::recovery::checkpoint::{
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::delta::blocks as delta_blocks;
-pub use super::recovery::delta::removes_a_block;
+pub use super::recovery::delta::removals_written_a_block;
 use super::recovery::delta_replay::{region_end, replayed};
 use super::recovery::held::Bound;
 pub use super::recovery::suffix::SuffixLimits;

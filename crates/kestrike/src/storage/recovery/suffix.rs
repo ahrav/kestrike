@@ -270,6 +270,7 @@ pub struct SuffixLog {
     paid_to: u64,
     /// `invalidates` is true while the open block holds the REMOVE records of INVALIDATEs alone.
     invalidates: bool,
+    short_form: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +282,14 @@ enum Ring {
 }
 
 impl SuffixLog {
+    /// The log writes removals in short form when `short_form` is true.
+    pub fn under(short_form: bool) -> Self {
+        Self {
+            short_form,
+            ..Self::default()
+        }
+    }
+
     /// Opens an unopened log at `suffix`, the tenure's recorded suffix whose `end` is the reserved end and whose
     /// `certified` is the certified end, over the delta region of `layout` and required history from `floor`, and
     /// returns whether admission opened. Limits with no queue block or no uncertified block, a layout with no delta
@@ -881,7 +890,11 @@ impl SuffixLog {
 
     pub fn frame(&mut self, change: Change<'_>) -> Result<Frame, SuffixRefusal> {
         self.open.ok_or(SuffixRefusal::Closed)?;
-        (change.frame(&mut self.spans)).ok_or(SuffixRefusal::Body)
+        (change.frame(self.short_in(), &mut self.spans)).ok_or(SuffixRefusal::Body)
+    }
+
+    pub(super) fn short_in(&self) -> Option<u64> {
+        self.short_form.then_some(self.session)
     }
 
     /// Appends the record of `change`, whose [`frame`](Self::frame) is `frame`, at time `now`, no earlier than any
@@ -898,7 +911,8 @@ impl SuffixLog {
         frame: Frame,
     ) -> Result<u64, SuffixRefusal> {
         let (limits, j) = self.open.ok_or(SuffixRefusal::Closed)?;
-        debug_assert_eq!(change.frame(&mut self.spans), Some(frame));
+        let short = self.short_in();
+        debug_assert_eq!(change.frame(short, &mut self.spans), Some(frame));
         let (kind, len) = frame.parts();
         let (last, offset) = self.planned((limits, j), len)?;
         if self.sealed.len() + 1 + offset > limits.queue_blocks && !unbounded_queue() {
@@ -913,7 +927,7 @@ impl SuffixLog {
         let (head, first) = (self.head, self.opened.is_none());
         self.opened.get_or_insert(now);
         self.packer
-            .push(self.seq, (kind, len), |out| change.write(out));
+            .push(self.seq, (kind, len), |out| change.write(short, out));
         self.seq += 1;
         self.collect(now);
         let alone = first || self.invalidates || self.head > head;

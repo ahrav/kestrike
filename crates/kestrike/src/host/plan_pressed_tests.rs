@@ -15,7 +15,7 @@ use crate::net::owner_tests::OWNER;
 const OBJECTS: u64 = 3_000_000;
 const REGION: u64 = 65_539;
 const BLOCKS_A_SECOND: u64 = 13_200;
-const FILLS_A_SECOND: u64 = 299_400;
+const FILLS_A_SECOND: u64 = 391_600;
 const LOAD_US: u64 = 9_000_000;
 
 #[derive(Debug, Default)]

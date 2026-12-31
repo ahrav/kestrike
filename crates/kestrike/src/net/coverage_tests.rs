@@ -636,6 +636,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             kept_bytes: crate::storage::KeptBytes::NONE,
             shared_tails: false,
             tails_short: None,
+            short_removals: false,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {
                 low_units: derived.low_units,
