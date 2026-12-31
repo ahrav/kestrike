@@ -6688,8 +6688,7 @@ fn the_first_record_of_one_owner_s_volume_states_the_reach_of_its_device_and_ope
             (&*nvme.volume, reach, 0),
             "{row}"
         );
-        let _assumed = crate::storage::device::assume_supplies(nvme.kind);
-        let store = RangesStore::of_one_owner(&held, &nvme).unwrap();
+        let store = RangesStore::open(&held, 1).unwrap();
         let (mut client, (shard, ..)) = store.client(0).unwrap();
         drop(store);
         let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();

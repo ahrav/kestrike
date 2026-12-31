@@ -2321,29 +2321,6 @@ pub(crate) fn reconciler_client(
 #[cfg(any(test, kestrike_lab))]
 type Named = (Shard, Host, Namespace);
 
-#[cfg(any(test, kestrike_lab))]
-fn servable(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
-    let single = reach(nvme);
-    if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
-        let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
-        return Err(format!(
-            "the mappings record kind {} on reach {single:?}, which this build's device acceptance does not serve: {check}",
-            nvme.kind
-        ));
-    }
-    attachable(nvme)?;
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
-    if recorded.nvme.as_ref() != Some(nvme) {
-        return Err(
-            "soak store: the mappings of the locked state directory record another binding"
-                .to_owned(),
-        );
-    }
-    Ok(())
-}
-
 /// Owners share a single store at the drive's root. The root's `OwnerLock` must outlive `RangesStore<'l>`.
 #[cfg(any(test, kestrike_lab))]
 pub struct RangesStore<'l> {
@@ -2358,11 +2335,6 @@ pub type LabRangesStore<'l> = RangesStore<'l>;
 
 #[cfg(any(test, kestrike_lab))]
 impl<'l> RangesStore<'l> {
-    pub fn of_one_owner(lock: &'l OwnerLock, nvme: &NvmeBinding) -> Result<Self, String> {
-        servable(lock, nvme)?;
-        Self::open(lock, 1)
-    }
-
     pub fn open(root: &'l OwnerLock, owners: u8) -> Result<Self, String> {
         let (dir, owner) = store_dir(root)?;
         let shards: Vec<Shard> = (0..owners).map(shard_of).collect();
