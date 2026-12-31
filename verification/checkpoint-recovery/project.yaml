@@ -60,10 +60,8 @@ frozen_paths:
   - crates/kestrike/src/storage/device/table_tests.rs
   - crates/kestrike/src/storage/grace.rs
   - crates/kestrike/src/storage/grace_model.rs
-  - crates/kestrike/src/storage/hit_tests.rs
   - crates/kestrike/src/storage/marklog_replay_fixtures/
   - crates/kestrike/src/storage/marklog_replay_tests.rs
-  - crates/kestrike/src/storage/publication.rs
   - crates/kestrike/src/storage/publication_tests.rs
   - crates/kestrike/src/storage/record/header.rs
   - crates/kestrike/src/storage/record/key_bits_tests.rs
@@ -72,8 +70,8 @@ frozen_paths:
   - crates/kestrike/src/storage/recovery/delta.rs
   - crates/kestrike/src/storage/recovery/delta_replay.rs
   - crates/kestrike/src/storage/recovery/delta_replay_tests.rs
-  - crates/kestrike/src/storage/recovery/delta_tests.rs
   - crates/kestrike/src/storage/recovery/suffix.rs
+  - crates/kestrike/src/storage/recovery/suffix_tests.rs
   - crates/kestrike/src/storage/release.rs
   - crates/kestrike/src/storage/saturation_tests.rs
   - crates/kestrike/src/storage/store/client.rs
@@ -90,7 +88,6 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/warm_tests.rs
   - crates/kestrike/src/storage/volume/write.rs
   - crates/kestrike/src/storage/volume/write_tests.rs
-  - crates/kestrike/src/storage/writable.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage/write_right_interval_tests.rs
   - crates/kestrike/src/worker.rs
