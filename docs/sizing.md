@@ -4318,11 +4318,11 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   last `T` seconds ask the table `N x U / T` write units a second for
   their starts, where `U` is the write units of one start: 172,000 on 430
   full pages and 129,430 at three quarters. For the 111 owners at 6 blocks a
-  second, tenures of 10,752 s, that is 1,776 write units a second on full
-  pages and 1,336 at three quarters, beside the writes of their changes. The
+  second, tenures of 2,560 s, that is 7,458 write units a second on full
+  pages and 5,612 at three quarters, beside the writes of their changes. The
   provider's default quota for one table is 40,000 write units a second,
   by its quotas page as read on 28 December 2026, and it is adjustable: it
-  carries the starts of 2,500 such owners on full pages and of 3,322 at three
+  carries the starts of 595 such owners on full pages and of 791 at three
   quarters. Their starts follow the
   blocks, and at 54 blocks a second they ask
   nine times as much ([Invalidated keys](#invalidated-keys)).

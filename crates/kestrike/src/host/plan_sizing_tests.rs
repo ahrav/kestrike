@@ -5511,6 +5511,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("An owner asks its volume its hits a second, at most twice its changes and a pass's commands");
 
     let ends = delta - margin;
+    let paced_s = ends / 6;
     page.states(&format!(
         "**The changes that end a tenure that takes each block once:** {} over a region of {}, one for each delta \
          block ahead of the roll's {}, where each change takes a block of its own, and {} over one of {}.",
@@ -5776,7 +5777,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths(bytes, million),
         grouped(writes)
     ));
-    let paced_s = (example.delta_blocks - margin) / 6;
     let rent = |start: u64| (owners * start + paced_s / 2) / paced_s;
     let quota = 40_000_u64;
     page.states(&format!(
