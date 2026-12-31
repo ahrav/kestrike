@@ -7341,10 +7341,10 @@ fn an_end_ahead_of_the_capture_leaves_open_which_attempt_the_cut_holds() {
     // An end by the capturing tenure that may be its refusal of the first
     // cut's entry: T1 attempts A at version five, evicts A and attempts it
     // at version seven, the second cut captures A, and T1 covers versions
-    // three to five. The first cut's capture of A responded ahead of the
-    // eviction, so the eviction is no point where the rows as they stand
-    // pass, and the
-    // omission passes behind the cover. The second cut may hold version
+    // three to five. The reading at the eviction would refuse version
+    // three, which is acknowledged, so behind the first cut's capture the
+    // eviction is not asked, and the omission passes behind the cover.
+    // The second cut may hold version
     // seven, which the cover does not reach.
     let mut s = Script::new();
     let mut first = s.begin_publish(K, A, BODY, None);
@@ -7918,6 +7918,43 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
         let case = format!("an eviction by the tenure that recovered, T2 restores {restores}");
         judges(&case, &s.finish(), Due::Passes);
     }
+    // A reading that is asked for one omission is judged on every
+    // activation and can fail at an earlier one, so the key is undecided
+    // where a pass is due. T1 from the second cut restores A and evicts
+    // it, version five times out, the first cut captures A, B's
+    // acknowledged publication takes out whichever attempt that cut
+    // holds, and T2 from the first cut names A nowhere. In the reading at
+    // the eviction the second cut's capture of A records nothing. Where
+    // a third cut that nothing activates captured C of the other key
+    // ahead of it, T1 then reads as activating a cut that no capture
+    // recorded. Where a third tenure activates the second cut again, the
+    // capture stays recorded, T1's restore records nothing, and the
+    // reading reports a loss at T1. With neither, the pass stands.
+    for (earlier, again, due) in [
+        (true, false, Due::Undecided),
+        (false, true, Due::Undecided),
+        (false, false, Due::Passes),
+    ] {
+        let mut s = Script::new();
+        if earlier {
+            s.publish(J, C, BODY);
+            s.captured(RECOVERED, (J, C), CutId(CUT.0 + 2), (2, 3));
+        }
+        publish(&mut s, A, 3, false, false);
+        s.captured(RECOVERED, (K, A), second, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(second));
+        s.restore(K, A, second);
+        s.evict(K, A);
+        publish(&mut s, A, 5, false, false);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        publish(&mut s, B, 6, false, true);
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        if again {
+            s.activate(RECOVERED, Some(Tenure { g: 3, a: 0 }), Some(second));
+        }
+        let case = format!("an omission's reading at an earlier activation, {earlier}, {again}");
+        judges(&case, &s.finish(), due);
+    }
     // A covered retry hides none that qualifies. T1 times out version
     // five and then version seven, the second cut captures A, and T1
     // covers versions three to five: the cut may hold version seven,
@@ -8360,6 +8397,82 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
     let withheld = Verdict::Inconclusive(Inconclusive::Republished { op: captured });
     let account = super::preservation::preserved(&history).map(|_| ());
     assert_eq!(account, Err(withheld), "the account withheld");
+    // The account is withheld by key. The same rows, and the cut captures
+    // C of the other key, which T1 restores: where no GET serves C, it is
+    // a member that was never served, and the failure stands at its
+    // capture; where T1 serves C, the account of K is withheld. The
+    // entries of K are passed over, a member among them: with no cover,
+    // T1 restores A as well and serves C alone, so A is a member that no
+    // GET served as the rows stand, and the account of K is withheld.
+    for (restores, served) in [(false, false), (false, true), (true, true)] {
+        let mut s = Script::new();
+        publish(&mut s, A, 3, false, false);
+        s.evict(K, A);
+        publish(&mut s, A, 5, false, false);
+        let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if !restores {
+            invalidate_version(&mut s, 3, ACK);
+            invalidate_version(&mut s, 5, TIMED_OUT);
+        }
+        s.publish(J, C, BODY);
+        let other = s.captured(RECOVERED, (J, C), CUT, (1, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if restores {
+            s.restore(K, A, CUT);
+        }
+        s.restore(J, C, CUT);
+        if served {
+            hit(&mut s, J, C);
+        }
+        let history = s.finish();
+        let passed = check(&history);
+        assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+        let account = match super::preservation::preserved(&history) {
+            Err(Verdict::Violation(failed)) => Some((failed.rule.text(), failed.op)),
+            Err(Verdict::Inconclusive(Inconclusive::Republished { op })) => Some(("", op)),
+            _ => None,
+        };
+        let never_served =
+            "a retained entry outside every damage set was never served after host loss";
+        let due = if served {
+            ("", captured)
+        } else {
+            (never_served, other)
+        };
+        assert_eq!(
+            account,
+            Some(due),
+            "the other key's member, {restores}, {served}"
+        );
+    }
+    // The key of a reading is that of the publication that it refuses,
+    // whatever other row carries the id of the row that it names. T0's
+    // lookup of the other key misses; A at version three times out, A is
+    // evicted, B is acknowledged at version four and A at version five
+    // times out; a cut that nothing activates captures A under the
+    // lookup's id; the cut captures B, and T1 restores B and serves it
+    // nowhere. Version five may have superseded B, so the account of K
+    // is withheld, and B is no member that was never served.
+    let mut s = Script::new();
+    let shared = s.lookup(J, MISSING, None);
+    publish(&mut s, A, 3, false, false);
+    s.evict(K, A);
+    publish(&mut s, B, 4, false, true);
+    publish(&mut s, A, 5, false, false);
+    let captured = s.captured(RECOVERED, (K, A), second, (2, 3));
+    s.captured(RECOVERED, (K, B), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.restore(K, B, CUT);
+    let history = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == captured) {
+            row.op = shared;
+        }
+    });
+    let passed = check(&history);
+    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+    let withheld = Verdict::Inconclusive(Inconclusive::Republished { op: shared });
+    let account = super::preservation::preserved(&history).map(|_| ());
+    assert_eq!(account, Err(withheld), "one id on rows of two keys");
     // A capture of A that recorded nothing stands ahead of the eviction:
     // it names no entry, and the verdict names the later attempt.
     let mut s = Script::new();

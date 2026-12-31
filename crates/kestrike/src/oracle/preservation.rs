@@ -116,7 +116,7 @@ use super::action::ActionKind;
 use super::checker::{check, implied_ends};
 use super::evidence::DurableFact;
 use super::history::History;
-use super::ids::{KeyId, Label, Ordinal, Tenure};
+use super::ids::{KeyId, Label, OpId, Ordinal, Tenure};
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
@@ -166,13 +166,16 @@ pub(crate) struct Preserved {
 ///
 /// # Errors
 ///
-/// The verdict of `check` when it is not a pass; then
-/// `Inconclusive::Republished` with the row of the first reading that a
-/// point gives for a label that was attempted again ([`readings`]): `check`
-/// passes in every reading, and the account, which reads the rows as they
-/// stand alone, is withheld; then a `Restart` violation
+/// The verdict of `check` when it is not a pass; then a `Restart` violation
 /// naming the first member of a retained set that was neither served nor
-/// excused, in any activation; then `UnknownExclusion` naming the first
+/// excused, in any activation, of a key that is not withheld; then
+/// `Inconclusive::Republished` with the
+/// row of the first reading that a point gives for a label that was
+/// attempted again ([`readings`]): `check` passes in every reading, and
+/// the account of that key, which reads the rows as they stand alone, is
+/// withheld, so no entry of that key is a member, a revived exclusion or
+/// an unknown one here, and two keys can both be withheld; then
+/// `UnknownExclusion` naming the first
 /// captured entry whose exclusion from a retained set rests on an unknown
 /// outcome; then the reason of a key search that stopped without an answer.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
@@ -191,10 +194,16 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let rows: Vec<&Row> = all.iter().copied().chain(&ended).collect();
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
     // A label that was attempted again behind a point that gives a
-    // reading: the account of the rows as they stand alone is withheld.
-    if let Some((_, op)) = readings(&rows, &log, None).into_iter().next() {
-        return Err(Verdict::Inconclusive(Inconclusive::Republished { op }));
-    }
+    // reading: the account of its key, read from the rows as they stand
+    // alone, is withheld. The publication that the reading refuses
+    // names the key.
+    let withheld: Vec<(Option<KeyId>, OpId)> = (readings(&rows, &log, None).into_iter())
+        .map(|(copies, op)| {
+            let refused = (copies.iter())
+                .find(|(row, _)| matches!(row.kind, ActionKind::Publish | ActionKind::Replace));
+            (refused.and_then(|(row, _)| row.key()), op)
+        })
+        .collect();
     let mut judged = Vec::new();
     let mut unknown = None;
     let stopped = std::cell::Cell::new(None);
@@ -206,6 +215,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         let unknown_at = |entry| excluded_by_unknown(&rows, &log, activation, entry, &stopped);
         let mut members = Vec::new();
         for entry in captured_in(&rows, activation, cut) {
+            if withheld.iter().any(|&(key, _)| key == entry.key()) {
+                continue;
+            }
             let last = |fact| last_read(&rows, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
             let read = last(DurableFact::Binding);
@@ -258,6 +270,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             }
         }
         judged.push(account);
+    }
+    if let Some(&(_, op)) = withheld.first() {
+        return Err(Verdict::Inconclusive(Inconclusive::Republished { op }));
     }
     let unknown = unknown.map(|op| Inconclusive::UnknownExclusion { op });
     match unknown.or(stopped.get()) {

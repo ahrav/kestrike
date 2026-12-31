@@ -216,7 +216,10 @@ pub(crate) enum Inconclusive {
     /// entries are neither required nor live-only; an entry whose restore
     /// damage excuses stays required. Where an end answers behind an
     /// activation, what is open is the time of the end, and not which
-    /// publication the label names.
+    /// publication the label names. The preservation account answers
+    /// with it where `check` passes and a point gives a reading: the
+    /// account of that key is withheld, behind every unserved member that
+    /// no damage excuses of a key that is not withheld.
     Republished {
         op: OpId,
     },

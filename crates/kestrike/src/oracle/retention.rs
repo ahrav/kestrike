@@ -390,8 +390,12 @@
 //!     it; where the two part, the key is undecided.
 //! - The preservation account reads the rows as they stand alone. Where
 //!   `check` passes and a point gives a reading of a label that was
-//!   attempted again, the account is withheld: it answers
-//!   `Inconclusive::Republished` with that reading's row. Where no point
+//!   attempted again, the account of that key is withheld: no entry of
+//!   the key is a member, a revived exclusion or an unknown one there, an
+//!   unserved member that no damage excuses, of a key that is not
+//!   withheld, still fails, and where no such member fails the account
+//!   answers
+//!   `Inconclusive::Republished` with the first reading's row. Where no point
 //!   gives a reading, as behind a capture of the label into a named cut
 //!   where the judged tenure records a row of the label, the account
 //!   runs as the rows stand, also where a restore is in doubt or an end
@@ -438,7 +442,17 @@
 //!   timed out. So behind
 //!   an eviction between two attempts, where a second cut holds the later
 //!   one and a cover of the earlier alone stands, the omission is
-//!   undecided where a loss is due. Where the judged tenure records a
+//!   undecided where a loss is due. The reading that is asked for the
+//!   omission is judged on every activation and can fail at an earlier
+//!   one, where the key is undecided though a pass is due, in two forms
+//!   in which an earlier tenure restored the label from an earlier cut.
+//!   Where a cut that nothing activates captured an entry ahead of that
+//!   cut's capture of the label, the reading sets the capture aside, and
+//!   the earlier activation reads as one of a cut that no capture
+//!   recorded. Where a later tenure activates the earlier cut again, its
+//!   capture stays recorded, the earlier tenure's restore records
+//!   nothing, and the reading reports a loss at that tenure. Where the
+//!   judged tenure records a
 //!   row of the label, where its cut was dropped, or where such an
 //!   invalidation stands, no point is asked on a pass, and the pass
 //!   stands where a loss may be due. Among the forms that still fail in both
