@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over-sixth",
+  "kind": "contract-change",
+  "changed": "One limit of the invariant of the obligation record planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over is replaced. It said that F3 is undecided for the crash after fills stop, since the World's history did not record the boot tenure's fill that the restart restores from a journal block, and it named no such shard of the unread-takeover cell. It now says that the World joins that fill to the seeded cut at the crash, that the sweeps of shard 3 in the first cell and of shards 1 and 2 in the second count it, that F3 judges those three recoveries, and which check fails where the replayed fill is lost. No production code, rule of the oracle or violation text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over",
+    "reason": "The record left F3 undecided for a recovery whose replay restores the boot tenure's fill, so no verdict read that fill. The fill is a member of what the recovery must retain, and the judges now read it."
+  }
+}
