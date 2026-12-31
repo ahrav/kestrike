@@ -132,8 +132,10 @@ pub fn sealed(crc: Crc32c, step: &[u8]) -> bool {
     seal_of(step) == crc.checksum(&step[..step.len() - SEAL])
 }
 
+/// Whether each byte of `step`, which has 8 KiB at most, is zero from `from` up to its seal. The slices are compared whole, because a lookup asks this of each directory on its path.
 pub fn zero_until_seal(step: &[u8], from: usize) -> bool {
-    step[from..step.len() - SEAL].iter().all(|byte| *byte == 0)
+    let bytes = &step[from..step.len() - SEAL];
+    *bytes == [0; Step::EightKiB as usize][..bytes.len()]
 }
 
 pub fn put64(bytes: &mut [u8], at: usize, value: u64) {
