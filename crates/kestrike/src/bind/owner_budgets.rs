@@ -96,7 +96,7 @@ const HUGEPAGE: u64 = 2 << 20;
 
 pub const OWNER_PROCESSORS: usize = 2 + CHECKERS;
 
-const CHECKERS: usize = AttachShape::body_checkers(DeviceKind::Nvme, None);
+const CHECKERS: usize = AttachShape::body_checkers(DeviceKind::Nvme, None, None);
 
 /// The native environment's probe takes this many bytes of its heap of 2 MiB hugepages.
 pub const PROBE_HEAP: u64 = 1_974_208;

@@ -21,7 +21,7 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! enforces that rule: the cases hold the table's number, 5, equal to the
+//! enforces that rule: the cases hold the table's number, 6, equal to the
 //! boundary's constant, the header's, its initializer's second head word and
 //! the version call's answer, and they pass a change that moves a row and
 //! not the number. The controls plant a defect for each check and show
@@ -59,7 +59,8 @@ use kestrike::native::hosted::{
 };
 use kestrike::native::{EndpointError, ReleaseReport, ReleaseStage, Stage as Up};
 use kestrike::net::{
-    EndpointConfigError, EntropyError, FetchConfig, FetchLadderError, PacketPoolError, SessionState,
+    EndpointConfigError, EntropyError, FetchBoxesError, FetchConfig, FetchLadderError,
+    PacketPoolError, SessionState,
 };
 use kestrike::storage::{BufferConfigError, EngineBudgetExceeded, HugepageSize, PoolKind};
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
@@ -531,7 +532,7 @@ macro_rules! values {
 /// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
 /// and the two compilers.
 const VALUES: &[Value] = values! {
-    KESTRIKE_ABI_VERSION = 5, boundary::VERSION;
+    KESTRIKE_ABI_VERSION = 6, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
     KESTRIKE_REFUSED = 1, boundary::REFUSED;
     KESTRIKE_PANICKED = 2, boundary::PANICKED;
@@ -573,6 +574,8 @@ const VALUES: &[Value] = values! {
         field(Field::EngineBytes { exceeded: SHORT, part: "entries" });
     KESTRIKE_START_CONFIG_SLOTS = 124, field(Field::Slots);
     KESTRIKE_START_CONFIG_SUPERVISOR = 125, field(Field::Supervisor(EndpointError::Empty));
+    KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES = 126,
+        field(Field::FetchBoxes(FetchBoxesError { found: 0, window: 1 }));
     KESTRIKE_START_STAGE_THREAD = 200, stage(Stage::Thread);
     KESTRIKE_START_STAGE_ARENA = 201, up(Up::Arena);
     KESTRIKE_START_STAGE_ENVIRONMENT = 202, up(Up::Environment);

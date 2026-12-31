@@ -350,3 +350,36 @@ fn raise<V>(handle: &mut Option<JoinHandle<()>>) -> V {
     }
     panic!("the body-check thread ended with a job out");
 }
+
+#[cfg(test)]
+impl<H, P, R: Runtime> Checker<H, P, R> {
+    /// Sets the counts of an idle checker and the positions of its rings to `at`, in the checker and in `worker`, the thread's half of a threaded one.
+    pub(super) fn set_positions(&mut self, worker: Option<&mut Worker<P, R>>, at: u32) {
+        assert_eq!(self.pushed.wrapping_sub(self.taken), 0, "an idle checker");
+        (self.pushed, self.taken) = (at, at);
+        (self.jobs.tail, self.jobs.published, self.jobs.head) = (at, at, at);
+        self.jobs.shared.head.0.store(at, Ordering::Release);
+        self.jobs.shared.tail.0.store(at, Ordering::Release);
+        match (&mut self.mode, worker) {
+            (Mode::Thread { verdicts, .. }, Some(worker)) => {
+                (worker.jobs.head, worker.jobs.released, worker.jobs.tail) = (at, at, at);
+                (
+                    worker.verdicts.tail,
+                    worker.verdicts.published,
+                    worker.verdicts.head,
+                ) = (at, at, at);
+                verdicts.shared.head.0.store(at, Ordering::Release);
+                verdicts.shared.tail.0.store(at, Ordering::Release);
+                (verdicts.head, verdicts.released, verdicts.tail) = (at, at, at);
+            }
+            (Mode::Inline { jobs }, None) => {
+                (jobs.head, jobs.released, jobs.tail) = (at, at, at);
+            }
+            _ => panic!("a worker for a threaded checker alone"),
+        }
+    }
+
+    pub(super) fn positions(&self) -> (u32, u32, u32, u32) {
+        (self.pushed, self.taken, self.jobs.tail, self.jobs.head)
+    }
+}

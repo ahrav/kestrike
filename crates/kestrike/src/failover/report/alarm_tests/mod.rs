@@ -2093,7 +2093,7 @@ fn listed(catalog: &Value, keep: impl Fn(&Value) -> bool) -> String {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 110);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 113);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
     let at = |most: u64| listed(&catalog, |row| row["condition"]["saturated"] == most);
@@ -2198,7 +2198,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "unreadable",
             "reservation-type",
             "duplicate-own-record",
-            "not-holder",
         ],
     ),
     (
@@ -2321,7 +2320,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "rerun",
             "held",
             "deposed",
-            "refused",
             "retired",
             "role-changed",
             "takeover",
@@ -2347,9 +2345,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "metadata-failed",
             "collided",
             "unloadable",
-            "foreign-format",
-            "other-device",
-            "blank-device",
         ],
     ),
 ];
@@ -2488,6 +2483,18 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
         ("first-format-held", "entries.phase", "held".into()),
+        ("device-refused", "entries.phase", "held".into()),
+        ("device-refused", "entries.ended", "retire".into()),
+        ("retirement-by-format", "entries.phase", "held".into()),
+        ("retirement-by-format", "entries.ended", "refused".into()),
+        ("retirement-by-format", "entries.flip", true.into()),
+        (
+            "hold-no-holder-serving",
+            "entries.registrants",
+            "sole".into(),
+        ),
+        ("hold-no-holder-serving", "entries.phase", "closing".into()),
+        ("hold-no-holder-serving", "entries.flip", true.into()),
         ("record-uncompletable", "entries.phase", "held".into()),
         (
             "record-uncompletable",
@@ -2783,7 +2790,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 16.into()
+            c["contracts"]["report"]["schema"] = 17.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3612,7 +3619,7 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
     for schema in [13_u16, 14, 15, 16] {
         let failed = |read: u32, write: u32| match schema {
-            13 | 14 | 16 => controls::Step::Wide {
+            13..=15 => controls::Step::Wide {
                 schema,
                 host: 1,
                 state: Box::new(controls::host_state()),

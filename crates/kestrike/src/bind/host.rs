@@ -1541,24 +1541,27 @@ impl Host {
     /// kernel interrupts; `None` when opening or a read fails, after `sink`
     /// has seen every earlier piece.
     pub(crate) fn stream(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
-        Self::drain(File::open(path).ok()?, sink)
+        Self::drain(File::open(path).ok()?, sink).ok()
     }
 
     pub(crate) fn stream_regular(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
-        Self::drain(Self::regular(path).ok()?, sink)
+        Self::drain(Self::regular(path).ok()?, sink).ok()
     }
 
     /// `drain` reads `file` from its offset to its end in one pass, handing `sink` each piece of at most
-    /// [`CHUNK`] bytes in order and retrying a read the kernel interrupts; `None` when a read fails, after
-    /// `sink` has seen every earlier piece.
-    pub(crate) fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
+    /// [`CHUNK`] bytes in order and retrying a read the kernel interrupts.
+    ///
+    /// # Errors
+    ///
+    /// The error of the read that failed, after `sink` has seen every earlier piece.
+    pub(crate) fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> io::Result<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {
-                Ok(0) => return Some(()),
+                Ok(0) => return Ok(()),
                 Ok(n) => sink(&buffer[..n]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return None,
+                Err(error) => return Err(error),
             }
         }
     }

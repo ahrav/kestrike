@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::fault::Fault;
 use super::shared::{Unread, bounded_read, spelled};
 use super::views::{Views, rust_views};
+use crate::control_text::lexed;
 use crate::json::Text;
 use crate::text::text;
 
@@ -68,18 +69,21 @@ pub struct Source {
 
 /// `crate_source` reads `path` through [`bounded_text`] with the [`SOURCE_BYTES`] limit, removes
 /// one leading U+FEFF and replaces each carriage return and line feed pair with a line feed, and
-/// returns the text with its [`rust_views`]. Offsets of the views index the returned text.
+/// returns the text as [`lexed`] gives it, with the interpreter line blank, and with its
+/// [`rust_views`]. Offsets of the views index the returned text.
 ///
 /// # Errors
 ///
 /// `crate_source` returns the [`Fault`] of [`bounded_text`], and an `Unreadable` [`Fault`] with
-/// the sentence of [`rust_views`] for a block comment that never closes.
+/// the words of [`lexed`] for a file it refuses and with the sentence of [`rust_views`] for a block
+/// comment that never closes.
 pub fn crate_source(path: &Path, under: &Path) -> Result<Source, Fault> {
     let (text, file) = bounded_text(path, under, SOURCE_BYTES)?;
     let text = text
         .strip_prefix('\u{feff}')
         .unwrap_or(&text)
         .replace("\r\n", "\n");
+    let text = lexed(text, &file).map_err(|error| Fault::new("Unreadable", error.to_string()))?;
     let label = Text::from_os(file.as_os_str());
     let views = rust_views(&text, &label, false)
         .map_err(|crash| Fault::new("Unreadable", crash.sentence().clone()))?;
