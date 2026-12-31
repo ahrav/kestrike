@@ -27,8 +27,9 @@
 //! and profile equal the predecessor's. It then reads every unit: a
 //! completed unit reads back exactly, and an outstanding unit reads all old
 //! or all new. A second read after the caller's window equals the first.
-//! Every pattern mixes in the caller's run nonce, so bytes a previous run
-//! under another nonce left on the media match no pattern of this run.
+//! Every pattern mixes in the caller's run nonce, so the bytes that a run
+//! under another nonce left of a unit in one version differ from this run's
+//! pattern of the same unit in the same version.
 //!
 //! The contract makes two assumptions. The backend persists what the device
 //! reported complete. No write lands after `Stopped`: NVMe leaves undefined
@@ -559,9 +560,17 @@ pub(crate) unsafe fn read_units<P: Platform, D: Disk>(
 ///
 /// # Safety
 ///
-/// When `disk` can access `arena`'s memory outside the program, the caller
-/// aborts the process on an unwind out of this call, since a failed wait or
-/// an unmatched token may leave commands over the contract's buffers.
+/// A device may use an accepted command's memory until the command ends or a
+/// stop is proven, whatever driver `disk` is: a simulated device keeps the
+/// memory's address as a driver over hardware does, and a control of it runs
+/// a pending command. A failed wait or an unmatched token unwinds out of this
+/// call with such commands over the contract's buffers, and the unwind drops
+/// their handles, which gives them back to the pool and unmaps nothing. So
+/// the caller aborts the process on an unwind out of this call, ahead of any
+/// reuse of a buffer of `arena`. For a simulated device alone, a caller that
+/// catches the unwind may instead never again let a call of the driver or of
+/// a control of that device run a pending command of it, neither before the
+/// arena is dropped nor behind it.
 ///
 /// # Panics
 ///
@@ -634,7 +643,7 @@ pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
             "the contract's completed writes",
             |_| {},
         );
-        // A buffer is reused only once every write over it has ended. A write whose completion is not among the two can still own its buffer, so a mismatch is a panic under the caller's abort, ahead of the drop of `buffers`, and no returned error.
+        // A buffer is reused only once every write over it has ended. A write whose completion is not among the two can still own its buffer, so a mismatch unwinds and returns no error: the unwind drops the two handles, which gives them back to the pool and unmaps nothing, and the caller's abort comes ahead of any reuse.
         match_tokens(&done, &tokens, &format!("initial pair {}", k + 1));
         for completion in &done {
             assert_eq!(

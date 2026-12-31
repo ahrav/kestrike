@@ -1096,7 +1096,9 @@ fn a_failed_rewrite_keeps_its_byte_verdict_and_counts_as_returned() {
 
 /// The lines of a run name each initial pair's two tokens and tell the three
 /// ends of a rewrite apart, all three in one pick. A token's number is its
-/// phase's byte, 0x51 or 0x52, times 2^32 plus its place.
+/// phase's byte, 0x51 or 0x52, times 2^32 plus its place. The same run
+/// counts two rewrites outstanding and one not returned, so it meets the
+/// check against an empty run with a failure beside the one not returned.
 #[test]
 fn the_lines_of_a_run_tell_success_failure_and_not_returned_apart() {
     let fault = Fault::Status(DeviceStatus::Nvme(0x0004));
@@ -1107,8 +1109,12 @@ fn the_lines_of_a_run_tell_success_failure_and_not_returned_apart() {
         idle,
         idle,
     );
+    let expectation = run.before.unwrap();
+    assert_eq!(expectation.outstanding(), 2);
+    assert_eq!(expectation.not_returned(), 1);
+    assert!(expectation.leaves_one_unreturned());
     assert_eq!(
-        run.before.unwrap().lines(),
+        expectation.lines(),
         [
             "observe: initial pair 1 tokens 347892350976 347892350977 matched",
             "observe: initial pair 2 tokens 347892350978 347892350979 matched",
