@@ -618,7 +618,8 @@ struct Later {
 /// One incarnation of the host over `volume` through [`incarnate`], as the start of a process behind the first
 /// one's exit. The caller's stop takes a fencer's driver as stopped and refuses every other custody. Each call of
 /// the park takes the status the link's cell holds and ends a view period, and the stop request stands from the
-/// end of period [`PARK_PERIODS`]. A serving turn ends the incarnation with a fault.
+/// end of period [`PARK_PERIODS`]: the park's closure sets it there and never clears it, and a call of the park
+/// behind that period fails the case. A serving turn ends the incarnation with a fault.
 fn later_start(volume: &Volume) -> Later {
     later_start_by(volume, &mut fresh_tests::plane(), Vec::new())
 }
@@ -717,8 +718,14 @@ fn later_start_on(
             },
             |_| {
                 let mut took = took.borrow_mut();
+                assert!(
+                    took.len() < PARK_PERIODS,
+                    "the park took a view period behind the stop request of period {PARK_PERIODS}"
+                );
                 took.push(link.status.take());
-                stop.store(took.len() == PARK_PERIODS, Ordering::Release);
+                if took.len() == PARK_PERIODS {
+                    stop.store(true, Ordering::Release);
+                }
                 true
             },
         )
