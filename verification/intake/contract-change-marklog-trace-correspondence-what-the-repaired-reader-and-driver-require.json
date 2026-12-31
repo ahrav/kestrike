@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-marklog-trace-correspondence-what-the-repaired-reader-and-driver-require",
+  "kind": "contract-change",
+  "changed": "The invariant of marklog-trace-correspondence follows the repaired tests of the watermark log's replay: the replay's reader holds each page slot's shard to the replay's own. The limit on what a slot's comparison takes read: \"so a slot's shard, value and adopted checkpoint are compared with nothing of the model and enter only the comparison of the client's watermark with the one the file loads\". It now reads: \"but the reader also requires a page slot's shard to equal the replay's own; neither a slot's value nor its adopted checkpoint is independently compared with the model\". The reference of the record changes beside it: it states what the driver now requires of a call, of the event init and of a batch, and describes the added controls. The controls gain eleven entries, ten perturbations of the trace partly_landed and one slot of another shard; the six that stood are unchanged. The rest of the invariant and the tests stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "marklog-trace-correspondence"
+  }
+}
