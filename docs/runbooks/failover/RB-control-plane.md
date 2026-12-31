@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1244,7 +1244,10 @@
       `a value of the wrong type at line L column C`, and names an unknown field by the name the file gives
       it, which is text of the file. A line that an earlier build wrote carries the parser's own message,
       which can quote a value, as `invalid type: string "...", expected u16`, and the journal can hold such
-      lines; where that path names a file that holds a key, the value can be key material. So for a line that
+      lines; where that path names a file that holds a key, the value can be key material. No line of this
+      build carries the words `invalid type`, `invalid value` or `unknown variant`: a `configuration field`
+      line of this build states the rule that its field failed, as
+      `configuration field "state": expected an absolute path`. So for a line that
       carries the words `invalid type`, `invalid value` or `unknown variant`, and for a line whose build is
       not known, read no more than its classification and the approver's check of a
       repair take, and copy no word of it: the record, the evidence and the escalation to
@@ -1264,7 +1267,7 @@
       failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
       of that check, with each field between backquotes and each fixed bound by its value, as
       ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)`
-      it holds the nested refusal, behind `owner`. `Zero(<field>)`, `FreshPeriods`,
+      it states the owners' requirement by the members of `owner`, as `` `owner.window` must be above 0 ``. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `ReportPeriod`, `EnrollStuck`, `CreateAttempts`, `HostHold`, `PopulationCap` and
       `PairCap` each name one field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
@@ -1283,15 +1286,16 @@
       and `directory`, whose change is no repair of this step. `Zero(PopulationCap)` names a field of
       `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
-      repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
+      repairs it. An earlier build prints that line for such a file; this build prints for it a
+      `directory file: ...` line on the empty list `shards`, which the next case reads. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
       `WindowSettle` (the owners' `window` times 1,226,000 at or above `detach_settle_us` times 774,000),
       `Bounds(WindowTooShort { ... })` (the owners' `window` at or below the line's `needed_above`, which is
       the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
       `window` that an earlier executable admitted can read so),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow` and every other `Bounds(...)`. The line states the relation, or the nested
-      refusal, and neither it nor this host
+      `Overflow` and every other `Bounds(...)`. The line states the relation, or the owners'
+      requirement, and for a relation neither it nor this host
       says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
@@ -1359,7 +1363,12 @@
       - `` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``
       - `the report key of host N: expected 64 lowercase hexadecimal digits`, and the same behind
         `the request key of host N`
-      - `an unknown field at line L column C`, `an unknown variant at line L column C`,
+      - `host 0: expected a host number above 0` and `shard 0: expected a shard number above 0`
+      - ``the instance of host N: expected `i-` and 8 or 17 lowercase hexadecimal digits``
+      - ``the state of host N: expected `active`, `draining` or `retired` ``
+      - ``the reach of a disk of host N: expected `instance` or `attached` ``
+      - `` `shards` lists no shard, and a configuration with no `population_cap` takes the count of `shards` as its census cap, which must be above 0 ``
+      - `an unknown field at line L column C`,
         `a value of the wrong type at line L column C` and `a value its field does not take at line L column C`,
         the last for every other value a field refuses, such as a number outside its range
 
@@ -1369,8 +1378,9 @@
       - An error of the content that names what to change and lies outside the key lists: a named field other
         than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
-        field `host_roles_max`), and is none of the five of the key case below and no error of `disks`, whose
-        case follows this one. Repair it under
+        field `host_roles_max`), and is none of the five of the key case below, no error of `disks`, whose
+        case follows this one, and neither the line on a host's `state` nor the line on the empty list
+        `shards`, which stand under the last case. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write the new file, and check and install it as
         those rules state; the previous content at a higher version undoes it. The rules' target proof needs a running
@@ -1455,7 +1465,10 @@
         no regular file (`not a regular file`) or is larger than the service reads
         (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 or 3`, or a parse error
         that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
-        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany` and
+        error, a value of the wrong type, an unknown field or, of an earlier build, an unknown variant), a host's
+        `state` outside its three words (`the state of host N: ...`), whose right word the file does not show,
+        a file that lists no shard under a `{config}` with no `population_cap` (the line on the empty list
+        `shards`), `refused: TooMany` and
         `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may
         hold) and name no entry, and an error that the owner and mode do not explain. The line
         `format 3, expected 2` is an earlier build's over a file of format 3: the installed executable is behind

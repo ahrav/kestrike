@@ -390,7 +390,8 @@ configuration, and no command ends by that signal.
   shard or a host set from `draining` back to `active` among it, and the
   phrases show what the edit changed. A start applies one check more than a
   tick or `check`: with no `population_cap` in the configuration it refuses
-  a directory file that lists no shard (`Zero(PopulationCap)`).
+  a directory file that lists no shard, on the line
+  ``directory file: <path>: `shards` lists no shard, and a configuration with no `population_cap` takes the count of `shards` as its census cap, which must be above 0``.
 
   Where the configured path holds no entry and the command line gives no
   `--prior`, the candidate is the zone's first file. `check` exits 0 and
@@ -405,7 +406,7 @@ configuration, and no command ends by that signal.
   well, and of those `check` and `install` make one for a first file and
   under `--uncompared`: a candidate that lists no shard, under a
   configuration with no `population_cap`, is refused with the words
-  ``a start that reads it as its first directory refuses it (`Zero(PopulationCap)`)``.
+  `a start that reads it as its first directory refuses it`.
   The configured path counts as holding no entry only where its parent
   opens as a directory and that directory holds no entry of the path's
   last name. A link there whose target is absent, a missing parent and a
@@ -921,7 +922,25 @@ line that an earlier build wrote prints the parser's message, which can
 quote a value, as `invalid type: string "...", expected u64`, and a journal
 can hold such lines: the rule above stands for a line that carries the
 words `invalid type`, `invalid value` or `unknown variant`, and for a line
-whose build is not known. A line on the
+whose build is not known. No line of this build carries one of those
+three words. A `configuration field "<name>": ...` line states, behind
+the field's name, the rule that the field's value failed, and quotes no
+value:
+
+```text
+configuration field "state": expected an absolute path
+configuration field "state": expected a path with no control character
+configuration field "writer": expected a host number above 0
+configuration field "region": expected 1 to 32 lowercase ASCII letters, digits and hyphens
+configuration field "table": expected 3 to 255 ASCII letters, digits, `_`, `-` and `.`
+configuration field "pages": expected a whole number from 1 to 65535
+configuration field "name": expected `region`, which ends in a digit, and behind it a zone's suffix, as the `a` of `us-east-1a`; the slip can stand in `region` or in `name`
+```
+
+The line on a control character stands for `directory` and `status_key`
+as well. A `pages` below 0 or with a fraction is no whole number the
+parser reads and keeps the parser's kind, on a `configuration file: ...`
+line with its line and column. A line on the
 directory file or on the status key file quotes none of its file's text.
 
 `kestrike-reconciler --version` prints the build it is. `--version` or `-V`
@@ -2707,7 +2726,7 @@ measurement of a table.
 | 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install`, `sealed`, `report`, `running-file` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and `DescribeTable answered HTTP <status> with no code` is the line for a reply of another status than 200 that holds no error code; the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. For `sealed`: the state directory holds no `status.sealed`, the file could not be read, the status reader refused its bytes, or the accepted status holds no part of the configuration's zone. For `report`: the report file is absent, could not be read as an input file, or the report reader refused its bytes. Each prints one line on standard error and none on standard output ([Commands](#commands)). For `running-file`: a digest reads `unread` on its line of standard output, with its cause, whatever the other lines read; a write that standard output refused ends 1 as well and can leave a first part of the lines, so standard output holds the word's lines only where it holds the `running` line, the unit's line and one line for each kept path, each ended by a newline ([Commands](#commands)). |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. For `sealed`: `--field` names no field of the zone part, which the command line's check refuses ahead of any read. For `report`: the directory file failed the word's second read of it, which holds the file to the loader's checks, the configuration's zone among them. For `running-file`: a relative path, a path given twice, a `--kept` with no path behind it or any other argument, except `--version` and `-V`, which answer the version; the command line's check refuses each ahead of any read. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client's watermark log holds the last observed checkpoint with the record's mark, so a client that reopens on the log holds a record to it; the check holds that observation and the record it reads and no version between them, so a client whose last read stands below two writes that a faulty store both applied on one version admits a drop that erased the later writer's checkpoint, which ends at the version and the record of the observed checkpoint's own clear), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, `invalid data` where the file has another length than the run gave it, and `entity not found` where the name holds another file than the one the run wrote. Where it reads `invalid data`, another writer changed the file, and the file can lack the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, a path at which no directory stands reads ``the directory is absent, so no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 | 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
 | 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
@@ -2868,11 +2887,12 @@ the check, wherever it names one.
 zone configuration refused: Tick: `tick_us` must be at most `report_period_us`
 ```
 
-The owners' bounds print their own refusal behind `owner`, as
-``zone configuration refused: Bounds(Zero(Window)): `owner` refused: Zero(Window)``.
-A line that names `population_cap` beside a file with no such field
-names the directory file's shard count, which an absent `population_cap`
-takes.
+The owners' bounds state their requirement by the members of `owner`, as
+``zone configuration refused: Bounds(Zero(Window)): `owner.window` must be above 0``.
+A directory file that lists no shard, under a file with no
+`population_cap`, is refused on a line of the directory file and under
+no name of a check, since the cap that is 0 is that file's shard count:
+``directory file: <path>: `shards` lists no shard, and a configuration with no `population_cap` takes the count of `shards` as its census cap, which must be above 0``.
 The file takes no `controller` field and refuses one as an unknown field.
 `ZoneConfig::controller` states whether a deploy controller serves the
 loop. The service opens no deploy phase, so its loop runs with
@@ -3065,9 +3085,14 @@ it, and `install` puts it in place. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a
-value error names the field and its host or shard number. A shape error
+value error names the field and its host or shard number, and behind
+them the rule the value failed: `host 0: expected a host number above 0`,
+`shard 0: expected a shard number above 0`,
+``the instance of host N: expected `i-` and 8 or 17 lowercase hexadecimal digits``,
+``the state of host N: expected `active`, `draining` or `retired` `` and
+``the reach of a disk of host N: expected `instance` or `attached` ``. A shape error
 that could quote the file reads as its kind, `an unknown field`,
-`an unknown variant`, `a value of the wrong type` or
+`a value of the wrong type` or
 `a value its field does not take`, then ` at line L column C`. A key that
 is not 64 lowercase hexadecimal digits reads
 `the report key of host N: expected 64 lowercase hexadecimal digits`, or
@@ -5993,6 +6018,8 @@ file again where either reads otherwise:
 `kestrike-reconciler kestrike-reconciler 700 directory`. A `run` over a state
 directory that holds no watermark exits 4, and its line says the same:
 ``no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring the recorded watermark into a directory whose zone has run before, on this host or another``.
+A `run` over a path at which no directory stands exits 4 with the same
+words behind `the directory is absent, so `.
 An executable of an earlier build prints
 ``no watermark is recorded; run `init` for a new state directory`` there, with
 other words behind it, and the rule for it is this paragraph's: a host
