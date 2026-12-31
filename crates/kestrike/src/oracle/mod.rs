@@ -64,6 +64,7 @@ mod qualified_tests;
 mod reach_guard_tests;
 mod recovery_tests;
 mod refused_load_tests;
+mod retention_alphabet;
 mod retention_definition;
 mod retention_definition_tests;
 mod retention_notation;

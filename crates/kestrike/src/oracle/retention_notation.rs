@@ -55,6 +55,16 @@ pub(super) enum Act {
     RowDamage,
 }
 
+impl Act {
+    /// Whether the operation has no interval, so nothing opens it.
+    pub(super) const fn is_instant(self) -> bool {
+        matches!(
+            self,
+            Self::Fill | Self::Capture | Self::Activate | Self::PayloadDamage | Self::RowDamage
+        )
+    }
+}
+
 /// The four causes of a visibility end, in the order of their marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum VisibilityEnd {

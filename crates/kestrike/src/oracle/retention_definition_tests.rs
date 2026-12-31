@@ -1,12 +1,16 @@
-//! The [definition](super::retention_definition) of the retained-set verdict on
-//! named histories, each with the word that is due and whether the retention
-//! check gives it.
+//! The retention check held against its [definition](super::retention_definition):
+//! over named histories with the word that is due, and over every short history.
+//!
+//! The check gives wrong words on some of these histories. The counts of a
+//! comparison say how many, so a change of either judge shows here.
 
 use super::action::ActionKind;
 use super::checker::check;
 use super::golden::{J, K};
 use super::history::History;
 use super::ids::OpId;
+use super::obligation::Obligation;
+use super::retention_alphabet::each;
 use super::retention_definition::{Fault, LIVE_ONLY, LOST, STALE, definition};
 use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
@@ -22,6 +26,49 @@ fn violation(history: &History) -> Option<Violation> {
         Verdict::Pass(_) => None,
         Verdict::Violation(violation) => Some(violation),
         Verdict::Inconclusive(reason) => panic!("the check stopped: {reason:?}"),
+    }
+}
+
+/// How the check's word stands against the definition's.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Counts {
+    histories: usize,
+    /// Histories that the check passes in some storage order and the definition
+    /// fails, and the other way round.
+    wrong_passes: usize,
+    wrong_failures: usize,
+    /// Histories that both fail by two rules, the check by one of the retained
+    /// sets, and by one rule at two rows.
+    other_rule: usize,
+    other_row: usize,
+}
+
+impl Counts {
+    /// Counts `steps`, stored in each of the four orders.
+    fn take(&mut self, steps: &[Step]) {
+        let Some(rows) = rows(steps) else { return };
+        self.histories += 1;
+        let due = defined(&rows);
+        let (mut passes, mut rule, mut row) = (false, false, false);
+        for history in four_orders(&rows) {
+            let Some(said) = violation(&history) else {
+                passes = true;
+                continue;
+            };
+            let Some(due) = due else {
+                self.wrong_failures += 1;
+                return;
+            };
+            // The check asks the key model ahead of the retained sets, and stops at
+            // its first failure.
+            if said.obligation == Obligation::Restart {
+                rule |= said.rule.text() != due.text;
+                row |= said.rule.text() == due.text && said.op != due.op;
+            }
+        }
+        self.wrong_passes += usize::from(passes && due.is_some());
+        self.other_rule += usize::from(rule && !passes);
+        self.other_row += usize::from(row && !rule && !passes);
     }
 }
 
@@ -85,6 +132,20 @@ fn the_definition_gives_each_named_history_the_word_that_is_due() {
 #[test]
 fn a_label_acknowledged_behind_its_own_capture_fails_at_the_capture() {
     hold(&ACKNOWLEDGED_BEHIND_ITS_CAPTURE);
+}
+
+#[test]
+fn the_check_against_the_definition_over_every_history_of_four_operations() {
+    let mut counts = Counts::default();
+    each(4, &mut |steps| counts.take(steps));
+    let registered = Counts {
+        histories: 56_992,
+        wrong_passes: 2_329,
+        wrong_failures: 1_338,
+        other_rule: 95,
+        other_row: 210,
+    };
+    assert_eq!(counts, registered);
 }
 
 const PASS: &str = "pass";
