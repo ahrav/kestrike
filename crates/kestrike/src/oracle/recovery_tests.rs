@@ -1543,8 +1543,8 @@ enum UnitStep {
 
 /// A damage row on one of the entry's units is retired only by evidence that binds that unit. Each history
 /// publishes one entry and records its steps; a later tenure then activates from the first cut, never restores
-/// the entry and misses its key. The entry is excused where each of its capture rows stands on a unit whose
-/// damage nothing retired, and it reads lost otherwise.
+/// the entry and misses its key. The entry is excused, once however many capture rows name it, where each of those
+/// rows stands on a unit whose damage nothing retired, and it reads lost otherwise.
 ///
 /// A restore retires row-unit damage only from the judged cut, and only where the captures of the entry that
 /// stand ahead of the restoring tenure's activation name the damaged row unit and no other. A complete delivery
@@ -1562,7 +1562,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
     use super::recovery_tests::UnitStep::*;
     let (cut, second) = (CutId(1), CutId(2));
     let (t1, t2) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
-    let excused = |rows| Ok(vec![(K, A); rows]);
+    let excused = || Ok(vec![(K, A)]);
     let lost = Err(Some((
         Obligation::Restart,
         "a retained entry outside every damage set was lost on host loss",
@@ -1579,7 +1579,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Served,
                 Captured(second, (0, 1)),
             ][..],
-            excused(1),
+            excused(),
         ),
         (
             "a delivery from the payload unit of another cut's capture",
@@ -1591,7 +1591,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Restored(second),
                 Served,
             ],
-            excused(1),
+            excused(),
         ),
         (
             "a restore from a cut that captured the entry on two row units",
@@ -1604,7 +1604,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Served,
                 Damaged(2),
             ],
-            excused(2),
+            excused(),
         ),
         (
             "a delivery behind a restore from a cut that captured the entry on two payload units",
@@ -1617,12 +1617,12 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Served,
                 Damaged(3),
             ],
-            excused(2),
+            excused(),
         ),
         (
             "a delivery in the publishing tenure, which restored nothing",
             &[Captured(cut, (0, 1)), Damaged(1), Served],
-            excused(1),
+            excused(),
         ),
         (
             "a delivery ahead of its tenure's restore",
@@ -1633,7 +1633,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Served,
                 Restored(cut),
             ],
-            excused(1),
+            excused(),
         ),
         (
             "the control: a capture of the judged cut behind the restore that read the damaged unit",
