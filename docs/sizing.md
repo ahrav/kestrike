@@ -1033,11 +1033,11 @@ pass's own commands in the seconds of a checkpoint pass. A hit is one read
 command there, and a fill one write command for its body and one for its
 journal block. A larger object leaves in several commands that adjoin, up to 4
 on an EBS volume whose file states both rates and 8 from 172,856 operations a
-second on, and up to 8 on `hdd`, and a volume can join commands that adjoin. A
-removal is the block's write alone, and changes that arrive together
-share a block. A pass's own commands are a write and a read-back for each
-run of its units, one command at a time at the pass's pace, or two on an EBS
-volume while the journal presses the pass
+second on, up to 8 on `hdd` and 2 on `nvme`, and a volume can join commands
+that adjoin. A removal is the block's write alone, and changes that arrive
+together share a block. A pass's own commands are a write and a read-back for
+each run of its units, one command at a time at the pass's pace, or two on
+`hdd` and on an EBS volume while the journal presses the pass
 ([How a tenure ends](#how-a-tenure-ends) gives the run and the pace). In
 bytes a second the owner asks the bodies of its hits and of its fills, one
 unit of 4 KiB for each journal block, and a pass's unit writes and
@@ -4195,6 +4195,11 @@ gives.
   way back to a restarted owner stand beside it
   ([How a tenure ends](#how-a-tenure-ends)), and the table holds none of
   the delta blocks' commands.
+- The answer time is that of a command with sixteen out. Where the volume's
+  bytes a second are the limit, the read takes the slot's bytes over that rate:
+  at 125,000,000 bytes a second the session store's owner of 28 reads for 1.43
+  s and answers nothing for 1.63 in 100 of the time, and its owner of 44 for
+  0.67.
 - A change takes a block of its own where one client's changes come a round
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.

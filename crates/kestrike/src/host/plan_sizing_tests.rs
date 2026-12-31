@@ -1032,6 +1032,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         arena.expect("the arena validates").backing_len() as u64 / huge
     });
     assert_eq!((below, last), (backing / huge, backing / huge));
+    let most_pages = (327_616..=fullest).step_by(16_384).map(|keys| {
+        let plan = new_plan(&configured(64 * GIB, keys, 1_024, ENGINE_BYTES).unwrap());
+        let arena = plan.dataplane().arena.validate();
+        arena.expect("the arena validates").backing_len() as u64 / huge
+    });
+    assert_eq!(
+        most_pages.max(),
+        Some(middle),
+        "no count of keys takes more"
+    );
     page.states(&format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the arena takes {first} pages from 327,616 keys on, up to \
          {middle} where the owner holds more small puts, and {last} again at the most keys.",
@@ -5482,6 +5492,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Whether the device answers in 1 ms or in 10 ms, the count by keys answers nothing for under 1 in 100 of the \
          time on both workloads.",
     );
+    let at_the_rate = |owners: u64| {
+        let (residents, tenure, _) = owner(session, owners);
+        let bytes = read(residents).0;
+        let reads_us = bytes * us / 125_000_000;
+        (
+            hundredths(reads_us, us),
+            hundredths(reads_us * 100, tenure + reads_us),
+        )
+    };
+    let ((reads_s, dark_28), (_, dark_44)) = (at_the_rate(of_session), at_the_rate(44));
+    page.states(&format!(
+        "at 125,000,000 bytes a second the session store's owner of {of_session} reads for {reads_s} s and answers nothing \
+         for {dark_28} in 100 of the time, and its owner of 44 for {dark_44}."
+    ));
     let (ran, slot) = (773_u64, owner(session, by_keys(session)).2);
     assert!(
         slot < ran && ran <= slot + commands,
