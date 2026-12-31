@@ -160,6 +160,7 @@
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the detector's self-suspicion threshold for the staging fleet, by default 3 under O-2, two partitions that hold one tracked host fewer than it and exactly as many, and the arbiter's quorum of further partitions with live probers in each phase: TBD - BLOCKS EXECUTION",
+    "before phase one's stop, the host-report viewer shows zero suspected peers (`detector.peers.used`) in each survivor's current host report: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
