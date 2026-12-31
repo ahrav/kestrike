@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::ownership::PathError;
@@ -17,6 +17,7 @@ use super::generated::includes_item;
 use super::items::{
     Functions, Placed, headers, identifier, marked, one_line_start, placed_functions, placed_items,
 };
+use super::roots::LIMIT;
 #[cfg(test)]
 use super::walk::constant_gate;
 use super::walk::{Declared, Gate, Start, scopes_from};
@@ -25,6 +26,8 @@ use crate::rust_text;
 struct Prepared {
     /// Whether the walk read the scope: one that it did not read has no text.
     read: bool,
+    /// The file that holds the scope's text, which a refusal of the reader's bound names.
+    file: PathBuf,
     text: String,
     code: String,
     modules: Vec<Range<usize>>,
@@ -71,6 +74,13 @@ impl Prepared {
 
 /// The scopes an id reaches with the span of its one definition in the text of the first.
 type Definition = (Rc<[Prepared]>, Option<Range<usize>>);
+
+/// The most bytes of source that one [`Reader`] retains over all its walks and builds: the
+/// texts and the masks of the scopes it keeps and of the scope texts whose declarations it
+/// has read, and what the index of a name's declarations copies. It is 128 times the bound
+/// of one root with its sibling includes, 1 GiB. The bound stops a read that runs away and
+/// is no budget of a checkout's sources.
+const RETAINED: u64 = 128 * LIMIT;
 
 /// The key of one walk: an id's module path, the package, where the lookup starts and
 /// the name of the build it reads for.
@@ -155,19 +165,17 @@ pub struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     pub fn new(top: &'a Path) -> Self {
+        Self::with_ceiling(top, RETAINED)
+    }
+
+    /// A reader of `top` that retains at most `ceiling` bytes of source over its walks.
+    fn with_ceiling(top: &'a Path, ceiling: u64) -> Self {
         Self {
             top,
-            declared: Declared::default(),
+            declared: Declared::bounded(ceiling),
             scopes: HashMap::new(),
             definitions: HashMap::new(),
         }
-    }
-
-    /// A reader of `top` as the case of the bound on a reader's retained source makes one. The
-    /// ceiling binds nothing here, so that case fails.
-    #[cfg(test)]
-    fn with_ceiling(top: &'a Path, _ceiling: u64) -> Self {
-        Self::new(top)
     }
 
     /// The scopes of `test`'s module path in `crate_name` from where `start` names, as the
@@ -189,14 +197,19 @@ impl<'a> Reader<'a> {
         }
         let declared = &mut self.declared;
         let found = scopes_from(self.top, test, crate_name, start, declared, gate)?;
+        // A scope is kept as its text and its mask; one that the walk did not read has none.
+        let kept = found.iter();
+        let sized = |text: &Option<String>| 2 * text.as_ref().map_or(0, String::len);
+        declared.charged(kept.map(|(text, file)| (sized(text), file.as_path())))?;
         let found: Rc<[Prepared]> = found
             .into_iter()
-            .map(|text| {
+            .map(|(text, file)| {
                 let read = text.is_some();
                 let text = text.unwrap_or_default();
                 let code = rust_text::code(&text);
                 Prepared {
                     read,
+                    file,
                     modules: inline_spans(&code),
                     groups: nested(&code),
                     text,
@@ -271,7 +284,13 @@ impl<'a> Reader<'a> {
     /// source that holds a carriage return with no line feed behind it, or in which the compiler
     /// reads an `r` ahead of a quote into the token ahead of it and the reader's mask does not, and
     /// with the file of the scope for a module or a scope on the way whose attributes the gate has
-    /// no meaning for. Otherwise the path and error of a failed module lookup.
+    /// no meaning for. `InvalidData` with the file's path for a root or a module file that
+    /// resolves outside the checkout, and, with the file that holds the declarations, for a
+    /// module on the way that the build declares twice. `FileTooLarge` with the file of the
+    /// scope that takes the reader past the source it retains over its walks and builds,
+    /// 1 GiB of texts, of masks and of what the index of a name's declarations copies: the
+    /// reader then keeps none of the lookup's scopes, and the texts that the walk read on the
+    /// way stay read and charged. Otherwise the path and error of a failed module lookup.
     pub fn control_text_in(
         &mut self,
         test: &str,
@@ -511,11 +530,15 @@ impl<'a> Reader<'a> {
                     if !scopes.is_empty() {
                         let module = above.rsplit("::").next().unwrap_or(above);
                         let declared = &mut self.declared;
-                        return Ok(scopes.iter().any(|scope| {
-                            includes_item(&scope.code)
+                        for scope in scopes.iter() {
+                            if includes_item(&scope.code)
                                 || scope.headers("mod", module)
-                                    > declared.count(&scope.text, module)
-                        }));
+                                    > declared.count(&scope.text, module, &scope.file)?
+                            {
+                                return Ok(true);
+                            }
+                        }
+                        return Ok(false);
                     }
                     way = above;
                 }

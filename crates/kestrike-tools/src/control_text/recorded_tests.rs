@@ -136,7 +136,7 @@ fn scopes(top: &Path, id: &str, package: &str) -> Result<Vec<(&'static str, Stri
         found.extend(
             texts
                 .into_iter()
-                .map(|text| (root, text.unwrap_or_default())),
+                .map(|(text, _)| (root, text.unwrap_or_default())),
         );
     }
     Ok(found)
@@ -454,7 +454,7 @@ fn a_path_override_resolves_relative_to_the_file_or_inline_directory() {
     let top = scratch.0.join("checkout");
     let src = top.join("crates/example/src");
     fs::create_dir_all(&src).unwrap();
-    let shared = scratch.0.join("shared");
+    let shared = top.join("shared");
     fs::create_dir_all(shared.join("elsewhere/leaf")).unwrap();
     symlink("elsewhere/leaf", shared.join("nested")).unwrap();
     let target = shared.join("other.rs");

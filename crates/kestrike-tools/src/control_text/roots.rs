@@ -93,20 +93,50 @@ fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
     ((named.dev(), named.ino()) == (entry.dev(), entry.ino())).then_some(spelled)
 }
 
-/// The package's descriptor anchors the containment check to the directory opened at `under`, and
-/// the kernel spells both paths. A package the caller spells otherwise than the kernel does, as
-/// in a case-folding directory, therefore contains its includes. If another directory replaces
-/// the held package at `under`, `included` rejects includes from the replacement.
+/// The two sentences of [`included`] that name the directory a file is held to.
+struct Held {
+    /// For a directory whose name no longer names the directory held for it.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "the Linux form alone asks the kernel for the name"
+        )
+    )]
+    renamed: &'static str,
+    /// For a file that resolves outside the directory.
+    outside: &'static str,
+}
+
+/// A sibling file is held to the package of the root that includes it.
+const PACKAGE: Held = Held {
+    renamed: "the package's name no longer names the directory held for it",
+    outside: "the file resolves outside the package of its root",
+};
+
+/// A root and a module file that a lookup selects are held to the checkout it reads.
+const CHECKOUT: Held = Held {
+    renamed: "the checkout's name no longer names the directory held for it",
+    outside: "the file resolves outside the checkout",
+};
+
+/// The descriptor of `under` anchors the containment check to the directory opened there, and
+/// the kernel spells both paths. A directory the caller spells otherwise than the kernel does,
+/// as in a case-folding directory, therefore contains its files. If another directory replaces
+/// the held one at `under`, `included` rejects files from the replacement. `under` is the
+/// package of a root for a sibling file the root includes, and the checkout's top for a root
+/// or a module file that a lookup selects ([`in_checkout`]); `words` gives the sentences that
+/// name it.
 ///
 /// # Errors
 ///
 /// The system's error for a file that is absent and for a hold, a status or an open that
 /// fails, and the reader's words for an entry that is no regular file, an entry with no
-/// link left, a resolved name that names another entry than the one held, a package whose
-/// held directory its name no longer names, and a file that resolves outside that package.
+/// link left, a resolved name that names another entry than the one held, a directory whose
+/// held entry its name no longer names, and a file that resolves outside that directory.
 #[cfg(target_os = "linux")]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
-    let package = held(under)?;
+fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io::Result<File> {
+    let within = held(under)?;
     let held = held(path)?;
     step();
     let entry = held.metadata()?;
@@ -119,26 +149,21 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> 
     let resolved = spelled(&held, &entry).ok_or_else(|| {
         io::Error::other("the resolved name names another entry than the one held")
     })?;
-    let spelling = spelled(&package, &package.metadata()?).ok_or_else(|| {
-        io::Error::other("the package's name no longer names the directory held for it")
-    })?;
+    let spelling =
+        spelled(&within, &within.metadata()?).ok_or_else(|| io::Error::other(words.renamed))?;
     if !resolved.starts_with(spelling) {
-        return Err(io::Error::other(
-            "the file resolves outside the package of its root",
-        ));
+        return Err(io::Error::other(words.outside));
     }
-    // Dropping `package` frees a descriptor slot for `readable`.
-    drop(package);
+    // Dropping `within` frees a descriptor slot for `readable`.
+    drop(within);
     readable(held, &entry)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
+fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io::Result<File> {
     let resolved = path.canonicalize()?;
     if !resolved.starts_with(under.canonicalize()?) {
-        return Err(io::Error::other(
-            "the file resolves outside the package of its root",
-        ));
+        return Err(io::Error::other(words.outside));
     }
     let file = File::options()
         .read(true)
@@ -146,6 +171,23 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> 
         .open(resolved)?;
     step();
     Ok(file)
+}
+
+/// The regular file at `path`, a root or a module file that a lookup selects, held to the
+/// checkout at `top` by the containment check of [`included`]: the kernel spells the file
+/// inside the directory it spells for `top`, through whatever links either path holds. A
+/// sibling file that a root includes is not asked here: the splice holds it to its root's
+/// package, and the package is not held to the checkout.
+///
+/// # Errors
+///
+/// `InvalidData` with `path` and the reason of [`included`]: a lookup takes no root and no
+/// module file that resolves outside its checkout.
+pub(crate) fn in_checkout(path: &Path, top: &Path) -> Result<File, PathError> {
+    included(path, top, &CHECKOUT, || {}).map_err(|reason| {
+        let words = format!("a lookup holds each file it selects to its checkout: {reason}");
+        PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
+    })
 }
 
 fn sibling(path: &Path, under: &Path, read: &mut u64) -> io::Result<String> {
@@ -165,7 +207,7 @@ pub(super) fn sibling_with(
     read: &mut u64,
     step: impl FnOnce(),
 ) -> io::Result<String> {
-    sibling_text(included(path, under, step)?, read)
+    sibling_text(included(path, under, &PACKAGE, step)?, read)
 }
 
 /// `sibling_text` returns the text of the regular file `file` with its own line ends and one
@@ -395,6 +437,10 @@ pub(crate) struct Root {
     /// module of the root's own text once it selects that module; `None` for a root that
     /// expands no sibling include.
     pub siblings: Option<Siblings>,
+    /// The top of the checkout the root was read in, to which a walk from the root holds
+    /// each module file it opens ([`in_checkout`]); `None` for a root that its reader places
+    /// in no checkout, whose walk holds no file.
+    pub within: Option<PathBuf>,
 }
 
 impl Root {
@@ -404,6 +450,7 @@ impl Root {
             text,
             inserted: Vec::new(),
             siblings: None,
+            within: None,
         }
     }
 
@@ -539,6 +586,7 @@ pub(super) fn spliced_with(
         text,
         inserted,
         siblings: Some(siblings),
+        within: None,
     })
 }
 

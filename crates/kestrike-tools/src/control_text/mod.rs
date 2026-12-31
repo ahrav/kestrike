@@ -33,11 +33,15 @@
 //! path: a source with a carriage return and no line feed behind it; a source in which the
 //! compiler reads an `r` ahead of a quote into the token ahead of it, as into the suffix of a
 //! literal, and the reader's mask does not, also where the file's own `cfg` leaves it out of the
-//! build; a module with no path
-//! attribute for which both of its default files stand; a module or a scope on the way
+//! build; a root and a module file that resolve outside the checkout, by a `#[path]`
+//! attribute or by a link at the file's own place; a module with no path
+//! attribute for which both of its default files stand; a module on the way that the
+//! lookup's build declares twice; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a module on the way that opens with an inner
 //! `path` attribute; a walk past its bounds of depth, of
-//! states or of bytes; a sibling file that a root includes at a scope the lookup takes
+//! states or of bytes, and a lookup that takes its reader past the bound on the source it
+//! retains over its walks; an including file of a tools package whose package holds no
+//! regular file `build.rs` at its top; a sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that ends in a line comment with no
 //! line feed, and one with such an `r`; and, with the root's path, an include by another path
@@ -109,7 +113,7 @@ pub(crate) use generated::{attributed, spliced, starts_item};
 pub(crate) use items::live_text;
 pub(crate) use items::{body_opens_inner, listed_name};
 pub use reader::Reader;
-pub(crate) use roots::{Root, Siblings, lexed, placed_root, source_root};
+pub(crate) use roots::{Root, Siblings, in_checkout, lexed, placed_root, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};
 pub use walk::{Gate, Start};
 

@@ -333,6 +333,35 @@ impl Generated {
         }
         Ok(text)
     }
+
+    /// Whether the build supplies this file's list to the including file at `path` of
+    /// `package`: asked ahead of the list. The read asks for a regular file `build.rs` at
+    /// the package's top, the default place of a build script. It reads neither the
+    /// manifest's `build` key nor a line of the script.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` with `path` for a package with no regular file `build.rs` at its top. A
+    /// status lookup of the script that fails otherwise than for an absent entry is returned
+    /// with the script's path.
+    fn supplied(&self, package: &Path, path: &Path) -> Result<(), PathError> {
+        let script = package.join("build.rs");
+        let regular = match fs::symlink_metadata(&script) {
+            Ok(entry) => entry.is_file(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(PathError::new(&script, error)),
+        };
+        if regular {
+            return Ok(());
+        }
+        let reason = format!(
+            "the file includes the module list of {}, which a build script writes, and its \
+             package holds no regular build script at {}",
+            self.directory,
+            script.display()
+        );
+        Err(refused(path, reason))
+    }
 }
 
 /// `spliced` returns `text`, the source of the file at `path`, with each include of a file the
@@ -363,7 +392,9 @@ impl Generated {
 /// and Rust ignores any other attribute on a macro call.
 /// In the declarations, the attribute would apply only to the first module, so `spliced`
 /// refuses every outer attribute. It refuses the file the same way where the include's path
-/// opens with `::core` and the file gives that name to another crate ([`ALIASING`]).
+/// opens with `::core` and the file gives that name to another crate ([`ALIASING`]), and,
+/// ahead of the listing, where the file's package holds no regular file `build.rs` at its
+/// top, which the build needs to write the list.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
     spliced_with(text, path, nested)
 }
@@ -422,6 +453,7 @@ fn spliced_with(
         let declarations = match &declared {
             Some(declarations) => declarations,
             None => {
+                generated.supplied(package, path)?;
                 let mut written = generated.declarations(package, path, LIMIT)?;
                 // The include's own line feed ends the last declaration.
                 written.truncate(written.trim_end_matches('\n').len());

@@ -110,7 +110,10 @@ fn a_module_file_over_the_source_limit_is_a_fault_that_names_it() {
 fn library(top: &Path, test: &str, krate: &str) -> Result<Vec<String>, PathError> {
     let (declared, gate) = (&mut Declared::default(), &mut constant_gate);
     let found = scopes_from(top, test, krate.as_ref(), Start::Library, declared, gate)?;
-    Ok(found.into_iter().map(Option::unwrap_or_default).collect())
+    Ok(found
+        .into_iter()
+        .map(|(text, _)| text.unwrap_or_default())
+        .collect())
 }
 
 #[test]
@@ -255,7 +258,8 @@ fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
         &mut Declared::default(),
         &mut constant_gate,
     );
-    assert_eq!(scopes.unwrap(), [Some(marked.to_owned())]);
+    let texts: Vec<Option<String>> = scopes.unwrap().into_iter().map(|(text, _)| text).collect();
+    assert_eq!(texts, [Some(marked.to_owned())]);
 }
 
 /// Rust decodes the escapes of a cooked `#[path]` literal, so `"leaf\x2ers"` names `leaf.rs`,
@@ -704,37 +708,37 @@ fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
     assert_eq!(listed.unwrap(), [nested]);
 }
 
-/// A text's declarations are parsed once, and each route to a scope is still one state of the
+/// A text's declarations are parsed once, and each route to a scope is one state of the
 /// walk. A walk charges a state where it enqueues it, its start among them, and refuses the
 /// declaration that passes 65,536 states with the file of its scope. A walk within the bound
-/// gives every scope it reached before, in the same order.
+/// gives each scope it reaches, in source order. One build holds one module on the way, so
+/// a walk's states are the declarations of the last module below one module on the way.
 #[test]
 fn a_walk_is_refused_at_the_state_that_passes_its_bound() {
     let scratch = Scratch::new("walk-states");
     let source = scratch.0.join("probe.rs");
-    let rooted = |outer: usize, inner: usize| {
+    let rooted = |inner: usize| {
         let below = "mod b {}\n".repeat(inner);
-        let root = format!("mod a {{\n{below}}}\n").repeat(outer);
+        let root = format!("mod a {{\n{below}}}\n");
         Input::Body(root, scratch.0.clone(), source.clone())
     };
     type Walked = fn(Input, &[&str], &mut Declared) -> Result<Vec<String>, PathError>;
     let walks: [Walked; 2] = [listing_walk, walk];
-    // The walk counts the root and outer scopes toward STATE_LIMIT alongside the inner
+    // The walk counts the root and the outer scope toward STATE_LIMIT alongside the inner
     // scopes that counted returns.
-    assert_eq!(1 + 255 + 255 * 256, STATE_LIMIT);
-    assert_eq!(1 + 256 + 256 * 255, STATE_LIMIT + 1);
+    let (within, past) = (STATE_LIMIT - 2, STATE_LIMIT - 1);
     for walked in walks {
-        let counted = |outer, inner| {
-            let found = walked(rooted(outer, inner), &["a", "b"], &mut Declared::default());
+        let counted = |inner| {
+            let found = walked(rooted(inner), &["a", "b"], &mut Declared::default());
             found.map(|scopes| scopes.len()).map_err(|error| {
                 let io = error.error();
                 (error.path().to_owned(), io.kind(), io.to_string())
             })
         };
-        assert_eq!(counted(255, 256), Ok(255 * 256));
+        assert_eq!(counted(within), Ok(within));
         let words = "the walk reaches more than 65536 module scopes".to_owned();
         let refused = (source.clone(), ErrorKind::InvalidData, words);
-        assert_eq!(counted(256, 255), Err(refused));
+        assert_eq!(counted(past), Err(refused));
     }
     let ordered = "mod a {\n    first();\n}\nmod a {\n    second();\n}\n";
     let first = Input::Body(ordered.to_owned(), scratch.0.clone(), source.clone());
@@ -905,20 +909,26 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     over_limit(lengths(mixed, &named), &file);
 
     let inner = format!("\n{call}\n");
-    let outer = format!("\n{call}\nmod named {{{inner}}}\n ");
-    let nested = format!("mod outer {{{outer}}}\n");
-    let own = outer.len() + inner.len();
-    assert_eq!(own % 2, 0);
-    // One repeat counts both module texts and two splices: a quarter of the limit. The
-    // sibling ends an item, so the module behind its include starts where an item may.
-    let sibling = eighth + call.len() - own / 2;
+    // One build holds one `outer`, so the modules of the selected name stand in one module
+    // on the way: its text and its splice are counted beside theirs.
+    let nested = |count: usize, pad: &str| {
+        let named = format!("mod named {{{inner}}}\n").repeat(count);
+        format!("mod outer {{\n{call}\n{named}{pad}}}\n")
+    };
+    let wrap = "mod outer {".len() + "}\n".len();
+    let own = nested(7, "").len() - wrap + 7 * inner.len();
+    let pad = " ".repeat((limit - own) % 8);
+    // Seven selected modules and the one on the way count their texts and eight splices:
+    // the limit. The sibling ends an item, so the module behind its include starts where
+    // an item may.
+    let sibling = call.len() + (limit - own - pad.len()) / 8;
     fs::write(&part, format!("{};", "a".repeat(sibling - 1))).unwrap();
     let way = ["outer", "named"];
     let selected = inner.len() + sibling - call.len();
-    assert_eq!(lengths(nested.repeat(4), &way).unwrap(), [selected; 4]);
-    assert!(5 * selected < limit);
-    over_limit(lengths(nested.repeat(5), &way), &root);
-    let longer = format!("{}mod outer {{{outer} }}\n", nested.repeat(3));
+    assert_eq!(lengths(nested(7, &pad), &way).unwrap(), [selected; 7]);
+    assert!(8 * selected < limit);
+    over_limit(lengths(nested(8, &pad), &way), &root);
+    let longer = nested(7, &format!("{pad} "));
     over_limit(lengths(longer, &way), &root);
 }
 
@@ -1030,7 +1040,10 @@ fn a_placed_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
             declared,
             gate,
         )
-        .map(|found| found.iter().flatten().map(String::len).collect::<Vec<_>>())
+        .map(|found| {
+            let texts = found.iter().filter_map(|(text, _)| text.as_ref());
+            texts.map(String::len).collect::<Vec<_>>()
+        })
     };
     assert_eq!(lengths(&mut constant_gate).unwrap(), [held.len()]);
     let file = top.0.join("crates/k/src/platform.rs");

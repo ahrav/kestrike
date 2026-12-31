@@ -377,6 +377,7 @@ fn tools_package(top: &Path, files: &[(&str, &str)]) {
                 "Cargo.toml",
                 "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
             ),
+            ("build.rs", "fn main() {}\n"),
             ("src/lib.rs", "pub mod tools;\n"),
             ("src/tools/mod.rs", list),
             ("tests/tools.rs", cases),
