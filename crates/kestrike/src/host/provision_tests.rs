@@ -15,7 +15,7 @@ use super::{
     lab_key, line, placed, removed_entry, standing, user,
 };
 use crate::bind::authority_tests::Setup;
-use crate::bind::fixture::{acquired_once_free, once_free};
+use crate::bind::fixture::{acquired_once_free, once_free, would_block};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
@@ -2920,6 +2920,43 @@ fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
 
+/// What [`Rig::all`] lists. Two listings are equal where each directory holds the same entries and the same lock
+/// file, or none in both.
+struct Stood {
+    /// The entries of each directory but its lock's file, as [`listed`] lists them.
+    entries: Vec<Vec<(OsString, u32, Vec<u8>)>>,
+    /// The device and inode of each directory's lock file, where one stands.
+    locks: Vec<Option<(u64, u64)>>,
+    /// An open file of each lock file listed: while the listing lives, no file made behind it takes that file's
+    /// device and inode, so a lock file that was removed and made again reads as another.
+    _pins: Vec<fs::File>,
+}
+
+impl PartialEq for Stood {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.entries, &self.locks) == (&other.entries, &other.locks)
+    }
+}
+
+impl std::fmt::Debug for Stood {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { entries, locks, .. } = self;
+        write!(f, "entries {entries:?}, lock files {locks:?}")
+    }
+}
+
+impl Stood {
+    /// This listing with no lock file in each directory where `before` lists none: the first lock of a directory
+    /// makes its file, so a step that removes and writes nothing can leave one behind. A lock file that `before`
+    /// lists stays held to the same file.
+    fn since(mut self, before: &Self) -> Self {
+        for (lock, stood) in self.locks.iter_mut().zip(&before.locks) {
+            *lock = lock.filter(|_| stood.is_some());
+        }
+        self
+    }
+}
+
 impl Rig {
     /// The root of [`DRIVE`] for the count of owners that `owners` states, with two owners' directories below it,
     /// each bound to an interface alone.
@@ -2950,24 +2987,61 @@ impl Rig {
         self.state.path(&format!("owner.{owner}")).join(name)
     }
 
-    /// The entries of the files directory, of the root and of both owners' directories, the locks' files left out: the
-    /// first lock of a directory makes its own.
-    fn all(&self) -> Vec<Vec<(OsString, u32, Vec<u8>)>> {
-        let mut all = self.entries().to_vec();
-        all.extend((0..RANGES.len()).map(|owner| listed(&self.owner(owner, ""))));
-        for listed in &mut all {
-            listed.retain(|(name, _, _)| name != "bind.lock");
+    /// The entries of the files directory, of the root and of both owners' directories, with each directory's lock
+    /// file held to the file it is: a step that leaves this listing as it stood removed, replaced and made no entry,
+    /// a lock file among them.
+    fn all(&self) -> Stood {
+        let mut dirs = vec![self.files.path(""), self.state.path("")];
+        dirs.extend((0..RANGES.len()).map(|owner| self.owner(owner, "")));
+        let mut stood = Stood {
+            entries: Vec::new(),
+            locks: Vec::new(),
+            _pins: Vec::new(),
+        };
+        for dir in &dirs {
+            let mut entries = listed(dir);
+            entries.retain(|(name, _, _)| name != "bind.lock");
+            stood.entries.push(entries);
+            let pin = match fs::File::open(dir.join("bind.lock")) {
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+                pin => Some(pin.expect("the lock file opens")),
+            };
+            let numbers = |pin: &fs::File| {
+                let lock = pin.metadata().expect("the lock file's metadata");
+                (lock.dev(), lock.ino())
+            };
+            stood.locks.push(pin.as_ref().map(numbers));
+            stood._pins.extend(pin);
         }
-        all
+        stood
     }
 
-    /// One provision of the root and of each owner, with the line of its end. It runs again while a lock reads as held:
-    /// a child that another case of this process forks holds a copy of each open lock until its exec.
+    /// Waits until the lock of the root's directory `below` reads as free, for [`once_free`]'s ten seconds at the
+    /// most. A child that another case of this process forks holds a copy of each open lock file until its exec,
+    /// so a lock that this case took and closed can read as held for a while. The wait asks for the lock on an
+    /// open file of its own and ends its take by an unlock, which frees the lock in every copy of that file, where
+    /// a close would leave it to a child forked during the take. A directory with no lock file had no lock.
+    fn unheld(&self, below: &str) {
+        let lock = match fs::File::open(self.state.path(below).join("bind.lock")) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return,
+            lock => lock.expect("the lock file opens"),
+        };
+        let asked = once_free(|| lock.try_lock().map_err(io::Error::from), would_block);
+        asked.expect("the lock, once no copy of an earlier open file holds it");
+        lock.unlock().expect("the unlock of the wait's own file");
+    }
+
+    /// One provision of the root and of each owner, with the line of its end. The provision is asked once, behind
+    /// a wait for each owner's lock: one that refused with a held lock at one ask and answered as expected at the
+    /// next would pass a case that asked it again.
     fn each<E>(&self, entropy: fn() -> E) -> Result<String, String>
     where
         E: FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     {
-        once_free(|| self.each_once(entropy()), held)
+        for owner in 0..RANGES.len() {
+            self.unheld(&format!("owner.{owner}"));
+        }
+        self.each_once(entropy())
     }
 
     fn each_once(
@@ -3005,6 +3079,27 @@ impl Rig {
         let dir = dir.to_str().unwrap().trim_end_matches('/').to_owned();
         format!("owner {owner} of {} in {dir}", RANGES[owner])
     }
+}
+
+/// The listing that the cases of two owners compare holds each lock file to the file that stood. One that a first
+/// lock made is an entry, which [`Stood::since`] alone leaves out, and one that was made again under its name, or
+/// removed, is another listing under either comparison. Rejects a listing that leaves every lock file out.
+#[test]
+fn the_listing_of_a_root_of_two_owners_holds_each_lock_file_and_allows_the_one_a_first_lock_makes()
+{
+    let rig = Rig::shared(2);
+    let unlocked = rig.all();
+    drop(rig.free("owner.0"));
+    let locked = rig.all();
+    assert_ne!(locked, unlocked, "a first lock's file is an entry");
+    assert_eq!(rig.all().since(&unlocked), unlocked, "and is allowed");
+    assert_eq!(rig.all().since(&locked), locked, "a lock file that stays");
+    let lock = rig.owner(0, "bind.lock");
+    fs::remove_file(&lock).unwrap();
+    assert_ne!(rig.all().since(&locked), locked, "a lock file removed");
+    drop(fs::File::create_new(&lock).unwrap());
+    assert_ne!(rig.all(), locked, "a lock file made again");
+    assert_ne!(rig.all().since(&locked), locked, "a lock file made again");
 }
 
 /// EACH-OWNER: behind one provision the start of each range admits the assignment in its owner's directory over the
@@ -3232,7 +3327,7 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
             ),
             "{ended}"
         );
-        assert_eq!(rig.all(), before, "{why}");
+        assert_eq!(rig.all().since(&before), before, "{why}");
         drop(held);
     };
     let moved = |rig: &Rig| {
