@@ -39,8 +39,8 @@ use super::attach::{Owner, Volume, map_token};
 use super::metadata::{Command, Target};
 use crate::failover::planned::Writes;
 
-/// JOIN-WAIT: With `hold_full` enabled and write room available, a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
-pub(super) const HOLD_WAIT_US: u64 = 25;
+/// JOIN-WAIT: With `hold_full` enabled, write room available and the volume near its stated operations, a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn. Far from them each command of its own finds the volume free, and the wait would only delay the run.
+pub(crate) const HOLD_WAIT_US: u64 = 25;
 
 /// With `hold_full` enabled and [`Company::Waits`], a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
 pub(super) const HOLD_FULL_US: u64 = 1_000;
@@ -1760,7 +1760,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         !self.storage.hold_full && self.pages_out.is_none()
     }
 
-    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write and `company` decides. [`Company::Absent`] keeps no run. [`Company::Comes`] keeps the run while `adjoining` is true and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). [`Company::Waits`] keeps the run in those cases and while the owner turn's time is less than [`HOLD_FULL_US`] past `run_opened_us`. With `pages_out` set, more than `pages_out` run records must be in use, or more than `pages_part` while the run holds fewer than [`HOLD_PAGES`] pages and the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`.
+    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write and `company` decides. [`Company::Absent`] keeps no run. [`Company::Comes`] keeps the run while `adjoining` is true and either [`write_room`](Self::write_room) returns zero or, on a volume near its stated operations ([`state_operations`](Self::state_operations)), the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). [`Company::Waits`] keeps the run in those cases and while the owner turn's time is less than [`HOLD_FULL_US`] past `run_opened_us`. With `pages_out` set, more than `pages_out` run records must be in use, or more than `pages_part` while the run holds fewer than [`HOLD_PAGES`] pages and the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`.
     fn held_run(&self, page: Option<u32>) -> Option<u32> {
         let mut newest = self.open_runs.iter().copied().rev();
         let apart = |index: u32| self.page_wait_us > 0 && self.runs[index as usize].page.is_some();
@@ -1781,6 +1781,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 used > most || used > self.pages_part && gathers
             }
             None => {
+                let waits = waits && self.operations.is_near();
                 let adjoins = self.adjoining && (waits || self.write_room() == 0);
                 self.at_device() >= 1
                     && match self.company {
@@ -2101,6 +2102,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (self.large).begin_turn(self.write_room(), self.write_held, since_us);
         }
         self.pace.begin_turn(now_us);
+        let report = &self.report;
+        let begun = || report.reads_submitted + report.write_members;
+        self.operations.begin_turn_at(begun, now_us);
     }
 
     pub(crate) fn expect_company(&mut self, company: Company) {

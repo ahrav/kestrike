@@ -3,9 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Config, DeviceKind, ENGINE_BYTES, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome,
-    Volume, configured, domain, fresh_tests, get, journal_at_rest, numbered, object_key, planned,
-    planned_on, put, rated, tenure, turning_key, volume_record,
+    Config, DeviceKind, ENGINE_BYTES, Fetched, LIMITS, ROUND_LASTS_US, ROUND_US, Role, Round,
+    SLOTS, Upload, UploadOutcome, Volume, configured, domain, fresh_tests, get, journal_at_rest,
+    numbered, object_key, planned, planned_on, put, rated, tenure, turning_key, volume_record,
 };
 use crate::failover::records::{Layout, VolumeRecord};
 use crate::host::Exit;
@@ -13,6 +13,7 @@ use crate::host::config::RESERVATION_COMMANDS;
 use crate::native::rx_ring_for;
 use crate::net::Status;
 use crate::net::owner_tests::OWNER;
+use crate::storage::owner_fixture::write_tokens;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Operation, PoolKind, REPORT_SERVICE_US, ReservationLimits, WorkBudget};
 
@@ -738,4 +739,120 @@ fn each_report_beside_48_open_writes_returns_inside_half_its_deadline_as_beside_
         seen.waited
     });
     assert!(rows.iter().all(|waited| *waited <= half), "{rows:?}");
+}
+
+/// The rounds of five microseconds between the first frame of each small upload and its answer. One upload begins every
+/// `every` rounds on a volume that states `operations`. A write of another upload stands at the device throughout, and a
+/// further upload has its grant and sends no byte, so company for each write is always on its way.
+fn answers_beside_an_upload_on_its_way(operations: Option<u64>, every: u64) -> Vec<u64> {
+    const STREAM: u64 = 6_000;
+    let config = Config {
+        volume_iops: operations,
+        volume_bytes_per_sec: operations.and(rated_lab(KEYS).volume_bytes_per_sec),
+        ..rated_lab(KEYS)
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    SLOTS.set(Some(16));
+    LIMITS.set(Some(config.limits));
+    ROUND_LASTS_US.set(5);
+    let object = vec![0x5A_u8; 1_024];
+    let (mut held, mut due) = (None, None);
+    let mut stands = None;
+    let mut before = None;
+    let mut stream: Vec<(u64, Upload, u32)> = Vec::new();
+    let (mut rounds, mut begun, mut answers) = (0_u64, 0_u32, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let [client, other] = round.clients else {
+            unreachable!("two clients")
+        };
+        if rounds == STREAM {
+            return;
+        }
+        let Some(token) = stands else {
+            let _ = put(
+                other,
+                &mut held,
+                (turning_key(1 << 20), 0),
+                &object,
+                round.now,
+            );
+            let accepted = round.control.accepted(Operation::Write);
+            if *before.get_or_insert(accepted) < accepted {
+                stands = write_tokens(round.control).last().copied();
+                round.control.hold(stands.expect("the accepted write"));
+                round.pace.set(1);
+            } else {
+                round.pace.set(8);
+            }
+            return;
+        };
+        if !matches!(due, Some((_, true, _))) {
+            let _ = put(
+                other,
+                &mut due,
+                (turning_key(2 << 20), 0),
+                &object,
+                round.now,
+            );
+            return;
+        }
+        rounds += 1;
+        if rounds.is_multiple_of(every) {
+            begun += 1;
+            stream.push((rounds, None, begun));
+        }
+        stream.retain_mut(|(from, upload, key)| {
+            let (end, _) = put(client, upload, (turning_key(*key), 0), &object, round.now);
+            if let Some(end) = end {
+                assert_eq!(end, UploadOutcome::Published);
+                answers.push(rounds - *from);
+            }
+            end.is_none()
+        });
+        if rounds == STREAM {
+            round.control.release(token);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    ROUND_LASTS_US.set(ROUND_US);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    answers
+}
+
+/// 32,000 stated operations are near from 24,000 a second on, 240 in the 10 milliseconds that the owner counts. An upload
+/// every 9 rounds is 22,222 a second and one every 8 is 25,000. A write that waits for company leaves 25 microseconds
+/// later, five rounds. The owner waits from the first window near the count on and never stops while the load stands.
+#[test]
+fn a_small_upload_waits_for_one_on_its_way_only_near_the_stated_operations_and_at_every_load_with_none_stated()
+ {
+    const ALONE: u64 = 5;
+    const JOINED: u64 = ALONE + 5;
+    for every in [24, 12, 9] {
+        let answers = answers_beside_an_upload_on_its_way(Some(32_000), every);
+        assert!(answers.len() > 200, "{} answers", answers.len());
+        assert!(
+            answers.iter().all(|&rounds| rounds == ALONE),
+            "{every}: {answers:?}"
+        );
+    }
+    for (operations, every, windows) in [(Some(32_000), 8, 2), (None, 12, 0)] {
+        let answers = answers_beside_an_upload_on_its_way(operations, every);
+        let first = answers.iter().position(|&rounds| rounds == JOINED);
+        let first = first.expect("a write waits");
+        let row = format!("{operations:?} every {every}: {answers:?}");
+        assert!(first as u64 <= windows * 2_000 / every + 1, "{row}");
+        assert!(
+            answers[..first].iter().all(|&rounds| rounds == ALONE),
+            "{row}"
+        );
+        assert!(
+            answers[first..].iter().all(|&rounds| rounds == JOINED),
+            "{row}"
+        );
+    }
 }

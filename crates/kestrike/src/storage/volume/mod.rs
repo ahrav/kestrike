@@ -399,4 +399,10 @@ pub use touches::ReadCount;
 pub use write::WriteProgress;
 pub(crate) use write::{ClientWrites, Company, WriteSet};
 #[cfg(test)]
-pub(crate) use write::{ENDED_AT, ENDED_SETS, FULL_FROM_US, FULL_MOST_US, FULL_PART, FULL_STEP_US};
+pub(crate) use write::{
+    ENDED_AT, ENDED_SETS, FULL_FROM_US, FULL_MOST_US, FULL_PART, FULL_STEP_US, HOLD_WAIT_US,
+};
+
+/// The window of `Pace::over_operations`.
+#[cfg(test)]
+pub(crate) const OPERATIONS_US: u64 = pace::Pace::OPERATIONS_US;

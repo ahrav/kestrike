@@ -541,6 +541,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) run_opened_us: Option<u64>,
     /// `begin_write_turn` captures the hold at turn start; `owed_runs` and `first_stays` use that value throughout the turn.
     pub(super) pace: super::pace::Pace,
+    /// The read commands and the segments of payload writes begun, against the volume's stated operations. A segment counts as one also where it joins a run, so the count is the same whether runs wait or not.
+    pub(super) operations: super::pace::Pace,
     pub(super) joins: u64,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
@@ -910,6 +912,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             turn_us: None,
             run_opened_us: None,
             pace,
+            operations: super::pace::Pace::over_operations(None),
             joins: 0,
             queue_full: false,
             #[cfg(test)]
@@ -944,6 +947,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// reads zero while they number `most` or more.
     pub(crate) fn bound_open_writes(&mut self, most: u32) {
         self.open_writes = most;
+    }
+
+    /// Names the operations a second that the volume is `stated` to complete: a run waits for company with room left
+    /// only near them (JOIN-WAIT in the `write` module). With none stated it waits at every load. The serving start
+    /// calls it behind the attach.
+    pub(crate) fn state_operations(&mut self, stated: Option<u64>) {
+        let stated = stated.filter(|_| self.storage.hold_full);
+        let near = stated.map(AttachShape::near_operations);
+        self.operations = super::pace::Pace::over_operations(near);
     }
 
     /// Holds each journal command to the run of an owner whose volume's rates are `stated`

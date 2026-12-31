@@ -1489,7 +1489,9 @@ pub(crate) use volume::{ChunkFold, contain};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ENDED_AT, ENDED_SETS};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{FULL_FROM_US, FULL_MOST_US, FULL_PART, FULL_STEP_US};
+pub(crate) use volume::{
+    FULL_FROM_US, FULL_MOST_US, FULL_PART, FULL_STEP_US, HOLD_WAIT_US, OPERATIONS_US,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

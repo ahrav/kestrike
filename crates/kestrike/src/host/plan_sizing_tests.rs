@@ -33,8 +33,8 @@ use crate::storage::store::{AT_ONCE, ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, FULL_FROM_US, FULL_MOST_US,
-    FULL_PART, IO_UNIT, RATE_NEED_US, REPORT_SERVICE_US, ReservationLimits, StorageCharges,
-    delta_room,
+    FULL_PART, HOLD_WAIT_US, IO_UNIT, OPERATIONS_US, RATE_NEED_US, REPORT_SERVICE_US,
+    ReservationLimits, StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -1542,6 +1542,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         FULL_PART - 1,
         grouped(FULL_MOST_US),
         grouped(FULL_FROM_US)
+    ));
+    page.states(&format!(
+        "A small put's write can wait up to {HOLD_WAIT_US} microseconds for a next put that is on its way, so that one \
+         command carries both. On a volume that states its operations it waits so only near them: from three quarters \
+         on, {} of {}. The owner counts the read commands and the writes that it began over the last {} microseconds or \
+         more, each put of a joined write by itself.",
+        grouped(AttachShape::near_operations(64_000)),
+        grouped(64_000),
+        grouped(OPERATIONS_US)
     ));
     let lone = AttachShape::facts(DeviceKind::Hdd).few_writes;
     let lone = lone.expect("the row of hdd states it");

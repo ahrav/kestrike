@@ -1488,6 +1488,14 @@ that finds every CPU named takes one on which another owner checks. An owner
 of an earlier build names its own CPU alone: while one runs on the host, give
 each owner that asks the thread a set that no other owner is permitted.
 
+A small put's write can wait up to 25 microseconds for a next put that is on its
+way, so that one command carries both. On a volume that states its operations it
+waits so only near them: from three quarters on, 48,000 of 64,000. The owner
+counts the read commands and the writes that it began over the last 10,000
+microseconds or more, each put of a joined write by itself. Below that share the
+write leaves in the turn that brought it. With no stated rate it waits at every
+load.
+
 It keeps free what its stated bytes fill in 172 ms: 40 ms until a step of the
 store is asked and three calls of a store of 44 ms, the one that is out, the
 view or publication that goes next and the step's own. Those are 721,420,288

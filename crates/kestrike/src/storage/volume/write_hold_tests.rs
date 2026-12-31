@@ -1258,6 +1258,111 @@ fn with_room_an_owner_turn_keeps_the_newest_run_open_for_its_wait_and_one_comman
     assert_eq!(volume.write_held, 0);
 }
 
+/// A volume that states 400 operations a second is near them from three in 10 milliseconds on. The segments that the
+/// closed window began count, each as one also where one command carried them, and so do its read commands.
+#[test]
+fn a_run_waits_for_company_with_room_left_only_behind_a_window_near_the_stated_operations() {
+    // The stated operations; the writes, the segments of one run and the reads that the window begins; its time; and
+    // whether the run behind it waits.
+    let rows = [
+        (None, [0, 0, 0], 10_000, true),
+        (Some(400), [0, 0, 0], 10_000, false),
+        (Some(400), [2, 0, 0], 10_000, false),
+        (Some(400), [3, 0, 0], 10_000, true),
+        (Some(400), [3, 0, 0], 9_999, false),
+        (Some(400), [0, 2, 0], 10_000, false),
+        (Some(400), [0, 3, 0], 10_000, true),
+        (Some(400), [0, 0, 2], 10_000, false),
+        (Some(400), [0, 0, 3], 10_000, true),
+        (Some(400), [1, 0, 2], 10_000, true),
+        (Some(400), [3, 0, 0], 10_001, false),
+        (Some(404), [3, 0, 0], 10_000, false),
+        (Some(800), [3, 2, 0], 10_000, false),
+        (Some(800), [3, 3, 0], 10_000, true),
+    ];
+    for (stated, [apart, joined, reads], window_us, waits) in rows {
+        let row = format!(
+            "{stated:?}: {apart} writes, a run of {joined} and {reads} reads in {window_us} us"
+        );
+        let storage = full_storage(JOIN);
+        let arena = deep_arena();
+        let (mut volume, control) = wide(&storage, &arena);
+        volume.state_operations(stated);
+        let sets = adjacent(&storage, &mut volume, &[1; 16]);
+        volume.begin_write_turn(8, TURN_US);
+        volume.expect_company(Company::Absent);
+        for at in 0..apart {
+            assert_eq!(segment(&mut volume, &arena, sets[2 * at].1, 0, 1), Ok(()));
+            volume.flush_writes();
+        }
+        for at in 0..joined {
+            assert_eq!(segment(&mut volume, &arena, sets[8 + at].1, 0, 1), Ok(()));
+        }
+        volume.flush_writes();
+        let sent = apart + usize::from(joined > 0);
+        assert_eq!(accepted_writes(&control).len(), sent, "{row}: premise");
+        for unit in (0..reads as u64).map(|at| 40 + 4 * at) {
+            let placed = record(unit, 0, CHUNK, SESSION, 60 + unit);
+            place(&storage, &control, &placed);
+            let op = volume.read_raw(&placed.read, u64::MAX);
+            op.expect("admitted");
+            drain(&mut volume, &control);
+        }
+        assert_eq!(
+            volume.report().reads_submitted,
+            reads as u64,
+            "{row}: premise"
+        );
+        drain(&mut volume, &control);
+
+        volume.begin_write_turn(8, TURN_US + window_us);
+        volume.expect_company(Company::Comes);
+        assert_eq!(segment(&mut volume, &arena, sets[13].1, 0, 1), Ok(()));
+        volume.flush_writes();
+        assert_eq!(
+            accepted_writes(&control).len(),
+            sent + 1,
+            "{row}: an idle device"
+        );
+        assert_eq!(segment(&mut volume, &arena, sets[14].1, 0, 1), Ok(()));
+        volume.flush_writes();
+        assert!(volume.write_room() >= 2, "{row}: premise: room");
+        assert_eq!(volume.waiting_runs(), u32::from(waits), "{row}");
+        volume.begin_write_turn(8, TURN_US + window_us + HOLD_WAIT_US);
+        volume.flush_writes();
+        assert_eq!(volume.waiting_runs(), 0, "{row}: behind the wait");
+        drain(&mut volume, &control);
+        assert_eq!(volume.write_held, 0, "{row}");
+    }
+}
+
+/// Far from the stated operations a run still waits with no room left and for an upload that waits for a command.
+#[test]
+fn far_from_the_stated_operations_no_room_and_a_stalled_upload_keep_the_run_as_near_them() {
+    for (places, company, keeps) in [
+        (2, Company::Comes, true),
+        (2, Company::Absent, false),
+        (10, Company::Comes, false),
+        (10, Company::Waits, true),
+    ] {
+        let storage = full_storage(JOIN);
+        let arena = deep_arena();
+        let (mut volume, control) = wide(&storage, &arena);
+        volume.state_operations(Some(1_000_000));
+        volume.bound_open_writes(places);
+        let sets = adjacent(&storage, &mut volume, &[1; 8]);
+        occupy(&mut volume, &arena, &control, &sets, 1);
+        volume.begin_write_turn(8, TURN_US);
+        volume.expect_company(company);
+        assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 1), Ok(()));
+        volume.flush_writes();
+        let row = format!("{places} places, {company:?}");
+        assert_eq!(volume.waiting_runs(), u32::from(keeps), "{row}");
+        drain(&mut volume, &control);
+        assert_eq!(volume.write_held, 0, "{row}");
+    }
+}
+
 #[test]
 fn a_run_whose_segment_adjoins_goes_out_at_its_flush_where_no_upload_is_to_come() {
     for full in [false, true] {

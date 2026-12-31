@@ -1124,6 +1124,11 @@ impl AttachShape {
         }
     }
 
+    /// The operations a second from which on a volume that states `stated` of them is near its count: three quarters.
+    pub(crate) const fn near_operations(stated: u64) -> u64 {
+        stated / 4 * 3
+    }
+
     const fn steady_rate(capacity: u64) -> u64 {
         let steady = ((capacity as u128 * (40 << 20)) >> 40) as u64;
         if steady < Self::ROTATING_MOST {

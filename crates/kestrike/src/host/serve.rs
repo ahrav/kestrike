@@ -1128,6 +1128,7 @@ where
         volume.bound_open_writes(shaped.open_writes);
         volume.bound_gets(shaped.get_bytes);
         volume.bound_journal_run(grant.states_rates());
+        volume.state_operations(grant.operations);
     }
     volume.take_terminals_at_close(STOP_WAIT_US);
     let issued = storage
