@@ -35,7 +35,7 @@
 use super::*;
 use crate::failover::records::{CoveragePage, PageFormat};
 use crate::failover::takeover::tests::rewrite_volume;
-use crate::oracle::{Rule, without};
+use crate::oracle::{Inconclusive, Rule, without};
 use crate::storage::page_coverage::{Interval, encode_entries, page_of};
 use crate::storage::store::{Outcome as Wrote, Write};
 use crate::storage::{CacheVersion, WorkBudget};
@@ -560,6 +560,39 @@ fn a_later_load_that_serves_a_lost_member_leaves_it_in_the_earlier_loads_count()
         .map(|of| (of.omitted.len(), of.left_out.len()));
     assert_eq!(lists.collect::<Vec<_>>(), [(0, 0), (2, 3), (2, 2)]);
     assert_eq!(violated(world.judged()), MORE);
+}
+
+/// The world's list holds a commit and a drop of one load, which no load makes. A miss of the tenure is a use of the
+/// cut, which leaves the drop a row without information elsewhere; beside the commit it keeps its information, and
+/// admission refuses the history. The members would count as omitted otherwise.
+#[test]
+fn a_world_that_records_a_commit_beside_a_used_drop_is_refused() {
+    let mut world = World::new(2, false);
+    let (tenure, cut, left_out) = (C, CUT, 2);
+    let page = |n| Event::PageSaturated {
+        n,
+        tenure: Tenure::INITIAL,
+    };
+    world.events.extend([1, 2].map(page));
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    world.events.push(Event::Loaded {
+        tenure,
+        cut,
+        left_out,
+    });
+    let cause = LoadCause::Saved;
+    world.events.push(Event::Dropped { tenure, cut, cause });
+    world.events.push(missed(1, tenure));
+    let judged = world.judged_history();
+    let refused = matches!(
+        judged,
+        Err(Verdict::Inconclusive(Inconclusive::Malformed { .. }))
+    );
+    assert!(
+        refused && format!("{judged:?}").contains("field: Cut"),
+        "{judged:?}"
+    );
 }
 
 /// A load that refuses its cut for its entries ends ahead of the conversion, and the world has no row of such a

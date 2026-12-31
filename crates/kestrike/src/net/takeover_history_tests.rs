@@ -1828,7 +1828,9 @@ impl World {
     }
 
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name
-    /// no object ([`World::key_groups`]).
+    /// no object ([`World::key_groups`]). A drop or a refusal of a cut that its tenure used is a row without
+    /// information. Beside the tenure's own row of a commit of that cut it keeps its information, so that admission
+    /// sees that the world holds both and refuses the history.
     ///
     /// # Panics
     ///
@@ -1848,9 +1850,16 @@ impl World {
         );
         let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
+        let committed = |event: &Event| match event {
+            Event::Dropped { tenure, cut, .. } | Event::LoadRefused { tenure, cut, .. } => {
+                let own = |of: &Event| matches!(of, Event::Loaded { tenure: by, cut: from, .. } if (by, from) == (tenure, cut));
+                self.events.iter().any(own)
+            }
+            _ => false,
+        };
         for (at, event) in self.events.iter().enumerate() {
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
-            let used = row && used.next() == Some(true);
+            let used = row && used.next() == Some(true) && !committed(event);
             if event
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
