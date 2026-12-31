@@ -463,7 +463,7 @@ impl Shape {
         if values.kept_tails {
             super::binding::kept_tail(&mut volume, values.kept_bytes);
         }
-        volume.shared_tails = shared_tails;
+        super::binding::shared_tail(&mut volume, shared_tails);
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
@@ -1950,11 +1950,8 @@ fn staged<D: crate::storage::Disk>(
     let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
     let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        let mut copied = Ok(());
-        let walked = storage.capture_walk(counter, 1, |entry, captured| {
-            copied = cut.push_captured(entry, captured, &budget);
-        });
-        walked.map_err(|unvisited| capture(unvisited.error))?;
+        let copied = super::binding::cut_pushed(storage, counter, &mut cut, &budget);
+        let copied = copied.map_err(capture)?;
         copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
     }
     cut.save(storage.capture_saved(counter).map_err(capture)?);

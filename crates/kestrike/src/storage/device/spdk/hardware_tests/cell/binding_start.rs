@@ -2965,6 +2965,36 @@ pub(crate) fn filling_slots(_domain: &crate::storage::DomainReport) -> usize {
     0
 }
 
+/// Nothing: the start commit's `VolumeConfig` holds no word of shared tails, and the start form's `shares` answers false, so no plan shares them.
+pub(crate) fn shared_tail(_volume: &mut crate::storage::VolumeConfig, _shared: bool) {}
+
+/// Copies the next entry of the storage's capture into a clean stop's cut by the start commit's `capture_next` and `Cut::push`: its capture hands an entry alone, with no read mark and no tail unit beside it. The outer error is the capture's, and the inner one is the cut's refusal of the entry.
+pub(crate) fn cut_pushed(
+    storage: &Storage<TestPlatform>,
+    counter: u32,
+    cut: &mut crate::storage::checkpoint::Cut,
+    budget: &crate::storage::EngineBudget,
+) -> Result<
+    Result<(), crate::storage::recovery::checkpoint::EncodeRefusal>,
+    crate::storage::CaptureError,
+> {
+    match storage.capture_next(counter)? {
+        Some(entry) => Ok(cut.push(&entry, budget)),
+        None => Ok(Ok(())),
+    }
+}
+
+/// Nothing: the start commit's simulated drive holds no call that ends a dropped driver's queue, so the queue stays as the drop left it.
+#[cfg(test)]
+pub(crate) fn queue_ended(_control: &crate::storage::device::sim::SimControl) {}
+
+/// Hands the bytes of the running test executable to `each` as one block, read whole from the path that `std::env::current_exe` answers: the start commit's crate holds no reader that hands them in blocks, so the start form holds this one of its own.
+#[cfg(test)]
+pub(crate) fn executable_blocks(mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    each(&std::fs::read(std::env::current_exe()?)?);
+    Ok(())
+}
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     crate::storage::store_tests::record()
 }

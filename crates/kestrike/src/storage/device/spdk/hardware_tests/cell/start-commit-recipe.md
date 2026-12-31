@@ -141,6 +141,10 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `cut_keyed` | the key pair that the storage's capture states, written into a clean stop's cut where the capture states one | nothing: the start commit's capture states no key pair and its cut holds none |
 | `returning`, `arena_returning` | `TestPlatform::returning` on the platform of a storage and of an arena that the input check builds for a figure, so the platform's drop unmaps the ranges its kernel backing still maps | nothing: the start commit's test platform holds no such word and its arena names no platform, so the ranges of an input check's storage stay mapped as that platform's drop leaves them |
 | `domain_short`, `filling_slots` | under `cfg(test)`, `DomainReport::short` and the report's `filling_slots`, which the planned turn of `cell/plan_tests/composed/turn.rs` reads | under `cfg(test)`, the rule of the start commit's `DomainReport::short`, which that crate keeps private, stated over the report's public members, and 0: the start commit's report counts no slot of a fill apart. The start form plans no turn, so only a case that writes a turn by hand reaches either |
+| `shared_tail` | the word of shared tails on the volume's config, `shared_tails`, set at a shape's plan in `cell/owner.rs` to what the plan is asked for: the record's word first and, where that plan is refused, no sharing | nothing: the start commit's `VolumeConfig` holds no such word. The start form's `shares` answers false for every kind, so a start-form plan is asked for no sharing |
+| `cut_pushed` | one step of the walk that a clean stop makes over the storage's capture, in `staged` of `cell/owner.rs`: `Storage::capture_walk` over one entry and `Cut::push_captured`, which copies the entry into the cut with the read mark and the tail unit that the capture hands beside it | the same step by the start commit's `Storage::capture_next` and `Cut::push`: its capture hands an entry alone, and its cut holds no read mark and no tail unit of a member |
+| `queue_ended` | under `cfg(test)`, `SimControl::drop_pending` on the control of a simulated drive whose driver `stop_driver` of `cell/sim.rs` has dropped, so that no copy of the control runs a command the queue still holds | under `cfg(test)`, nothing: the start commit's simulated drive holds no such call, and the queue of a dropped driver stays as the drop left it |
+| `executable_blocks` | under `cfg(test)`, `exact_child::executable_blocks`, which hands the bytes of the running test executable to its caller in file order, at most 1 MiB at a time; the case of `cell/merge_tests.rs` on an executable whose path is removed reads the image through it | under `cfg(test)`, the start form's own read of the file that `std::env::current_exe` answers, whole and as one block: the start commit's crate holds no reader that hands the executable in blocks |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -262,8 +266,11 @@ commit's volume does not send. The lines of `cell/ops.rs` that report such a get
 the start tree holds no case of them. The macro holds as well the case of the journal's pass with its `turn`
 (`cell/journal_tests.rs`), the case of a kind's payload parts (`cell/clocked_tests.rs`), the case of the memory
 policy of the owner's thread and the case of the index key pair of a clean stop's cut (`cell/owner_tests.rs`),
-the case of a pick that unwinds behind a pushed completion (`cell/seconds_tests.rs`), and the case of a record's
+the case of a pick that unwinds behind a pushed completion and the case of a second's payload writes by length,
+whose arena the head's volume fixture builds with `arena_classed` (`cell/seconds_tests.rs`), and the case of a record's
 kept bytes (`cell/shape_tests.rs`), which reads the member `kept_bytes` of the plan's volume config.
+`cell/shipped_tests.rs` stands whole in the macro, the case of the checks' node with it,
+which reads `near` of `cell/shipped.rs`.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/ahead.rs`, one in `cell/arrival.rs`, one in `cell/arrival_tests.rs`, two in
 `cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
@@ -279,7 +286,7 @@ in `cell/phases.rs`, seven in `cell/phases_tests.rs`, two in `cell/plan_tests/co
 four in `cell/plan_tests/composed/measure_tests.rs`, one in `cell/plan_tests/composed/rig_tests.rs`, two in
 `cell/plan_tests/composed/run_tests.rs`, five in `cell/plan_tests/composed/standing_tests.rs`, nineteen in
 `cell/plan_tests/composed/turn_tests.rs`, two in `cell/plan_tests/composed/young_tests.rs`, one in
-`cell/replace_tests/act.rs`, one in `cell/returned_tests.rs`, two in `cell/rules_tests.rs`, one in
+`cell/replace_tests/act.rs`, one in `cell/returned_tests.rs`, two in `cell/rules_tests.rs`, two in
 `cell/seconds_tests.rs`, five in `cell/shape_tests.rs`, one in `cell/shipped.rs`, one in
 `cell/shipped_ebs_tests.rs`, one in `cell/shipped_hdd_tests.rs`, one in `cell/shipped_tests.rs`, one in
 `cell/sim.rs`, one in `cell/volumes_tests.rs`, and none in any

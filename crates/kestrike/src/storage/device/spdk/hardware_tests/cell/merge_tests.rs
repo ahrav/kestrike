@@ -2052,7 +2052,7 @@ fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_runni
     let scratch = Scratch::new();
     let mut image = super::tools::memory_file(super::tools::anonymous).unwrap();
     let mut digest = <sha2::Sha256 as sha2::Digest>::new();
-    crate::exact_child::executable_blocks(|block| {
+    super::binding::executable_blocks(|block| {
         sha2::Digest::update(&mut digest, block);
         image.write_all(block).unwrap();
     })

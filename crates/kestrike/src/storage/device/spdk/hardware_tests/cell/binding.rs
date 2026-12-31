@@ -3021,6 +3021,41 @@ pub(crate) fn filling_slots(domain: &crate::storage::DomainReport) -> usize {
     domain.filling_slots
 }
 
+/// Sets on the volume's config whether its tails are shared, as a shape's plan in `cell/owner.rs` states it for a record that shares them.
+pub(crate) fn shared_tail(volume: &mut crate::storage::VolumeConfig, shared: bool) {
+    volume.shared_tails = shared;
+}
+
+/// Copies the next entry of the storage's capture into a clean stop's cut with the read mark and the tail unit that the capture hands beside it: one step of the walk that `staged` of `cell/owner.rs` makes. The outer error is the capture's, and the inner one is the cut's refusal of the entry.
+pub(crate) fn cut_pushed(
+    storage: &Storage<TestPlatform>,
+    counter: u32,
+    cut: &mut crate::storage::checkpoint::Cut,
+    budget: &crate::storage::EngineBudget,
+) -> Result<
+    Result<(), crate::storage::recovery::checkpoint::EncodeRefusal>,
+    crate::storage::CaptureError,
+> {
+    let mut copied = Ok(());
+    let walked = storage.capture_walk(counter, 1, |entry, captured| {
+        copied = cut.push_captured(entry, captured, budget);
+    });
+    walked.map_err(|unvisited| unvisited.error)?;
+    Ok(copied)
+}
+
+/// Ends the queue of a simulated drive whose driver was dropped, so that no copy of its control still runs a command of that queue.
+#[cfg(test)]
+pub(crate) fn queue_ended(control: &crate::storage::device::sim::SimControl) {
+    control.drop_pending();
+}
+
+/// Hands the bytes of the running test executable to `each` in file order, as the crate's reader of that executable does.
+#[cfg(test)]
+pub(crate) fn executable_blocks(each: impl FnMut(&[u8])) -> io::Result<()> {
+    crate::exact_child::executable_blocks(each)
+}
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};
 
