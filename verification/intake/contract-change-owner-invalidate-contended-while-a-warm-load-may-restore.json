@@ -1,7 +1,7 @@
 {
   "id": "contract-change-owner-invalidate-contended-while-a-warm-load-may-restore",
   "kind": "contract-change",
-  "changed": "One item that rows of verification/models/links.json cite: hold_invalidation of crates/kestrike/src/net/owner.rs asks whether the attach can still restore a binding through the new Owner::may_restore, the condition that it held in its own body before, at the same place among its refusals. Owner::invalidate, which no row cites, now asks the same question behind its own refusals and answers Contended with nothing removed. The rows of tla/Recovery.tla's Exclude and Ack keep their pairing and their notes, and the digest is recorded again in both.",
+  "changed": "One item that rows of verification/models/links.json cite: hold_invalidation of crates/kestrike/src/net/owner.rs asks whether the attach can still restore a binding through the new Owner::may_restore, the condition that it held in its own body before, at the same place among its refusals. Owner::invalidate, which no row cites, now asks the same question behind its own refusals and answers Contended with nothing removed. The rows of tla/Recovery.tla's Exclude and Ack keep their pairing and their notes, the digest is recorded again in both, and Owner::may_restore stands as an item of its own beside it in both, so that a change of the condition alone is reported.",
   "property_action": {
     "action": "none",
     "reason": "hold_invalidation answers each call as before, so the step that Exclude models and the answers that Ack models are unchanged. Owner::invalidate removes in the RAM of its process and holds no coverage, so it is no step of the model. Its case is net::takeover_history_tests::an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit."

@@ -27,7 +27,7 @@ use crate::storage::warm_sim::{RETAIN_ABSENT, tenure_a_unpaired, tenure_a_untrus
 /// The objects tenure A publishes.
 const COUNT: u8 = 4;
 /// The object A publishes last, under the untrusted reading.
-const LIVE_ONLY: u8 = COUNT;
+pub(super) const LIVE_ONLY: u8 = COUNT;
 
 /// What one run of the history saw behind tenure A.
 pub(super) struct Seen {

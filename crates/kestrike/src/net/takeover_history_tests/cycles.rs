@@ -2885,6 +2885,9 @@ struct Judgment {
     unjudged: bool,
     /// Whether some group's judgment ended before the checker's uncaptured-restore rules ran.
     uncontained: bool,
+    /// Whether some group with a damage row in its history failed by [`LIVE_ONLY`]. The failure withholds the group's
+    /// account, and with it the losses the oracle excused on a damaged unit.
+    unexcused: bool,
     /// The tenures with a group whose judgment returned no account.
     partial: BTreeSet<Tenure>,
 }
@@ -2894,6 +2897,11 @@ const UNSERVED: &str = "a retained entry outside every damage set was never serv
 
 /// The live-only rule, which the checker judges for a cut behind the cut's uncaptured-restore rule.
 const LIVE_ONLY: &str = "a recovery restored a live-only entry";
+
+/// Why containment stays undecided where [`Judgment::unexcused`] holds: no account names the losses that
+/// [`Run::report`] holds to the units it injected a fault on.
+const UNEXCUSED: &str =
+    "a group of keys that a live-only restore failed gave no account of its losses under damage";
 
 /// The oracle's judgment of a run: the client acceptances over the whole history, then the positive-preservation
 /// judgment of every tenure and every key group of the world ([`World::key_groups`]), the groups the whole-history
@@ -2920,6 +2928,7 @@ fn judged(world: &World) -> Judgment {
         inconclusive: false,
         unjudged: false,
         uncontained: false,
+        unexcused: false,
         partial: BTreeSet::new(),
     };
     let note = |judgment: &mut Judgment, verdict: Judged| match verdict.violated() {
@@ -2981,6 +2990,8 @@ fn judged(world: &World) -> Judgment {
                     });
                     judgment.unjudged |= !retention;
                     judgment.uncontained |= !contained;
+                    judgment.unexcused |= violated == Some((Obligation::Restart, LIVE_ONLY))
+                        && world.events[..window[1]].iter().any(row);
                     judgment.partial.extend(activated);
                     note(&mut judgment, verdict);
                 }
@@ -3062,7 +3073,8 @@ impl Run<'_> {
         let unjudged = (judgment.unjudged)
             .then_some("the oracle's preservation judgment did not run for a group of keys");
         let uncontained = (judgment.uncontained)
-            .then_some("the oracle's uncaptured-restore rules did not run for a group of keys");
+            .then_some("the oracle's uncaptured-restore rules did not run for a group of keys")
+            .or((judgment.unexcused).then_some(UNEXCUSED));
         let activations = world
             .events
             .iter()

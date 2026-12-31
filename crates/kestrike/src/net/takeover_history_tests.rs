@@ -6321,37 +6321,51 @@ fn activate_stops_an_attach_that_opened_with_no_write_under_no_source() {
     activate(&mut world, &mut serving, Source::Cold);
 }
 
-/// A key that a client's GET hits behind a warm load was acknowledged by no `Owner::invalidate` of the load's
-/// rounds. C's load installs 50 objects over several rounds, publishes them into the index behind the last install
-/// and commits. Each round from the first installed slot to the load's end asks the owner to invalidate every
-/// object. Each call answers `Contended` and changes no slot, also behind the publication, where the storage alone
-/// would answer `History`. Once the load has ended, C's suffix log is still closed: each call answers `History` and
-/// each GET hits. With the log open, the call removes each object and its GET misses.
+/// A key that a client's GET hits behind a warm load was acknowledged by no `Owner::invalidate` of the load. C's
+/// load installs 50 objects over several rounds, publishes them into the index behind the last install and commits.
+/// The owner is asked to invalidate every object in each round of the load, ahead of the first installed slot as
+/// well, and again at `Loaded`, at `Replaying` and once live with C's suffix log still closed.
+///
+/// - While the readiness reads `Detached` or `Loading`, each call answers `Contended` and changes no resident slot,
+///   also behind the publication, where the storage alone would answer `History`.
+/// - From the load's commit until the log opens, each call answers `History`, and each GET hits.
+/// - With the log open, the call removes each object and its GET answers missing.
 ///
 /// The case holds the owner's answers to the client's outcomes. It asks no verdict of the oracle.
 #[test]
 fn an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit() {
     use crate::storage::InvalidateError;
     let objects = 50;
-    let ask = |serving: &mut Serving<'_>| -> Vec<Result<bool, InvalidateError>> {
+    let ask = |serving: &mut Serving<'_>| {
+        let state = serving.owner.readiness();
         let invalidate = |n| {
             let mut budget = WorkBudget::new(1 << 20);
             let answer = serving.owner.invalidate(&object_key(n), 4, &mut budget);
             answer.map(|invalidation| invalidation.removed.is_some())
         };
-        (1..=objects).map(invalidate).collect()
+        let answers: Vec<Result<bool, InvalidateError>> = (1..=objects).map(invalidate).collect();
+        (state, answers)
     };
     let mut world = World::new(objects, false);
     let (taken, _) = world.takeover(c_host());
-    let (mut installed, mut answers) = (Vec::new(), Vec::new());
+    let (mut installed, mut asked) = (Vec::new(), Vec::new());
     let round = |_: &mut World, serving: &mut Serving<'_>| {
         let held = serving.resident();
-        if !held.is_empty() {
-            answers.push(ask(serving));
-            assert_eq!(serving.resident(), held, "a call of the load's rounds");
-            installed.push(held.len());
-        }
+        asked.push(ask(serving));
+        assert_eq!(serving.resident(), held, "a call of the load's rounds");
+        installed.push(held.len());
         serving.step();
+        if serving.owner.readiness().initializing() {
+            return;
+        }
+        // The round that ends the load replays it, as the production bring-up does, so `activate` finds it live.
+        asked.push(ask(serving));
+        let feed = serving.storage.feed_contract();
+        let begun = serving.owner.begin_replay(feed, 0);
+        assert_eq!(begun, Ok(Readiness::Replaying), "premise: a replay");
+        asked.push(ask(serving));
+        assert_eq!(serving.owner.complete_replay(), Ok(Readiness::Live));
+        serving.risen = Some(crate::host::serve::Rising::Live);
     };
     let live = |world: &mut World, serving: &mut Serving<'_>, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C's load opens");
@@ -6359,15 +6373,18 @@ fn an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit() {
         let hits = serving.read_all(world);
         let opened = serving.open_suffix(&world.records);
         assert!(opened, "premise: C's suffix log opens");
-        (unopened, hits, ask(serving), serving.read_all(world))
+        let removed = ask(serving);
+        let sweep = world.events.len();
+        serving.read_all(world);
+        (unopened, hits, removed, sweep)
     };
     let taken = taken.expect("premise: C's takeover");
-    let (unopened, hits, removed, behind) =
+    let (unopened, hits, removed, sweep) =
         serve_rounds(&mut world, taken, Source::Named, round, live);
+    asked.push(unopened);
     let acknowledged = |n: &&u8| {
-        answers
-            .iter()
-            .any(|round| round[usize::from(**n) - 1].is_ok())
+        let at = usize::from(**n) - 1;
+        asked.iter().any(|(_, answers)| answers[at].is_ok())
     };
     let undone: Vec<&u8> = hits.iter().filter(acknowledged).collect();
     assert!(
@@ -6376,16 +6393,37 @@ fn an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit() {
     );
     let whole = usize::from(objects);
     assert_eq!(hits.len(), whole, "premise: each restored object hits");
-    let (first, last) = (installed.first(), installed.last());
+    let partly = |held: &usize| (1..whole).contains(held);
     assert!(
-        first < Some(&whole) && last == Some(&whole),
-        "premise: a round ahead of the last install and one behind it: {installed:?}"
+        installed.first() == Some(&0)
+            && installed.iter().any(partly)
+            && installed.last() == Some(&whole),
+        "premise: rounds ahead of the first install, between two and behind the last: {installed:?}"
     );
-    let contended = vec![Err(InvalidateError::Contended); whole];
-    assert_eq!(answers, vec![contended; installed.len()]);
-    assert_eq!(unopened, vec![Err(InvalidateError::History); whole]);
-    assert_eq!(removed, vec![Ok(true); whole], "the calls of a live owner");
-    assert_eq!(behind, [0u8; 0], "a removed object hits");
+    use Readiness::{Detached, Live, Loaded, Loading, Replaying};
+    let mut states: Vec<Readiness> = asked.iter().map(|(state, _)| *state).collect();
+    states.dedup();
+    assert_eq!(states, [Detached, Loading, Loaded, Replaying, Live]);
+    for (state, answers) in &asked {
+        let refusal = match state.initializing() {
+            true => InvalidateError::Contended,
+            false => InvalidateError::History,
+        };
+        assert_eq!(answers, &vec![Err(refusal); whole], "{state:?}");
+    }
+    assert_eq!(removed, (Live, vec![Ok(true); whole]), "the log open");
+    let missing = |event: &Event| match event {
+        Event::Read {
+            n,
+            answer: Answer::Missing,
+            ..
+        } => Some(*n),
+        _ => None,
+    };
+    let mut missed: Vec<Option<u8>> = world.events[sweep..].iter().map(missing).collect();
+    missed.sort_unstable();
+    let each: Vec<Option<u8>> = (1..=objects).map(Some).collect();
+    assert_eq!(missed, each, "the GETs behind the removals");
 }
 
 /// The control "shrink coverage". A acknowledges an INVALIDATE of one object and then of another on the same

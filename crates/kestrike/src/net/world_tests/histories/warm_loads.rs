@@ -484,8 +484,8 @@ pub(super) fn warm_state<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Warm {
 ///
 /// # Panics
 ///
-/// When `storage` is not live or holds no index: it then routes no key and gives no slot facts, which does not
-/// show that the key has no resident slot.
+/// When `storage` routes no key, as one that is not live, holds no index or has no enabled shard does, and when
+/// `storage` has no live pool to give its slot facts. Neither shows that the key has no resident slot.
 pub(super) fn resident_unit(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
     let route = storage.fingerprint_of(&key(n));
     let fingerprint = route.expect("premise: a live index routes the key").2;
@@ -3376,9 +3376,8 @@ pub(crate) mod tests {
     }
 
     /// A failed observation of a key's slot is not read as the key's absence. A live storage that holds no slot of
-    /// the key gives `None`. Once the storage is drained, the same observation fails.
+    /// the key gives `None`. Once the storage is drained, the same observation fails, and that call alone may.
     #[test]
-    #[should_panic(expected = "premise: a live index routes the key")]
     fn an_observation_of_a_drained_storage_fails_and_shows_no_key_absent() {
         use super::resident_unit;
         use crate::storage::{Finalization, WorkBudget};
@@ -3386,7 +3385,10 @@ pub(crate) mod tests {
         assert_eq!(resident_unit(&storage, 1), None, "a live storage");
         let drained = storage.finalize(&mut WorkBudget::new(1 << 16));
         assert_eq!(drained, Ok(Finalization::Drained), "the drain");
-        resident_unit(&storage, 1);
+        let observed = crate::sim::unwind::caught(|| resident_unit(&storage, 1));
+        let failed = observed.expect_err("the observation of a drained storage");
+        let unrouted = "premise: a live index routes the key";
+        assert!(failed.ends_with(unrouted), "{failed}");
     }
 
     #[test]
