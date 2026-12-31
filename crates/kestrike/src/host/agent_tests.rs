@@ -11168,6 +11168,46 @@ fn a_tenure_ended_for_the_store_stands_in_a_report_sealed_past_the_restart_grace
     assert_eq!(reports, [vec![reported(&ended)], vec![]]);
 }
 
+/// At a report period of 40 s a tenure ends for the store and leaves a second kept status to wait behind it: the
+/// last status of a tenure that ended with a count, or the final status of a start that ended held short of service.
+/// A third tenure ends with a count behind the first report. Each of the three stands in one report, although the
+/// one that waited is older than 60 s there, and although the third tenure served and ended ahead of it. The final
+/// status goes behind both tenures.
+#[test]
+fn a_kept_status_that_a_store_alarm_held_back_stands_in_a_later_report() {
+    let serving = ended_under(None, Watermark::Clear);
+    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
+    let (second, third) = (of_start(2, ended_counting()), of_start(3, ended_counting()));
+    let short = Status {
+        phase: Phase::Recovering,
+        ended: Some(Ended::Held),
+        entry: Some(VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            ..VolumeEntry::unobserved(serving.volume, serving.shard)
+        }),
+        ..starting(2)
+    };
+    for (waits, order) in [
+        (second, [regressed, second, third]),
+        (short, [regressed, third, short]),
+    ] {
+        let received = [
+            (3_000 * MS, serving),
+            (4_000 * MS, regressed),
+            (5_000 * MS, starting(2)),
+            (9_000 * MS, waits),
+            (10_000 * MS, starting(3)),
+            (45_000 * MS, of_start(3, serving)),
+            (49_000 * MS, third),
+            (50_000 * MS, starting(4)),
+        ];
+        let reports = sealed_reports(40_000 * MS, 4, &received);
+        let mut expected: Vec<_> = order.iter().map(|held| vec![reported(held)]).collect();
+        expected.push(vec![]);
+        assert_eq!(reports, expected, "{:?} waits", waits.phase);
+    }
+}
+
 /// A tenure parks and its park ends, all between two seals. The parked status names no tenure and keeps the ended
 /// tenure's entry. A report that held the tenure ahead of its park is its one report. Without one, the next report
 /// holds the parked entry and no later report does.

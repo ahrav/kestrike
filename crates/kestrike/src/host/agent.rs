@@ -480,6 +480,10 @@ enum Claim {
     /// The last status of a tenure whose entry holds a store alarm of [`Agent::kept_counts`]. A report is owed to it
     /// at any report period, so it does not expire.
     Store,
+    /// A sealed report carried another kept status of the volume, with a store alarm or passed over itself, where it
+    /// would have carried this one. It neither expires nor is replaced: a store alarm makes its report a later one
+    /// and takes none away. A volume holds one such status.
+    Passed,
     /// Every other kept status. It expires a restart grace behind its receipt.
     Fresh,
 }
@@ -1353,7 +1357,19 @@ impl Agent {
                         *sealed = (*sealed).max(carried);
                     }
                 }
+                let passing: Vec<VolumeId> = (self.left.iter())
+                    .filter(|left| left.sealed && left.last().is_some())
+                    .filter(|left| left.claim != Claim::Fresh)
+                    .map(|left| left.volume)
+                    .collect();
                 (self.left).retain(|left| !(left.sealed && left.last().is_some()));
+                for volume in passing {
+                    let waiting = (self.left.iter_mut())
+                        .filter(|left| left.volume == volume && left.last().is_some());
+                    if let Some(next) = waiting.min_by_key(|left| (left.claim, left.place())) {
+                        next.claim = Claim::Passed;
+                    }
+                }
                 out.report = Some(report);
             }
             Err(refusal) => out.seal_refused = Some(refusal),
@@ -1852,7 +1868,9 @@ impl Agent {
 
     /// Keeps `last` for a sealed report, which carries it in place of the volume's row once no kept status stands
     /// ahead of it ([`Left::place`]). In `left`, `last` replaces the volume's final status and its kept last status
-    /// of the same claim. A status whose entry does not encode is not kept and replaces nothing.
+    /// of the same claim, and neither where a report passed it over. A status whose entry does not encode is not
+    /// kept and replaces nothing. A volume holds four kept statuses at most: one with a store alarm, one passed
+    /// over, a later last status and a later final status.
     fn keep_last(&mut self, last: Status, now: u64) {
         let own = Self::own_entry(&last);
         let encodes = |entry: &VolumeEntry| Self::stamped(&last, *entry).encode().is_ok();
@@ -1866,7 +1884,7 @@ impl Agent {
         (self.left).retain(|left| {
             let stays = match left.kept {
                 Stays::Exit(_) => true,
-                Stays::Final(..) => false,
+                Stays::Final(..) => left.claim == Claim::Passed,
                 Stays::Last(..) => left.claim != claim,
             };
             left.volume != last.volume || stays
@@ -1883,8 +1901,11 @@ impl Agent {
 
     fn leave(&mut self, status: &Status, now: u64) {
         let own = Self::own_entry(status);
-        let held =
-            |left: &Left| left.volume == status.volume && matches!(left.kept, Stays::Final(..));
+        let held = |left: &Left| {
+            left.volume == status.volume
+                && matches!(left.kept, Stays::Final(..))
+                && left.claim == Claim::Fresh
+        };
         if Self::held_short(status) {
             (self.left).retain(|left| !held(left));
             if own.is_some_and(|entry| Self::stamped(status, entry).encode().is_ok()) {
