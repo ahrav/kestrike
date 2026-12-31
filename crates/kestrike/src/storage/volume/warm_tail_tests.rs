@@ -9,7 +9,7 @@ use super::super::super::publication_tests::{drain as serve, publish};
 use super::super::super::publish_tests::key;
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
-use super::super::super::recovery::checkpoint::Checkpoint;
+use super::super::super::recovery::checkpoint::{Checkpoint, Chunk, SlotLoad};
 use super::super::super::recovery::checkpoint_tests::{payload_of, unit_with};
 use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN};
 use super::super::super::recovery::delta_tests::{placed_body, remove as removal, sealed_bodies};
@@ -32,8 +32,8 @@ use super::read_tests::{
 };
 use super::sim_tests::SUFFIX_LIMITS;
 use super::tests::{
-    decoded, handed, live, many_with, read_or_miss, relaunch_in, replayed, served, settle, tick,
-    two_shards_with, units, written_in,
+    DESTINATIONS, decoded, handed, live, many_with, printed, read_or_miss, relaunch_in, replayed,
+    served, settle, tick, two_shards_with, units, written_in,
 };
 use crate::failover::records::Suffix;
 
@@ -532,6 +532,65 @@ fn refused_and_opened(short: fn() -> Storage<TestPlatform>, lacks_bytes: u64) {
             assert_eq!(served(storage, volume, control, 3)[4..], [3; 40]);
         },
     );
+}
+
+#[test]
+fn a_shortage_of_the_tables_keeps_the_checkpoint_beside_an_object_past_the_largest_in_one_piece_and_in_two()
+ {
+    use crate::host::fallback::{Account, Held, Verdict, decide};
+    let short = || prefixed_storage_with(|volume| volume.tails_short = Some(4_097));
+    let (store, mut entries, _) = written_in(sharing, 2);
+    let long = ExtentLocator::new(4, 5).unwrap();
+    entry_of(&mut entries, 2).extents = vec![long.bits()];
+    let ended = |make: fn() -> Storage<TestPlatform>, entries: &[CaptureEntry], pieces: usize| {
+        let load = |storage: &Storage<TestPlatform>, _| {
+            let mut shards = vec![Vec::new(); DESTINATIONS];
+            let held = printed(storage, entries);
+            for (shard, held) in shards.iter_mut().zip(held.chunks(held.len() / pieces)) {
+                shard.push(Chunk::holding(held));
+            }
+            SlotLoad::handed(shards)
+        };
+        relaunch_in(make, &store, &[], load, |_, volume, control| {
+            settle(volume, control);
+            let (outcome, warm) = (volume.metadata_outcome(), volume.recovery_record().warm);
+            let verdict = decide(&Account {
+                outcome,
+                cause: warm.cause,
+                unread_units: warm.unread_units,
+                failed_read: warm.failed_reads.any,
+                unread_blocks: warm.suffix_missed,
+                authority: crate::failover::serving::State::Recovering,
+                identity: true,
+                covered: true,
+                cold_root: true,
+                spent: false,
+            });
+            (outcome, volume.open_reason(), verdict)
+        })
+    };
+    let refused = |refusal| MetadataOutcome::Unloadable(refusal);
+    let alone = ended(short, &entries, 1);
+    assert_eq!(
+        (alone.0, alone.2),
+        (refused(LoadRefusal::Unrestorable), Verdict::Drop),
+        "premise: with no row on a shared page the long object's refusal alone may drop the checkpoint"
+    );
+    plant(&mut entries, &[(1, 5)]);
+    for reversed in [false, true] {
+        for pieces in [1, 2] {
+            assert_eq!(
+                ended(short, &entries, pieces),
+                (
+                    refused(LoadRefusal::Memory),
+                    OpenReason::SharedPages { lacks_bytes: 4_097 },
+                    Verdict::Hold(Held::Cause)
+                ),
+                "{pieces} pieces, reversed: {reversed}"
+            );
+        }
+        entries.reverse();
+    }
 }
 
 #[test]

@@ -244,7 +244,7 @@ pub(super) fn resident(storage: &Storage<TestPlatform>) -> usize {
 }
 
 /// The destinations the slot reader routes entries over, more than the index has shards.
-const DESTINATIONS: usize = 3;
+pub(super) const DESTINATIONS: usize = 3;
 
 /// The limits the relaunched storage's slot reader checks entries against.
 fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {

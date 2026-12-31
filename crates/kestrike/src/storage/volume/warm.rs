@@ -2253,7 +2253,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             _ => self.storage.tails_short,
         };
         if let Some(short) = short
-            && converted.refusal.is_none()
+            && !converted.held()
         {
             self.recovery.warm_short_of_tails(short);
             converted.refuse(LoadRefusal::Memory, None);
