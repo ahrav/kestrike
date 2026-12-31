@@ -1083,9 +1083,11 @@
 
     An earlier withdrawal, for every start of this step and ahead of each removal of a name of the watermark. A
     boot can hide an exit 3 behind a later exit. In Bash read
-    `journalctl -u kestrike-reconciler --no-pager | grep -E 'Started|opened, TableId|ClientWithdrawn|status did not publish|the watermark did not record|status=3/'; echo "read=${PIPESTATUS[*]}"`.
+    `journalctl -u kestrike-reconciler --no-pager -o short-iso-precise | grep -E 'Started|opened, TableId|ClientWithdrawn|status did not publish|the watermark did not record|status=3/'; echo "read=${PIPESTATUS[*]}"`.
     Follow `{escalation_owner}`'s ruling in `{evidence_store}` for the act and evidence it covers. For the rest:
-    require `read=0 0` and an actual opening for a used directory. Match each withdrawal to its `Started`. For
+    require `read=0 0`. For a used directory require an actual opening and continuous checked history back to
+    recorded first use or to history covered by the recorded ruling. Save each passed withdrawal reply whole;
+    join replies at the same unambiguously identified journal entry. Match each withdrawal to its `Started`. For
     the current exit 3 record its alarm and passing checks before the act its branch permits. For each earlier
     withdrawal require that record and its checked start's opening or first status. If a check fails or a match
     is doubtful, remove nothing, start nothing and escalate with the reply to `{escalation_owner}`.
@@ -2080,7 +2082,8 @@
   status and the escalation; for each intended start subject to the table check, each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
   time and the returned `Table.TableId` or why none was read; on refusal by that check, the escalation.
-  Each reply of the Action's read and of its journal read, whole, with its time and the row it fit; where no
+  Each reply of the Action's read and of its journal read, whole, with its time and the row it fit; each
+  withdrawal reply that passed, whole, with its time; where no
   start followed, the row or the branch's sentence that gave none; for a failed open
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
