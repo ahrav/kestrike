@@ -1,0 +1,1252 @@
+//! The damage exercise's cases on the fixture rig: a first tenure and its fill, the step over the same medium, the
+//! starts behind it, and the check.
+//!
+//! A cycle is judged twice over: once by the check beside its serving owner, and then, for each case that a wrong
+//! recovery or a wrong record has to fail, over the records that the owner left with one of them changed, by a
+//! connection that answers what the case states ([`Served`]).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant as Reading};
+
+use serde_json::{Value, json};
+
+use super::super::cell::binding::OwnerLock;
+use super::super::cell::channel::{Call, Replied, Reply};
+use super::super::cell::commands::{self, Seen, own_euid};
+use super::super::cell::exercise::{Ended, Exercise, end_record, last_start, opening, record_name};
+use super::super::cell::inputs::Base;
+use super::super::cell::ledger::LEDGER;
+use super::super::cell::measure::clock_us;
+use super::super::cell::ops::{Class, Op, Request};
+use super::super::cell::owner::{Opened, Shape};
+use super::super::cell::pattern::Pattern as Acts;
+use super::super::cell::rules::{Clock, Event, Opening};
+use super::super::cell::sim::Sim;
+use super::super::cell::state;
+use super::super::cell::tools::sha256_of;
+use super::super::cell::units::{Live, Stopped as UnitStopped, Units};
+use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
+use super::commands::counted;
+use super::commands_tests::{Raised, SPAN, rebooted};
+use super::crash_tests::{Cycle, WORKLOAD, tagged, tenure_over, untouched};
+use super::damage::{self, Damaged, Found, Stepping, Stored, Target, Unstruck, Word};
+use super::instant_tests::heard;
+use super::instants::Given;
+use super::owner::{TIME_CEILING_NS, Tenured};
+use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, shape, shard_read, tenured_by};
+use super::status;
+use crate::failover::records::{Ancestry, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks};
+use crate::failover::report::{Damage, Metadata, Phase, Retention, VolumeEntry};
+use crate::host::link::Status;
+use crate::storage::{BufferArena, IO_UNIT};
+
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::{LoadCause, LoadRefusal};
+use crate::storage::store::Key;
+
+/// What the first tenure leaves on the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// A checkpoint of two or more data units, and no record of the pattern behind it that the cases need: the
+    /// time ceiling of the gated shape lets a capture pass follow each few acts.
+    Slot,
+    /// The first checkpoint, which holds no entry, and the whole pattern in the suffix behind it: no ceiling is due
+    /// inside the tenure.
+    Suffix,
+}
+
+impl Left {
+    fn of(word: Word) -> Self {
+        match word {
+            Word::CheckpointUnit | Word::None => Self::Slot,
+            Word::JournalCertified | Word::JournalUncertified => Self::Suffix,
+        }
+    }
+
+    fn keys(self) -> u64 {
+        match self {
+            Self::Slot => 69,
+            Self::Suffix => 40,
+        }
+    }
+
+    fn ceiling_ns(self) -> u64 {
+        match self {
+            Self::Slot => TIME_CEILING_NS,
+            Self::Suffix => 60_000_000_000,
+        }
+    }
+
+    fn shape(self) -> Shape {
+        let class = |(metadata, body)| Class { metadata, body };
+        Shape {
+            bytes: 256 << 20,
+            keys: 2 * self.keys(),
+            classes: [(64, 4096), (256, LARGE as usize)].map(class).into(),
+            ..shape()
+        }
+    }
+
+    fn arena(self) -> BufferArena<TestPlatform> {
+        self.shape().arena(TestPlatform::heap(4096))
+    }
+}
+
+/// The certified end that a case gives the suffix of [`Left::Suffix`], below the last record of its pattern: where
+/// the tenure's own last certification lands hangs on its turns.
+const CERTIFIED: u64 = 40;
+
+/// The body of the workload's large class: the rig's pool holds slots for the retired objects of the whole pattern of
+/// [`Left::Slot`] at this size, and the fixture's 200,000 bytes give it too few.
+const LARGE: u64 = 253_600;
+
+/// The fixture's workload with its large class at [`LARGE`].
+fn workload() -> String {
+    let mut workload: Value = serde_json::from_slice(WORKLOAD).unwrap();
+    let sizes = &mut workload["sizes"];
+    sizes["object_bytes"][1] = LARGE.into();
+    sizes["large_object_bytes"] = LARGE.into();
+    workload.to_string()
+}
+
+/// A cycle over one simulated medium, from its first tenure on.
+struct Cell<'a> {
+    cycle: Cycle,
+    left: Left,
+    rig: Sim<'a>,
+    doubled: Doubled,
+}
+
+impl<'a> Cell<'a> {
+    /// The cycle behind its first tenure, which took the whole pattern and stopped clean.
+    fn filled(arena: &'a BufferArena<TestPlatform>, left: Left) -> Self {
+        let mut cycle = Cycle::of(left.keys());
+        cycle.exercise.workload = cycle.dir().with_extension("workload");
+        std::fs::write(&cycle.exercise.workload, workload()).unwrap();
+        cycle.acts = cycle.exercise.loaded().unwrap().0;
+        let mut cell = Self {
+            cycle,
+            left,
+            rig: Sim::new(arena, left.shape().bytes),
+            doubled: Doubled::new(),
+        };
+        let exercise = cell.cycle.exercise.clone();
+        let (first, (exit, out)) = cell.tenured(1, || {
+            let mut out = Vec::new();
+            let exit = commands::filled_to(&exercise, commands::remote, &mut out);
+            if left == Left::Slot {
+                let (dir, base) = (&exercise.base.state, &exercise.base);
+                let units = |(status, _): (Status, bool)| Some(status.entry?.checkpoint?.units);
+                awaited(|| status::last(dir, base, 1).ok().and_then(units) > Some(2));
+            }
+            (exit, String::from_utf8(out).unwrap())
+        });
+        assert_eq!((first.open, exit), (Opened::Cold, 0), "{first:?}: {out}");
+        cell.cycle.ended(1);
+        if left == Left::Suffix {
+            cell.certified_to(CERTIFIED);
+        }
+        cell
+    }
+
+    /// The tenure of start `ordinal`, with `client` on a thread of its own once the open record stands. The end of
+    /// `client` asks for the tenure's clean stop.
+    fn tenured<T: Send>(
+        &mut self,
+        ordinal: u64,
+        client: impl FnOnce() -> T + Send,
+    ) -> (Tenured, T) {
+        self.cycle.started(ordinal, &Given::default());
+        let sum = sha256_of(workload().as_bytes());
+        commands::readied(self.cycle.base(), ordinal, &sum).unwrap();
+        let open = self.cycle.dir().join(record_name("open", ordinal));
+        let requested = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            let client = threads.spawn(|| {
+                let _requested = Raised(&requested);
+                awaited(|| open.exists());
+                client()
+            });
+            let turns = PacedTicks::default();
+            let run = Run {
+                pattern: counted(&self.cycle.acts),
+                keys: self.left.keys(),
+                requested: Some(&requested),
+                stops_at_open: false,
+                serving_clock: &Paced::open,
+                ticks_ns: &|| turns.read(),
+                ceiling_ns: self.left.ceiling_ns(),
+                shape: self.left.shape(),
+                ..Run::of(ordinal)
+            };
+            let tenured = tenured_by(&mut self.rig, &mut self.doubled, &self.cycle.setup, run);
+            (tenured, client.join().unwrap())
+        })
+    }
+
+    /// Gives the one suffix of the shard record the certified end `certified`, past the client's rule that none falls.
+    fn certified_to(&self, certified: u64) {
+        let read = shard_read(&self.cycle.setup);
+        let [last] = read.value().ancestry.as_slice() else {
+            panic!("the record names one suffix: {:?}", read.value());
+        };
+        let next = ShardRecord {
+            ancestry: Ancestry::new(&[Suffix { certified, ..*last }]).unwrap(),
+            ..*read.value()
+        };
+        let (lock, key) = (&self.cycle.setup.lock, Key::Shard(next.shard));
+        crate::soak::planted(lock, key, read.version(), next.encode());
+    }
+
+    fn stored(&self) -> Stored {
+        let shard = *shard_read(&self.cycle.setup).value();
+        let (mut client, _) = crate::soak::gated_client(&self.cycle.setup.lock).unwrap();
+        let volume = client.read::<VolumeRecord>(Key::Volume(shard.active));
+        Stored {
+            shard,
+            layout: volume.unwrap().value().layout,
+        }
+    }
+
+    fn struck(&mut self, word: Word) -> Result<Found, Unstruck> {
+        let stored = self.stored();
+        damage::struck(&mut self.rig, &stored, &self.cycle.acts, word)
+    }
+
+    fn device(&self) -> Vec<u8> {
+        self.rig.media.borrow().clone()
+    }
+
+    /// Runs `body` with the cycle's owner lock free.
+    fn freed<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        let dir = self.cycle.dir().to_path_buf();
+        let aside = dir.with_extension("aside");
+        std::fs::create_dir_all(&aside).unwrap();
+        let elsewhere = crate::bind::OwnerLock::acquire(&aside).unwrap();
+        drop(std::mem::replace(&mut self.cycle.setup.lock, elsewhere));
+        // A child process of another case can hold its copy of the released lock until its `exec`.
+        drop(acquired_once_free(&dir).unwrap());
+        let done = body(self);
+        self.cycle.setup.lock = acquired_once_free(&dir).unwrap().0;
+        done
+    }
+
+    /// Runs the step beside the units `live`, with `device` over the cell's rig in place of a bound device, and
+    /// returns its exit with its lines.
+    fn stepped(
+        &mut self,
+        word: Word,
+        live: Result<Vec<Live>, String>,
+        device: impl FnOnce(&Stepping<'_>, &mut Sim<'a>) -> Result<Found, Unstruck>,
+    ) -> (i32, String) {
+        let (exercise, mut out) = (self.cycle.exercise.clone(), Vec::new());
+        let (owner, rig) = ((own_euid(), word), &mut self.rig);
+        let over = |stepping: &Stepping<'_>, _lock: OwnerLock| device(stepping, rig);
+        let exit = damage::stepped(exercise, owner, |_| Listed(live), over, &mut out);
+        (exit, String::from_utf8(out).unwrap())
+    }
+
+    /// The step of `word`, which must end with its record.
+    fn damaged(&mut self, word: Word) -> Damaged {
+        let ahead = last_start(self.cycle.dir()).unwrap();
+        let (exit, out) = self.freed(|cell| cell.stepped(word, Ok(Vec::new()), over_the_rig));
+        assert_eq!(exit, 0, "{word:?}: {out}");
+        let read = Damaged::read(self.cycle.dir(), self.cycle.base(), ahead + 1, word).unwrap();
+        let damage = read.damage.as_ref();
+        let said = json!({
+            "word": word.word(),
+            "target": damage.map(|damage| damage.target),
+            "class": damage.map(|_| "chunk"),
+        });
+        assert_eq!(tagged(&out, "DAMAGE"), Some(said), "{word:?}: {out}");
+        read
+    }
+}
+
+/// The device part of the step over the cell's rig.
+fn over_the_rig(stepping: &Stepping<'_>, rig: &mut Sim<'_>) -> Result<Found, Unstruck> {
+    damage::struck(rig, &stepping.stored, stepping.pattern, stepping.word)
+}
+
+/// The units that stand beside the step, which stops none and reads no unit's environment.
+struct Listed(Result<Vec<Live>, String>);
+
+impl Units for Listed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        self.0.clone()
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<UnitStopped, String> {
+        panic!("the step stops {unit}")
+    }
+
+    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        panic!("the step reads the environment of {unit}")
+    }
+}
+
+/// Waits until `stands` holds, for [`SPAN`] at the most.
+fn awaited(mut stands: impl FnMut() -> bool) {
+    let begun = Reading::now();
+    while !stands() && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Whether the last status of start `ordinal` holds the owner's entry of its volume.
+fn entered(exercise: &Exercise, ordinal: u64) -> bool {
+    let last = status::last(&exercise.base.state, &exercise.base, ordinal);
+    last.is_ok_and(|(status, _)| status.entry.is_some())
+}
+
+/// What the owner of a judged start answers: the bytes it holds for each key, under its session.
+#[derive(Clone)]
+struct Served {
+    acts: Acts,
+    session: u64,
+    held: BTreeMap<u64, Vec<u8>>,
+    /// A cold start's check fills again what it finds missing.
+    refills: bool,
+}
+
+impl Call for Served {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let (key, version) = (request.key, request.version);
+        let replied = match request.op {
+            Op::Get => match self.held.get(&key) {
+                Some(bytes) => Replied::Hit {
+                    version: 0,
+                    bytes: bytes.clone(),
+                    at_us: None,
+                    judged_error: false,
+                },
+                None => Replied::Miss,
+            },
+            Op::Fill if self.refills => {
+                self.held.insert(key, self.acts.content(key, version));
+                Replied::Acked
+            }
+            other => panic!("the check asks {other:?} of key {key}"),
+        };
+        Ok(Reply {
+            session: self.session,
+            replied,
+        })
+    }
+}
+
+/// A connection to the serving owner that keeps each request it hands on and the bytes of each key's first answer.
+struct Kept<'k, C> {
+    call: C,
+    held: &'k RefCell<BTreeMap<u64, Option<Vec<u8>>>>,
+    sent: &'k RefCell<BTreeSet<&'static str>>,
+}
+
+impl<C: Call> Call for Kept<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.sent.borrow_mut().insert(request.op.word());
+        let reply = self.call.call(request)?;
+        if request.op == Op::Get {
+            let bytes = match &reply.replied {
+                Replied::Hit { bytes, .. } => Some(bytes.clone()),
+                _ => None,
+            };
+            self.held.borrow_mut().entry(request.key).or_insert(bytes);
+        }
+        Ok(reply)
+    }
+}
+
+fn checked<C: Call>(
+    exercise: &Exercise,
+    word: Word,
+    connect: impl FnOnce(&Exercise, &Acts, &Opening) -> Result<C, String>,
+) -> (i32, String) {
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let seams = (commands::answering, connect);
+    let (held, mut out) = (exercise.clone(), Vec::new());
+    let owner = (own_euid(), word);
+    let exit = damage::checking(held, owner, &seen, seams, &mut clock_us, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+/// A cycle whose owners have ended: the records that they, the fill and the step left, and what its last start
+/// answered to the check that judged it live.
+struct Behind {
+    cycle: Cycle,
+    word: Word,
+    record: Damaged,
+    last: u64,
+    /// The ledger as it stood ahead of the live check.
+    ledger: Vec<u8>,
+    /// What the last start's owner held at each key's first read.
+    served: Served,
+    live: (i32, String),
+    /// The acts that the live check sent.
+    sent: BTreeSet<&'static str>,
+}
+
+/// A record of the cycle, by its kind and ordinal, with its text behind a change: `None` where it is taken away.
+type Change<'c> = (&'c str, u64, &'c dyn Fn(&str) -> Option<String>);
+
+impl Behind {
+    fn of(left: Left, word: Word) -> Self {
+        let arena = left.arena();
+        let mut cell = Cell::filled(&arena, left);
+        let record = cell.damaged(word);
+        let last = if Left::of(word) == Left::Suffix { 3 } else { 2 };
+        for ordinal in 2..last {
+            let (refused, ()) = cell.tenured(ordinal, || {});
+            assert_eq!(refused.open, Opened::Refused, "{word:?}: {refused:?}");
+            let end = end_record(cell.cycle.base(), ordinal, Ended::Failed);
+            let name = record_name("end", ordinal);
+            state::publish(cell.cycle.dir(), &name, end.as_bytes()).unwrap();
+        }
+        let exercise = cell.cycle.exercise.clone();
+        let (tenured, (ledger, live, held, sent)) = cell.tenured(last, || {
+            awaited(|| entered(&exercise, last));
+            let ledger = std::fs::read(exercise.base.state.join(LEDGER)).unwrap();
+            let (held, sent) = (RefCell::default(), RefCell::default());
+            let live = checked(&exercise, word, |exercise, acts, opening| {
+                Ok(Kept {
+                    call: commands::remote(exercise, acts, opening)?,
+                    held: &held,
+                    sent: &sent,
+                })
+            });
+            (ledger, live, held.into_inner(), sent.into_inner())
+        });
+        let cycle = cell.cycle;
+        let (open, _) = opening(cycle.dir(), last, cycle.base()).unwrap().unwrap();
+        let served = Served {
+            acts: cycle.acts.clone(),
+            session: open.session.unwrap_or_else(|| panic!("{tenured:?}")),
+            held: (held.into_iter())
+                .filter_map(|(key, bytes)| Some((key, bytes?)))
+                .collect(),
+            refills: open.open == Opened::Cold,
+        };
+        Self {
+            cycle,
+            word,
+            record,
+            last,
+            ledger,
+            served,
+            live,
+            sent,
+        }
+    }
+
+    /// The live check's reason code, which must have ended with 0.
+    fn passed(&self) -> String {
+        let (exit, out) = &self.live;
+        assert_eq!(*exit, 0, "{:?}: {out}", self.word);
+        coded(out).expect("a RESULT")
+    }
+
+    /// The exit and the reason code of the check under `word` where the owner answers as `served`, over the ledger as
+    /// it stood ahead of the live check. A report stands behind it exactly where it gave a verdict.
+    fn judged(&self, word: Word, served: &Served) -> (i32, Option<String>) {
+        let dir = self.cycle.dir();
+        std::fs::write(dir.join(LEDGER), &self.ledger).unwrap();
+        let report = dir.join(record_name("check", self.last));
+        let _ = std::fs::remove_file(&report);
+        let (exit, out) = checked(&self.cycle.exercise, word, |_, _, _| Ok(served.clone()));
+        assert_eq!(report.exists(), exit == 0, "{word:?}: {exit} {out}");
+        (exit, coded(&out))
+    }
+
+    /// [`judged`](Self::judged) under the cycle's own word, over its records with those of `changes` changed.
+    fn changed(&self, changes: &[Change<'_>], served: &Served) -> (i32, Option<String>) {
+        let place =
+            |&(kind, ordinal, _): &Change<'_>| self.cycle.dir().join(record_name(kind, ordinal));
+        let texts: Vec<_> = (changes.iter())
+            .map(|change| std::fs::read_to_string(place(change)).unwrap())
+            .collect();
+        for (change, text) in changes.iter().zip(&texts) {
+            match change.2(text) {
+                Some(text) => std::fs::write(place(change), text).unwrap(),
+                None => std::fs::remove_file(place(change)).unwrap(),
+            }
+        }
+        let judged = self.judged(self.word, served);
+        for (change, text) in changes.iter().zip(&texts) {
+            state::publish(
+                self.cycle.dir(),
+                &record_name(change.0, change.1),
+                text.as_bytes(),
+            )
+            .unwrap();
+        }
+        judged
+    }
+
+    /// The text of the status record of start `ordinal` with its status changed by `edit`.
+    fn status(&self, ordinal: u64, edit: impl Fn(&mut Status, &mut bool)) -> Option<String> {
+        let base = self.cycle.base();
+        let (mut status, mut ended) = status::last(self.cycle.dir(), base, ordinal).unwrap();
+        edit(&mut status, &mut ended);
+        Some(status::kept((&status, ended), (&base.run, base.cycle, ordinal)).unwrap())
+    }
+}
+
+/// The reason code of the `RESULT` line of `out`.
+fn coded(out: &str) -> Option<String> {
+    let result = tagged(out, "RESULT")?;
+    let code = result["reason_code"].as_str().unwrap().to_owned();
+    assert_eq!(result["ok"], !code.starts_with("check:"), "{result}");
+    Some(code)
+}
+
+/// The text of a record of one JSON object with it changed by `edit`.
+fn edited(text: &str, edit: impl Fn(&mut Value)) -> Option<String> {
+    let mut value = serde_json::from_str(text.trim_end()).unwrap();
+    edit(&mut value);
+    Some(format!("{value}\n"))
+}
+
+/// P-DM-1. The step changes the four bytes behind the header's bound in one unit, and that unit is the recorded one;
+/// the word `none` changes no byte of the device.
+///
+/// Rejects a step that damages nothing and one that writes outside its target.
+#[test]
+fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_changes_no_byte() {
+    use Word::{CheckpointUnit, JournalCertified, JournalUncertified};
+    for (left, words) in [
+        (Left::Slot, vec![CheckpointUnit, Word::None]),
+        (
+            Left::Suffix,
+            vec![JournalCertified, JournalUncertified, Word::None],
+        ),
+    ] {
+        let arena = left.arena();
+        let mut cell = Cell::filled(&arena, left);
+        let (pristine, Stored { shard, layout }) = (cell.device(), cell.stored());
+        let named = shard.checkpoint.expect("a checkpoint");
+        for word in words {
+            cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+            let found = cell.struck(word).unwrap();
+            let read = (found.certified, found.units);
+            let certified = shard.ancestry.as_slice().last().map(|last| last.certified);
+            assert_eq!(read, (certified, named.units), "{left:?} {word:?}");
+            let behind = cell.device();
+            let changed: Vec<usize> = (0..behind.len())
+                .filter(|&at| behind[at] != pristine[at])
+                .collect();
+            let Some(damage) = found.damage else {
+                assert_eq!((word, changed), (Word::None, Vec::new()), "{left:?}");
+                continue;
+            };
+            let blocks = delta_blocks(&layout);
+            let unit = match (word, damage.target) {
+                (CheckpointUnit, Target::Unit(unit)) if unit > 0 => {
+                    layout.prefix_unit(named.slot, unit).unwrap()
+                }
+                (JournalCertified, Target::Lsn(0)) => layout.units - blocks,
+                (JournalUncertified, Target::Lsn(CERTIFIED)) => {
+                    layout.units - blocks + CERTIFIED % blocks
+                }
+                other => panic!("{left:?}: {other:?}"),
+            };
+            let (start, end) = (unit * IO_UNIT as u64, (unit + 1) * IO_UNIT as u64);
+            assert_eq!(damage.range, [start, end], "{word:?}");
+            let at = start as usize + 128;
+            assert_eq!(changed, (at..at + 4).collect::<Vec<_>>(), "{word:?}");
+            assert!(
+                changed.iter().all(|&at| behind[at] == !pristine[at]),
+                "{word:?}"
+            );
+            let sum = |device: &[u8]| sha256_of(&device[start as usize..end as usize]);
+            assert_eq!(
+                (damage.before, damage.after),
+                (sum(&pristine), sum(&behind)),
+                "{word:?}"
+            );
+        }
+    }
+}
+
+/// Asserts what the check beside the serving owner printed, sent and published for a cycle that its rule passes, and
+/// that the check over the records alone says the same.
+fn holds(behind: &Behind, code: &str, account: Value) {
+    let word = behind.word;
+    assert_eq!(behind.passed(), code, "{word:?}");
+    let reads: BTreeSet<_> = [Op::Get.word()].into();
+    assert_eq!(behind.sent, reads, "{word:?}: reads alone");
+    let again = behind.judged(word, &behind.served);
+    assert_eq!(again, (0, Some(code.to_owned())), "{word:?}");
+    let report = behind.cycle.report(behind.last);
+    let damage = &report["damage"];
+    let judgment = json!({"ok": true, "rule": null, "why": null});
+    let record = serde_json::to_value(&behind.record).unwrap();
+    assert_eq!(
+        (&damage["record"], &damage["judgment"], &damage["account"]),
+        (&record, &judgment, &account),
+        "{word:?}: {report}"
+    );
+}
+
+fn failed(rule: &str) -> (i32, Option<String>) {
+    (0, Some(format!("check:{rule}")))
+}
+
+/// P-DM-2. A `checkpoint-unit` cycle passes exactly where the start is warm, its entry states the one failed unit,
+/// each fill with a row on it is gone and each other fill is served. The control is the same cycle under `none`.
+///
+/// Rejects a check that passes a listed key's hit, another key's miss, an entry with no failed unit or with more
+/// damage than the step wrote, and a cold or a refused open.
+#[test]
+fn a_damaged_unit_costs_its_own_entries_and_no_other() {
+    type Edit = fn(&mut Retention);
+    let behind = Behind::of(Left::Slot, Word::CheckpointUnit);
+    holds(&behind, "opened warm", Value::Null);
+    let damage = behind.record.damage.as_ref().unwrap();
+    let (lost, version) = damage.takes[0];
+    let mut kept = behind.served.clone();
+    kept.held.insert(lost, kept.acts.content(lost, version));
+    let mut short = behind.served.clone();
+    short.held.pop_last().expect("a fill outside the damage");
+    assert_eq!(behind.changed(&[], &kept), failed("damage-kept"));
+    assert_eq!(behind.changed(&[], &short), failed("damage-lost"));
+
+    let retained = |edit: Edit| {
+        let status = |_: &str| {
+            behind.status(2, |status, _| {
+                edit(status.entry.as_mut().unwrap().retention.as_mut().unwrap());
+            })
+        };
+        behind.changed(&[("status", 2, &status)], &behind.served)
+    };
+    let edits: [(&str, Edit); 5] = [
+        ("no failed unit", |kept| {
+            (kept.first_damage, kept.failed_units) = (None, 0)
+        }),
+        ("two failed units", |kept| kept.failed_units = 2),
+        ("an unread unit", |kept| kept.unread_units = 1),
+        ("a damaged suffix", |kept| kept.suffix_damage = 1),
+        ("another class", |kept| {
+            kept.first_damage = Some(Damage::Header)
+        }),
+    ];
+    for (what, edit) in edits {
+        assert_eq!(retained(edit), failed("damage-account"), "{what}");
+    }
+
+    let opened = |open: &str, code: &str| {
+        let edit = |text: &str| {
+            edited(text, |record| {
+                (record["open"], record["reason_code"]) = (open.into(), code.into());
+            })
+        };
+        behind.changed(&[("open", 2, &edit)], &behind.served)
+    };
+    assert_eq!(opened("cold", "opened cold"), failed("damage-open"));
+    let refusal = "LoadRefusal::StaleWrite cause=Saved";
+    assert_eq!(opened("refused", refusal), failed("open"));
+
+    let control = Behind::of(Left::Slot, Word::None);
+    holds(&control, "opened warm", Value::Null);
+    let mut short = control.served.clone();
+    short
+        .held
+        .remove(&lost)
+        .expect("the control serves the key");
+    assert_eq!(control.changed(&[], &short), failed("3"));
+    let damaged = |_: &str| {
+        control.status(2, |status, _| {
+            let kept = status.entry.as_mut().unwrap().retention.as_mut().unwrap();
+            (kept.first_damage, kept.failed_units) = (Some(Damage::Chunk), 1);
+        })
+    };
+    let judged = control.changed(&[("status", 2, &damaged)], &control.served);
+    assert_eq!(judged, failed("damage-account"));
+}
+
+/// P-DM-3, and the check's part of P-DM-4. A journal cycle passes exactly where the start behind the step is refused
+/// over the damaged history and its fallback drops the checkpoint, and the next one opens cold and serves no fill of
+/// an earlier start. The owner leaves no entry behind a committed drop, so the check reads that refusal from the open
+/// record, and the report says so. The control is the same cycle under `none`.
+///
+/// Rejects a check that passes a warm open that applied the records behind the damaged one, a cold start behind a
+/// start that recorded no refusal, and any refused open whose status holds no entry.
+#[test]
+fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
+    let refused = |change: fn(&mut Value)| move |text: &str| edited(text, change);
+    let warm = refused(|open| {
+        (open["open"], open["reason_code"]) = ("warm".into(), "opened warm".into());
+        open["fallback"] = Value::Null;
+    });
+    let undropped = refused(|open| open["fallback"] = Value::Null);
+    let held = refused(|open| open["fallback"] = "held".into());
+    let unknown = refused(|open| open["fallback"] = "unknown".into());
+    let limit = refused(|open| open["reason_code"] = "LoadRefusal::StaleWrite cause=Limit".into());
+    let unread = refused(|open| open["reason_code"] = "LoadRefusal::Unreadable cause=Saved".into());
+    for word in [Word::JournalCertified, Word::JournalUncertified] {
+        let behind = Behind::of(Left::Suffix, word);
+        holds(&behind, "opened cold", json!("open record, counts unread"));
+        let judged = |changes: &[Change<'_>]| behind.changed(changes, &behind.served);
+        for (what, change, rule) in [
+            ("a warm open", &warm as &dyn Fn(&str) -> _, "damage-open"),
+            ("another cause", &limit, "damage-open"),
+            ("another refusal", &unread, "damage-open"),
+            ("no drop", &undropped, "damage-fallback"),
+            ("a held checkpoint", &held, "damage-fallback"),
+            ("an unknown drop", &unknown, "damage-fallback"),
+        ] {
+            let start = judged(&[("open", 2, change)]);
+            assert_eq!(start, failed(rule), "{word:?}: the first start with {what}");
+        }
+        let second = judged(&[("open", 3, &warm)]);
+        assert_eq!(
+            second,
+            failed("damage-open"),
+            "{word:?}: a warm second start"
+        );
+
+        let status = |ordinal: u64, edit: fn(&mut Status, &mut bool)| {
+            let changed = |_: &str| behind.status(ordinal, edit);
+            judged(&[("status", ordinal, &changed)])
+        };
+        for (what, edit) in [
+            (
+                "a held phase",
+                (|status, _| status.phase = Phase::Held) as fn(&mut Status, &mut _),
+            ),
+            ("a serving phase", |status, _| status.phase = Phase::Serving),
+            ("no end", |_, ended| *ended = false),
+        ] {
+            let start = status(2, edit);
+            assert_eq!(start, (2, None), "{word:?}: no entry beside {what}");
+        }
+        let bare = status(3, |status, _| status.entry = None);
+        assert_eq!(bare, (2, None), "{word:?}: a cold start with no entry");
+        let kept = status(3, |status, _| {
+            status.entry.as_mut().unwrap().retention = Some(CLEAN);
+        });
+        assert_eq!(
+            kept,
+            failed("damage-account"),
+            "{word:?}: a warm load of the cold start"
+        );
+
+        let mut revived = behind.served.clone();
+        let last = behind
+            .cycle
+            .ledger()
+            .lines
+            .into_iter()
+            .rfind(|line| line.op == Op::Fill);
+        let last = last.expect("a fill");
+        revived
+            .held
+            .insert(last.key, revived.acts.content(last.key, last.version));
+        let served = behind.changed(&[], &revived);
+        assert_eq!(served, failed("damage-revived"), "{word:?}");
+    }
+    let control = Behind::of(Left::Suffix, Word::None);
+    holds(&control, "opened warm", Value::Null);
+}
+
+/// The account of a warm load that met no damage.
+const CLEAN: Retention = Retention {
+    first_damage: None,
+    installed: Some(1),
+    omitted: Some(0),
+    expired: Some(0),
+    held_units: 1,
+    failed_units: 0,
+    unread_units: 0,
+    disputed_units: Some(0),
+    disputed_blocks: Some(0),
+    suffix_damage: 0,
+    suffix_tails: 1,
+    suffix_dropped: 0,
+    suffix_unread: 0,
+    suffix_wide: Some(0),
+    slot_superseded: 0,
+    slot_withheld: 0,
+};
+
+/// Where the refused start's status holds an entry, that entry is its account: it states the refusal, its cause and
+/// the one damaged suffix, and the cold start's entry states the fallback.
+///
+/// Rejects a check that reads the open record alone beside an entry that says otherwise.
+#[test]
+fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suffix() {
+    let behind = Behind::of(Left::Suffix, Word::JournalCertified);
+    let own = status::last(behind.cycle.dir(), behind.cycle.base(), 3).unwrap();
+    let own = own.0.entry.expect("the cold start's entry");
+    let stale = (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved));
+    let refused = VolumeEntry {
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: stale.0,
+        load_cause: stale.1,
+        retention: Some(Retention {
+            suffix_damage: 1,
+            suffix_tails: 0,
+            ..CLEAN
+        }),
+        ..own
+    };
+    let fell = VolumeEntry {
+        load_refusal: stale.0,
+        load_cause: stale.1,
+        ..own
+    };
+    assert!(fell.fell_back().is_some(), "{fell:?}");
+    let judged = |first: VolumeEntry, second: VolumeEntry| {
+        let first = |_: &str| behind.status(2, |status, _| status.entry = Some(first));
+        let second = |_: &str| behind.status(3, |status, _| status.entry = Some(second));
+        behind.changed(
+            &[("status", 2, &first), ("status", 3, &second)],
+            &behind.served,
+        )
+    };
+    let passed = judged(refused, fell);
+    assert_eq!(passed, (0, Some("opened cold".to_owned())));
+    let report = behind.cycle.report(3);
+    assert_eq!(report["damage"]["account"], Value::Null, "{report}");
+
+    let kept = |edit: fn(&mut Retention)| {
+        let mut entry = refused;
+        edit(entry.retention.as_mut().unwrap());
+        entry
+    };
+    let unstated = VolumeEntry {
+        load_refusal: None,
+        load_cause: None,
+        ..refused
+    };
+    let later = VolumeEntry {
+        load_cause: Some(LoadCause::Limit),
+        ..refused
+    };
+    let warm = VolumeEntry {
+        metadata: own.metadata,
+        retention: Some(CLEAN),
+        ..unstated
+    };
+    for (what, first, second) in [
+        ("no cold fallback", refused, own),
+        ("a warm load", warm, fell),
+        ("no refusal", unstated, fell),
+        ("another cause", later, fell),
+        (
+            "no damaged suffix",
+            kept(|kept| kept.suffix_damage = 0),
+            fell,
+        ),
+        (
+            "two damaged suffixes",
+            kept(|kept| kept.suffix_damage = 2),
+            fell,
+        ),
+        (
+            "a failed unit",
+            kept(|kept| (kept.first_damage, kept.failed_units) = (Some(Damage::Chunk), 1)),
+            fell,
+        ),
+        (
+            "an unread unit",
+            kept(|kept| (kept.first_damage, kept.unread_units) = (Some(Damage::Unread), 1)),
+            fell,
+        ),
+    ] {
+        assert_eq!(judged(first, second), failed("damage-account"), "{what}");
+    }
+}
+
+/// P-DM-4, the step's part, with the refusals of the other two targets. The step takes a block above the certified
+/// end only where a block of a later command stands behind it, and refuses with the device as it stood.
+///
+/// Rejects a step that damages the suffix's last command under the word `journal-uncertified`.
+#[test]
+fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
+    let arena = Left::Suffix.arena();
+    let mut cell = Cell::filled(&arena, Left::Suffix);
+    let refused = |cell: &mut Cell<'_>, word: Word, holds: &str| {
+        let ahead = cell.device();
+        let found = cell.struck(word);
+        let Err(Unstruck::Refused(why)) = &found else {
+            panic!("{word:?}: {found:?}");
+        };
+        assert!(why.contains(holds), "{word:?}: {why}");
+        assert!(
+            cell.device() == ahead,
+            "{word:?}: the device stands as it stood"
+        );
+        let (exit, out) = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), over_the_rig));
+        assert_eq!((exit, out.as_str()), (2, ""), "{word:?}");
+        assert!(!cell.cycle.dir().join("cell-damage.2").exists(), "{word:?}");
+    };
+    refused(
+        &mut cell,
+        Word::CheckpointUnit,
+        "the slot holds 0 data units",
+    );
+
+    let head = cell.cycle.acts.acts().len() as u64;
+    let whole = |certified: u64| {
+        format!("reads whole from LSN 0 to {head} and is certified to {certified}")
+    };
+    cell.certified_to(0);
+    refused(&mut cell, Word::JournalCertified, &whole(0));
+    cell.certified_to(head - 1);
+    refused(&mut cell, Word::JournalUncertified, &whole(head - 1));
+    cell.certified_to(head - 2);
+    let pristine = cell.device();
+    let found = cell.struck(Word::JournalUncertified).unwrap();
+    let target = found.damage.unwrap().target;
+    assert_eq!(
+        target,
+        Target::Lsn(head - 2),
+        "control: one later command stands behind it"
+    );
+
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    let layout = cell.stored().layout;
+    let blocks = delta_blocks(&layout);
+    let last = (layout.units - blocks + (head - 1) % blocks) as usize * IO_UNIT;
+    cell.rig.media.borrow_mut()[last..last + IO_UNIT].fill(0);
+    let holds = format!("reads whole from LSN 0 to {} and is certified", head - 1);
+    refused(&mut cell, Word::JournalUncertified, &holds);
+}
+
+/// P-DM-5. The check gives no verdict, exits 2 and publishes no report where the damage is not shown for the starts it
+/// judges: a record that is absent, malformed, of another run, cycle or start, or of another word than the
+/// variable's, a second record, and a judged start with no entry. A cycle with no step's record is the standing
+/// check's to judge (P-DM-7).
+///
+/// Rejects a verdict on a cycle whose damage is the check's assumption.
+#[test]
+fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
+    let behind = Behind::of(Left::Slot, Word::CheckpointUnit);
+    holds(&behind, "opened warm", Value::Null);
+    let record = behind.cycle.dir().join("cell-damage.2");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let member = |from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 1, "{from}: {text}");
+        Some(text.replacen(from, to, 1))
+    };
+    let start = behind.record.damage.as_ref().unwrap().range[0];
+    let ranged = format!("\"range\":[{start},");
+    let shown = format!("\"range\":[{},", start + 1);
+    for (what, changed) in [
+        ("absent", None),
+        ("empty", Some(String::new())),
+        ("cut", Some(text[..text.len() / 2].to_owned())),
+        ("padded", Some(format!("{text}\n"))),
+        (
+            "of another run",
+            member("\"run\":\"simulated\"", "\"run\":\"other\""),
+        ),
+        ("of another cycle", member("\"cycle\":1", "\"cycle\":2")),
+        ("of another start", member("\"ordinal\":2", "\"ordinal\":3")),
+        (
+            "of the word none beside damage",
+            member("\"checkpoint-unit\"", "\"none\""),
+        ),
+        (
+            "of a journal word beside a unit",
+            member("\"checkpoint-unit\"", "\"journal-certified\""),
+        ),
+        (
+            "with no byte changed",
+            member("\"changed\":4", "\"changed\":0"),
+        ),
+        ("with another range than one unit", member(&ranged, &shown)),
+        (
+            "with a unit past the slot",
+            member("\"units\":3", "\"units\":1"),
+        ),
+        (
+            "with a member more",
+            member("\"units\":3", "\"units\":3,\"more\":1"),
+        ),
+    ] {
+        let judged = behind.changed(&[("damage", 2, &|_| changed.clone())], &behind.served);
+        assert_eq!(judged, (2, None), "a record that is {what}");
+    }
+    for word in [Word::None, Word::JournalCertified, Word::JournalUncertified] {
+        let judged = behind.judged(word, &behind.served);
+        assert_eq!(judged, (2, None), "the variable's word is {word:?}");
+    }
+    let unentered = |_: &str| behind.status(2, |status, _| status.entry = None);
+    let undecoded = |text: &str| edited(text, |status| status["status"] = "00".into());
+    for change in [&unentered as &dyn Fn(&str) -> _, &undecoded, &|_| None] {
+        let judged = behind.changed(&[("status", 2, change)], &behind.served);
+        assert_eq!(judged, (2, None), "a judged start with no entry");
+    }
+    let untrusted = |text: &str| {
+        edited(text, |open| {
+            let reason = "UnorderedWriter";
+            open["clock"] =
+                json!({"provider": "segment", "reading": "untrusted", "reason": reason});
+            open["load"] = json!({"installed": 0, "omitted": 7, "cause": null, "reason": null});
+        })
+    };
+    let mark = behind.cycle.dir().join("cell-clock");
+    std::fs::write(&mark, Clock::mark()).unwrap();
+    let judged = behind.changed(&[("open", 2, &untrusted)], &behind.served);
+    assert_eq!(
+        judged,
+        (2, None),
+        "a warm start that holds no entry of an earlier process"
+    );
+    std::fs::remove_file(&mark).unwrap();
+
+    let second = behind.cycle.dir().join("cell-damage.1");
+    std::fs::write(&second, text.replace("\"ordinal\":2", "\"ordinal\":1")).unwrap();
+    let judged = behind.judged(behind.word, &behind.served);
+    assert_eq!(judged, (2, None), "a second record of the step");
+    std::fs::remove_file(&second).unwrap();
+
+    let mut replacing = behind.cycle.exercise.clone();
+    replacing.event = Event::Replace;
+    let served = |_: &Exercise, _: &Acts, _: &Opening| Ok(behind.served.clone());
+    let (exit, out) = checked(&replacing, behind.word, served);
+    assert_eq!((exit, out.as_str()), (2, ""), "a cycle with an event");
+    holds(&behind, "opened warm", Value::Null);
+}
+
+/// P-DM-6. A key that answers other bytes than its last acknowledged fill's fails the cycle under each word, also
+/// where a judged start holds no entry; an earlier version of the key is such bytes.
+///
+/// Rejects a check that counts hits and misses and reads no byte.
+#[test]
+fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
+    for word in Word::ALL {
+        let behind = Behind::of(Left::of(word), word);
+        behind.passed();
+        let lines = behind.cycle.ledger().lines;
+        let filled = |key: u64, version: u64| {
+            let last = lines.iter().rfind(|line| line.key == key).unwrap();
+            (last.op, last.version) == (Op::Fill, version)
+        };
+        let twice = (0..behind.served.acts.keys)
+            .find(|&key| filled(key, 2))
+            .unwrap();
+        let own = behind.served.acts.content(twice, 2);
+        let mut other = own.clone();
+        other[0] ^= 0xff;
+        let mut cut = own;
+        cut.pop();
+        let earlier = behind.served.acts.content(twice, 1);
+        for (what, bytes) in [
+            ("a changed byte", other),
+            ("a byte less", cut),
+            ("version 1", earlier),
+        ] {
+            let mut served = behind.served.clone();
+            served.held.insert(twice, bytes);
+            let judged = behind.changed(&[], &served);
+            assert_eq!(judged, failed("damage-bytes"), "{word:?}: {what}");
+            let last = behind.last;
+            let unentered = |_: &str| behind.status(last, |status, _| status.entry = None);
+            let judged = behind.changed(&[("status", last, &unentered)], &served);
+            assert_eq!(
+                judged,
+                failed("damage-bytes"),
+                "{word:?}: {what}, with no entry"
+            );
+        }
+    }
+}
+
+/// The step's own refusals and failures. Each leaves no record of the step and no line, and the device part runs in
+/// the last two alone.
+#[test]
+fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
+    let arena = Left::Suffix.arena();
+    let mut cell = Cell::filled(&arena, Left::Suffix);
+    let word = Word::JournalCertified;
+    let record = cell.cycle.dir().join("cell-damage.2");
+    let ahead = |_: &Stepping<'_>, _: &mut Sim<'_>| panic!("the step reaches the device");
+    let idle = || Ok(Vec::new());
+    let ended = |(exit, out): (i32, String), code: i32, what: &str| {
+        assert_eq!((exit, out.as_str()), (code, ""), "{what}");
+        assert!(!record.exists(), "{what}: no record");
+    };
+    ended(cell.stepped(word, idle(), ahead), 2, "a held owner lock");
+    let active = Live {
+        unit: "simulated-1-1".to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    let stepped = |cell: &mut Cell<'_>, live| cell.freed(|cell| cell.stepped(word, live, ahead));
+    ended(stepped(&mut cell, Ok(vec![active])), 2, "an active unit");
+    let unlisted = Err("the listing failed".to_owned());
+    ended(stepped(&mut cell, unlisted), 1, "units that do not list");
+    let held = lifecycle_once_free(cell.cycle.dir()).unwrap();
+    ended(stepped(&mut cell, idle()), 2, "a held lifecycle lock");
+    drop(held);
+    let edit = |name: &str, change: &dyn Fn(&str) -> Option<String>| {
+        let place = record.with_file_name(name);
+        let text = std::fs::read_to_string(&place).unwrap();
+        match change(&text) {
+            Some(changed) => std::fs::write(&place, changed).unwrap(),
+            None => std::fs::remove_file(&place).unwrap(),
+        }
+        (place, text)
+    };
+    let refused = |text: &str| {
+        edited(text, |open| {
+            (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
+        })
+    };
+    for (what, name, change) in [
+        (
+            "a refused open",
+            "cell-open.1",
+            &refused as &dyn Fn(&str) -> _,
+        ),
+        ("no open record", "cell-open.1", &|_| None),
+        ("no start", "cell-start.1", &|_| None),
+    ] {
+        let (place, text) = edit(name, change);
+        ended(stepped(&mut cell, idle()), 2, what);
+        std::fs::write(place, text).unwrap();
+    }
+    std::fs::write(&record, "earlier").unwrap();
+    let (exit, out) = stepped(&mut cell, idle());
+    assert_eq!((exit, out.as_str()), (2, ""), "a record that stands");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "earlier");
+    std::fs::remove_file(&record).unwrap();
+    cell.cycle.exercise.event = Event::Replace;
+    ended(stepped(&mut cell, idle()), 2, "a cycle with an event");
+    cell.cycle.exercise.event = Event::Plain;
+
+    let pristine = cell.device();
+    cell.rig.stop_refuses = true;
+    let unproven = cell.freed(|cell| cell.stepped(word, idle(), over_the_rig));
+    assert!(
+        cell.device() != pristine,
+        "premise: the step wrote its damage"
+    );
+    ended(unproven, 1, "a driver whose stop is refused");
+    cell.rig.stop_refuses = false;
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
+    let failing = cell.freed(|cell| cell.stepped(word, idle(), device));
+    ended(failing, 1, "a device step that failed");
+    let read = cell.damaged(word);
+    assert_eq!(
+        read.damage.map(|damage| damage.target),
+        Some(Target::Lsn(0)),
+        "control"
+    );
+}
+
+/// The step and the check each read one word of the variable, through the cell's reader, ahead of every other input:
+/// an unset variable, an empty word and another word end with 2 and a reason that names the variable.
+#[test]
+fn a_word_that_the_variable_does_not_take_ends_the_step_and_the_check_with_2() {
+    let id = "storage::device::spdk::hardware_tests::gated::damage_tests::a_word_that_the_variable_does_not_take_ends_the_step_and_the_check_with_2";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        for command in [damage::damage_command, damage::check_command] {
+            let read = |word: Option<&str>| {
+                let var = |name: &str| {
+                    assert_eq!(name, "KESTRIKE_CELL_DAMAGE", "read ahead of the word");
+                    word.map(OsString::from)
+                };
+                let (exit, told) = heard(|| command(&var));
+                let last = told.lines().last().unwrap_or_default().to_owned();
+                (
+                    exit,
+                    last.strip_prefix("cell: refused with 2: ")
+                        .map(str::to_owned),
+                )
+            };
+            let unset = "KESTRIKE_CELL_DAMAGE is not set".to_owned();
+            assert_eq!(read(None), (Some(2), Some(unset)));
+            for word in ["", "journal", "NONE", "checkpoint-unit "] {
+                let rule = "one of checkpoint-unit, journal-certified, journal-uncertified, none";
+                let reason = format!("KESTRIKE_CELL_DAMAGE: {word}: {rule}");
+                assert_eq!(read(Some(word)), (Some(2), Some(reason)), "{word:?}");
+            }
+        }
+    });
+}
+
+/// Behind a kill the step writes over the medium as the killed owner left it, and the cycle is judged as one behind a
+/// stop.
+#[test]
+fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
+    let given = Given {
+        ceiling_ns: Some(Left::Suffix.ceiling_ns()),
+        ..Given::default()
+    };
+    let cycle = Cycle::new();
+    let exercise = cycle.exercise.clone();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut killed = Sim::new(&arena, shape().bytes);
+    let mut doubled = Doubled::new();
+    let rigs = (&mut killed, &mut doubled);
+    let (first, exit, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
+        let exit = commands::filled_to(&exercise, commands::remote, &mut Vec::new());
+        kill.store(true, Ordering::Release);
+        exit
+    });
+    assert_eq!((first.open, exit), (Opened::Cold, 0), "{first:?}");
+
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut cell = Cell {
+        cycle,
+        left: Left::Suffix,
+        rig: rebooted(&killed, &fresh),
+        doubled,
+    };
+    let word = Word::JournalCertified;
+    cell.damaged(word);
+    let rigs = (&mut cell.rig, &mut cell.doubled);
+    let (second, (), _) = tenure_over(&cell.cycle, rigs, (2, &given), untouched(), |_| ());
+    assert_eq!(second.open, Opened::Refused, "{second:?}");
+    let end = end_record(cell.cycle.base(), 2, Ended::Failed);
+    state::publish(cell.cycle.dir(), "cell-end.2", end.as_bytes()).unwrap();
+    let rigs = (&mut cell.rig, &mut cell.doubled);
+    let (third, (exit, out), _) = tenure_over(&cell.cycle, rigs, (3, &given), untouched(), |_| {
+        awaited(|| entered(&exercise, 3));
+        checked(&exercise, word, commands::remote)
+    });
+    assert_eq!(third.open, Opened::Cold, "{third:?}");
+    assert_eq!(
+        (exit, coded(&out).as_deref()),
+        (0, Some("opened cold")),
+        "{out}"
+    );
+}
+
+/// The pattern that the guide names for a cycle of `checkpoint-unit`: the committed workload's sizing admits it, and
+/// it leaves more filled keys than one data unit holds rows.
+#[test]
+fn the_guide_s_pattern_passes_the_sizing_and_fills_a_second_data_unit() {
+    let cycle = Cycle::new();
+    let targets = "../../verification/measurement/targets/workload-ebs.json";
+    let workload = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(targets);
+    let exercise = Exercise {
+        seed: 201,
+        keys: 64,
+        workload,
+        base: Base {
+            bytes: 64 << 30,
+            ..cycle.base().clone()
+        },
+        ..cycle.exercise.clone()
+    };
+    let sum = sha256_of(&std::fs::read(&exercise.workload).unwrap());
+    let sized = super::commands::carried(&exercise, &sum, &Given::default(), None);
+    assert!(sized.is_ok(), "{sized:?}");
+    let (acts, _) = exercise.loaded().unwrap();
+    let mut last = BTreeMap::new();
+    last.extend(acts.steps().map(|act| (act.key, act.op)));
+    let filled = last.values().filter(|&&op| op == Op::Fill).count();
+    assert_eq!((acts.steps().count(), filled), (112, 46));
+    assert!(filled as u64 > crate::failover::records::UNIT_ENTRIES);
+}
