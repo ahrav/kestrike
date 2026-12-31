@@ -634,7 +634,7 @@ fn a_mount_case_behind_a_carriage_return_in_a_comment_is_no_case_that_credit_ask
         fs::write(scratch.0.join("unheld.txt"), unheld).expect("the output is written");
         let digest = python::hexdigest(unheld.as_bytes());
         let inputs = json::parse(&format!(r#"{{"unheld.txt": "{digest}"}}"#)).unwrap();
-        super::unheld_gap(&bounds.script, &scratch.0, &inputs)
+        super::listed_gap(&super::MOUNTED, &bounds.script, &scratch.0, &inputs)
             .expect("the inputs are an object")
             .map(|gap| gap.to_string())
     };
@@ -755,11 +755,15 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
-    let mounts = format!("{LANE}MOUNT_CASE=unit::one\nMOUNT_CASE=(\n  unit::two\n)\n");
-    assert_eq!(
-        declared("bounds-two-mounts", &mounts).map(|_| ()),
-        Err("AttributeError: scripts/rust-lane.sh assigns MOUNT_CASE on 2 lines".to_owned())
-    );
+    for list in ["MOUNT_CASE", "LAB_CASES"] {
+        let twice = format!("{LANE}{list}=unit::one\n{list}=(\n  unit::two\n)\n");
+        assert_eq!(
+            declared("bounds-two-lists", &twice).map(|_| ()),
+            Err(format!(
+                "AttributeError: scripts/rust-lane.sh assigns {list} on 2 lines"
+            ))
+        );
+    }
     let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
                 echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
                 for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n\

@@ -7,6 +7,7 @@ use crate::host::serve::loop_tests::ROUND_CAP;
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Asked, Asking};
 use crate::storage::store::{Ask, Pace};
+use crate::storage::warm_sim::on_case_threads;
 
 /// `span` gives each lane job this many rounds of the stage, then moves the stage's clock to the job's landing.
 const WORK: u64 = 30;
@@ -335,16 +336,18 @@ fn cell(listing_us: u64, store_us: u64, waiting: bool) -> Lengths {
 /// listing period.
 #[test]
 fn each_duty_of_the_lane_has_its_turn_beside_a_listing_that_lasts_its_period_or_longer() {
-    for listing_us in [SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
-        for store_us in [BRISK_US, 50_000, 900_000] {
-            each_duty_ran(cell(listing_us, store_us, false));
-        }
-    }
+    let listings = [SECOND_US, 5 * SECOND_US, 10 * SECOND_US];
+    let stores = [BRISK_US, 50_000, 900_000];
+    on_case_threads(listings.len() * stores.len(), |at| {
+        each_duty_ran(cell(listings[at / 3], stores[at % 3], false));
+    });
 }
 
 #[test]
 fn a_step_due_by_need_waits_for_the_store_calls_ahead_of_it_and_for_no_listing() {
-    for store_us in [BRISK_US, 900_000] {
+    let stores = [BRISK_US, 900_000];
+    on_case_threads(stores.len(), |at| {
+        let store_us = stores[at];
         let waiting = cell(SECOND_US, store_us, true);
         let rests = Lengths {
             waiting: false,
@@ -358,7 +361,7 @@ fn a_step_due_by_need_waits_for_the_store_calls_ahead_of_it_and_for_no_listing()
                 "the storage asks for a certified end in each round: {lengths:?} {seen:?}"
             );
         }
-    }
+    });
 }
 
 /// The first write outlasts the short deadline and costs one step.

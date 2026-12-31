@@ -2225,14 +2225,14 @@ fn a_holder_s_target_that_is_no_library_is_read_from_its_one_root() {
     assert_eq!(held(&files, "library"), lacking("library"));
 }
 
-/// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
-/// that requires tests ends the judgment with a fault, so its list places no test: the cited
-/// test is a test of the library of `duo` with the control's text, no other list names it, and a
-/// lookup in every crate would admit it. An entry of that name that requires nothing places
+/// The source reader refuses the crate name `*`, and a required target's crate is one named
+/// directory. An ordinary crate of that name that requires tests ends the judgment with a fault, so
+/// its list places no test: the cited test is a test of the library of `duo` with the control's
+/// text, and no other list names it. An entry of that name that requires nothing places
 /// nothing and is passed over, whether it holds no `required` member or a map that names no
 /// target. A `required` member that is no map is the fault it is for any crate.
 #[test]
-fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
+fn a_crate_named_by_a_star_places_no_test() {
     let starred = ROOTED.replace(
         r#""bare": {"required": {"probe": {"tests": ["p::t"]}}"#,
         r#""*": {"required": {"*": {"tests": ["solo::t"]}}"#,

@@ -313,6 +313,10 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.disk.long_write()
     }
 
+    fn long_read(&self) -> u32 {
+        self.disk.long_read()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,
@@ -409,6 +413,12 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
             }
         }
         self.refill();
+    }
+
+    /// The timing driver hands nothing over here, as the trait's default does: its pick refills its own load,
+    /// which is a submission, and the cycles it times make no deadline collection.
+    fn pick_arrived(&mut self, _sink: &mut CompletionSink<'_>) -> usize {
+        0
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {

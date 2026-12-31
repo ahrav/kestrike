@@ -47,7 +47,7 @@ const CHECKED: [(&str, Option<&str>); 7] = [
 
 const HEADER: &str =
     "     Running unittests src/lib.rs (target/debug/deps/kestrike-0123456789abcdef)\n";
-const SCRIPT: &str = "CONTRACT_CASE=a::one\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=64\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\nMOUNT_CASE=(\n  a::one\n)\n";
+const SCRIPT: &str = "CONTRACT_CASE=a::one\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=64\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\nMOUNT_CASE=(\n  a::one\n)\nLAB_CASES=(\n  a::one\n)\n";
 const PINS: &str = "- rustc 1.99.0\n";
 
 fn parsed(text: &str) -> Value {
@@ -240,6 +240,10 @@ fn planted(top: &Path, job: &str) -> PathBuf {
         "workspace" => {
             write("contract.txt", one);
             write("unheld.txt", one);
+            write(
+                "lab-test.txt",
+                "test a::one ... ok\nlab commands ended: every command returned 0\n",
+            );
             let peak = "kestrike-0123456789abcdef\texit 0\t32768\t32768\n";
             write("peak-rss.txt", peak);
         }

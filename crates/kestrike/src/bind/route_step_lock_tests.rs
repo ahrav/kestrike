@@ -817,10 +817,15 @@ fn a_bind_s_rollback_waits_for_no_copy_of_the_open_file_its_hold_was_taken_on() 
 const WITHHELD: Duration = Duration::from_secs(30);
 /// The case's threshold on the whole bind whose second check refuses
 /// ahead of its listings' finish while the exit of each of its three `ip`
-/// programs is withheld. The tool runner awaits each killed program for
-/// up to its cleanup bound of 5 seconds, 15 seconds for the three, and the
-/// tracers withhold the exits for [`WITHHELD`]: the threshold stands
-/// above the first and below the second.
+/// programs is withheld. The three are this case's kernel's
+/// ([`Withholding`]), which starts a program for each listing of the
+/// check. The system kernel has started two by then, the first run of the
+/// IPv6 program and the address listing, and none for the IPv4 program,
+/// which takes one command a process and starts at its finish. The tool
+/// runner awaits each killed program for up to its cleanup bound of 5
+/// seconds, 15 seconds for the three where the system kernel's two take
+/// 10, and the tracers withhold the exits for [`WITHHELD`]: the threshold
+/// stands above the first and below the second.
 const INSIDE: Duration = Duration::from_secs(20);
 /// The bound of the case's wait for a program's end once its tracer has
 /// ended. The kernel hands a killed tracee's exit to its parent as the
@@ -1002,8 +1007,12 @@ impl Kernel for Withholding {
     /// a listing from its one scripted table, which nothing writes between
     /// two answers, so its one answer is whole; and a withheld program is
     /// dropped ahead of its feed as the first run of the system kernel's
-    /// settled listing run is, a listing run that no further run has
-    /// followed.
+    /// settled listing run of the IPv6 program is, a listing run that no
+    /// further run has followed. For the IPv4 program, which takes one
+    /// command a process, the system kernel has started no process ahead
+    /// of the finish and drops none: the program this kernel starts for
+    /// that listing is a stricter stand-in, one program more whose reap a
+    /// refused check awaits.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
@@ -1067,7 +1076,10 @@ impl Kernel for Withholding {
 /// with its exit withheld by a tracer ([`withheld`]). Ahead of that check
 /// it reads the fixture's locked entries and links a master at the ENI's
 /// device, so the check refuses with `master` ahead of its feed and leaves
-/// the three programs to their drops. It judges the bind's answer, the three
+/// the three programs to their drops. The system kernel leaves two there,
+/// since it starts the IPv4 program's processes at that program's finish:
+/// the case's kernel starts a program for that listing as well and so
+/// holds the bind to one awaited program more. It judges the bind's answer, the three
 /// locks held ahead of the check, the whole bind's time against
 /// [`INSIDE`], the locked entries behind the return and how each program
 /// ended, on `SIGKILL`, which it reads once that program's tracer has let

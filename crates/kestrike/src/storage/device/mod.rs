@@ -225,10 +225,10 @@ pub use reservation::{
 };
 pub(crate) use shape::ShapeHeld;
 pub use shape::{
-    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
-    REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, PutClass, RATE_NEED_US, REPORT_SERVICE_US,
+    ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
-pub(crate) use shape::{Follows, KindFacts, WALK_SLOTS_MOST};
+pub(crate) use shape::{Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
@@ -241,17 +241,20 @@ pub(crate) use spdk::held;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::page_reading;
 #[cfg(kestrike_lab)]
 pub(crate) use spdk::withheld;
 #[cfg(test)]
 pub(crate) use spdk::{
-    AbortOnUnwind, Call, Live, NextOwner, Scripted, ScriptedAdmin, bind_driver, calls,
+    AbortOnUnwind, Call, Live, Medium, NextOwner, Scripted, ScriptedAdmin, bind_driver, calls,
     cell_cpus_of, grant_transfer, granted_transfer, isolated, on_detach, pause, recorded_attach,
     recorded_serving_attach, refuse_submit_as_gone, scripted_answers, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_freed, scripted_medium,
-    scripted_park, scripted_qpair_requests, scripted_registers, scripted_registrants,
-    scripted_reservations, scripted_reserving, scripted_silent, scripted_silent_over,
-    scripted_table, scripted_writes, statistics_page, withdraw_with,
+    scripted_connect_host_id, scripted_device_commanded, scripted_drive, scripted_freed,
+    scripted_loss, scripted_medium, scripted_park, scripted_qpair_requests, scripted_range,
+    scripted_registers, scripted_registrants, scripted_reservations, scripted_reserving,
+    scripted_silent, scripted_silent_over, scripted_table, scripted_writes, scripted_written,
+    statistics_page, withdraw_with,
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, DeviceNotes, Drive, EbsCounters, EbsStatistics, Grown, HeadRead,

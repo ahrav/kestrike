@@ -250,7 +250,7 @@ impl<'a> Required<'a> {
     /// fault for one without `ordinary`, an `AttributeError` fault for an `ordinary`, a crate, a
     /// `required` map or a target's witnesses that are no object, the faults of [`holder`], and
     /// a `ValueError` fault for a crate named `*` whose `required` map names a target: the
-    /// source reader takes that name for every crate, and a place names one. A `required` map
+    /// source reader refuses that name, and a place names one crate directory. A `required` map
     /// of that crate that names no target places nothing and is passed over.
     ///
     /// `command` is the crate whose library the commands of the lanes `miri`, `sweep` and

@@ -3844,9 +3844,22 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     let git = calls(&case, "git");
     assert_eq!(
         git[0]["args"],
-        json!(["fetch", "--quiet", "origin", "main"])
+        json!([
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "origin",
+            "refs/heads/verified:refs/remotes/origin/verified"
+        ])
     );
-    assert_eq!(git[1]["args"], json!(["rev-parse", "origin/main"]));
+    assert_eq!(
+        git[1]["args"],
+        json!([
+            "rev-parse",
+            "--verify",
+            "refs/remotes/origin/verified^{commit}"
+        ])
+    );
     assert_eq!(
         calls(&case, "cargo")[0]["args"],
         json!([
@@ -4166,15 +4179,13 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
     );
 }
 
-/// A fetch that fails leaves `origin/main` at the head it fetched last, and
-/// the publisher builds and stores nothing until a later fetch succeeds.
+/// A failed fetch can leave a stale tracking ref. The publisher builds
+/// and stores nothing until a later fetch succeeds.
 fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     let case = Case::new("publish-fetch");
     let (stale, remote) = ("8".repeat(40), "9".repeat(40));
-    // `origin/main` names an unpublished head, and the remote has moved on;
-    // a publisher that went on after a failed fetch would build the stale
-    // head.
-    fs::write(case.dir.join("git.fetched"), &stale).expect("a stale origin/main");
+    // The stale head has no stored build. Resolving it would start Cargo.
+    fs::write(case.dir.join("git.fetched"), &stale).expect("a stale origin/verified");
     fs::write(case.dir.join("git.head"), &remote).expect("the remote head");
     fs::write(case.dir.join("git.fetch.fail"), "").expect("a failing fetch");
     let publisher = publish(&case);

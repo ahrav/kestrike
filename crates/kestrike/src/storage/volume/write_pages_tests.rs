@@ -53,6 +53,7 @@ fn the_newest_run_of_pages_waits_for_a_terminal_from_its_share_of_joined_command
         let (storage, arena) = (pages_storage(asked), arena_with(4, 20));
         let (mut volume, control) = pages(&storage, &arena);
         volume.begin_write_turn(8, 100);
+        volume.expect_company(super::super::write::Company::Waits);
         let sets = adjacent(&storage, &mut volume, &[1; 10]);
         control.clear_capture();
         for at in 0..out {

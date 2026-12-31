@@ -4663,3 +4663,33 @@ mod places;
 
 #[path = "write_pages_tests.rs"]
 mod pages;
+
+/// The page behind a run belongs to the run from its segment's join on. A page that was lent out and painted and
+/// that no segment joined leaves the run's command at one unit, and its set's own segment then goes whole.
+#[test]
+fn a_page_lent_behind_a_run_that_no_segment_joins_is_no_part_of_the_run_s_command() {
+    let (storage, arena) = (joined_storage(JOIN), arena_with(4, 6));
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 1]);
+    control.clear_capture();
+    assert!(
+        volume.page_behind_run(sets[0].1).is_none(),
+        "no run is open"
+    );
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    let (_, page) = (volume.page_behind_run(sets[1].1)).expect("the page behind the run");
+    assert_eq!(page.len(), IO_UNIT);
+    page.fill(paint(3));
+    volume.flush_writes();
+    assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 1), Ok(()));
+    volume.flush_writes();
+    let at = |index: usize| device_byte(&storage, sets[index].0.locator()) as u64;
+    assert_eq!(accepted_writes(&control), [(at(0), UNIT), (at(1), UNIT)]);
+    control.tick(2);
+    poll(&mut volume, &mut Vec::with_capacity(4));
+    let stored = |index: usize| control.device(at(index) as usize, IO_UNIT);
+    assert_eq!(
+        [stored(0), stored(1)],
+        [vec![paint(0); IO_UNIT], vec![paint(1); IO_UNIT]]
+    );
+}
