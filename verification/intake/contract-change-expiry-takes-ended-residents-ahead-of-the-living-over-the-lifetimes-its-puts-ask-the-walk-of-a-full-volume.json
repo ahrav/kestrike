@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-expiry-takes-ended-residents-ahead-of-the-living-over-the-lifetimes-its-puts-ask-the-walk-of-a-full-volume",
+  "kind": "contract-change",
+  "changed": "The invariant of expiry-takes-ended-residents-ahead-of-the-living-over-the-lifetimes-its-puts-ask said that a step reads at most 16 slots of the walk behind the eight hands. On a full volume that joins its writes, more lifetimes than hands left ended residents standing while living ones were evicted. The bound of the walk on a volume that lacks at most four units and slots is now what the call's steps cover beside the evictions that the volume lacks and the looks that each needs, and 16 slots at the least; behind 16,384 slots in a row with no victim it is 16 again until the walk meets one. Every other volume walks as before. The clauses on the hands, the clock, the rest and the restarted owner stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "expiry-takes-ended-residents-ahead-of-the-living-over-the-lifetimes-its-puts-ask",
+    "reason": "Five cases join the record. One holds the share of living residents that leave under 64 lifetimes, one is its control on a volume that joins no writes, one holds that several fills a call find room beside few residents that end, one holds that a call beside four reads a fill still finds its victim, and one holds the end of the long walk and its return. The case of 64 lifetimes fails on the former walk; that of several fills a call fails where the walk leaves the steps of one eviction alone; that of the reads fails where it leaves no looks and where it does not see the marks of the reads."
+  }
+}
