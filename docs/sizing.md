@@ -620,9 +620,9 @@ The layout follows `keys_max` and no budget, so a start under a changed
 simulated device, owners of 8,000,000 and of 20,000,000 keys started cold,
 loaded a checkpoint of every key, wrote a checkpoint of their own and started
 warm from it. No device has run an owner above the first table's keys. The
-plan's times stand as they were: the delta region's blocks, the roll cap and the
-capture ceiling are constants, and the pace of a capture pass's unit writes is a
-constant of the device kind, so a pass over more entries takes longer in
+plan's times stand as they were: the delta region's blocks, the roll cap and
+the capture ceiling are constants, and the pace of a capture pass's unit writes
+is a constant of the device kind, so a pass over more entries takes longer in
 proportion. A unit's write and its read-back take 8,192 bytes of the recovery
 share, and the share sets the interval between unit writes. A pass on an EBS
 volume and on a rotating disk writes one unit of 41 entries each 122,071
@@ -630,39 +630,67 @@ nanoseconds, under a share of 64 MiB a second. On a rotating disk it does so
 while the journal presses it, while a stop, a roll or the tenure's first
 publication waits for it, and where a slower pass would let in half the delta
 region or more at the tenure's own pace. Any other pass there takes 2 MiB a
-second, one unit each 3,906,250 nanoseconds: 39 s for 410,000 entries, and above
-629,760 entries longer than the capture ceiling. Above 3,358,679 entries its
-paced writes alone pass the roll cap of 10 seconds. Above 20,152,197 entries the
-paced writes alone pass the capture ceiling of 60 seconds, and passes run back
-to back where each lets in more than a quarter of the region's blocks, above 273
-blocks a second over a region of 65,536 and 1,092 over one of 262,144; an owner
-of fewer changes starts a pass once for each quarter of the region ([How a
-tenure ends](#how-a-tenure-ends)). A pass started ahead of the journal's bound
-reads the publication owed until it ends. Where its host reports each 10 s, a
-pass of 60 seconds or more stands in six reports in a row, on which the ticket
-`publication-stuck` names a sound owner
+second, one unit each 3,906,250 nanoseconds: 39 s for 410,000 entries, and
+above 629,760 entries longer than the capture ceiling. Above 3,358,679 entries
+its paced writes alone pass the roll cap of 10 seconds. Above 20,152,197
+entries the paced writes alone pass the capture ceiling of 60 seconds, and
+passes run back to back where each lets in more than a quarter of the region's
+blocks. A pass of just 60 seconds does so from 69 blocks a second on over the
+16,387 of a volume that an earlier build laid out, from 274 on over a region of
+65,536 and from 1,093 on over one of 262,144, and a longer pass at fewer; an
+owner of fewer changes starts a pass once for each quarter of the region ([How
+a tenure ends](#how-a-tenure-ends)). A pass started ahead of the journal's
+bound reads the publication owed until it ends. Where its host reports each 10
+s, a pass of 60 seconds or more stands in six reports in a row, on which the
+ticket `publication-stuck` names a sound owner
 ([RB-route-recovery](runbooks/failover/RB-route-recovery.md)): over more than
 20,152,197 entries the paced writes alone take that long. On an NVMe device a
 unit comes each 40,960 nanoseconds, and each 15,360 while the journal presses,
 so the two counts are 10,009,740 and 60,058,563.
 
+Those counts hold the writes alone. The plan reckons a pass with its walk over
+the keys as well, 840 nanoseconds a key on an EBS volume and on a rotating disk
+and 4,250 on an NVMe device (`pass_ns` in `crates/kestrike/src/host/plan.rs`). By
+that rule a pass reaches the 60 seconds from these counts of keys on:
+
+| Kind | Paced | While the journal presses |
+| --- | --- | --- |
+| `ebs`, 2,147,483,648 stated bytes a second or fewer, or none | 15,717,693 | 37,870,594 |
+| `ebs`, 4,194,304,000 stated bytes a second | 15,717,693 | 49,136,105 |
+| `nvme` | 11,430,681 | 12,973,996 |
+| `hdd` | 15,717,693 | 15,717,693 |
+| `hdd`, a pass that nothing waits for | 624,185 | |
+
+A pass that outlasts the ceiling goes on to its end. The ceiling counts from a
+pass's start and is read only while no pass runs (`CapturePolicy::due` in
+`crates/kestrike/src/storage/recovery/capture_policy.rs`), so it ends no pass and
+starts none anew inside one.
+
 On an EBS volume and on a rotating disk the same pace bounds the fills
-beside a pass. A tenure of 8,000,000 keys holds at most the 65,539 blocks of
-its delta region above its last settled cut
-([How a tenure ends](#how-a-tenure-ends)), past that room each PUT ends
-failed until the tenure rolls or a pass's publication settles, and a roll
-starts only while no pass runs (`Duties::roll_starts` in
-`crates/kestrike/src/host/duties_roll.rs`). So the fills past the room fail
-until a pass that is open at the room's end settles. A pass spans as many
+beside a pass. A tenure of 8,000,000 keys holds at most the 65,539 blocks
+of its delta region above its last settled cut ([How a tenure
+ends](#how-a-tenure-ends)), past that room each PUT waits for room in the
+journal. Ahead of its upload it waits for `run_wait_us` behind its
+client's last ask at the longest (`journal_until` in
+`crates/kestrike/src/net/put.rs`), and both ahead of its upload and behind
+it until 3 ms ahead of its own deadline at the latest. It ends failed
+where it has no room by then. A pass's publication and a suffix step free
+room, and a PUT goes on once there is enough for its own record beside
+those already granted. At the bound of the tenure itself a PUT ends failed
+at once, and the next tenure takes a new one. A roll starts only while no
+pass runs (`Duties::roll_starts` in
+`crates/kestrike/src/host/duties_roll.rs`). So the fills past the room
+wait for a pass that is open at the room's end, or for a suffix step, to
+free it, and those whose wait ends first end failed. A pass spans as many
 blocks of the room as the log writes in its time, and it spans half the
-room, 32,769 blocks, from that count over the pass's time: 1,374 blocks a
-second at 8,000,000 keys, whose pass takes 23.8 s, which is 1,374 fills a
-second where each fill takes a block of its own. Over the 16,387 blocks of a
-volume that an earlier build laid out it is 343, and over the 262,147 of a new
-rotating disk of 4,370 GiB or more 5,498. From that rate on, every
-pass that starts in the second half of the room is still open at the room's
-end. The figure is arithmetic over the plan's values, and no run on a drive or on a simulated device stands behind
-it.
+room, 32,769 blocks, from that count over the pass's time: 1,375 blocks a
+second at 8,000,000 keys, whose pass takes 23.8 s, which is 1,375 fills a
+second where each fill takes a block of its own. Over the 16,387 blocks of
+a volume that an earlier build laid out it is 344, and over the 262,147 of
+a new rotating disk of 4,370 GiB or more 5,499. From that rate on, every
+pass that starts in the second half of the room is still open at the
+room's end. The figure is arithmetic over the plan's values, and no run on
+a drive or on a simulated device stands behind it.
 
 A requested exit takes the time of the passes it meets, and its cap of 10
 seconds counts from the request's receipt (`Duties::roll_start` and
