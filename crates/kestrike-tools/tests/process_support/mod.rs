@@ -2,8 +2,9 @@
 //!
 //! A case reads a marker its stand-in wrote through [`marker`], which opens the file once without
 //! blocking, requires a regular file and bounds its size. It names a process it may signal by a
-//! [`Pinned`], a pidfd: one opened on a child the case holds unreaped, or one opened on a published id
-//! and confirmed by the case's token in that process's environment. A signal through the pidfd reaches
+//! [`Pinned`], a pidfd: one opened on a child the case holds unreaped, one that a child opened on itself
+//! and handed over, or one opened on a published id and confirmed by the case's token in that process's
+//! environment. A signal through the pidfd reaches
 //! that process alone, even if the kernel reassigns its PID. A case polls a child it holds
 //! unreaped through [`report`], which makes one nonblocking `waitid` call and returns `None` when
 //! `waitid` succeeds with no report.
@@ -599,6 +600,32 @@ impl Pinned {
             },
             Err(error) => panic!("the child {pid} is pinned: {error}"),
         }
+    }
+
+    /// `handed` pins the process `id` by `held`, a pidfd that the caller was given, and opens no
+    /// process by the id. It makes the checks of [`opened`] on `held`: `/proc` numbers this process
+    /// in its own PID namespace and shows `id` for the descriptor ([`shows`]).
+    ///
+    /// # Errors
+    ///
+    /// The error of a record's read, and `InvalidData` for a `/proc` of another PID namespace and
+    /// for a `held` that is no pidfd or whose process has another id or is reaped. A refusal
+    /// closes `held` and sends its process no signal.
+    pub(crate) fn handed(id: u32, held: OwnedFd) -> io::Result<Self> {
+        let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+        let root = proc_root()?;
+        let device = own_namespace(&root)?;
+        if !shows(&root, held.as_raw_fd(), pid, device)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("/proc does not show the given descriptor as a pidfd of the process {pid}"),
+            ));
+        }
+        Ok(Self {
+            pid,
+            held,
+            armed: true,
+        })
     }
 
     /// `carrying` returns
@@ -1768,6 +1795,53 @@ fn an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption() 
         closed(dead),
         "{leg}: the refusal left a descriptor at {dead}"
     );
+}
+
+/// Gives [`Pinned::handed`] `held`, which is no handle on the process `id`, and requires that it is
+/// refused by what `/proc` shows of it and closed. A caller runs in a process of its own, where no
+/// other case takes the closed number.
+fn refused_and_closed(id: u32, held: OwnedFd) {
+    let number = held.as_raw_fd();
+    let refused = Pinned::handed(id, held).map(Pinned::released);
+    let left = closed(number);
+    let refused = refused.expect_err("a descriptor that is no handle on the process is pinned");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    let told = format!("does not show the given descriptor as a pidfd of the process {id}");
+    assert!(refused.to_string().contains(&told), "{refused}");
+    assert!(left, "the refusal left the descriptor {number} open");
+}
+
+/// The other child ends with status 0 at the end of its standard input, which its wait closes. A
+/// refusal that drops an armed pin sends it `SIGKILL` ahead of that, and its status names the signal.
+#[test]
+fn a_handle_on_another_child_than_the_id_names_is_refused_and_closed() {
+    use std::process::{Command, Stdio};
+    let name = "a_handle_on_another_child_than_the_id_names_is_refused_and_closed";
+    if leg(name, &["handle"]).is_none() {
+        return;
+    }
+    let [named, mut other] = [(); 2].map(|()| {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "read line; exit 0"])
+            .stdin(Stdio::piped())
+            .spawn();
+        Reaped(child.expect("premise: the shell starts"))
+    });
+    let id = libc::pid_t::try_from(other.0.id()).expect("a process id fits pid_t");
+    let held = opened(id).expect("premise: a child's pidfd is owned");
+    refused_and_closed(named.0.id(), held);
+    let status = other.0.wait().expect("the other child is reaped");
+    assert!(status.success(), "the other child ended with {status}");
+}
+
+#[test]
+fn a_pipe_in_a_handle_s_place_is_refused_and_closed() {
+    let name = "a_pipe_in_a_handle_s_place_is_refused_and_closed";
+    if leg(name, &["pipe"]).is_none() {
+        return;
+    }
+    let (reader, _writer) = piped();
+    refused_and_closed(std::process::id(), reader.into());
 }
 
 #[test]
