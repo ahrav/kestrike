@@ -630,7 +630,9 @@
 //!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended ahead of the kill,
 //!   with the supervisor in its backoff or with a later child started, gives the same state of the unit
 //!   and no such line, and a process that the signal did not end gives none either, since the line
-//!   starts the standby's role: the cycle is then not met, by words that name the group's processes.
+//!   starts the standby's role: the cycle is then not met, by the child's words where the record's
+//!   child has no end and its process runs, and by words that name the group's processes where the
+//!   group holds one.
 //!   The record cannot show a child that ended unreaped: a child that had exited and
 //!   stood unreaped at the kill has no `end` line, as a killed child has none where its supervisor ended
 //!   with it. The case then holds the unit masked for
@@ -832,7 +834,9 @@
 //! hugepage directory by a descriptor's path alone. The owner program's `kill` takes the newest child
 //! of the record anew behind the checks, so a child that ended between the check and that call hands
 //! the signal to its successor, which the case finds only behind the signal. The takeover's signal
-//! reaches every process of the unit's control group, which no look reads ahead of it. A program
+//! reaches every process of the unit's control group. The walk of the process table reads which
+//! processes stand in that group, to pass over them, and no look holds a process of the group to the
+//! supervisor or to the record's child ahead of the signal. A program
 //! that does not start, the service manager or the owner program, ends the case in a panic, which
 //! leaves the marker, the mask and the unit as they stand. Which of a case's closures is the checks,
 //! which the acts ahead of the signal's command and which that command stands in the two host cases
