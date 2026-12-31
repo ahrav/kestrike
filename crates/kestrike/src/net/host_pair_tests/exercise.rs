@@ -461,16 +461,19 @@
 //! does. So between `kill` and `supervised-restart` the case follows the starts behind the kill in the
 //! supervisor's record, and reads the mark of the running boot once, behind the `end` line of the first
 //! child behind the killed one and never ahead of it, since a proof that passes removes the mark ahead
-//! of its own end:
+//! of its own end. A child serves only while it runs: it reached `Serving`, the record holds no `end`
+//! line of it, and its process runs.
 //!
-//! - That child reaches `Serving`: the case goes on.
-//! - It ends at status 10 and the state directory holds no mark: its proofs passed. The child behind it
-//!   decides. It reaches `Serving`, and the case goes on; it ends with no `Serving`, by any end, and the
-//!   cycle is not met.
+//! - That child serves: the case goes on.
+//! - It ends at status 10 and the state directory holds no mark, on a host whose IOMMU class lists no
+//!   unit, as the look ahead of the signal read it: its proofs passed. The child behind it decides. It
+//!   serves, and the case goes on; it ends, behind a service or with none, and the cycle is not met.
+//!   On a host whose class lists a unit or did not read, no owner lays a mark and no start proves
+//!   under one: the cycle is not met, and the line states the class.
 //! - It ends at status 10 and the mark of the running boot stands, or the mark did not read, which
 //!   counts as a mark that stands: its proof was refused, or is not shown to have passed. The cycle is
 //!   not met.
-//! - It ends by any other end with no `Serving`: the cycle is not met.
+//! - It ends by any other end, behind a service or with none: the cycle is not met.
 //!
 //! Each outcome prints one line, `observe: restart: ...`, with the child's incarnation and its end.
 //! Where the cycle is not met the case asks the unit's stop once, through `stop`, sends no signal,
@@ -482,6 +485,17 @@
 //! turned down, incarnation=N`, from the record as it reads behind the stop: a child behind a refused
 //! proof or behind another end, and a fourth child behind a proof that passed. No recorded run has
 //! shown a restart under the mark.
+//!
+//! Every other reading behind the marker that does not show the cycle takes that same end, the unit's
+//! stop asked once, the rows of what stands behind it and the failure, with a line of its own,
+//! `observe: kill: the cycle is not met: ...` or `observe: restart: the cycle is not met: ...`. A
+//! `kill` that ends above 0 may have sent a signal: the case prints `RUN signal unread` and takes
+//! that end. So does a `supervised-restart` that ends above 0, a restart's line that does not name the
+//! child of the readiness line, and, ahead of the case's own `stop`, a record whose newest child is
+//! not the one that served behind the kill or holds that child's end. In the owner's case of a
+//! takeover a mask that ends above 0 stands ahead of the signal: the case removes its marker, prints
+//! `kill skipped:` with the mask's status and fails; a kill of the unit that ends above 0 prints `RUN
+//! signal unread` and takes the end of a cycle that is not met.
 //!
 //! No run of either case on a host is recorded. The lab build answers each command line a case sends, and
 //! the owner program's `reset --config FILE fresh` seeds a fresh volume's records in the table its
@@ -576,9 +590,10 @@
 //!   state and that hold end inside the owner's own deadline where the minute begins no later than
 //!   2,100 s behind the case's start. It runs no `stop`,
 //!   since no process of the unit is left, and no unmask: the mask ends with the running boot.
-//!   The two ends follow from two readings of the host behind the hold: whether the host's IOMMU class
-//!   lists no unit, as the bind tool reads it, and whether the mark of the running boot stands in the
-//!   state directory, which a killed owner leaves where it laid one. Without that mark, and on every
+//!   The two ends follow from two readings of the host: whether the host's IOMMU class
+//!   lists no unit, as the bind tool reads it, read ahead of the kill, and whether the mark of the
+//!   running boot stands in the
+//!   state directory behind the hold, which a killed owner leaves where it laid one. Without that mark, and on every
 //!   host that reads an IOMMU unit or whose class does not read, the case releases the binding and ends
 //!   on `observe: release status 0 ...`, behind the tool's one verdict `released`: under the mark on
 //!   such a host the release is refused and the case fails. Under the mark on a host that reads no
@@ -778,7 +793,8 @@
 //!   unit stopped` where it reads `inactive` or `failed`, `unread` where the read failed, and the
 //!   state's own word otherwise. The host stays reserved: `RUN marker kept <boot>`. And the places
 //!   that start could write are read again while no owner holds the lock: `RUN lock free|held|unread`,
-//!   by a walk of the host's processes; `RUN place watermark-log`, `this-cycle` where the log holds
+//!   by a walk of the host's processes, `unread` where a process holds a descriptor of the lock's
+//!   file whose `fdinfo` did not read; `RUN place watermark-log`, `this-cycle` where the log holds
 //!   shard 1's mark at generation 1 and its coverage pages alone, with whatever attempts the cycle's
 //!   own opens left; `RUN place local-record`, `this-cycle` where one stands, behind a look ahead of
 //!   the start that showed none; and `RUN place state-directory`, `this-cycle` only where both read
@@ -3841,8 +3857,9 @@ enum Followed {
     /// The first child behind the killed one ended at status 10 and the mark is not read: it is read
     /// now, behind that child's `end` line, once.
     Mark,
-    /// A child behind the killed one serves: the case goes on, with this line.
-    Serves(String),
+    /// A child behind the killed one serves: the case goes on, with this line and that child's
+    /// incarnation.
+    Serves(String, u64),
     /// The cycle is not met: the unit is stopped, with this line.
     Unmet(String),
 }
@@ -3851,15 +3868,19 @@ enum Followed {
 /// the children of the supervisor's record in its order, and `mark`, the one reading of the mark of the
 /// running boot behind the `end` line of the first child behind the killed one: `Some(true)` where it
 /// stands, `Some(false)` where the state directory holds no mark, `None` inside where the reading failed
-/// or the mark is no mark of the running boot, and `None` outside while it is not made.
+/// or the mark is no mark of the running boot, and `None` outside while it is not made. `iommu` is the
+/// host's read of its IOMMU class, as the look ahead of the signal read it, and `running` whether a
+/// child's process runs. A child serves only while it runs: it reached `Serving`, the record holds no
+/// `end` line of it, and its process runs.
 ///
-/// - The first child behind the killed one reached `Serving`: the case goes on.
-/// - It ended at status 10 and no mark stands: its proofs passed and lifted the mark. The child behind
-///   it decides: it reached `Serving`, and the case goes on; it ended with no `Serving`, by any end, and
-///   the cycle is not met.
+/// - The first child behind the killed one serves: the case goes on.
+/// - It ended at status 10 and no mark stands, on a host whose IOMMU class lists no unit: its proofs
+///   passed and lifted the mark. The child behind it decides: it serves, and the case goes on; it ended,
+///   with or without a service, and the cycle is not met. On a host whose class lists a unit or did not
+///   read, no owner lays a mark and no start proves under one: the cycle is not met, with the class.
 /// - It ended at status 10 and the mark stands, or the mark did not read: its proof was refused, or is
 ///   not shown to have passed. The cycle is not met.
-/// - It ended by any other end with no `Serving`: the cycle is not met.
+/// - It ended by any other end, behind a service or with none: the cycle is not met.
 ///
 /// A start that stands behind a start that was turned down, which is a child behind the second or the
 /// third of those and a fourth child behind the first one's proof, is named in the line: the
@@ -3869,6 +3890,8 @@ fn followed(
     runs: &[crate::bind::supervise::Run],
     serving: &str,
     mark: Option<Option<bool>>,
+    iommu: Option<bool>,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
 ) -> Followed {
     use crate::bind::supervise::{Run, Waited};
     let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
@@ -3895,9 +3918,11 @@ fn followed(
     };
     let number = second.start.incarnation.get();
     let ended = |run: &Run| run.end.as_ref().map(|end| end.waited);
+    let serves = |run: &Run| run.end.is_none() && run.serving_us.is_some() && running(run);
     let second_line = format!("the start behind the kill, incarnation={number}");
-    if second.serving_us.is_some() {
-        return Followed::Serves(format!("observe: restart: {second_line}, serves"));
+    if serves(second) {
+        let line = format!("observe: restart: {second_line}, serves");
+        return Followed::Serves(line, number);
     }
     let proved = match (ended(second), mark) {
         (None, _) if rest.is_empty() => return Followed::Pending,
@@ -3907,10 +3932,23 @@ fn followed(
                 &[],
             );
         }
-        (Some(Waited::Exit(10)), None) => return Followed::Mark,
-        (Some(Waited::Exit(10)), Some(Some(false))) => {
-            format!("{second_line}, ended at exit=10 and left no mark: its proofs passed")
+        (Some(end), _) if second.serving_us.is_some() => {
+            return unmet(format!("{second_line}, served and ended at {end}"), rest);
         }
+        (Some(Waited::Exit(10)), None) => return Followed::Mark,
+        (Some(Waited::Exit(10)), Some(Some(false))) => match iommu {
+            Some(false) => {
+                format!("{second_line}, ended at exit=10 and left no mark: its proofs passed")
+            }
+            class => {
+                let class = ["unread", "present"][usize::from(class == Some(true))];
+                let what = format!(
+                    "ended at exit=10 and left no mark on a host whose IOMMU class reads {class}: \
+                     a proof under the mark is a host with no IOMMU's alone"
+                );
+                return unmet(format!("{second_line}, {what}"), rest);
+            }
+        },
         (Some(Waited::Exit(10)), Some(Some(true))) => {
             let what =
                 "ended at exit=10 beside the mark of the running boot: its proof was refused";
@@ -3933,14 +3971,19 @@ fn followed(
     };
     let number = third.start.incarnation.get();
     let third_line = format!("the start behind it, incarnation={number}");
+    if serves(third) {
+        let line = format!("observe: restart: {proved}; {third_line}, serves");
+        return Followed::Serves(line, number);
+    }
     match ended(third) {
-        _ if third.serving_us.is_some() => {
-            Followed::Serves(format!("observe: restart: {proved}; {third_line}, serves"))
-        }
         None if more.is_empty() => Followed::Pending,
         None => unmet(
             format!("{proved}; {third_line}, has no end line and a start stands behind it"),
             &[],
+        ),
+        Some(end) if third.serving_us.is_some() => unmet(
+            format!("{proved}; {third_line}, served and ended at {end}"),
+            more,
         ),
         Some(end) => unmet(
             format!("{proved}; {third_line}, ended at {end} with no service"),
@@ -3949,13 +3992,26 @@ fn followed(
     }
 }
 
+/// What a follower of the starts behind a kill reads of its host beside the supervisor's record.
+struct Follower<'f> {
+    /// The host's read of its IOMMU class, as the look ahead of the signal read it.
+    iommu: Option<bool>,
+    /// Whether the process of a child of the record runs.
+    running: &'f dyn Fn(&crate::bind::supervise::Run) -> bool,
+    /// The mark of the running boot as [`followed`] takes it.
+    marked: &'f mut dyn FnMut() -> Option<bool>,
+    /// Asks the unit's stop through the owner program's `stop` and gives its status.
+    stop: &'f mut dyn FnMut() -> Option<i32>,
+    /// Waits between two looks at the record.
+    pause: &'f mut dyn FnMut(),
+}
+
 /// Follows the starts behind the kill of the second owner-side case until [`followed`] decides, and gives
-/// the lines of the run's record: `recorded` reads the children of the supervisor's record, `None` where
-/// it did not read; `marked` reads the mark of the running boot as [`followed`] takes it, and is called
-/// once, behind a record that holds the `end` line of the first child behind the killed one; `stop` asks
-/// the unit's stop through the owner program's `stop` and gives its status; `pause` waits between two
-/// looks. Where the cycle is not met it asks the stop once, sends no signal, and reads the record once
-/// more behind the stop, so that a start which began ahead of the stop is named.
+/// the lines of the run's record with the incarnation of the child that serves: `recorded` reads the
+/// children of the supervisor's record, `None` where it did not read, and `host` gives the follower's
+/// other reads and acts. The mark is read once, behind a record that holds the `end` line of the first
+/// child behind the killed one. Where the cycle is not met it asks the stop once, sends no signal, and
+/// reads the record once more behind the stop, so that a start which began ahead of the stop is named.
 ///
 /// # Errors
 ///
@@ -3963,24 +4019,24 @@ fn followed(
 fn restart_followed(
     serving: &str,
     recorded: &mut dyn FnMut() -> Option<Vec<crate::bind::supervise::Run>>,
-    marked: &mut dyn FnMut() -> Option<bool>,
-    stop: &mut dyn FnMut() -> Option<i32>,
-    pause: &mut dyn FnMut(),
-) -> Result<Vec<String>, Vec<String>> {
+    host: Follower<'_>,
+) -> Result<(Vec<String>, u64), Vec<String>> {
     let unread = || {
         let what = "the supervisor's record does not read";
         Followed::Unmet(format!(
             "observe: restart: the cycle is not met: {what}; the unit is stopped"
         ))
     };
+    let judge = |runs: Vec<crate::bind::supervise::Run>, mark| {
+        followed(&runs, serving, mark, host.iommu, host.running)
+    };
     let mut mark = None;
     let mut lines = Vec::new();
     loop {
-        let judged = recorded().map_or_else(unread, |runs| followed(&runs, serving, mark));
-        match judged {
-            Followed::Pending => pause(),
+        match recorded().map_or_else(unread, |runs| judge(runs, mark)) {
+            Followed::Pending => (host.pause)(),
             Followed::Mark => {
-                let read = marked();
+                let read = (host.marked)();
                 let word = match read {
                     Some(false) => "absent",
                     Some(true) => "stands",
@@ -3989,14 +4045,13 @@ fn restart_followed(
                 lines.push(row("RUN", &["mark", "2", word]));
                 mark = Some(read);
             }
-            Followed::Serves(line) => {
+            Followed::Serves(line, incarnation) => {
                 lines.push(line);
-                return Ok(lines);
+                return Ok((lines, incarnation));
             }
             Followed::Unmet(line) => {
-                let status = stop();
-                let again = recorded().map(|runs| followed(&runs, serving, mark));
-                let line = match again {
+                let status = (host.stop)();
+                let line = match recorded().map(|runs| judge(runs, mark)) {
                     Some(Followed::Unmet(behind)) => behind,
                     _ => line,
                 };
@@ -4010,9 +4065,63 @@ fn restart_followed(
     }
 }
 
+/// Holds the supervisor's record, as it reads ahead of a case's own stop, to the child that the
+/// follower named: the record's newest child is the child of the incarnation `served` and has no
+/// `end` line.
+///
+/// # Errors
+///
+/// What the record holds in that child's place: no reading, no child, a newer child, or that child's
+/// end.
+fn still_served(runs: Option<&[crate::bind::supervise::Run]>, served: u64) -> Result<(), String> {
+    let runs = runs.ok_or("the supervisor's record does not read ahead of the case's stop")?;
+    let newest = runs
+        .last()
+        .ok_or("the supervisor's record holds no child")?;
+    let number = newest.start.incarnation.get();
+    match (number == served, newest.end.as_ref()) {
+        (true, None) => Ok(()),
+        (true, Some(end)) => Err(format!(
+            "the child that served behind the kill, incarnation={served}, ended at {} ahead of \
+             the case's stop",
+            end.waited
+        )),
+        (false, _) => Err(format!(
+            "the newest child of the supervisor's record, incarnation={number}, is not the one \
+             that served behind the kill, incarnation={served}"
+        )),
+    }
+}
+
+/// The line of an end where the cycle is not met behind the kill's marker, outside the follower's own:
+/// `phase` is `kill` or `restart`, `what` the reading that ended the cycle, and `stop` the status of
+/// the one stop that the case asked of its unit.
+fn unmet_line(phase: &str, what: &str, stop: Option<i32>) -> String {
+    let stopped = match stop {
+        Some(0) => String::new(),
+        other => format!("; the stop ended at {other:?}"),
+    };
+    format!("observe: {phase}: the cycle is not met: {what}; the unit is stopped{stopped}")
+}
+
+/// Ends a kill form whose cycle is not met behind its marker: asks the stop of the unit that reads
+/// `config` once, through `binary`'s `stop`, sends no signal, prints the line of the end
+/// ([`unmet_line`]) and the rows of what stands behind that stop ([`unmet_rows`]), and fails with the
+/// line. The marker of exclusive use stays.
+fn unmet_end(phase: &str, what: &str, binary: &str, config: &str, state: &std::path::Path) -> ! {
+    let status = ran(binary, &["stop", "--config", config]).0;
+    let line = unmet_line(phase, what, status);
+    eprintln!("{line}");
+    for row in unmet_rows(config, state) {
+        eprintln!("{row}");
+    }
+    panic!("{line}");
+}
+
 /// The starts behind the kill of the second owner-side case on this host ([`restart_followed`]), whose
-/// lines it prints: the supervisor's record of `state`, the mark of the boot in `state` beside the
-/// running boot's id, and the stop through `binary`'s `stop` of the unit that reads `config`. A mark
+/// lines it prints, and the incarnation of the child that serves: the supervisor's record of `state`,
+/// the mark of the boot in `state` beside the running boot's id, the host's IOMMU class `iommu` as the
+/// look read it, and the stop through `binary`'s `stop` of the unit that reads `config`. A mark
 /// counts as gone only where the state directory holds none; one that is no mark of the running boot,
 /// and one beside a boot id that did not read, did not read.
 ///
@@ -4020,7 +4129,13 @@ fn restart_followed(
 ///
 /// With the line of a cycle that is not met, printed first. The unit was asked to stop, no signal was
 /// sent, and the marker of exclusive use stays.
-fn restarted(binary: &str, config: &str, state: &std::path::Path, serving: &str) {
+fn restarted(
+    binary: &str,
+    config: &str,
+    state: &std::path::Path,
+    serving: &str,
+    iommu: Option<bool>,
+) -> u64 {
     let mut recorded = || crate::bind::supervise::recorded(state).ok();
     let mut marked = || {
         use crate::bind::MarkedBoot;
@@ -4033,21 +4148,31 @@ fn restarted(binary: &str, config: &str, state: &std::path::Path, serving: &str)
     };
     let mut stop = || ran(binary, &["stop", "--config", config]).0;
     let mut pause = || std::thread::sleep(Duration::from_millis(250));
-    let lines = restart_followed(serving, &mut recorded, &mut marked, &mut stop, &mut pause);
-    let (lines, met) = match lines {
-        Ok(lines) => (lines, true),
-        Err(lines) => (lines, false),
+    let host = Follower {
+        iommu,
+        running: &crate::bind::supervise::running,
+        marked: &mut marked,
+        stop: &mut stop,
+        pause: &mut pause,
     };
-    for line in &lines {
-        eprintln!("{line}");
-    }
-    if !met {
-        // What stands behind the stop: the record, the unit, the marker and the state directory.
-        for row in unmet_rows(config, state) {
-            eprintln!("{row}");
+    match restart_followed(serving, &mut recorded, host) {
+        Ok((lines, served)) => {
+            for line in lines {
+                eprintln!("{line}");
+            }
+            served
+        }
+        Err(lines) => {
+            for line in &lines {
+                eprintln!("{line}");
+            }
+            // What stands behind the stop: the record, the unit, the marker and the state directory.
+            for row in unmet_rows(config, state) {
+                eprintln!("{row}");
+            }
+            panic!("{}", lines.last().map_or("", String::as_str));
         }
     }
-    assert!(met, "{}", lines.last().map_or("", String::as_str));
 }
 
 /// The rows of an end where the cycle is not met ([`Unmet::rows`]), read on this host behind the stop
@@ -4072,14 +4197,11 @@ fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     let marker = marker.and_then(|marker| crate::bind::Host::bytes_of(&marker, OPEN_BYTES));
     let lock = std::fs::canonicalize(state.join(crate::bind::LOCK_NAME)).ok();
     let table = processes(std::path::Path::new("/proc")).ok();
-    let holds = |process: &Process, lock: &std::path::Path| {
-        let pid = process.pid;
-        let theirs =
-            |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
-        holds_lock(process, lock, &theirs)
+    let theirs = |pid: u32, number: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok()
     };
     let held = (table.as_deref().zip(lock.as_deref()))
-        .map(|(table, lock)| table.iter().any(|process| holds(process, lock)));
+        .and_then(|(table, lock)| lock_held(table, lock, &theirs));
     let log = state.join(crate::host::owner_store::WATERMARK_NAME);
     let log = crate::bind::Host::bytes_of(&log, crate::storage::store::Watermark::FILE_MAX);
     let entries = listed(state);
@@ -4276,27 +4398,53 @@ fn minute_named(word: &dyn Fn(&str) -> Option<String>, now: u64) -> Result<u64, 
     }
 }
 
+/// What the acts of a kill's signal gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sent {
+    /// The signal's command ended at status 0.
+    Signalled,
+    /// An act ahead of the signal's command ended otherwise than at 0, with its words: no signal was
+    /// sent.
+    Held(String),
+    /// The signal's command ended otherwise than at 0, with its words: a signal may have been sent.
+    Unknown(String),
+}
+
+/// Why a kill gave no row of a signal that was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unsent {
+    /// No signal was sent: the line `kill skipped: ...` with its reason.
+    Skipped(String),
+    /// The signal's command ended otherwise than at 0, with its words: a signal may have been sent,
+    /// and the cycle is not met.
+    Unknown(String),
+}
+
 /// Sends a kill's one signal inside the minute whose first second is `minute`, and gives the signal's
 /// row with the second of UTC read right behind it. `now` reads the second of UTC and `pause` waits
 /// the seconds it is given. The wait ends where a reading of the clock stands inside the minute.
 /// Inside the minute `checks` runs every check that stands ahead of a kill, in their order, and ends
 /// the case itself where one refuses. The clock is read once more behind them, and only inside the
-/// minute `signal` sends the signal.
+/// minute `signal` makes the signal's acts.
 ///
 /// # Errors
 ///
-/// The line `kill skipped: the minute has passed`, with no signal sent: where the minute's last second
-/// has passed when the wait would start or at a later look of the wait, with no check run; and where
-/// the checks end behind that second, behind `unmark`, which ends the reservation that the checks made.
+/// [`Unsent::Skipped`] with the line `kill skipped: the minute has passed`, with no signal sent: where
+/// the minute's last second has passed when the wait would start or at a later look of the wait, with
+/// no check run; and where the checks end behind that second, behind `unmark`, which ends the
+/// reservation that the checks made. [`Unsent::Skipped`] with the words of an act ahead of the signal's
+/// command that ended otherwise than at 0, behind `unmark` as well. [`Unsent::Unknown`] with the words
+/// of a signal's command that ended otherwise than at 0: a signal may have been sent, and the
+/// reservation stays.
 fn signal_in(
     minute: u64,
     now: &mut dyn FnMut() -> u64,
     pause: &mut dyn FnMut(u64),
     checks: &mut dyn FnMut(),
     unmark: &mut dyn FnMut(),
-    signal: &mut dyn FnMut(),
-) -> Result<String, String> {
-    let passed = || "kill skipped: the minute has passed".to_owned();
+    signal: &mut dyn FnMut() -> Sent,
+) -> Result<String, Unsent> {
+    let passed = || Unsent::Skipped("kill skipped: the minute has passed".to_owned());
     loop {
         let at = now();
         if at > minute + 59 {
@@ -4312,8 +4460,14 @@ fn signal_in(
         unmark();
         return Err(passed());
     }
-    signal();
-    Ok(row("RUN", &["signal", "9", &stamped(now())]))
+    match signal() {
+        Sent::Signalled => Ok(row("RUN", &["signal", "9", &stamped(now())])),
+        Sent::Held(why) => {
+            unmark();
+            Err(Unsent::Skipped(format!("kill skipped: {why}")))
+        }
+        Sent::Unknown(what) => Err(Unsent::Unknown(what)),
+    }
 }
 
 /// The second of UTC, counted from 1 January 1970, by the host's clock.
@@ -4338,14 +4492,22 @@ fn minute_given() -> u64 {
 
 /// Sends a kill form's signal inside its minute on this host ([`signal_in`]), by the host's clock, and
 /// prints the signal's row. `checks` are the checks ahead of the kill and `signal` the signal's own
-/// acts; the configuration `config` names the unit whose marker ends where the checks end behind the
-/// minute.
+/// acts; `binary`, the configuration `config` and the state directory `state` name the unit whose
+/// marker ends where no signal was sent, and whose stop is asked where one may have been.
 ///
 /// # Panics
 ///
-/// With the line `kill skipped: the minute has passed`, printed first. No signal was sent, and the
-/// host stands as a case that ends ahead of its kill leaves it.
-fn signalled(minute: u64, config: &str, checks: &mut dyn FnMut(), signal: &mut dyn FnMut()) {
+/// With the line `kill skipped: ...`, printed first: the minute has passed, or an act ahead of the
+/// signal's command ended otherwise than at 0. No signal was sent, and the host stands as a case that
+/// ends ahead of its kill leaves it. Where the signal's command itself ended otherwise than at 0, a
+/// signal may have been sent: behind the row `RUN signal unread`, with the end of a cycle that is not
+/// met ([`unmet_end`]).
+fn signalled(
+    minute: u64,
+    (binary, config, state): (&str, &str, &std::path::Path),
+    checks: &mut dyn FnMut(),
+    signal: &mut dyn FnMut() -> Sent,
+) {
     let mut pause = |seconds: u64| std::thread::sleep(Duration::from_secs(seconds));
     let mut unmark = || exclusive_ended(config);
     let sent = signal_in(
@@ -4358,9 +4520,13 @@ fn signalled(minute: u64, config: &str, checks: &mut dyn FnMut(), signal: &mut d
     );
     match sent {
         Ok(row) => eprintln!("{row}"),
-        Err(line) => {
+        Err(Unsent::Skipped(line)) => {
             eprintln!("{line}");
             panic!("{line}");
+        }
+        Err(Unsent::Unknown(what)) => {
+            eprintln!("{}", row("RUN", &["signal", "unread"]));
+            unmet_end("kill", &what, binary, config, state);
         }
     }
 }
@@ -4425,49 +4591,62 @@ fn supervised(beside: Beside) {
     let serving = serving(&out).expect("start printed the child that serves");
     eprintln!("owner supervised and serving: {serving}");
     let since = Instant::now();
+    let directory = std::path::Path::new(&state);
     let rest = if let Some(minute) = minute {
         let cleared = cleared
             .as_ref()
             .expect("the kill form's read of its volume");
+        let iommu = crate::bind::Host::system().guest_iommu();
         // The case serves until its minute begins. Inside the minute: exclusive use of the host and
         // the state the kill can alter, verified and reserved, and then the signal. A refusal sends
         // none.
         let mut checks = || {
-            reserve_exclusive(
-                "owner-supervised-sigkill",
-                &binary,
-                &config,
-                serving,
-                cleared,
-            )
+            let profile = "owner-supervised-sigkill";
+            reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu));
         };
         let mut note = String::new();
         let mut signal = || {
             let (status, text) = ran(&binary, &["kill", "--config", &config]);
-            assert_eq!(status, Some(0), "kill: {text}");
             note = text;
+            match status {
+                Some(0) => Sent::Signalled,
+                other => Sent::Unknown(format!(
+                    "kill ended at {other:?}, and a signal may have been sent: {}",
+                    note.trim_end()
+                )),
+            }
         };
-        signalled(minute, &config, &mut checks, &mut signal);
+        let unit = (binary.as_str(), config.as_str(), directory);
+        signalled(minute, unit, &mut checks, &mut signal);
         // The starts behind the kill, by the supervisor's record and the mark of the boot: a start
         // that is turned down stops the unit, and the case ends there with its marker kept.
-        restarted(&binary, &config, std::path::Path::new(&state), serving);
+        let served = restarted(&binary, &config, directory, serving, iommu);
+        // From here on a reading that does not show the cycle takes the same end: the unit's stop,
+        // the rows of what stands behind it, and the failure.
+        let unmet = |what: &str| -> ! { unmet_end("restart", what, &binary, &config, directory) };
         let (status, restart) = ran(&binary, &["supervised-restart", "--config", &config]);
-        assert_eq!(
-            status,
-            Some(0),
-            "supervised-restart: {restart}; the kill's note: {note}"
-        );
-        // A signal was sent: a failure here releases nothing, and the host is restored as the profile's
-        // text says.
+        if status != Some(0) {
+            let restart = restart.trim_end();
+            unmet(&format!(
+                "supervised-restart ended at {status:?}: {restart}"
+            ));
+        }
         let Some((note, restart)) = one_child(serving, &note, &restart) else {
-            panic!(
-                "the kill's note and the restart's line name the child of the readiness line: {note}{restart}"
+            unmet(
+                "the kill's note and the restart's line do not name the child of the readiness line",
             );
         };
         eprintln!("observe: {note}");
         eprintln!("observe: {restart}");
         // Behind the restart the form serves half its serve time.
-        serve / 2
+        std::thread::sleep(serve / 2);
+        // Ahead of its own stop: the child that served behind the kill is still the record's newest,
+        // with no end.
+        let runs = crate::bind::supervise::recorded(directory).ok();
+        if let Err(what) = still_served(runs.as_deref(), served) {
+            unmet(&what);
+        }
+        Duration::ZERO
     } else {
         serve.saturating_sub(since.elapsed())
     };
@@ -4898,10 +5077,14 @@ fn reservation(
         held = Some(number);
     }
     if let Some(number) = held {
-        return match fdinfo(number).is_some_and(|text| flocked(&text)) {
-            true => Ok(Reserved::Inherited),
-            false => Err(format!(
+        return match fdinfo(number).map(|text| flocked(&text)) {
+            Some(true) => Ok(Reserved::Inherited),
+            Some(false) => Err(format!(
                 "this process holds {} with no exclusive lock through it",
+                lock.display()
+            )),
+            None => Err(format!(
+                "the fdinfo of this process's descriptor of {} does not read",
                 lock.display()
             )),
         };
@@ -5211,16 +5394,43 @@ impl Retained<'_> {
 
 /// Whether the process `child` holds the exclusive lock of the file `lock` through one of its
 /// descriptors: a descriptor of it names that file, and the descriptor's `fdinfo` text, which `fdinfo`
-/// gives by the descriptor's number, shows the lock ([`flocked`]).
+/// gives by the descriptor's number, shows the lock ([`flocked`]). `None` where no descriptor shows
+/// the lock and the `fdinfo` of one that names the file did not read: the process is then not shown to
+/// hold no lock.
 fn holds_lock(
     child: &Process,
     lock: &std::path::Path,
     fdinfo: &dyn Fn(&str) -> Option<String>,
-) -> bool {
-    let held = |(number, file): &(String, std::path::PathBuf)| {
-        file == lock && fdinfo(number).is_some_and(|text| flocked(&text))
+) -> Option<bool> {
+    let named = |(_, file): &&(String, std::path::PathBuf)| file == lock;
+    let mut unread = false;
+    for (number, _) in child.fds.iter().filter(named) {
+        match fdinfo(number) {
+            Some(text) if flocked(&text) => return Some(true),
+            Some(_) => {}
+            None => unread = true,
+        }
+    }
+    (!unread).then_some(false)
+}
+
+/// Whether a process of `table`, the host's processes, holds the exclusive lock of the file `lock`
+/// ([`holds_lock`]); `fdinfo` gives the `fdinfo` text of a process's descriptor by the process's ID and
+/// the descriptor's number. `None` where no process shows the lock and one is not shown to hold none.
+fn lock_held(
+    table: &[Process],
+    lock: &std::path::Path,
+    fdinfo: &dyn Fn(u32, &str) -> Option<String>,
+) -> Option<bool> {
+    let holds = |process: &Process| {
+        let theirs = |number: &str| fdinfo(process.pid, number);
+        holds_lock(process, lock, &theirs)
     };
-    child.fds.iter().any(held)
+    let answers: Vec<Option<bool>> = table.iter().map(holds).collect();
+    match answers.contains(&Some(true)) {
+        true => Some(true),
+        false => (!answers.contains(&None)).then_some(false),
+    }
 }
 
 /// What a read found of one place that a kill can alter.
@@ -5967,10 +6177,15 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
 /// use ([`skipped`]), where a read shows state that is retained or does not show the state to be this
 /// cycle's alone, where the boot's id does not read, or where the marker's write is not confirmed. No
 /// signal was sent, and the host stands as a case that ends ahead of its kill leaves it.
-fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str, cleared: &Cleared) {
+fn reserve_exclusive(
+    profile: &str,
+    binary: &str,
+    config: &str,
+    serving: &str,
+    (cleared, iommu): (&Cleared, Option<bool>),
+) {
     let boot = crate::bind::Host::system().shown_instance_and_boot();
     let boot = boot.map(|(_, boot)| boot);
-    let iommu = crate::bind::Host::system().guest_iommu();
     let sole = sole(binary, config).unwrap_or_else(|reason| {
         // A read ahead of the checks failed: each row whose read was not made reads `unread`.
         for row in look_rows(
@@ -6008,7 +6223,7 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str, c
     let lock = std::fs::canonicalize(state.join(crate::bind::LOCK_NAME)).ok();
     let newest = (runs.as_deref()).and_then(|runs| runs.last());
     let child = newest.and_then(|run| table.iter().find(|process| process.pid == run.start.pid));
-    let lock = child.zip(lock.as_deref()).map(|(child, lock)| {
+    let lock = child.zip(lock.as_deref()).and_then(|(child, lock)| {
         let pid = child.pid;
         let theirs =
             |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
@@ -6183,25 +6398,41 @@ fn succeeded(side: Side) {
                     .unwrap_or_else(|unread| panic!("the supervisor's record: {unread}"))
             };
             let cleared = cleared.as_ref().expect("the owner's read of its volume");
+            let iommu = crate::bind::Host::system().guest_iommu();
             // The owner serves until its minute begins. Inside the minute, ahead of the hold and the
             // kill: the child that the kill ends is the newest child of the supervisor's record, the
             // readiness line's, serves and has no end; then exclusive use of the host and the state
             // the kill can alter, verified and reserved. A refusal masks nothing and sends no signal.
             let mut checks = || {
                 killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
-                reserve_exclusive("owner-standby-takeover", &binary, &config, serving, cleared);
+                let profile = "owner-standby-takeover";
+                reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu));
             };
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
-            // behind it. A signal was sent from the kill on: a failure releases nothing, and the host
-            // is restored as the profile's text says.
+            // behind it. A mask that ends otherwise than at 0 sends no signal. A kill that ends so may
+            // have sent one: the case then asks the unit's stop and ends with its rows.
             let mut signal = || {
                 let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
-                assert_eq!(status, Some(0), "the mask of {unit}: {out}");
+                if status != Some(0) {
+                    let out = out.trim_end();
+                    return Sent::Held(format!("the mask of {unit} ended at {status:?}: {out}"));
+                }
                 let (status, out) = ran("systemctl", &["kill", "--signal=SIGKILL", &unit]);
-                assert_eq!(status, Some(0), "the kill of {unit}: {out}");
+                match status {
+                    Some(0) => Sent::Signalled,
+                    other => Sent::Unknown(format!(
+                        "the kill of {unit} ended at {other:?}, and a signal may have been sent: {}",
+                        out.trim_end()
+                    )),
+                }
             };
             let minute = minute.expect("the owner's minute, read ahead of the start");
-            signalled(minute, &config, &mut checks, &mut signal);
+            let owner = (
+                binary.as_str(),
+                config.as_str(),
+                std::path::Path::new(&state),
+            );
+            signalled(minute, owner, &mut checks, &mut signal);
             let show = ["show", "--property=ActiveState", "--value", unit.as_str()];
             let since = Instant::now();
             let ended = loop {
@@ -6229,7 +6460,7 @@ fn succeeded(side: Side) {
             let marked = (mark.as_deref().zip(boot.as_deref())).is_some_and(|(held, boot)| {
                 crate::bind::MarkedBoot::of(held, boot) == crate::bind::MarkedBoot::Current
             });
-            if End::of(crate::bind::Host::system().guest_iommu(), marked) == End::Kept {
+            if End::of(iommu, marked) == End::Kept {
                 // Custody is kept to the host's boot: the release is refused, and the case ends on what
                 // it read of that refusal, of the mappings file and of the owner's processes.
                 let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="));
@@ -6861,6 +7092,17 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         file.display()
     );
     assert_eq!(unlocked, reason);
+    // A descriptor of the lane's lock whose `fdinfo` did not read is a read that failed: the host's
+    // row reads `unread` for it, and `no` for a descriptor that shows no lock.
+    let unread = reservation(&custody, &own(), &|_| None).expect_err("an fdinfo that did not read");
+    let reason = format!(
+        "the fdinfo of this process's descriptor of {} does not read",
+        file.display()
+    );
+    assert_eq!(unread, reason);
+    let sole = |reason: String| host_rows("owner", Some(&Err(reason)), None)[0].clone();
+    assert_eq!(sole(unread), "LOOK\thost\towner\tsole\tunread");
+    assert_eq!(sole(unlocked), "LOOK\thost\towner\tsole\tno");
     let elsewhere = dir.join("elsewhere");
     let other = reservation(&elsewhere, &own(), &fdinfo).expect_err("another directory's lock");
     let reason = format!(
@@ -7157,19 +7399,24 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     };
     let fdinfo = |number: &str| std::fs::read_to_string(format!("/proc/self/fdinfo/{number}")).ok();
     let holds = |lock: &std::path::Path| holds_lock(&own(), lock, &fdinfo);
-    assert!(!holds(&lock), "a descriptor with no lock");
+    assert_eq!(holds(&lock), Some(false), "a descriptor with no lock");
     file.lock_shared().unwrap();
-    assert!(!holds(&lock), "a shared lock");
+    assert_eq!(holds(&lock), Some(false), "a shared lock");
     file.unlock().unwrap();
     file.lock().unwrap();
-    assert!(holds(&lock), "the exclusive lock");
-    assert!(!holds(&elsewhere.join(crate::bind::LOCK_NAME)));
-    assert!(
-        !holds_lock(&own(), &lock, &|_| None),
-        "an fdinfo that does not read"
-    );
+    assert_eq!(holds(&lock), Some(true), "the exclusive lock");
+    assert_eq!(holds(&elsewhere.join(crate::bind::LOCK_NAME)), Some(false));
+    // A holder whose `fdinfo` did not read is not shown to hold no lock, in one process as in the
+    // host's table: the lock's row reads `unread` for it, and never `free`.
+    assert_eq!(holds_lock(&own(), &lock, &|_| None), None);
+    let table = [own()];
+    let theirs = |_: u32, number: &str| fdinfo(number);
+    assert_eq!(lock_held(&table, &lock, &theirs), Some(true));
+    assert_eq!(lock_held(&table, &lock, &|_, _| None), None);
     file.unlock().unwrap();
-    assert!(!holds(&lock), "behind the unlock");
+    assert_eq!(holds(&lock), Some(false), "behind the unlock");
+    assert_eq!(lock_held(&table, &lock, &theirs), Some(false));
+    assert_eq!(lock_held(&[], &lock, &theirs), Some(false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -7347,8 +7594,14 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     let killed = format!("{}{}{}", start(2), serves(2), end(2, "signal=9"));
     let second = format!("{killed}{}", start(3));
     let proved = format!("{second}{}", end(3, "exit=10"));
-    // One run of the follower: its lines, how often it read the mark and how often it asked the stop.
-    let run = |records: &[&str], mark: Option<bool>, stopped: Option<i32>| {
+    // One run of the follower on a host whose IOMMU class reads `iommu` and on which the children of
+    // the incarnations `gone` run no more: its lines, how often it read the mark and how often it
+    // asked the stop.
+    let run_on = |records: &[&str],
+                  mark: Option<bool>,
+                  stopped: Option<i32>,
+                  iommu: Option<bool>,
+                  gone: &[u64]| {
         let (looks, reads, stops, pauses) =
             (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0));
         let at = || records[(looks.get() - 1_usize).min(records.len() - 1)];
@@ -7373,7 +7626,20 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
                 "the follower waits on a record that does not change"
             );
         };
-        let lines = restart_followed(serving, &mut recorded, &mut marked, &mut stop, &mut pause);
+        let host = Follower {
+            iommu,
+            running: &|run| !gone.contains(&run.start.incarnation.get()),
+            marked: &mut marked,
+            stop: &mut stop,
+            pause: &mut pause,
+        };
+        let lines = restart_followed(serving, &mut recorded, host);
+        // The child that the follower names is the one of its last line.
+        let lines = lines.map(|(lines, served)| {
+            let named = format!("incarnation={served}, serves");
+            assert!(lines.last().is_some_and(|line| line.ends_with(&named)));
+            lines
+        });
         // The mark's row stands ahead of the outcome's line, one for the one read of the mark.
         let word = match mark {
             Some(false) => "absent",
@@ -7389,6 +7655,10 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
             lines
         };
         (lines.map(strip).map_err(strip), reads.get(), stops.get())
+    };
+    // The same on a host with no IOMMU, every child's process running.
+    let run = |records: &[&str], mark: Option<bool>, stopped: Option<i32>| {
+        run_on(records, mark, stopped, Some(false), &[])
     };
     let line = |words: &str| vec![format!("observe: restart: {words}")];
     let unmet = |words: &str| {
@@ -7474,18 +7744,98 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     assert_eq!(run(&[&other], Some(false), Some(1)), (Err(unstopped), 0, 1));
     // A record that did not read.
     let stops = Cell::new(0);
-    let lines = restart_followed(
-        serving,
-        &mut || None,
-        &mut || panic!("no mark is read behind a record that did not read"),
-        &mut || {
+    let host = Follower {
+        iommu: Some(false),
+        running: &|_| true,
+        marked: &mut || panic!("no mark is read behind a record that did not read"),
+        stop: &mut || {
             stops.set(stops.get() + 1);
             Some(0)
         },
-        &mut || panic!("no pause behind a record that did not read"),
-    );
+        pause: &mut || panic!("no pause behind a record that did not read"),
+    };
+    let lines = restart_followed(serving, &mut || None, host);
     let unread = "the supervisor's record does not read";
     assert_eq!((lines, stops.get()), (Err(unmet(unread)), 1));
+
+    // A proof under the mark is a host with no IOMMU's alone: an end at status 10 with no mark left
+    // is no passed proof where the class lists a unit or did not read.
+    for (class, word) in [(Some(true), "present"), (None, "unread")] {
+        let turned = format!(
+            "{third}, ended at exit=10 and left no mark on a host whose IOMMU class reads {word}: \
+             a proof under the mark is a host with no IOMMU's alone"
+        );
+        assert_eq!(
+            run_on(&[&proved], Some(false), Some(0), class, &[]),
+            (Err(unmet(&turned)), 1, 1)
+        );
+    }
+    // A child serves only while it runs. One that served and ended is no service, behind the kill
+    // as behind a proof that passed; one that runs no more with no end line is waited for, to its
+    // end.
+    let ended = format!("{served}{}", end(3, "exit=1"));
+    let turned = format!("{third}, served and ended at exit=1");
+    assert_eq!(
+        run(&[&ended], Some(false), Some(0)),
+        (Err(unmet(&turned)), 0, 1)
+    );
+    let crashed = format!("{served}{}", end(3, "signal=11"));
+    let turned = format!("{third}, served and ended at signal=11");
+    assert_eq!(
+        run_on(
+            &[&served, &crashed],
+            Some(false),
+            Some(0),
+            Some(false),
+            &[3]
+        ),
+        (Err(unmet(&turned)), 0, 1)
+    );
+    let ended = format!("{good}{}", end(4, "exit=1"));
+    let turned =
+        format!("{passed}; the start behind it, incarnation=4, served and ended at exit=1");
+    assert_eq!(
+        run(&[&ended], Some(false), Some(0)),
+        (Err(unmet(&turned)), 1, 1)
+    );
+
+    // Ahead of the case's own stop the record's newest child is the one that the follower named,
+    // with no end.
+    let children = |record: &str| crate::bind::supervise::runs(record.as_bytes());
+    assert_eq!(still_served(Some(&children(&good)), 4), Ok(()));
+    let later = format!("{ended}{}{}", start(5), serves(5));
+    let refused = [
+        (
+            Some(children(&ended)),
+            "the child that served behind the kill, incarnation=4, ended at exit=1 ahead of the \
+             case's stop",
+        ),
+        (
+            Some(children(&later)),
+            "the newest child of the supervisor's record, incarnation=5, is not the one that \
+             served behind the kill, incarnation=4",
+        ),
+        (Some(Vec::new()), "the supervisor's record holds no child"),
+        (
+            None,
+            "the supervisor's record does not read ahead of the case's stop",
+        ),
+    ];
+    for (runs, what) in refused {
+        assert_eq!(still_served(runs.as_deref(), 4), Err(what.to_owned()));
+    }
+
+    // The line of an end where a command behind the marker ended above 0.
+    let what = "kill ended at Some(1), and a signal may have been sent: refused";
+    assert_eq!(
+        unmet_line("kill", what, Some(0)),
+        format!("observe: kill: the cycle is not met: {what}; the unit is stopped")
+    );
+    assert_eq!(
+        unmet_line("restart", "supervised-restart ended at Some(3): ", Some(3)),
+        "observe: restart: the cycle is not met: supervised-restart ended at Some(3): ; the unit \
+         is stopped; the stop ended at Some(3)"
+    );
 }
 
 /// The rows of a kill form, which the one who orders a kill cuts from the case's standard error: each a
@@ -8154,8 +8504,9 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     assert_eq!(named(Some("18:40"), 0), Err(refused.to_owned()));
 
     // One kill under a clock that gives `readings` in their order, the last of them at every later
-    // look: what the kill gave, and its acts in their order, a pause with its seconds.
-    let kill = |readings: &[u64]| {
+    // look: what the kill gave, and its acts in their order, a pause with its seconds. The signal's
+    // own acts give `sent`.
+    let kill_with = |readings: &[u64], sent: Sent| {
         let (looks, acts) = (Cell::new(0), RefCell::new(Vec::new()));
         let read = || readings[(looks.get() - 1_usize).min(readings.len() - 1)];
         let mut now = || {
@@ -8168,7 +8519,10 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
             acts.borrow_mut().push("checks".to_owned());
         };
         let mut unmark = || acts.borrow_mut().push("unmark".to_owned());
-        let mut signal = || acts.borrow_mut().push("signal".to_owned());
+        let mut signal = || {
+            acts.borrow_mut().push("signal".to_owned());
+            sent.clone()
+        };
         let sent = signal_in(
             minute,
             &mut now,
@@ -8179,6 +8533,7 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
         );
         (sent, acts.into_inner().join(", "))
     };
+    let kill = |readings: &[u64]| kill_with(readings, Sent::Signalled);
     let row = |stamp: &str| Ok(format!("RUN\tsignal\t9\t{stamp}"));
     // The signal inside the minute, with its row.
     assert_eq!(
@@ -8197,7 +8552,7 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
         )
     );
     // A minute that has passed when the wait would start, and one that passes inside the wait.
-    let passed = || Err(passed.to_owned());
+    let passed = || Err(Unsent::Skipped(passed.to_owned()));
     assert_eq!(kill(&[minute + 60]), (passed(), String::new()));
     assert_eq!(
         kill(&[minute - 5, minute + 60]),
@@ -8212,6 +8567,25 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     assert_eq!(
         kill(&[minute + 59, minute + 59, minute + 60]),
         (row("2026-12-31T18:41:00Z"), "checks, signal".to_owned())
+    );
+    // An act ahead of the signal's command that ended above 0: no signal was sent, the reservation
+    // ends, and the kill is skipped with the act's words.
+    let held = "the mask of kestrike-owner@lab.service ended at Some(1): masked";
+    assert_eq!(
+        kill_with(&[minute], Sent::Held(held.to_owned())),
+        (
+            Err(Unsent::Skipped(format!("kill skipped: {held}"))),
+            "checks, signal, unmark".to_owned()
+        )
+    );
+    // The signal's command ended above 0: a signal may have been sent, and the reservation stays.
+    let unknown = "kill ended at Some(1), and a signal may have been sent: refused";
+    assert_eq!(
+        kill_with(&[minute], Sent::Unknown(unknown.to_owned())),
+        (
+            Err(Unsent::Unknown(unknown.to_owned())),
+            "checks, signal".to_owned()
+        )
     );
 }
 
