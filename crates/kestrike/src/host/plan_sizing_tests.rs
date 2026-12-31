@@ -4277,9 +4277,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "**What the journal's region of an `hdd` owner carries.** Its region is 65,536 blocks too, and 262,144 on a new \
          volume of 4,370 GiB or more from 335,832 keys on.",
     );
+    // One million objects of 41 to a unit, at the 122,071 ns of 64 MiB a second and at the 3,906,250 ns of 2 MiB.
+    assert_eq!(
+        [122_071, 3_906_250].map(|ns| 24_391_u64 * ns / 10_000_000),
+        [297, 9_527]
+    );
     page.states(
-        "The units of a pass take 2.98 s for each million objects, pressed or not, so the millions of \
-         objects times the blocks a second stay under 11,000 over the first and 43,900 over the second.",
+        "The units of a pass take 2.98 s for each million objects once the journal or a roll waits for it, and 95 s \
+         where nothing does, so the millions of objects times the blocks a second stay under 11,000 over the first \
+         and 43,900 over the second.",
     );
     page.states(
         "A simulated owner of 1.78 million objects that took 7,895 fills a second wrote some 340 blocks a \
