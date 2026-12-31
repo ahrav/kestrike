@@ -3808,7 +3808,8 @@ Behind such a move the device can read and write memory of another owner. So the
 allows a host with no IOMMU, the line of the refusal holds `no IOMMU pins a huge page here`, what stood and the
 act. A start of `kestrike-soak` under that policy over a state directory in which the mark of the boot holds the
 running boot's ID ends ahead of that line, on the line of the mark, which
-[The soak's inputs, refusals and verdict](#the-soaks-inputs-refusals-and-verdict) gives. Where its policy forbids
+[The soak's inputs, refusals and verdict](#the-soaks-inputs-refusals-and-verdict) gives: the soak looks at the
+mark where its first reading of the posture shows no guest IOMMU and VFIO in no-IOMMU mode. Where its policy forbids
 such a host, the start is refused for its policy, and that refusal names no road and no act that closes one,
 whatever the two settings are. A host with a guest IOMMU needs none of this.
 
