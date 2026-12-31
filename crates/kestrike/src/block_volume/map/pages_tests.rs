@@ -131,6 +131,11 @@ fn a_replaced_path_inherits_its_sibling_and_checks_each_middle_page() {
             Err(Error::Corrupt),
             "wrong directory byte {at}"
         );
+        assert_eq!(
+            tree.replace(&mut pages, next, 26_111, &[newer]),
+            Err(Error::Corrupt),
+            "a replacement below directory byte {at}"
+        );
         assert_eq!(tree.read(&mut pages, next, 26_112, &mut [None]), Ok(()));
         pages.0[1] = saved;
     }
