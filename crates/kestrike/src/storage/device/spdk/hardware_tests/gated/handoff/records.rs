@@ -1,18 +1,21 @@
 //! The records of a planned handoff. The command `handoff` asks the owner of the cycle's last start in
 //! `cell-handoff-ask.<ordinal>`, and that owner states in `cell-handoff.<ordinal>`, ahead of its request, what it asks the
-//! transfer over. Once the transfer landed and that owner is gone, the command states the store that it left in the same
-//! record. Every record is one line of JSON.
+//! transfer over. Once that owner is gone behind its transfer, landed or faulted, and the shard record is the one that this
+//! outcome leaves, the command states what the owner left in the same record. Every record is one line of JSON.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::super::cell::ledger::Line;
+use super::super::super::cell::ledger::{Ledger, Line};
+use super::super::super::cell::tools::sha256_of;
+use super::super::instants::line;
 use super::super::successor;
 use super::acts::ACTS;
 use super::faults::Instant;
 use crate::failover::records::ShardRecord;
 use crate::net::ownership::session_of;
+use crate::soak::store::HOST;
 
 /// The kinds of the two records' names.
 pub(super) const ASK: &str = "handoff-ask";
@@ -52,7 +55,8 @@ impl From<&Line> for Row {
 }
 
 /// What `handoff` asks: a transfer to the instance `standby` within `limit_us` of its receipt. `boundary` is the ledger's
-/// last row, which the command read under the ledger's lock and holds that lock behind.
+/// last row, which the command read under the ledger's lock and holds that lock behind. `transfer` is the scripted fault of
+/// the transfer's own store write, where the command was given one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Ask {
     #[serde(flatten)]
@@ -77,9 +81,26 @@ pub(super) fn files(state: &Path) -> Result<Vec<File>, String> {
     Ok(read.map(|(name, sha256)| File { name, sha256 }).collect())
 }
 
+/// `rows_sha256` is the SHA-256 of the header of `ledger` and of its first `rows` rows.
+pub(super) fn rows_sha256(ledger: &Ledger, rows: usize) -> String {
+    let rows = ledger.lines[..rows].iter().map(line);
+    let text: String = std::iter::once(line(&ledger.header)).chain(rows).collect();
+    sha256_of(text.as_bytes())
+}
+
+/// What the command `handoff` found behind the owner's end: the store as the owner left it, the digest of the ledger up to
+/// the boundary ([`rows_sha256`]), and that of the workload which the cycle's `fill` ran under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Left {
+    pub(super) store: Vec<File>,
+    pub(super) ledger_sha256: String,
+    pub(super) workload_sha256: String,
+}
+
 /// What the owner states once its standby is named, or once an act that names it was refused for good, which `refused`
-/// then tells. It repeats the ask's boundary. `tries` counts the tries of each of [`ACTS`]. `store` is null until the
-/// command saw the transfer land. It then lists the store as the owner left it.
+/// then tells. It repeats the ask's boundary. `tries` counts the tries of each of [`ACTS`]. `left` is null until the
+/// command saw the outcome that it asked for: a landed transfer, or what the ask's fault leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Handoff {
     #[serde(flatten)]
@@ -88,36 +109,37 @@ pub(super) struct Handoff {
     pub(super) boundary: Row,
     pub(super) tries: [u32; ACTS.len()],
     pub(super) refused: Option<String>,
-    pub(super) store: Option<Vec<File>>,
+    pub(super) left: Option<Left>,
 }
 
-/// `stands` holds the shard record to what a transfer of the tenure `former` to the second host left. Where it `lands`,
-/// that host owns at the attempt directly above the former's and no standby is named. Where the store refused it, the former
-/// still owns at its own attempt beside that standby. The checkpoint is the former's own in both. So a record that a later
-/// start of either host moved is neither.
+/// `landed` tells the two forms of the shard record apart that a transfer of the tenure `former` to the second host leaves.
+/// In the landed one, `true`, that host owns at the attempt directly above the former's and no standby is named. In the
+/// other, the first host still owns at its own attempt beside that standby. The checkpoint is the former's own in both. So
+/// a record that a later start of either host moved is neither. The second form is also that of a store between the
+/// designation of the standby and the transfer, so it does not show that a transfer was tried.
 ///
 /// # Errors
 ///
-/// What the record names.
-pub(super) fn stands(record: &ShardRecord, former: u64, lands: bool) -> Result<(), String> {
+/// What a record of neither form names.
+pub(super) fn landed(record: &ShardRecord, former: u64) -> Result<bool, String> {
+    let lands = record.owner == successor::host();
     let attempt = record.attempts.checked_sub(u32::from(lands));
     let epoch = attempt.and_then(|attempt| attempt.checked_mul(2));
     let before = (u32::try_from(record.generation.get()).ok()).zip(epoch);
     let before = before.map(|(generation, epoch)| session_of(generation, epoch));
     let named = record.checkpoint.map(|named| named.session);
-    let holds = (record.owner == successor::host()) == lands
+    let holds = (lands || record.owner.get() == HOST)
         && record.standby == (!lands).then(successor::host)
         && before == Some(former)
         && named == Some(former);
     match holds {
-        true => Ok(()),
+        true => Ok(lands),
         false => Err(format!(
             "the shard record names the owner {} at attempt {}, the standby {:?} and a checkpoint of session {named:?}: \
-             that is no {} transfer of session {former}",
+             that is what no landed and no refused transfer of session {former} leaves",
             record.owner.get(),
             record.attempts,
             record.standby.map(|host| host.get()),
-            if lands { "landed" } else { "refused" },
         )),
     }
 }

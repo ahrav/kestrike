@@ -96,15 +96,19 @@ thread_local! {
     static TENURE: RefCell<Option<Tenure>> = const { RefCell::new(None) };
 }
 
-/// Takes the thread's tenure and its hook of the pass away at its drop.
+/// Takes the thread's tenure and its two hooks away at its drop, and tells there why the fault's record did not publish. The
+/// lane has ended by then, which took its own hook from the thread as it started.
 #[must_use = "the thread's tenure is removed when this guard drops"]
 pub(super) struct Arming(std::marker::PhantomData<*const ()>);
 
 impl Drop for Arming {
     fn drop(&mut self) {
-        TENURE.set(None);
+        let tenure = TENURE.take();
         PASS_HOOK.set(None);
         LANE_HOOK.set(None);
+        if let Some(why) = tenure.and_then(|tenure| tenure.faults.unpublished()) {
+            told(format_args!("{why}"));
+        }
     }
 }
 
@@ -116,7 +120,10 @@ impl Drop for Arming {
 pub(super) fn arming(base: &Base, ordinal: u64, limits: StatedLimits) -> Arming {
     let hooked = PASS_HOOK.get().is_some() || LANE_HOOK.get().is_some();
     let free = armed(|_| ()).is_none() && !hooked;
-    assert!(free, "a second handoff, or a held pass beside one");
+    assert!(
+        free,
+        "a second handoff, or another hook of the pass or of the lane"
+    );
     TENURE.set(Some(Tenure {
         base: base.clone(),
         ordinal,
@@ -279,7 +286,7 @@ impl Tenure {
             boundary: ask.boundary.clone(),
             tries: acts.tries(),
             refused,
-            store: None,
+            left: None,
         };
         let name = record_name(HANDOFF, self.ordinal);
         state::publish(&self.base.state, &name, line(&record).as_bytes())

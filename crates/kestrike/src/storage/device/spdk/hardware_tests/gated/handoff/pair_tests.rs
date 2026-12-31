@@ -11,24 +11,28 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::super::super::cell::commands::own_euid;
+use super::super::super::cell::channel::{Call, Replied, Reply};
+use super::super::super::cell::commands::{admitted_workload, own_euid};
 use super::super::super::cell::exercise::{
-    Ended, Exercise, caused_end_record, end_record, ending, last_start, opening, record_name,
+    Ended, Exercise, caused_end_record, end_record, ending, last_start, opening,
+    pending_end_record, record_name,
 };
 use super::super::super::cell::inputs::Reader;
 use super::super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::super::cell::measure::{Stopped, clock_us};
-use super::super::super::cell::ops::Op;
+use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::{Arm, Event};
 use super::super::super::cell::state;
+use super::super::super::cell::tools::sha256_of;
 use super::super::super::cell::units::{Live, Stopped as Ceased, Units, stop_exit, unit_name};
-use super::super::commands::ended_clean;
+use super::super::commands::{self, ended_clean};
 use super::super::crash::{Timing, filled};
 use super::super::crash_tests::{Cycle, Hosting, fill, tagged, tenure_as, untouched};
 use super::super::instants::{Given, line, recorded};
 use super::super::owner::Tenured;
 use super::super::owner_tests::{Doubled, rig, shape, shard_record};
+use super::super::sizing;
 use super::super::successor;
 use super::super::successor_tests::{copied, laid};
 use super::acts_tests::{self, STANDBY, enrolled, stored, waits};
@@ -36,17 +40,18 @@ use super::check::{Connect, check, remote, unfilled, worded};
 use super::commands::{Seams, alone, transfer};
 use super::faults::Instant;
 use super::limits;
-use super::records::{ASK, HANDOFF, Handoff, Row};
-use super::resolve::resolved;
+use super::records::{ASK, HANDOFF, Handoff, Row, rows_sha256};
 use super::standby;
 use super::tenure::{arming, next_start, requests, standing, turned, withdrew};
-use crate::failover::records::{NamedCheckpoint, ShardRecord};
+use crate::bind::DeviceKind;
+use crate::failover::records::{NamedCheckpoint, ShardRecord, StatedLimits};
 use crate::host::lane::{PASS_HOOK, PassHook, Point};
+use crate::storage::device::kind_block_write;
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The first host's one unit, which the service manager lists until the flag is raised.
-struct Unit<'g>(String, &'g AtomicBool);
+pub(super) struct Unit<'g>(pub(super) String, pub(super) &'g AtomicBool);
 
 impl Units for Unit<'_> {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
@@ -69,6 +74,9 @@ impl Units for Unit<'_> {
         panic!("the command reads no unit's environment")
     }
 }
+
+/// A boot id that no mark of a case names unless it says so.
+pub(super) const BOOT: &str = "11111111-1111-4111-8111-111111111111";
 
 /// Writes the end record of the start 1 as the owner's command writes it behind `tenured`.
 fn ends(exercise: &Exercise, tenured: &Tenured) {
@@ -93,19 +101,20 @@ fn ledger(exercise: &Exercise) -> Ledger {
 pub(super) struct Former {
     pub(super) cycle: Cycle,
     pub(super) tenured: Tenured,
-    pub(super) sibling: (i32, Option<Value>),
+    sibling: (i32, Option<Value>),
     pub(super) ran: (i32, String),
-    pub(super) beside: Option<String>,
+    beside: Option<String>,
     pub(super) rows: Ledger,
-    pub(super) gone: bool,
+    gone: bool,
     pub(super) media: Media,
 }
 
 /// The first host serves and fills, and `handoff` asks its owner for the transfer. The owner's thread stands still from
 /// the ask on until a second `fill` ended and the command found no record of the owner. Without `threaded` the command
 /// then stands still in its turn, right behind that read, until the owner's unit is gone. The owner's command writes its
-/// end record late, and the unit goes later still. The case's own lock holds the state directory throughout, so the
-/// owner's thread reads the store for the command.
+/// end record late, and the unit goes later still. A faulted owner's release of the device takes the mappings record away,
+/// as the binding does. The case's own lock holds the state directory throughout, so the owner's thread reads the store for
+/// the command.
 pub(super) fn handed_over(doubled: &mut Doubled, threaded: bool, fault: Option<Instant>) -> Former {
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -138,7 +147,7 @@ pub(super) fn handed_over(doubled: &mut Doubled, threaded: bool, fault: Option<I
                 let mut unit = Unit(unit_name(&exercise.base, 1), &gone);
                 let exit = transfer(
                     exercise,
-                    (own_euid(), STANDBY, fault),
+                    (own_euid(), STANDBY, fault.map(|fault| (fault, Some(BOOT)))),
                     (&mut unit, &store, &found),
                     (&mut clock_us, &mut |pause| std::thread::sleep(pause)),
                     &mut out,
@@ -160,6 +169,9 @@ pub(super) fn handed_over(doubled: &mut Doubled, threaded: bool, fault: Option<I
     let ended = |tenured: &Tenured| {
         std::thread::sleep(Duration::from_millis(100));
         *left.lock().unwrap() = stored(lock);
+        if fault.is_some() {
+            std::fs::remove_file(dir.join("mappings")).unwrap();
+        }
         ends(exercise, tenured);
         std::thread::sleep(Duration::from_millis(100));
         gone.store(true, Ordering::Release);
@@ -189,18 +201,24 @@ pub(super) fn handed_over(doubled: &mut Doubled, threaded: bool, fault: Option<I
 }
 
 /// `handoff` asked once more over the records of `cycle`, whose unit is gone, with `end` as the end record: its exit, and
-/// whether it printed.
-fn again(
+/// whether it printed. Every record is final, so the command waits for none.
+pub(super) fn again(
     cycle: &Cycle,
-    end: &str,
+    end: Option<&str>,
+    fault: Option<Instant>,
     store: &dyn Fn(&Path) -> Result<ShardRecord, String>,
 ) -> (i32, bool) {
-    state::publish(cycle.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+    let name = record_name("end", 1);
+    match end {
+        Some(end) => state::publish(cycle.dir(), &name, end.as_bytes()).unwrap(),
+        None => std::fs::remove_file(cycle.dir().join(name)).unwrap(),
+    }
     let _ = std::fs::remove_file(cycle.dir().join(record_name(ASK, 1)));
     let gone = AtomicBool::new(true);
     let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
-    let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
-    let (by, mut out) = ((own_euid(), STANDBY, None), Vec::new());
+    let timing: Timing<'_> = (&mut clock_us, &mut |_| panic!("a wait behind a gone unit"));
+    let by = (own_euid(), STANDBY, fault.map(|fault| (fault, Some(BOOT))));
+    let mut out = Vec::new();
     let seams: Seams<'_> = (&mut unit, store, &|_| ());
     let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
     (exit, !out.is_empty())
@@ -280,15 +298,52 @@ pub(super) fn carried(
     dir
 }
 
+/// A connection to the owner whose reply to the read of one key is turned.
+struct Turned(Box<dyn Call>, u64, fn(&mut Replied));
+
+impl Call for Turned {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.0.call(request)?;
+        if request.key == self.1 {
+            (self.2)(&mut reply.replied);
+        }
+        Ok(reply)
+    }
+}
+
+/// The digest that `handoff` states of `ledger` up to the boundary of `handoff`.
+fn read_whole(ledger: &Ledger, handoff: &mut Handoff) {
+    let rows = handoff.boundary.seq as usize + 1;
+    handoff.left.as_mut().unwrap().ledger_sha256 = rows_sha256(ledger, rows);
+}
+
+/// The limits of the storage that a gated owner of the words of `exercise` builds, admitted.
+fn worded_limits(exercise: &Exercise) -> StatedLimits {
+    let workload = admitted_workload(exercise).unwrap();
+    let (_, shape) = exercise.shaped(&workload, None).unwrap();
+    let shape = sizing::kinded(shape).unwrap();
+    let (given, sha256) = (Given::default(), sha256_of(&workload));
+    let given = commands::carried(exercise, &sha256, &given, shape.cpus).unwrap();
+    let (wide, pattern) = commands::handed(&shape, given);
+    let sized = sizing::sized(&wide, pattern, &wide.bounds()).unwrap();
+    let storage = sizing::storage(&wide, pattern, &sized.layout).unwrap();
+    let encoding = kind_block_write(DeviceKind::Ebs).unwrap();
+    StatedLimits {
+        admitted: true,
+        ..storage.stated_limits(encoding).unwrap()
+    }
+}
+
 /// P-PH-1 and P-PH-2, with the requests of both hosts' stores on their owners' threads and on lanes of their own. The
 /// former drains, withdraws and ends clean by its own transfer. `handoff` returns behind that end with the unit gone, and
 /// its boundary is the last row that the ledger held ahead of the ask: a second writer was refused the ledger meanwhile.
 /// The second host then starts warm at the attempt above the transfer's and passes the check: it serves every filled key
 /// with its exact bytes and no other key. The same tenure fails it beside a ledger that lacks a key which it serves, that
-/// holds a fill which it misses or another version than it serves, or that grew behind the boundary. The check takes
-/// nothing beside a record of another tenure, cycle or store, a boundary's row of another session, a handoff that was not
-/// seen to land, or a `fill` that connects while it reads. In the sibling the former that still serves passes it by its
-/// own ledger.
+/// holds a fill which it misses or another version than it serves, or that grew behind the boundary, and beside a hit that
+/// states an error or another version. The check takes nothing beside a record of another tenure, cycle, store or workload,
+/// a boundary's row of another session, a ledger whose earlier rows are others than `handoff` read, a handoff that was not
+/// seen to end, or a `fill` that connects while it reads. In the sibling the former that still serves passes it by its own
+/// ledger.
 #[test]
 fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membership_at_its_boundary()
  {
@@ -334,14 +389,20 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         // sizes from its words, where the case hands its owners a shape of their own.
         let sized = acts_tests::limits(&former.cycle);
         assert_eq!(enrolled(&former.cycle.setup.lock), Some(sized));
-        assert!(limits::stated(&former.cycle.exercise).is_ok_and(|limits| limits.admitted));
-        // The owner's record and the shard record stay as the landing left them: the end record alone decides.
+        let stated = limits::stated(&former.cycle.exercise);
+        assert_eq!(stated, Ok(worded_limits(&former.cycle.exercise)));
+        // The owner's record and the shard record stay as the landing left them: the end record alone decides. An owner
+        // that is gone finishes no pending end and writes none.
         let base = former.cycle.base();
         let unwound = caused_end_record(base, 1, "Exit::Rerun(Unwound)").unwrap();
+        let pending = pending_end_record(base, 1);
         let unread = |_: &Path| panic!("the store is read behind another end");
-        assert_eq!(again(&former.cycle, &unwound, &unread), (1, false));
+        for end in [Some(unwound.as_str()), Some(&pending), None] {
+            assert_eq!(again(&former.cycle, end, None, &unread), (1, false));
+        }
         let clean = end_record(base, 1, Ended::Clean);
-        assert_eq!(again(&former.cycle, &clean, &|_| Ok(handed)), (0, true));
+        let left = |_: &Path| Ok(handed);
+        assert_eq!(again(&former.cycle, Some(&clean), None, &left), (0, true));
 
         let keys = former.cycle.exercise.keys;
         let filled = filled(&former.rows);
@@ -394,6 +455,7 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         let forms = forms.map(|(name, rows, last, code, key)| {
             let dir = carried(&former, name, |_, ledger, handoff| {
                 (ledger.lines, handoff.boundary) = (rows.to_vec(), Row::from(&rows[last]));
+                read_whole(ledger, handoff);
             });
             (name, dir, code, key)
         });
@@ -407,13 +469,20 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
                 *open = open.replace(&cycle(own), &cycle(own + 1));
                 ledger.header.cycle += 1;
             }),
-            carried(&former, "another-session-s-row", |_, ledger, _| {
+            carried(&former, "another-session-s-row", |_, ledger, handoff| {
                 ledger.lines[end - 1].session += 2;
+                read_whole(ledger, handoff);
+            }),
+            carried(&former, "another-earlier-row", |_, ledger, _| {
+                ledger.lines[0].version += 1;
             }),
             carried(&former, "another-store", |_, _, handoff| {
-                handoff.store.as_mut().unwrap()[0].sha256 = "0".repeat(64);
+                handoff.left.as_mut().unwrap().store[0].sha256 = "0".repeat(64);
             }),
-            carried(&former, "no-landing", |_, _, handoff| handoff.store = None),
+            carried(&former, "another-workload", |_, _, handoff| {
+                handoff.left.as_mut().unwrap().workload_sha256 = "0".repeat(64);
+            }),
+            carried(&former, "no-end", |_, _, handoff| handoff.left = None),
         ];
         let asks = |exercise: &Exercise| {
             for dir in &refused {
@@ -430,6 +499,28 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
                 peer: Some((whole.join("cell-open.1"), whole.join(LEDGER))),
                 ..exercise.clone()
             };
+            // The exact bytes of a hit that the owner judged an error, or under a version that the ledger does not name.
+            let turns: [fn(&mut Replied); 2] = [
+                |replied| {
+                    if let Replied::Hit { judged_error, .. } = replied {
+                        *judged_error = true;
+                    }
+                },
+                |replied| {
+                    if let Replied::Hit { version, .. } = replied {
+                        *version = 99;
+                    }
+                },
+            ];
+            for turn in turns {
+                let turned: Connect<'_> = &|exercise, pattern, open| {
+                    let call = remote(exercise, pattern, open)?;
+                    Ok(Box::new(Turned(call, served, turn)))
+                };
+                let (_, report) = judged(&peered, turned);
+                let altered = report.expect("a verdict")["membership"]["altered"].take();
+                assert_eq!(altered, serde_json::json!([served]));
+            }
             let filling: Connect<'_> = &|exercise, pattern, open| {
                 std::fs::write(exercise.base.state.join(LEDGER), "").unwrap();
                 remote(exercise, pattern, open)
@@ -589,14 +680,10 @@ fn the_second_host_refuses_a_store_that_names_no_landed_transfer() {
     tenure_as(&cycle, rigs, start, untouched(), &Hosting::OWN, fills);
     let clean = end_record(cycle.base(), 1, Ended::Clean);
     let unread = |_: &Path| panic!("the store is read behind no transfer");
-    assert_eq!(again(&cycle, &clean, &unread), (1, false));
+    assert_eq!(again(&cycle, Some(&clean), None, &unread), (1, false));
     let before = doubled.registry().borrow().log.len();
-    let nobody = |second: &Cycle| {
-        let named = resolved(second.base(), &second.setup.lock);
-        assert!(named.is_err(), "{named:?}");
-    };
     let of = (&cycle, &rig.media, false);
-    let (second, tenured, ()) = succeeded(of, &mut doubled, nobody, |_| ());
+    let (second, tenured, ()) = succeeded(of, &mut doubled, |_| (), |_| ());
     assert_eq!(
         (tenured.open, tenured.code.as_str()),
         (Opened::Refused, successor::CARRIED),

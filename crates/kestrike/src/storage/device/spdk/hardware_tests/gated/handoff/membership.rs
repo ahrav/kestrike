@@ -14,7 +14,8 @@ use super::super::super::cell::pattern::Pattern;
 
 /// The keys that a reading found, by what the ledger asks of each. `held` counts the filled keys that answered their exact
 /// bytes and `gone` the other keys that missed. `missed` are filled keys that missed, `altered` filled keys that answered
-/// other bytes than their last version's, and `kept` keys that hit with no fill as their last row.
+/// other bytes than their last version's, another version or an error of the owner's own judgement, and `kept` keys that
+/// hit with no fill as their last row.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Membership {
     pub(super) held: u64,
@@ -46,8 +47,18 @@ impl Membership {
                 class: pattern.class(key),
             };
             match (call.call(request)?.replied, filled) {
-                (Replied::Hit { bytes, .. }, Some(line)) => {
-                    match pattern.intact(key, line.version, &bytes) {
+                (
+                    Replied::Hit {
+                        version,
+                        bytes,
+                        judged_error,
+                        ..
+                    },
+                    Some(line),
+                ) => {
+                    // The gated owner states the version 0 in every hit.
+                    let own = !judged_error && [0, line.version].contains(&version);
+                    match own && pattern.intact(key, line.version, &bytes) {
                         true => found.held += 1,
                         false => found.altered.push(key),
                     }

@@ -63,7 +63,7 @@ impl Stage {
         matches!(self, Self::PublishSubmitted | Self::PublishCommitted)
     }
 
-    /// `None` for the point of a transfer, which is none of a pass.
+    /// `None` for the two points of a transfer, which are none of a pass.
     fn of(point: Point) -> Option<Self> {
         Some(match point {
             Point::Idle => Self::Idle,
@@ -72,7 +72,7 @@ impl Stage {
             Point::UnitsVerified => Self::UnitsVerified,
             Point::PublishSubmitted => Self::PublishSubmitted,
             Point::PublishCommitted(_) => Self::PublishCommitted,
-            Point::TransferSubmitted => return None,
+            Point::TransferSubmitted | Point::Transferred => return None,
         })
     }
 }

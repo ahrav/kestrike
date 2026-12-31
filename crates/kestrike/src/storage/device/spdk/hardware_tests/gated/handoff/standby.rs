@@ -16,7 +16,7 @@ use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Opening;
 use super::super::instants::{line, recorded};
 use super::super::successor::{self, CARRIED, Stated, Taking};
-use super::records::{File, files, stands};
+use super::records::{File, files, landed};
 use crate::failover::poll::Holder;
 use crate::failover::records::{AttachmentEvent, ShardRecord, VolumeRecord};
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
@@ -35,7 +35,7 @@ pub(super) struct Former {
 }
 
 /// The record of the second host's start. `carried` lists the store's files as the start found them. `former` is null
-/// where the start refused the store.
+/// where the start refused the store, and where it was admitted to the wait of a named standby.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Succeeded {
@@ -67,10 +67,10 @@ pub(super) fn taking() -> Taking {
 }
 
 impl Standing {
-    /// `admitted` holds the carried store in the state directory `dir` to a landed transfer to `holder`: the shard record
-    /// is one ([`stands`]) of the tenure that its checkpoint names, over the bound volume, whose record binds the
-    /// holder's instance to a live attach and enrolls the pair that this host issues as. A store of a refused transfer is
-    /// admitted to the wait of a named standby, and names no former.
+    /// `admitted` holds the carried store in the state directory `dir` to a transfer to `holder`: the shard record has one
+    /// of its two forms ([`landed`]) for the tenure that its checkpoint names, over the bound volume, whose record binds the
+    /// holder's instance to a live attach and enrolls the pair that this host issues as. Behind a landed one the start is
+    /// the owner's. The other form admits it to the wait of a named standby, and names no former.
     ///
     /// # Errors
     ///
@@ -83,10 +83,7 @@ impl Standing {
     ) -> Result<(), String> {
         self.carried.replace(files(dir)?);
         let checkpoint = record.checkpoint.ok_or("the store names no checkpoint")?;
-        if stands(record, checkpoint.session, false).is_ok() {
-            return Ok(());
-        }
-        stands(record, checkpoint.session, true)?;
+        let lands = landed(record, checkpoint.session)?;
         if record.active != holder.volume {
             return Err("the shard record names another volume than the bound one".to_owned());
         }
@@ -97,6 +94,9 @@ impl Standing {
         if bound != Some(holder.instance) || volume.enrolled(holder.host) != Some(successor::pair())
         {
             return Err("the volume record enrolls no pair of this host's instance".to_owned());
+        }
+        if !lands {
+            return Ok(());
         }
         let other = |event: &&AttachmentEvent| event.host != holder.host;
         let former = (volume.events.iter().rev().find(other)).and_then(|event| event.instance);

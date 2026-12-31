@@ -1,7 +1,7 @@
 //! The check of a planned handoff. On the second host it judges the first tenure behind the transfer against the former's
 //! three records, which the caller copied into one directory: its open record, its ledger and its record of the handoff.
 //! In the sibling, whose former still serves, it judges the first host's owner against the whole of its own ledger. Behind a
-//! refused transfer it judges that host's next start against its own ledger up to the boundary.
+//! refused transfer it judges that host's first warm start against its own ledger up to the boundary.
 //!
 //! It exits 0 behind `RESULT`, whatever the verdict, 2 for a word or a record it cannot take, and 1 where the cycle gives
 //! no result. It takes no boundary of a takeover, no pending stream and no fence: the former ended by itself and clean.
@@ -16,6 +16,11 @@
 //! THIS-CYCLE: the peer's three records are of this run and cycle and of one start, and the store that this host started
 //! over is the one that the former left, file for file. A session does not tell two cycles apart, since the first tenure of
 //! each has the same one.
+//!
+//! SAME-PATTERN: the lengths and the bytes that a key owes come from the workload of the cycle's `fill`, and the rows from
+//! the ledger as `handoff` read it up to the boundary. On the second host a digest in the former's record holds each. On
+//! the first the `fill`'s own record holds the workload, and behind a fault the digest holds the ledger. A digest shows that
+//! both readings are of the same bytes, and not that these were right.
 
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -34,27 +39,49 @@ use super::super::super::cell::owner::Opened;
 use super::super::super::cell::pattern::Pattern;
 use super::super::super::cell::rules::{Arm, Event, Opening};
 use super::super::super::cell::state;
-use super::super::super::cell::tools::Printed;
+use super::super::super::cell::tools::{Printed, sha256_of};
 use super::super::commands::usage;
 use super::super::instants::recorded;
 use super::commands::{Cut, exited};
 use super::membership::Membership;
-use super::records::{HANDOFF, Handoff, Row};
+use super::records::{HANDOFF, Handoff, Row, rows_sha256};
 use super::resolve::faulted;
 use super::standby;
 
 /// The short name of the variable that names a cell's event.
 const EVENT: &str = "EVENT";
 
-/// The place in `ledger` of the boundary of `handoff`, or `None` where the ledger lacks that row of that tenure.
+/// The place in `ledger` of the boundary of `handoff`, or `None` where the ledger lacks that row of that tenure or holds
+/// other rows ahead of it than the command read.
 fn placed(ledger: &Ledger, handoff: &Handoff) -> Option<usize> {
     let at = usize::try_from(handoff.boundary.seq).ok()?;
     let row = ledger.lines.get(at)?;
-    (row.session == handoff.of.session && Row::from(row) == handoff.boundary).then_some(at)
+    let whole = (handoff.left.as_ref())
+        .is_some_and(|left| left.ledger_sha256 == rows_sha256(ledger, at + 1));
+    (whole && row.session == handoff.of.session && Row::from(row) == handoff.boundary).then_some(at)
 }
 
-/// `inherited` holds the former's records at `former` to this run and cycle, to one another and to the record of this
-/// host's start `ordinal` (THIS-CYCLE), and returns the boundary's place in the former's ledger.
+/// The former's record of its handoff beside its open record at `former`, with the ordinal of that start.
+///
+/// # Errors
+///
+/// A path of another form than an open record's, and a record that is absent, does not read or is of another cycle.
+pub(super) fn handed(former: &Path, base: &Base) -> Result<(u64, Handoff), String> {
+    let dir = former.parent().ok_or("the peer's open record")?;
+    let started = former.file_name().and_then(|name| name.to_str());
+    let started = started.and_then(|name| name.strip_prefix("cell-open.")?.parse().ok());
+    let started = started.ok_or("the peer's open record is not named cell-open.<ordinal>")?;
+    let handoff = recorded::<Handoff>(dir, HANDOFF, started, base)?;
+    let absent = || {
+        let name = record_name(HANDOFF, started);
+        format!("{name} is absent beside the peer's open")
+    };
+    Ok((started, handoff.ok_or_else(absent)?))
+}
+
+/// `inherited` holds the former's records at `former` to this run and cycle, to one another, to the record of this host's
+/// start `ordinal` (THIS-CYCLE) and to this host's workload of the digest `workload` (SAME-PATTERN), and returns the
+/// boundary's place in the former's ledger.
 ///
 /// # Errors
 ///
@@ -63,33 +90,32 @@ fn inherited(
     (base, ordinal, open): (&Base, u64, &Opening),
     former: &Path,
     (peer, ledger): (&Opening, &Ledger),
+    workload: &str,
 ) -> Result<usize, String> {
+    let (started, handoff) = handed(former, base)?;
     let dir = former.parent().ok_or("the peer's open record")?;
-    let started = former.file_name().and_then(|name| name.to_str());
-    let started = started.and_then(|name| name.strip_prefix("cell-open.")?.parse().ok());
-    let started = started.ok_or("the peer's open record is not named cell-open.<ordinal>")?;
     let read = opening(dir, started, base)?;
     if read.map(|(open, _)| open).as_ref() != Some(peer) {
         return Err("the peer's open record changed while it was read".to_owned());
     }
-    let handoff = recorded::<Handoff>(dir, HANDOFF, started, base)?;
     let name = record_name(HANDOFF, started);
-    let handoff = handoff.ok_or_else(|| format!("{name} is absent beside the peer's open"))?;
     let own = standby::stated(base, ordinal, open)?;
     let session = own.former.map(|former| former.session);
     if session != peer.session || Some(handoff.of.session) != session {
         return Err("the peer's records name another tenure than this start's former".to_owned());
     }
-    if handoff.store != Some(own.carried) {
+    let left = (handoff.left.as_ref()).ok_or_else(|| format!("{name} states no end"))?;
+    if left.store != own.carried {
         return Err(format!(
             "{name} lists another store than this host started over"
         ));
     }
+    if left.workload_sha256 != workload {
+        return Err(format!("{name} names another workload than this host's"));
+    }
     let at = placed(ledger, &handoff).filter(|_| handoff.standby == own.instance);
     at.ok_or_else(|| {
-        format!(
-            "{name} names a row that the peer's ledger lacks, or another standby than this host"
-        )
+        format!("{name} names other rows than the peer's ledger holds, or another standby than this host")
     })
 }
 
@@ -158,7 +184,11 @@ fn judged(
             unfilled(dir)?;
             let last = match open.open {
                 Opened::Refused => 0,
-                _ => inherited((base, ordinal, &open), path, (&peer, &ledger)).map_err(refused)?,
+                _ => {
+                    let digest = sha256_of(&workload);
+                    inherited((base, ordinal, &open), path, (&peer, &ledger), &digest)
+                        .map_err(refused)?
+                }
             };
             (ledger.lines, last + 1, None)
         }
@@ -170,17 +200,24 @@ fn judged(
             }
             let own = Book::open(dir, &exercise.header()).map_err(refused)?;
             let (ledger, book) = own.ok_or_else(|| unmet("the cycle has no ledger".to_owned()))?;
-            // Behind a fault this host's faulted tenure ended at the boundary that its record states.
-            let handoff = match faulted {
-                Some((of, _)) => recorded::<Handoff>(dir, HANDOFF, of, base).map_err(refused)?,
-                None => None,
-            };
-            let inside = match handoff {
-                Some(handoff) => {
-                    1 + placed(&ledger, &handoff)
-                        .ok_or_else(|| refused("the ledger lacks the boundary's row".to_owned()))?
-                }
+            let (_, filled) = commands::patterned(&exercise, &workload).map_err(refused)?;
+            if !filled {
+                return Err(refused("the cycle has no record of its fill".to_owned()));
+            }
+            let inside = match faulted {
                 None => ledger.lines.len(),
+                // This host's faulted tenure ended at the boundary, and its own bump is the one of a first start behind.
+                Some((handoff, _)) => {
+                    let first = (Opened::Warm, handoff.of.session.checked_add(2));
+                    if open.open != Opened::Refused && (open.open, open.session) != first {
+                        let why = "is not the first warm start behind the fault of start";
+                        let why = format!("start {ordinal} {why} {}", handoff.of.ordinal);
+                        return Err(refused(why));
+                    }
+                    let at = placed(&ledger, &handoff);
+                    1 + at
+                        .ok_or_else(|| refused("the ledger lacks the boundary's rows".to_owned()))?
+                }
             };
             (ledger.lines, inside, Some(book))
         }

@@ -463,6 +463,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let enrolled = enrolled.inspect(|()| reached(|| Some(Point::TransferSubmitted)));
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
+            #[cfg(test)]
+            reached(|| Some(Point::Transferred));
             Done::Transfer { gate, transferred }
         }
         Job::Drop {
@@ -504,6 +506,8 @@ pub(crate) enum Point {
     PublishCommitted(crate::failover::records::NamedCheckpoint),
     /// The lane read the target's enrollment for a transfer, whose store write is not made.
     TransferSubmitted,
+    /// The lane's transfer ended, by its store write or by a refusal ahead of it.
+    Transferred,
 }
 
 /// The hook of the pass takes the pass's point, `None` between two of them, and the checkpoint of this tenure that
