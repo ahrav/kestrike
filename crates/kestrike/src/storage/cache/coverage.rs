@@ -125,6 +125,8 @@ pub fn page_len(entries: usize) -> usize {
     CoveragePage::default().encoded_len() + entries * ENTRY_LEN
 }
 
+pub const SPREAD_ENTRIES: u16 = 426;
+
 /// The store round trip, in microseconds, that [`fence_fits`] charges each store call of a fence pass.
 pub const FENCE_CALL_US: u64 = 100_000;
 

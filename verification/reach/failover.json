@@ -158,6 +158,7 @@
 {"enum":"failover::records::CodecError","variant":"Checksum","sites":[["storage/store/watermark.rs","Watermark::stated","path"],["storage/store/watermark.rs","read_slot","path"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:watermark-file"},
 {"enum":"failover::records::CodecError","variant":"Coverage","sites":[["failover/records.rs","ShardRecord::loadable","struct"]],"state":"unmeasured"},
 {"enum":"failover::records::CodecError","variant":"PageCap","sites":[["storage/store/client.rs","ShardRecord::creation","struct"]],"state":"unmeasured"},
+{"enum":"failover::records::CodecError","variant":"SmallPages","sites":[["failover/reconcile.rs","spread","call"]],"state":"unmeasured"},
 {"enum":"failover::records::LayoutRefusal","variant":"TooFewSlots","sites":[["failover/records.rs","Layout::check_floor","struct"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:layout-floor"},
 {"enum":"failover::records::LayoutRefusal","variant":"SlotUnits","sites":[["failover/records.rs","Layout::check_floor","struct"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:layout-floor"},
 {"enum":"failover::records::LayoutRefusal","variant":"BelowFloor","sites":[["failover/records.rs","Layout::check_floor","struct"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:layout-floor"},

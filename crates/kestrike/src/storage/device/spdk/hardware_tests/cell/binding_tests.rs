@@ -6056,6 +6056,7 @@ fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
 
 #[test]
 fn the_planned_record_and_session_are_the_store_and_recovery_fixtures() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(4_096));
     assert_eq!(
         super::binding::planned_record(),
         crate::storage::store_tests::record()

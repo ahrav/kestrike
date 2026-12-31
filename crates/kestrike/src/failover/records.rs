@@ -205,6 +205,29 @@ pub enum CodecError {
         cap: u64,
         limit: u64,
     },
+    SmallPages(SmallPages),
+}
+
+/// A creation of two coverage pages or more whose pages each hold fewer entries than `least`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmallPages {
+    pub pages: NonZeroU16,
+    pub entries: u16,
+    pub least: u16,
+}
+
+impl core::fmt::Display for SmallPages {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            pages,
+            entries,
+            least,
+        } = self;
+        write!(
+            f,
+            "{pages} coverage pages of {entries} entries each, under the least of {least}: raise the page size, or give the same room to fewer pages"
+        )
+    }
 }
 
 /// The successor rule a value broke: an immutable field it changed, a field it changed that only the flip, the `E`

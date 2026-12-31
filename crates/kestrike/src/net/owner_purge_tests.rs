@@ -213,6 +213,7 @@ fn a_purge_that_folds_the_key_s_intervals_into_one_hull_ends_what_the_hull_takes
 
 #[test]
 fn a_purge_that_saturates_its_page_ends_a_resident_and_an_upload_above_it() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(4_096));
     for (room, stays) in [(1, true), (0, false)] {
         scene(&PRINCIPALS, |mut scene| {
             let (_store, mut client) = fenced(&mut scene);
