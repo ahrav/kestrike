@@ -690,6 +690,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "viewers::sealed::sealed_under_a_configuration_of_zone_2_prints_that_zone_s_part_of_a_status_of_two_zones",
     "viewers::sealed::sealed_prints_the_seal_s_part_beside_a_status_json_that_disagrees_with_it",
     "viewers::sealed::a_refused_seal_prints_no_named_field_also_beside_a_status_json",
+    "viewers::sealed::each_name_of_the_seal_s_stamp_prints_that_member_of_the_accepted_status",
+    "viewers::sealed::an_old_seal_is_told_from_a_fresh_one_by_the_stamp_the_word_prints",
     "viewers::report::report_prints_each_entry_of_a_report_of_two_volumes_in_the_report_s_order",
     "viewers::tests::the_second_read_refuses_a_valid_directory_of_another_zone_put_there_behind_the_load",
     "build_record::a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_and_path",
