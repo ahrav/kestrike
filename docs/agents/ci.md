@@ -2657,7 +2657,11 @@ when the step's test selection or the nightly pin changes.
   absent or differs, its install takes `GH_TOKEN`. The step's output is the
   evidence's `tlctools.txt`, and the identity record does not name the jar.
   `bash scripts/tool.sh quint-check` runs all families through the
-  Rust runner. The launcher builds the runner within the lane's deadline.
+  Rust runner. Ahead of it a single run and the first shard start
+  `quint-check compiled`, which makes the TLA+ texts that Quint wrote under
+  `tla/` again and fails the lane where one differs, as
+  [the Quint guide](../../quint/README.md#tla-texts-of-the-two-modules) states;
+  no receipt holds that step. The launcher builds the runner within the lane's deadline.
   The tool `judge-quint` judges recorded runs and joined shards against the
   Rust case declarations. The workspace suite runs the listing and replay
   tests. Schedule and dispatch split every declared case

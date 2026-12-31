@@ -717,6 +717,12 @@ prints the named cases alone with
 their input texts and modules. A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
+The `compiled` word makes the TLA+ texts under `tla/suffixClosed/` and `tla/suffixAttempt/` again and
+compares them with the committed files, as
+[the Quint guide](../../quint/README.md#tla-texts-of-the-two-modules) states.
+`crates/kestrike-tools/tests/quint_compiled.rs` holds the comparison with stand-ins for `quint` and
+`jar`.
+
 The case `the_whole_listing_holds_each_declared_case_with_its_input_texts_and_its_module` of
 `crates/kestrike-tools/src/quint_check/listing_tests.rs` holds the listing to the dispatch: each case in
 its order with its declaration's fields, the input texts the dispatch gives and a join case's module.

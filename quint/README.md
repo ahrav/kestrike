@@ -6192,6 +6192,31 @@ fill took, are absent. The unit of a run's member stays taken through the
 run's terminal by the premise PLACE, and no search of a joined write returns a
 unit.
 
+### TLA+ texts of the two modules
+
+`quint compile` writes one TLA+ module of `suffixClosed` and one of `attempt`,
+for a checker that takes TLA+ and no Quint. Both stand under [`tla/`](../tla/README.md#texts-that-quint-makes)
+as Quint wrote them, and nobody edits them. A change of `suffix.qnt` or
+`attempt.qnt` makes them again:
+
+```sh
+bash scripts/tool.sh quint-check compiled --quint "$(command -v quint)" --output DIR
+```
+
+The command needs the programs that [the cases](#cases) need, and `QUINT_HOME`.
+It compiles each text into the new directory `DIR` from the input texts of the
+case `suffix-closed-typecheck` and of `suffix-attempt-safety`, whose module
+`suffixCase` binds `BOUND` to 18, takes the two modules that the texts extend out
+of Apalache's jar, and compares each of the six files with the committed one byte
+for byte. In a module of the jar it writes the name of a code review in the place
+of its link, which [no tracked file holds](../docs/agents/comments.md#tracker-references).
+It ends 1 behind one line for each file that differs, which names the
+first line that does and the file made: copy that one over the committed file.
+Quint writes of an imported module only what is named, so the second compile names
+`StaleAttemptServesNoHit` and `neverRecoveredOldBytesRefused`. The lane's single run
+and its first shard start the command ahead of their models. A pass says that the
+texts are Quint's own: it checks no property of them.
+
 ### Replay of the suffix manifest
 
 `handoffSealed` (16 steps) compares the journal image and manifest across an

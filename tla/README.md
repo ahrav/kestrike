@@ -2281,3 +2281,30 @@ seconds over all of them but `first-listing-a-tick-later` and
 `batch-without-its-end`, on graphs one and a half percent smaller than these:
 `loss-fence` about 1,910 (75,671,503 classes of states), `loss-fence-turning`
 about 4,040 (153,041,813), and each other case under 230.
+
+## Texts that Quint makes
+
+`suffixClosed/suffixClosed.tla` and `suffixAttempt/suffixCase.tla` are no models of
+this suite. Quint 0.33.0 wrote them from `quint/suffix.qnt` and `quint/attempt.qnt`,
+which are the models, and `quint-check compiled` holds each to its Quint module byte
+for byte, as [the Quint guide](../quint/README.md#tla-texts-of-the-two-modules)
+states. `tla-check` and `judge-tlc` take the models directly under `tla/` alone, so
+neither runs them.
+
+They stand here for a checker that takes TLA+ and no Quint. Each directory is whole
+for TLC: the text, the two modules that it extends beside TLC's own, and two
+configurations that differ in their one invariant.
+
+| Text | `BOUND` | Property | `Witness.cfg` |
+|---|---|---|---|
+| `suffixClosed.tla` | 12 | `ClosedReleaseUnclaimed` | `neverClosedReleaseRecovered` |
+| `suffixCase.tla` | 18 | `suffixCase_attempt_StaleAttemptServesNoHit` | `suffixCase_attempt_neverRecoveredOldBytesRefused` |
+
+A search under the first configuration ends with no violation. One under
+`Witness.cfg` ends at a violation, which is the witness state that the property's
+runs have to reach. A schedule ends at `BOUND`, so both leave deadlocks unchecked.
+
+`Apalache.tla` and `Variants.tla` are Apalache 0.62.1's own files, under the
+[Apache License 2.0](https://github.com/apalache-mc/apalache/blob/v0.62.1/LICENSE).
+One comment of `Variants.tla` differs: it names a code review in square brackets
+where Apalache's file links it.

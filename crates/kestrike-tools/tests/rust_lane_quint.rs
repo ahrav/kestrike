@@ -88,6 +88,7 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-tlc installed")
     [ -z "${STUB_JAR_DIFFERS:-}" ] || { echo "judge-tlc: the jar $7 differs" >&2; exit 2; }
     exit 0 ;;
+  "scripts/tool.sh quint-check compiled") printf '%s\n' "$@"; exit "${STUB_COMPILED:-0}" ;;
   "scripts/tool.sh judge-quint artifact")
     [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
     echo quint-shard-1-42-1; exit 0 ;;
@@ -249,6 +250,38 @@ fn the_runner_takes_the_lanes_own_tools_build_and_declared_jar_over_inherited_on
             "{words:?}"
         );
         assert!(absent(&directory), "{words:?}: the lane removes its build");
+    }
+}
+
+/// One start a run compares the TLA+ texts with their Quint modules: a single run's and the first shard's.
+/// The second shard starts no comparison. A text that differs ends the lane ahead of the models.
+#[test]
+fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
+    let rows = [
+        (&["quint"][..], true),
+        (&["quint", "0"], true),
+        (&["quint", "1"], false),
+    ];
+    for (words, compares) in rows {
+        for differs in [false, true] {
+            let lane = Lane::new();
+            let root = rooted(&lane, true);
+            let mut command = quint(&lane, &root, words);
+            command.env("STUB_COMPILED", if differs { "1" } else { "0" });
+            let step = lane.run(command);
+            let row = format!("{words:?}, differs: {differs}: {}", shown(&step));
+            let log = lane.path("evidence/quint-compiled.txt");
+            assert_eq!(log.is_file(), compares, "{row}");
+            if compares && differs {
+                assert_eq!(step.code, Some(1), "{row}");
+                assert_eq!(calls(&lane), "identity\ntools\n", "{row}");
+                let failure = "quint-compiled failed; see quint-compiled.txt in the evidence\n";
+                assert_eq!(lane.read("evidence/failure.txt"), failure, "{row}");
+            } else {
+                assert_eq!(step.code, Some(0), "{row}");
+                assert!(calls(&lane).starts_with(REACHED), "{row}");
+            }
+        }
     }
 }
 
