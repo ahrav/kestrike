@@ -4132,21 +4132,19 @@ device answers a read command in 1 ms and in 10 ms.
 
 | Owners | Residents an owner | Changes a second an owner | Tenure, s | Restarts an hour | Read commands | At 1 ms | At 10 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 28 | 1,785,715 | 178.6 | 86.0 | 41.7 | 681 | 0.39 | 3.81 |
-| 44 | 1,136,364 | 113.6 | 135.2 | 26.6 | 434 | 0.16 | 1.58 |
-| 56 | 892,858 | 89.3 | 172.1 | 20.9 | 341 | 0.10 | 0.98 |
-| 70 | 714,286 | 71.4 | 215.1 | 16.7 | 273 | 0.06 | 0.63 |
-| 100 | 500,000 | 50.0 | 307.3 | 11.7 | 191 | 0.03 | 0.31 |
-| 219 | 1,826,485 | 9.1 | 1682.2 | 2.1 | 697 | 0.02 | 0.21 |
-| 300 | 1,333,334 | 6.7 | 2304.5 | 1.6 | 509 | 0.01 | 0.11 |
-| 438 | 913,243 | 4.6 | 3364.5 | 1.1 | 349 | 0.01 | 0.05 |
+| 28 | 1,785,715 | 178.6 | 86.0 | 41.8 | 681 | 0.05 | 0.49 |
+| 44 | 1,136,364 | 113.6 | 135.2 | 26.6 | 434 | 0.02 | 0.20 |
+| 56 | 892,858 | 89.3 | 172.1 | 20.9 | 341 | 0.01 | 0.12 |
+| 70 | 714,286 | 71.4 | 215.1 | 16.7 | 273 | 0.01 | 0.08 |
+| 100 | 500,000 | 50.0 | 307.3 | 11.7 | 191 | 0.00 | 0.04 |
+| 219 | 1,826,485 | 9.1 | 1682.2 | 2.1 | 697 | 0.00 | 0.03 |
+| 300 | 1,333,334 | 6.7 | 2304.5 | 1.6 | 509 | 0.00 | 0.01 |
+| 438 | 913,243 | 4.6 | 3364.5 | 1.1 | 349 | 0.00 | 0.01 |
 
 The first five rows are the session store's and the last three the feature
-store's. Where the device answers in 1 ms the count by keys answers nothing
-for under 1 in 100 of the time on both workloads. Where it takes 10 ms a
-share under 1 in 100 takes 56 owners for the session store and 219 for the
-feature store. The read commands are the checkpoint slot's, and the
-restarts an hour are those at 1 ms.
+store's. Whether the device answers in 1 ms or in 10 ms, the count by keys
+answers nothing for under 1 in 100 of the time on both workloads. The read
+commands are the checkpoint slot's, and the restarts an hour are those at 1 ms.
 
 **The runs behind the rule.** An owner on a build whose tenure took each
 block once, under the values of a plan whose roll
@@ -4163,7 +4161,9 @@ blocks' among them, and 0.388 s at 1 ms a command. Its owner of 44 read
 and 0.357 s at 1 ms a command. No row refused a change. At 357 changes a
 second the owner of 28 refused none in six tenures of 45.79 s, each of
 which has the supervisor's second behind it by the rule above. In one
-tenure at 1,667 changes a second it refused 4,297 of 20,684.
+tenure at 1,667 changes a second it refused 4,297 of 20,684. That build had
+two read commands out, so each of these reads took eight times what the rule
+gives.
 
 **What the rule leaves out.**
 
