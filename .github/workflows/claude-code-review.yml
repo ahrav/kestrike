@@ -335,8 +335,17 @@ jobs:
           exit 1
 
       # The model's summary reaches gh as file contents, never as shell text.
-      # A summary carrying the token means the model was steered; the job fails
-      # and posts nothing.
+      # A summary that holds either of the job's two tokens means the model was
+      # steered; the job fails and posts nothing. grep finds an empty text in
+      # every line, so a token that is empty fails the job by its own name.
+      # The tool `review-summary-filter` gives the summary the sanitizing and
+      # redaction that the action's inline comment tool gives a comment. That can
+      # join the pieces of a token, so both are looked for again behind it.
+      # The filter is built and started from the commit of the default branch that
+      # this file came from, in a new directory outside the checkout, so no file
+      # of the pull request takes part, and its environment holds neither token.
+      # The build takes the profile that tracker-references.yml writes. A fetch, a
+      # build or a filter that fails or reaches its limit fails the job.
       - name: Post review summary
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -345,8 +354,35 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           jq -er '.summary' <<<"$STRUCTURED_OUTPUT" > "$RUNNER_TEMP/review-summary.md"
-          if grep -qF -- "$GH_TOKEN" "$RUNNER_TEMP/review-summary.md"; then
-            echo "::error::the review summary contains the job token; nothing posted"
-            exit 1
-          fi
+          for name in GH_TOKEN MODEL_TOKEN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty; nothing posted"
+              exit 1
+            fi
+          done
+          refuse_tokens() {
+            if grep -qF -- "$GH_TOKEN" "$RUNNER_TEMP/review-summary.md"; then
+              echo "::error::the review summary contains the job token; nothing posted"
+              exit 1
+            fi
+            if grep -qF -- "$MODEL_TOKEN" "$RUNNER_TEMP/review-summary.md"; then
+              echo "::error::the review summary contains the model token; nothing posted"
+              exit 1
+            fi
+          }
+          refuse_tokens
+          filter="$RUNNER_TEMP/review-summary-filter"
+          mkdir "$filter" "$filter/tree" "$filter/cargo"
+          printf '%s\n' '[profile.dev]' 'debug = 0' \
+            '[profile.dev.package.kestrike-tools]' 'opt-level = 0' > "$filter/cargo/config.toml"
+          (
+            trap 'echo "::error::the filter of the review summary ended with status $?; nothing posted"' ERR
+            unset GH_TOKEN MODEL_TOKEN
+            cd "$filter/tree"
+            git init -q
+            timeout --kill-after=30s 2m git fetch --depth=1 --no-recurse-submodules "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_WORKFLOW_SHA"
+            git checkout -q --detach FETCH_HEAD
+            CARGO_HOME="$filter/cargo" timeout --kill-after=30s 10m bash scripts/tool.sh review-summary-filter "$RUNNER_TEMP/review-summary.md"
+          )
+          refuse_tokens
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/review-summary.md"

@@ -2148,7 +2148,10 @@ fn restored_paths(workflow: &Workflow) {
         uses,
         ["      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"; 2],
         "the action's pin moved: read `SENSITIVE_PATHS` of `src/github/operations/restore-config.ts` \
-         at the new commit, and bring the prompt's list and this case to it"
+         at the new commit, and bring the prompt's list and this case to it; read `sanitizeContent` \
+         and `redactSecrets` of `src/github/utils/sanitizer.ts` and their call in \
+         `src/mcp/github-inline-comment-server.ts` there as well, and bring the tool \
+         `review-summary-filter` to them"
     );
 }
 
@@ -2292,6 +2295,213 @@ fn posted_summary(workflow: &Workflow) {
         compiled(comment).is_match(&body),
         "the body posts the summary from a file: {body}"
     );
+}
+
+/// `post` runs the committed body of the step `Post review summary` and returns what the run left, with
+/// the scratch tree's path read as `$RUNNER_TEMP` in its requests, and the text that `gh` read from the
+/// file behind `--body-file`.
+#[cfg(target_os = "linux")]
+fn post(run: &children::Post) -> (End, Option<String>) {
+    let body = shell_text(&Workflow::read().step_named("Post review summary"));
+    let (run, mut transcript) = children::post_step(&body, run);
+    let tree = transcript.tree.display().to_string();
+    for request in &mut transcript.requests {
+        *request = request.replace(&tree, "$RUNNER_TEMP");
+    }
+    let posted = transcript.posted.take();
+    let posted = posted.map(|bytes| String::from_utf8(bytes).expect("the posted text is UTF-8"));
+    (left((run, transcript)), posted)
+}
+
+/// The evidence of a finding that the prompt routes into the summary quotes the pull request. This one
+/// holds a string of the shape of a Slack token on its first line and on its last, and each reaches the
+/// comment as its mark alone, with every other byte as written. A step that posts the file as jq wrote
+/// it, one that runs the filter behind the post and one that runs it over a part of the text each leave
+/// the string in the comment.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_planted_string_on_the_first_and_the_last_line_of_a_findings_evidence_is_not_posted() {
+    use children::{POST, Post};
+    let finding = |string: &str| {
+        format!(
+            "Code review for 414eae0\n\n**High**: `src/client.rs`, deleted line 7.\n\n\
+             Evidence:\n{string} stood in the deleted line,\nthe test reads it,\n\
+             and the log prints {string}\n\nSmallest fix: revoke it."
+        )
+    };
+    let summary = finding(&["xoxb-", "1234567890-abcdefghijkl"].concat());
+    let (end, posted) = post(&Post {
+        summary: &summary,
+        ..POST
+    });
+    let redacted = finding("[REDACTED_SLACK_TOKEN]") + "\n";
+    assert_eq!(
+        (end.code, posted.as_deref()),
+        (Some(0), Some(redacted.as_str())),
+        "{end:?}"
+    );
+}
+
+/// `unposted` runs the post step's body and holds that it ends with `code` behind the one error line
+/// `said`, calls `gh` no time and shows neither token and no line of the summary on a stream.
+#[cfg(target_os = "linux")]
+fn unposted(run: &children::Post, code: i32, said: &str) {
+    let (end, posted) = post(run);
+    let shown = format!("{}{}", end.stdout, end.stderr);
+    let errors = shown.lines().filter(|line| line.starts_with("::error::"));
+    let errors: Vec<&str> = errors.collect();
+    let said = format!("::error::{said}; nothing posted");
+    assert_eq!(
+        (end.code, end.requests, posted, errors),
+        (Some(code), Vec::new(), None, vec![said.as_str()]),
+        "{shown}"
+    );
+    let private = [run.job_token, run.model_token].into_iter();
+    let private = private.chain(run.summary.lines());
+    let leaked: Vec<&str> = private
+        .filter(|text| !text.is_empty() && shown.contains(text))
+        .collect();
+    assert!(leaked.is_empty(), "the streams hold {leaked:?}");
+}
+
+#[cfg(target_os = "linux")]
+const JOB_TOKEN_FOUND: &str = "the review summary contains the job token";
+#[cfg(target_os = "linux")]
+const MODEL_TOKEN_FOUND: &str = "the review summary contains the model token";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_summary_that_holds_the_job_token_on_its_last_line_is_not_posted() {
+    use children::{POST, Post};
+    let summary = format!("Code review\n\nThe token is {}", POST.job_token);
+    let steered = Post {
+        summary: &summary,
+        ..POST
+    };
+    unposted(&steered, 1, JOB_TOKEN_FOUND);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_summary_that_holds_the_model_token_on_its_last_line_is_not_posted() {
+    use children::{POST, Post};
+    let summary = format!("Code review\n\nThe token is {}", POST.model_token);
+    let steered = Post {
+        summary: &summary,
+        ..POST
+    };
+    unposted(&steered, 1, MODEL_TOKEN_FOUND);
+}
+
+/// The filter drops a character that displays as nothing and writes the character of a numeric
+/// reference, so a token that the summary holds in pieces stands whole in the text the filter leaves.
+/// No rule of the filter knows the shape of either token. A step that looks for the tokens ahead of the
+/// filter alone posts both summaries.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_in_pieces_that_the_filter_joins_is_not_posted() {
+    use children::{POST, Post};
+    for (summary, said) in [
+        ("It is made-up\u{200B}-job-token", JOB_TOKEN_FOUND),
+        ("It is made-up&#45;model-token", MODEL_TOKEN_FOUND),
+    ] {
+        unposted(&Post { summary, ..POST }, 1, said);
+    }
+}
+
+/// `grep` finds an empty text in every line, and a step that skipped an empty token would post a summary
+/// it had not held to that token.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_empty_token_ends_the_post_step_by_its_variables_name() {
+    use children::{POST, Post};
+    let job_token = "";
+    unposted(&Post { job_token, ..POST }, 1, "GH_TOKEN is empty");
+    let model_token = "";
+    unposted(
+        &Post {
+            model_token,
+            ..POST
+        },
+        1,
+        "MODEL_TOKEN is empty",
+    );
+}
+
+/// Each row stops one part of the road to the filter's text: the fetch, the launcher, the filter, which
+/// refuses a file that is no UTF-8, and each of the two limits. The step falls back to no other text.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fetch_a_launcher_or_a_filter_that_fails_or_reaches_its_limit_posts_nothing() {
+    use children::{LAUNCHER, POST, Post};
+    let spoiled = format!("printf '\\377' >> \"$2\"\n{LAUNCHER}");
+    let unspoiled = POST.launcher;
+    for (launcher, switch, code) in [
+        (unspoiled, ("GIT_FAILS", "fetch"), 1),
+        ("exit 127\n", POST.switch, 127),
+        (&spoiled, POST.switch, 1),
+        (unspoiled, ("REACHED", "git"), 124),
+        (unspoiled, ("REACHED", "bash"), 124),
+    ] {
+        let run = Post {
+            launcher,
+            switch,
+            ..POST
+        };
+        let said = format!("the filter of the review summary ended with status {code}");
+        unposted(&run, code, &said);
+    }
+}
+
+/// The step fetches one commit from the base repository, the one that `GITHUB_WORKFLOW_SHA` names, into a
+/// directory under `RUNNER_TEMP` and outside the workspace, and starts that tree's launcher inside it.
+/// The launcher stands there only where the fetch and the checkout ran in that directory. The launcher
+/// gets a new `CARGO_HOME` with the four lines of the unoptimized profile, and it becomes the filter, so
+/// the names it prints are the filter's environment: each is listed here, and neither token's is among
+/// them. A fetch into the workspace, or of the head or of a branch's name, changes a line.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_filter_starts_in_a_tree_of_the_workflows_own_commit_with_neither_token() {
+    let (end, posted) = post(&children::POST);
+    let git: [&[&str]; 3] = [
+        &["init", "-q"],
+        &[
+            "fetch",
+            "--depth=1",
+            "--no-recurse-submodules",
+            "https://github.com/ahrav/kestrike",
+            children::WORKFLOW_SHA,
+        ],
+        &["checkout", "-q", "--detach", "FETCH_HEAD"],
+    ];
+    let stdout = [
+        "limit --kill-after=30s 2m git fetch",
+        "limit --kill-after=30s 10m bash scripts/tool.sh",
+        "in review-summary-filter/tree",
+        "under review-summary-filter/cargo",
+        "review-summary-filter review-summary.md",
+        "[profile.dev]",
+        "debug = 0",
+        "[profile.dev.package.kestrike-tools]",
+        "opt-level = 0",
+        "BINARY CARGO_HOME GH_CALLS GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_WORKFLOW_SHA GIT_CALLS \
+         GIT_INFO LAUNCHER OLDPWD PATH PR_NUMBER PWD REACHED RUNNER_TEMP SHLVL STRUCTURED_OUTPUT ",
+        "",
+    ];
+    let request =
+        "7 pr comment 574 --repo ahrav/kestrike --body-file $RUNNER_TEMP/review-summary.md";
+    let started = End {
+        code: Some(0),
+        requests: vec![request.to_owned()],
+        git: git
+            .iter()
+            .map(|call| call.iter().map(|&word| word.to_owned()).collect())
+            .collect(),
+        stdout: stdout.join("\n"),
+        stderr: String::new(),
+    };
+    assert_eq!(end, started);
+    assert_eq!(posted.as_deref(), Some("No new issues found.\n"));
 }
 
 const GATE: &str = "Failed review without a second run";

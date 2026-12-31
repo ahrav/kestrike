@@ -13,13 +13,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::newlines;
 
 use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::{executable_on, scratch_root};
 
-use super::workflow::{BASE_REF, HEAD_SHA, REPO, read};
+use super::workflow::{BASE_REF, HEAD_SHA, NUMBER, REPO, read};
 use super::{Tree, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
@@ -34,19 +35,28 @@ pub const BASE_TIP: &str = "3f8a6c1d9e2b47050a1c8e6f4b2d9073c5e1a8f6";
 /// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
 pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 
+/// The commit id of the run's copy of the workflow. It differs from `HEAD_SHA`, so a fetch that names it
+/// took it from `GITHUB_WORKFLOW_SHA`.
+pub const WORKFLOW_SHA: &str = "b1d4e7f20a3c5968d7e0f1a2b3c4d5e6f7081929";
+
 /// The `gh` stand-in first appends one line to `$GH_CALLS`: the count of its arguments, a space and the
-/// arguments joined with spaces. It answers a call of four arguments, `api <endpoint> --jq <filter>`,
-/// by its endpoint and its filter, each whole: `BASE_TIP` for the reference of the branch `BASE_REF` by
-/// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and
-/// `HEAD_SHA` with the filter `.merge_base_commit.sha`. For any other arguments it names them on
-/// standard error and exits 1, and it exits 1 where the write of its answer fails. Where `$GH_FAILS`
-/// is set and not empty, it counts the lines of `$GH_CALLS` and exits 1 where that count fails;
-/// where `$GH_FAILS` is the count, the call has printed its answer and exits 1, so a body that
-/// passes over that status goes on with a usable id.
+/// arguments joined with spaces. It answers a call `pr comment <number> --repo <name> --body-file <file>`
+/// by a copy of the file's bytes in `$GH_CALLS.body`, and exits 1 where the copy fails. It answers a call
+/// of four arguments, `api <endpoint> --jq <filter>`, by its endpoint and its filter, each whole:
+/// `BASE_TIP` for the reference of the branch `BASE_REF` by its full name with the filter `.object.sha`,
+/// and `MERGE_BASE` for the compare of `BASE_TIP` and `HEAD_SHA` with the filter
+/// `.merge_base_commit.sha`. For any other arguments it names them on standard error and exits 1, and it
+/// exits 1 where the write of its answer fails. Where `$GH_FAILS` is set and not empty, it counts the
+/// lines of `$GH_CALLS` behind an answer to `api` and exits 1 where that count fails; where `$GH_FAILS`
+/// is the count, the call has printed its answer and exits 1, so a body that passes over that status goes
+/// on with a usable id.
 fn gh() -> String {
     format!(
         "#!/bin/sh\n\
          printf '%s %s\\n' \"$#\" \"$*\" >> \"$GH_CALLS\" || exit 1\n\
+         if [ \"$#\" -eq 7 ] && [ \"$1 $2 $4 $6\" = 'pr comment --repo --body-file' ]; then\n\
+         cat -- \"$7\" > \"$GH_CALLS.body\" || exit 1; exit 0\n\
+         fi\n\
          refused() {{ echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1; }}\n\
          [ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || refused \"$@\"\n\
          case \"$2\" in\n\
@@ -71,7 +81,9 @@ fn gh() -> String {
 /// `flock` on `$GIT_CALLS.lock`. It exits 1 before it appends the record if `grep` returns a status
 /// other than 0 or 1 or `od` or `tr` fails, and exits 1 after appending the record if it receives no
 /// arguments. It prints `$GIT_INFO` for `rev-parse` and exits 1 where that write fails. Where
-/// `$GIT_FAILS` is set and is its first argument, it exits 1 behind its record.
+/// `$GIT_FAILS` is set and is its first argument, it exits 1 behind its record. Where `$LAUNCHER` is set
+/// and not empty, `fetch` leaves the file `fetched` in the working directory, and `checkout` writes
+/// `$LAUNCHER` to `scripts/tool.sh` there and exits 1 in a directory that no `fetch` ran in.
 const GIT: &str = "#!/bin/sh\n\
 printf x >> \"$GIT_CALLS.started\" || exit 1\n\
 own=\"$GIT_CALLS.$$\"\n\
@@ -86,7 +98,32 @@ flock \"$GIT_CALLS.lock\" cat \"$own.record\" >> \"$GIT_CALLS\" || exit 1\n\
 rm -f -- \"$own.config\" \"$own.args\" \"$own.hex\" \"$own.record\" || exit 1\n\
 [ \"$#\" -gt 0 ] || exit 1\n\
 if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\" || exit 1; fi\n\
-[ \"${GIT_FAILS+set}\" != set ] || [ \"$GIT_FAILS\" != \"$1\" ] || exit 1\n";
+[ \"${GIT_FAILS+set}\" != set ] || [ \"$GIT_FAILS\" != \"$1\" ] || exit 1\n\
+[ -n \"${LAUNCHER-}\" ] || exit 0\n\
+case \"$1\" in\n\
+fetch) : > fetched ;;\n\
+checkout) [ -f fetched ] && mkdir scripts && printf '%s' \"$LAUNCHER\" > scripts/tool.sh ;;\n\
+esac\n";
+
+/// The `timeout` stand-in takes one option, a limit and a command. It prints the first four words of its
+/// arguments behind `limit`, and runs the command or, where `$REACHED` is the command's name, exits 124
+/// without it, as `timeout` does at its limit.
+const TIMEOUT: &str = "#!/bin/sh\n\
+printf 'limit %s\\n' \"$1 $2 $3 $4\" || exit 1\n\
+shift 2\n\
+[ \"${REACHED-}\" != \"$1\" ] || exit 124\n\
+exec \"$@\"\n";
+
+/// The stand-in of `scripts/tool.sh` in the tree that the post step fetches. It prints its working
+/// directory, `CARGO_HOME` and its arguments, each path below `RUNNER_TEMP` without that directory, then
+/// the configuration under `CARGO_HOME` and the name of each exported variable, and becomes the built
+/// binary, which so starts in the environment that the names describe.
+pub const LAUNCHER: &str = "\
+printf '%s\\n' \"in ${PWD#\"$RUNNER_TEMP/\"}\" \"under ${CARGO_HOME#\"$RUNNER_TEMP/\"}\" \"${*#\"$RUNNER_TEMP/\"}\"\n\
+cat \"$CARGO_HOME/config.toml\"\n\
+compgen -e | sort | tr '\\n' ' '\n\
+echo\n\
+exec \"$BINARY\" \"$PWD\" \"$@\"\n";
 
 /// The `python3` stand-in takes the validator's path from its own: a child that finds it on `PATH`
 /// starts it as `<root>/bin/python3`, and the validator is `<root>/chaos/tools/validate_contract.py`.
@@ -236,6 +273,8 @@ pub struct Transcript {
     pub started: usize,
     /// The lines the `gh` stand-in appended to its record, one for each of its starts, in their order.
     pub requests: Vec<String>,
+    /// The bytes that the `gh` stand-in read from the file behind `--body-file`.
+    pub posted: Option<Vec<u8>>,
     /// The scratch tree that the run made, started its child in and read both records from. The run
     /// removes it at its end.
     pub tree: PathBuf,
@@ -326,6 +365,53 @@ pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
     step_under(scratch_root(), script, &env)
 }
 
+/// What one run of the post step's body starts from.
+#[derive(Clone, Copy)]
+pub struct Post<'a> {
+    /// The `summary` field of the structured output.
+    pub summary: &'a str,
+    pub job_token: &'a str,
+    pub model_token: &'a str,
+    /// The text of `scripts/tool.sh` in the fetched tree.
+    pub launcher: &'a str,
+    /// One variable that a stand-in reads, as `GIT_FAILS` or `REACHED`, and its value.
+    pub switch: (&'a str, &'a str),
+}
+
+/// A run that no stand-in fails, under two made-up tokens of a shape that no rule of the filter knows.
+pub const POST: Post = Post {
+    summary: "No new issues found.",
+    job_token: "made-up-job-token",
+    model_token: "made-up-model-token",
+    launcher: LAUNCHER,
+    switch: ("REACHED", ""),
+};
+
+/// `post_step` runs `body` as [`first_step`] does, with the entries of the post step's `env` in the
+/// place of the first step's. The body starts in the directory `checkout` of the scratch tree, the job's
+/// workspace, so a directory that it makes there shows by its path. `BINARY` names the built binary of
+/// this crate, which [`LAUNCHER`] starts.
+pub fn post_step(body: &str, post: &Post) -> (Run, Transcript) {
+    let summary = json::text(&Value::String(post.summary.into()));
+    let output = format!(r#"{{"summary":{summary}}}"#);
+    let env = [
+        ("GH_TOKEN", post.job_token),
+        ("MODEL_TOKEN", post.model_token),
+        ("STRUCTURED_OUTPUT", &output),
+        ("PR_NUMBER", NUMBER),
+        ("GITHUB_WORKFLOW_SHA", WORKFLOW_SHA),
+        ("LAUNCHER", post.launcher),
+        ("BINARY", env!("CARGO_BIN_EXE_kestrike-tools")),
+        post.switch,
+    ];
+    let script = |tree: &Path| {
+        let file = tree.join("step.sh");
+        write(&file, &format!("mkdir checkout\ncd checkout\n{body}"));
+        vec![OsString::from("-e"), file.into_os_string()]
+    };
+    step_under(scratch_root(), script, &env)
+}
+
 /// `step_under` makes a scratch tree under `root` and runs `bash` in it, as [`fetch`] states, with
 /// the arguments that `args` returns for the tree's path. `args` runs once, before `bash` starts, so
 /// a file that it writes into the tree stands there for the child. `env` holds the entries of the
@@ -343,9 +429,11 @@ fn step_under(
     directory(&info);
     executable(&binaries.join("gh"), &gh());
     executable(&binaries.join("git"), GIT);
+    executable(&binaries.join("timeout"), TIMEOUT);
     let path = on_path(&binaries);
-    first(&binaries, &path, "gh");
-    first(&binaries, &path, "git");
+    for name in ["gh", "git", "timeout"] {
+        first(&binaries, &path, name);
+    }
     let record = root.join("git-calls");
     let asked = root.join("gh-calls");
     let mut command = Command::new("bash");
@@ -375,10 +463,17 @@ fn step_under(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => panic!("{}: {error}", marks.display()),
     };
+    let posted = root.join("gh-calls.body");
+    let posted = match fs::read(&posted) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", posted.display()),
+    };
     let transcript = Transcript {
         record: recorded,
         started,
         requests,
+        posted,
         tree: root.to_path_buf(),
     };
     (run, transcript)
