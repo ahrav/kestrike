@@ -1450,6 +1450,8 @@ pub(crate) use slot::expired;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use tables::{SlotIndex, SlotState, TableInventory};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::BOOTSTRAP_COMMAND_BOUND_US;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ClientWrites;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Coded;
