@@ -1166,12 +1166,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if self.published[usize::from(n)].is_none() {
             return Ok(());
         }
-        #[cfg(test)]
-        let mut budget = self
-            .invalidation_budget
-            .map_or_else(budget, WorkBudget::new);
-        #[cfg(not(test))]
         let mut budget = budget();
+        #[cfg(test)]
+        if let Some(units) = self.invalidation_budget {
+            budget = WorkBudget::new(units);
+        }
         match self.storage.invalidate(&key(n), TRIES, &mut budget) {
             Ok(_) => {
                 self.published[usize::from(n)] = None;

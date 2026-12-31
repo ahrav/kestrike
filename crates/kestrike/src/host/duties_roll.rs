@@ -1687,11 +1687,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let own = own_limits(owner);
         #[cfg(test)]
         super::transfer_tests::boundary();
-        #[cfg(test)]
-        let serving =
-            super::transfer_tests::planted(super::transfer_tests::Plant::EmitAfterTransfer);
-        #[cfg(not(test))]
         let serving = false;
+        #[cfg(test)]
+        let serving = serving
+            || super::transfer_tests::planted(super::transfer_tests::Plant::EmitAfterTransfer);
         #[cfg(test)]
         if let Some(cause) = super::transfer_tests::withdrawn_first() {
             owner.authority_event(Event::Withdraw(cause), now);
@@ -1727,11 +1726,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             self.lane.inline_mut().hold();
         }
         #[cfg(test)]
-        let submitted = match super::transfer_tests::refuses_transfer() {
-            true => Err(Box::new(job)),
-            false => self.lane.submit(job),
-        };
-        #[cfg(not(test))]
+        if super::transfer_tests::refuses_transfer() {
+            self.lane.inline_mut().refuse();
+        }
         let submitted = self.lane.submit(job);
         if let Err(job) = submitted {
             if let Job::Transfer { gate, .. } = *job {

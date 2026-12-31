@@ -860,6 +860,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     held: VecDeque<Handed>,
     released: VecDeque<Handed>,
     holding: bool,
+    refusing: bool,
     /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
     deferred: Option<VecDeque<Job>>,
     sampled: VecDeque<Option<(u64, u64)>>,
@@ -989,6 +990,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 held: VecDeque::new(),
                 released: VecDeque::new(),
                 holding: false,
+                refusing: false,
                 deferred: None,
                 sampled: VecDeque::new(),
                 opens: Vec::new(),
@@ -1020,10 +1022,15 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 waiting.ready.notify_one();
             }
             #[cfg(test)]
-            Mode::Inline(inline) => match inline.deferred.is_some() {
-                true => inline.queue(job),
-                false => inline.run(kind, job),
-            },
+            Mode::Inline(inline) => {
+                if std::mem::take(&mut inline.refusing) {
+                    return Err(Box::new(job));
+                }
+                match inline.deferred.is_some() {
+                    true => inline.queue(job),
+                    false => inline.run(kind, job),
+                }
+            }
         }
         self.outstanding.push(kind);
         Ok(())
@@ -1294,6 +1301,11 @@ impl<S, L, P: Platform> Inline<'_, S, L, P> {
     /// Holds every later completion until [`Inline::release`] lands it.
     pub(crate) fn hold(&mut self) {
         self.holding = true;
+    }
+
+    /// Makes the next [`Lane::submit`] that reaches this lane return its job unrun.
+    pub(crate) fn refuse(&mut self) {
+        self.refusing = true;
     }
 
     /// Lands the oldest held completion and reports whether one was held.

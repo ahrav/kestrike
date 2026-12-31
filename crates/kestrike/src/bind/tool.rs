@@ -1304,16 +1304,20 @@ fn wait(
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
     #[cfg(test)]
-    let waited = if !block && held() {
-        Ok(None)
-    } else {
-        exited(child, descriptor, block)
-    };
-    #[cfg(not(test))]
+    let by = descriptor.map_or(By::Pid, |_| By::Descriptor);
+    #[cfg(test)]
+    if !block && held() {
+        record(Act::Wait {
+            by,
+            block,
+            found: Found::Running,
+        });
+        return Ok(None);
+    }
     let waited = exited(child, descriptor, block);
     #[cfg(test)]
     record(Act::Wait {
-        by: descriptor.map_or(By::Pid, |_| By::Descriptor),
+        by,
         block,
         found: match &waited {
             Ok(None) => Found::Running,
