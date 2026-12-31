@@ -863,6 +863,41 @@ pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
     }
 }
 
+/// The case that judges a crash exercise's cycle, which the refusal of [`crashless`] names.
+const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::check";
+
+/// The kinds of the records that a crash exercise leaves at a start's ordinal: the armed record of a start
+/// that was given a crash's instant or point, the record that an owner writes at such a hold and at the ask
+/// of a crash exercise's command, and the record of a `reuse`.
+const CRASH_KINDS: [&str; 3] = ["armed", "instant", "reuse"];
+
+/// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`]. A record's name ends in a start's
+/// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a
+/// reading, and neither knows a miss that a recovery owes, so over a crash exercise's cycle it could print a
+/// passing result beside such a miss. `crashless` passes a directory that holds no such record, which states
+/// nothing of the cycle there: an exercise leaves these records only as far as it ran.
+///
+/// # Errors
+///
+/// `crashless` names the record of the first kind that stands, by its lowest ordinal, with
+/// [`CRASH_CHECK`]. For a listing that does not read it returns the kind with the words of [`ordinals`]'
+/// error: the listing's failure, an entry at such a name that is no regular file, and a name under the
+/// prefix with no ordinal, an ordinal of 0 among them.
+pub(crate) fn crashless(dir: &Path) -> Result<(), String> {
+    for kind in CRASH_KINDS {
+        let starts = ordinals(dir, kind);
+        let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
+        if let Some(start) = starts.into_iter().min() {
+            return Err(format!(
+                "{} stands: {CRASH_CHECK} judges a crash exercise's cycle, and this check gives it no \
+                 verdict",
+                record_name(kind, start)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A command's ask for the owner's record, `cell-ask.<ordinal>`. The owner's answer states the ask's number. An ask
 /// can carry an order for the pass of an armed tenure, which the owner takes ahead of its answer; an ask with none
 /// holds no such member.

@@ -957,7 +957,11 @@ impl<C: Call> Call for Changing<'_, C> {
     }
 }
 
-fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Value, Value) {
+pub(super) fn check_with(
+    exercise: &Exercise,
+    miss: Option<u64>,
+    ordinal: u64,
+) -> (i32, Value, Value) {
     let seen = Seen {
         boot: None,
         host_time: false,

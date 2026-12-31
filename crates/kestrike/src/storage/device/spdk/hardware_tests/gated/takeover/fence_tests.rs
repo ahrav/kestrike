@@ -1605,7 +1605,9 @@ fn a_later_start_that_has_stated_no_form_leaves_the_armed_check_at_the_start_tha
 /// replacement. The cell's check has a publisher there and refuses no takeover's cycle by itself, and that start filled
 /// nothing, so the two seams that the command hands it are all that ends the check: it exits 2, prints nothing and leaves
 /// no report. A command that handed the bare seams would dial the owner, which has ended here, and exit 1, as a cycle of no
-/// form does. The command needs the host's PID namespace, and the case returns with no row where the process runs in
+/// form does. The first tenure's fill is the crash exercise's, whose ask leaves the owner's record: the case takes that
+/// record away, so that the check's refusal of a crash exercise's record does not end it ahead of its seams. The
+/// command needs the host's PID namespace, and the case returns with no row where the process runs in
 /// another one.
 #[test]
 fn the_gated_check_s_command_ends_a_replacement_s_check_over_an_armed_cycle_at_its_own_seams() {
@@ -1628,6 +1630,7 @@ fn the_gated_check_s_command_ends_a_replacement_s_check_over_an_armed_cycle_at_i
         let rigs = (&mut rig, &mut doubled);
         let (_, filled, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
         assert_eq!(filled, (0, String::new()));
+        std::fs::remove_file(cycle.dir().join(record_name("instant", 1))).unwrap();
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         rig.grant = Some(12);

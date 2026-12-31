@@ -1792,7 +1792,21 @@ the check with no hold and no reading, the cell's pass standing as an event chec
 the case reads no instant's word, so a word that ends a gated `start`
 there, by the crash's reader, which knows no arm, ends no `check`. A `cell-writes` of another instant
 than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
-`check:reading`. Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
+`check:reading`.
+
+Behind its read of the two words the case opens the state directory by the cell's own rule, under either
+arm and with an instant's word or none, and lists three kinds of records through that descriptor:
+`cell-armed.<ordinal>`, `cell-instant.<ordinal>` and `cell-reuse.<ordinal>`, which a crash exercise's
+commands and an owner that such a command asks leave. Where one stands, the case exits 2 ahead of the
+cell's check, so it refills no key, publishes no report and prints no line, and its refusal names the
+record and `storage::device::spdk::hardware_tests::gated::crash::check`, the case that judges such a
+cycle: the rules here know no miss that a recovery owes, and a pass over such a cycle would state nothing
+of that recovery. A listing that does not read ends the case with 2 as well: an entry at such a name that
+is no regular file, and a name under such a prefix with no ordinal. A directory that the case cannot open
+is left to the cell's check, whose own admission refuses it. That no such record stands shows nothing of
+the cycle.
+
+Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
 with nothing printed where the cell's output holds no one `RESULT` line and one `CLOCK` line or its result is
 no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
@@ -2034,8 +2048,11 @@ cycle of the exercise above: the reading of its second start under `event` with 
 verdict under `control` and with no instant.
 `storage::device::spdk::hardware_tests::gated::crash::check` judges a crash exercise's cycle: it runs the
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
-`cell-check.<ordinal>` anew with more members under the same name and form. A cycle of a crash form that
-`gated::commands::check` judged is no crash result, whatever it prints; a verdict takes the right case's
+`cell-check.<ordinal>` anew with more members under the same name and form. `gated::commands::check`
+refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>` or
+`cell-reuse.<ordinal>`, it exits 2 and names `gated::crash::check`, as "The case check" states. A cycle
+that it does not refuse is not shown to be a cycle of the exercise above by that: a crash exercise leaves
+those records only as far as it ran, so a verdict takes the right case's
 exit 0 and that invocation's `RESULT`. The rule of the instant's word is `gated::commands::check`'s
 alone. Under `event`, set or by default, that case judges the reading under a state's word, prints the
 cell's verdict with the word unset or empty, and exits 2 for a crash's word and for a word of neither
