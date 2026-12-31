@@ -329,8 +329,8 @@ Pull requests and pushes to `main` run, in dependency order:
    end, every word but those two quoted ones of letters, digits and
    `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
    `--lib` in the line's code. On a documentation step of another form the
-   check judges the paths left after its comment and `--skip` rules as the
-   sentence ahead of this one states, so a step of the kernel package that
+   check judges the paths left after its comment and `--skip` rules by the
+   package and the targets of their command, so a step of the kernel package that
    writes out a path of `host` or `storage` as its filter in another form is
    refused until its writer extends the form in `documented`
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and

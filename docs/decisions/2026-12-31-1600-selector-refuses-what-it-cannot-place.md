@@ -83,11 +83,12 @@ refused as one of the Loom build. The sentence of the entry of 2026-12-21
 stands, "A keeper that the Loom build alone compiles builds in no target
 of a lane outside Loom.", and it holds for the open spelling as well.
 
-**A group of an extended pattern ends the reader's comments on its line.**
-`shell_code` takes no `#` for a comment behind a `(` that stands directly
-behind `?`, `*`, `+`, `@` or `!`. Reason: on the right side of `==`, `!=`
-and `=` inside `[[ ]]` Bash reads such a group as one word, so in
-`[[ $mode == @(--doc|#) ]] || step ...` the `#` is text, and the reader
-lost the path that the step hands on. The decision of the same day on the
-documentation path names the other forms that do so. A path of a real
-comment behind the group is read as well.
+**Four more forms end the reader's comments on their line.** `shell_code`
+takes no `#` for a comment behind a group of an extended pattern, as in
+`[[ $mode == @(--doc|#) ]] || step ...`; behind a backquote outside single
+quotes; behind a quote that opens or closes between `${` and its `}`; and
+behind a subscript, as in `seen[a #b]=1; step ...`. Reason: Bash takes such
+a `#` as text or as part of a command of its own, and the reader lost the
+path that the step hands on. The decision of the same day on the
+documentation path names the forms that did so ahead of these. A path of a
+real comment behind one of them is read as well.

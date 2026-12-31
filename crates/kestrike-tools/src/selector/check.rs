@@ -6008,16 +6008,24 @@ fn opened(loaded: &Loaded, tree: &Split, filter: &str, asked: &[&str]) -> Result
 /// expansion, or the whole line. A `#` starts a word at the line's start and behind a blank or one
 /// of `;`, `&`, `|`, `<` and `>`. A `#` inside a word, as in `r#type` or `$#`, behind a
 /// parenthesis, between `${` and the `}` that closes it and inside single or double quotes starts
-/// no comment. A backslash outside single quotes takes the character behind it as text. Where
+/// no comment. Where
 /// the forms part, the reader keeps the rest of the line as code: Bash takes a `#` directly
 /// behind the `)` of a subshell as a comment and one behind the `)` of a substitution as text, and
-/// the reader keeps both. Once a line has shown the reader one of these forms, no `#` starts a
-/// comment for it to the line's end, so a path of a real comment there is read as well: the text
-/// `=~`, whose pattern can hold a `|` ahead of a `#` as text; a `(` directly behind `?`, `*`, `+`,
-/// `@` or `!`, which opens a group of an extended pattern that can hold the same; a `$(` or a
-/// backquote inside double quotes, whose command can hold quotes of its own; and a quote that opens
-/// as `$'`, inside which a backslash can escape the closing quote. The reader judges each line
-/// alone: it follows no quote that an earlier line opened and no here-document.
+/// the reader keeps both. A backslash outside single quotes takes the character behind it as text.
+/// The reader judges each line alone: it follows no quote that an earlier line opened and no
+/// here-document.
+///
+/// Once a line has shown the reader one of these forms, no `#` starts a comment for it to the line's
+/// end, so a path of a real comment there is read as well:
+/// - the unquoted text `=~`, whose pattern can hold a `|` ahead of a `#` as text;
+/// - an unquoted `(` directly behind `?`, `*`, `+`, `@` or `!`, which opens a group of an extended
+///   pattern that can hold the same;
+/// - a backquote outside single quotes and a `$(` inside double quotes, whose command can hold a
+///   comment or quotes of its own;
+/// - a quote that opens as `$'`, inside which a backslash can escape the closing quote;
+/// - a quote that opens or closes between `${` and its `}`, where a `}` in quotes closes nothing;
+/// - an unquoted `[` directly behind a letter, a digit or `_`, which opens a subscript that can hold
+///   a blank ahead of a `#`.
 fn shell_code(line: &str) -> &str {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
     let (mut dollar, mut expansions, mut unfollowed) = (false, 0_usize, false);
@@ -6029,8 +6037,12 @@ fn shell_code(line: &str) -> &str {
         unfollowed |= match (quote, character) {
             (None, '~') => line[..at].ends_with('='),
             (None, '(') => line[..at].ends_with(['?', '*', '+', '@', '!']),
+            (None, '[') => {
+                line[..at].ends_with(|last: char| last.is_ascii_alphanumeric() || last == '_')
+            }
+            (_, '\'' | '"') if expansions > 0 => true,
             (None, '\'') | (Some('"'), '(') => dollar,
-            (Some('"'), '`') => true,
+            (None | Some('"'), '`') => true,
             _ => false,
         };
         match (quote, character) {
