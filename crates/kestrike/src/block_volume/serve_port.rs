@@ -42,7 +42,8 @@ impl CallId {
     }
 }
 
-/// The operation in the low byte of a descriptor's flags.
+/// The operation in the low byte of a descriptor's flags. The bits above it change neither the operation
+/// nor what [`Code::Done`] says, so no [`Request`] carries them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Read,
@@ -99,11 +100,12 @@ impl Export {
         };
         let sector = descriptor.sector;
         let sectors = u64::from(descriptor.sectors);
-        if op == Op::Flush {
+        let lba = if op == Op::Flush {
             // A flush has no range. The queue may set its unused sector to all ones.
             if sectors != 0 {
                 return Err(bad);
             }
+            0
         } else {
             let end = sector.checked_add(sectors).ok_or(PortError::Shape(id))?;
             // The admitted export already fits in bytes, so every sector up to its end does too.
@@ -115,17 +117,24 @@ impl Export {
             {
                 return Err(bad);
             }
-        }
-        Ok(Request { id, descriptor, op })
+            sector / SECTORS_PER_BLOCK
+        };
+        Ok(Request {
+            id,
+            op,
+            lba,
+            bytes: descriptor.sectors as usize * SECTOR,
+        })
     }
 }
 
-/// A shaped descriptor that retains the caller's flag bits and sector fields.
+/// A shaped call: its name, its operation and its range. The range of a flush is empty, at block 0.
 #[derive(Clone, Copy, Debug)]
 pub struct Request {
     id: CallId,
-    descriptor: Descriptor,
     op: Op,
+    lba: u64,
+    bytes: usize,
 }
 
 impl Request {
@@ -136,23 +145,22 @@ impl Request {
         self.op
     }
     pub fn lba(self) -> u64 {
-        if self.op == Op::Flush {
-            0
-        } else {
-            self.descriptor.sector / SECTORS_PER_BLOCK
-        }
+        self.lba
     }
     pub fn bytes(self) -> usize {
-        self.descriptor.sectors as usize * SECTOR
+        self.bytes
     }
 }
 
-/// The member's terminal code. `Data` names checked read bytes; `Done` names a full mutation or ordered flush.
+/// The member's terminal code. `Data` names checked read bytes.
 /// The member that builds the reply vouches for its code; `Reply::header` writes it unchecked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Code {
     Data,
+    /// A full mutation that already survives a crash of the process or the host, and each loss of power that
+    /// its device is stated to cover, whatever the flags of the call ask. For a flush, every mutation answered
+    /// ahead of it: the flush adds no durability and covers no call that is still open.
     Done,
     RingFull,
     RangeFull,

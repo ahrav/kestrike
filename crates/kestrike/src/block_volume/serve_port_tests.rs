@@ -39,7 +39,6 @@ fn split_write_reaches_one_call_in_blocks() {
     let req = call.request;
     assert_eq!((req.lba(), req.bytes(), req.op()), (1, 4096, Op::Write));
     assert_eq!(req.id(), HELD);
-    assert_eq!(req.descriptor.op_flags, 0x2001);
     assert_eq!(call.body, STAMP);
     assert!(last.is_empty());
     assert!(matches!(requests.next(&mut &WRITE[..]), Err(PortError::Stale(id)) if id == req.id()));
@@ -164,7 +163,6 @@ fn flush_and_zero_ranges_have_no_write_body() {
         let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
         let call = requests.next(&mut &head[..]).unwrap().unwrap();
         assert_eq!((call.request.op(), call.request.lba()), (expected, lba));
-        assert_eq!(call.request.descriptor.op_flags, flags);
         assert!(call.body.is_empty());
     }
 }
