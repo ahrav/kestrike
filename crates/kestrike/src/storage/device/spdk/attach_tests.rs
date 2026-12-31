@@ -3281,6 +3281,59 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
 }
 
 #[test]
+fn an_hdd_attach_states_the_parts_that_its_driver_sends_at_each_transfer_the_controller_grants() {
+    type Row = (u32, u32, (u32, u32), &'static [u32], &'static [u32]);
+    let rows: [Row; 7] = [
+        (32_768, 32_768, (32_768, 32_768), &[64], &[64]),
+        (65_536, 65_536, (65_536, 65_536), &[128], &[128]),
+        (66_048, 65_536, (65_536, 65_536), &[128], &[128]),
+        (69_632, 69_632, (32_768, 65_536), &[72, 64], &[72, 64]),
+        (131_072, 131_072, (32_768, 65_536), &[64; 4], &[128; 2]),
+        (262_144, 262_144, (32_768, 65_536), &[64; 8], &[128; 4]),
+        (524_288, 262_144, (32_768, 65_536), &[64; 8], &[128; 4]),
+    ];
+    let hdd = RECORDED[3];
+    let mut bytes = vec![0u8; 262_144];
+    for (nth, (granted, transfer, stated, read, write)) in rows.into_iter().enumerate() {
+        let bdf = format!("scripted:hdd-parts-{nth}");
+        SCRIPT.take();
+        script_recorded(&bdf, &hdd, 1 << 21);
+        grant_transfer(granted);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let binding = hdd.binding(&bdf, 1 << 30);
+        let mut disk = configure_binding(&binding, &mut registration, CONFIG, limits)
+            .unwrap_or_else(|error| panic!("{granted}: {error}"));
+        let facts = disk.attach_facts().unwrap();
+        assert_eq!(facts.identify.transfer().command, transfer, "{granted}");
+        assert_eq!(facts.part_grant(), Some((stated, 192)), "{granted}");
+        let mut memory = |len| DmaRange::new(NonNull::from(&mut bytes[..]).cast(), 0, len);
+        disk.mark_verified(memory(4096));
+        let place = |len| DeviceRange::new(0, len).unwrap();
+        let token = CommandToken::from_raw;
+        // SAFETY: `bytes` backs all three DMA ranges and stays allocated through `stop(disk, registration)`.
+        unsafe {
+            disk.submit_read(token(1), place(transfer), memory(transfer))
+                .unwrap();
+            disk.submit_write(token(2), place(4096), memory(4096))
+                .unwrap();
+            disk.submit_write(token(3), place(transfer), memory(transfer))
+                .unwrap();
+        }
+        let sent: Vec<u32> =
+            SCRIPT.with_borrow(|script| script.submits.iter().map(|sent| sent.count).collect());
+        assert_eq!(sent, [read, &[8], write].concat(), "{granted}");
+        let mut out = Vec::with_capacity(16);
+        for _ in 0..2 {
+            disk.pick_completions(&mut CompletionSink::new(&mut out, 16));
+        }
+        assert_eq!(out.len(), 3, "{granted}: the three commands ended");
+        stop(disk, registration);
+    }
+}
+
+#[test]
 fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
     let bdf = "scripted:nvme-namespace-9";
     let nvme = RECORDED[1];

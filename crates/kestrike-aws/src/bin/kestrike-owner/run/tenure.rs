@@ -677,9 +677,9 @@ fn connected<'l, D, T>(
         said(
             err,
             format_args!(
-                "read_part_bytes={read} write_part_bytes={write}: a large read and a large write beside another leave \
-                 in parts of about these lengths as far as the queue's free commands hold them, and one queue pair \
-                 holds {commands} commands"
+                "read_part_bytes={read} write_part_bytes={write}: a large read beside few others and a large write \
+                 beside another leave in parts of about these lengths as far as the queue's free commands hold them, \
+                 and one queue pair holds {commands} commands"
             ),
         );
     }

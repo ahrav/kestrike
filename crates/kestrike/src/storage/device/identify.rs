@@ -473,7 +473,7 @@ impl AttachFacts {
         let write = AttachShape::write_part_bytes(self.kind)?;
         let queue = self.identify.queue()?;
         let whole = self.identify.shares.is_none();
-        let lengths = match whole && Some(queue.part) == AttachShape::part_bytes(self.kind) {
+        let lengths = match whole && queue.part < self.identify.transfer().command {
             true => (read, write),
             false => (queue.part, queue.part),
         };
