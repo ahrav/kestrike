@@ -4381,9 +4381,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.handing[keep..hand_over_at()],
         );
         if taken > 0 {
-            self.turn_fragment = true;
-            self.hands_now |=
-                (self.handing[keep].as_ref()).is_some_and(|(place, ..)| place.copied());
+            self.turn_fragment |= run.count > SHORT_FRAGMENTS;
+            self.hands_now |= (self.handing[keep].as_ref())
+                .is_some_and(|(place, ..)| goes_at_once(*place, run.count));
             self.handed += taken;
             self.report.handled += taken as u64;
             self.report.run_fragments += taken as u64;
@@ -4420,7 +4420,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 let header = first.header();
                 let opened = self.sessions.opens(peer, &header)?;
                 let table = self.put.taking(&mut self.requests, opened, &header)?;
-                (first, Opening { opened, table }, true)
+                let count = header.count;
+                let opening = Opening {
+                    opened,
+                    table,
+                    count,
+                };
+                (first, opening, true)
             }
         };
         let mut frames = [first; DATA_GROUP];
@@ -4768,7 +4774,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         continue;
                     }
                     if self.handing[keep].is_some() {
-                        self.hands_now |= place.copied() || header.count <= SHORT_FRAGMENTS;
+                        self.hands_now |= goes_at_once(place, header.count);
                         self.handed = keep + 1;
                         outcomes[at] = Some(Ok(()));
                     } else {
@@ -5051,11 +5057,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         while let Some(place) = self.put.take_ahead(&self.requests) {
             let held = self.put.held_ahead(&self.requests, place);
             let hold = held.and_then(|(packet, peer)| {
+                let (count, _) = raw_count_and_flags(packet.bytes())?;
                 let body = put_body_at(packet.bytes())..packet.len();
-                Some((self.receive.hold_inner(packet, body).ok()?, peer))
+                let hold = self.receive.hold_inner(packet, body).ok()?;
+                Some((hold, peer, goes_at_once(place, count)))
             });
-            if let Some((hold, peer)) = hold {
+            if let Some((hold, peer, at_once)) = hold {
                 let keep = self.next_handed(now_us);
+                self.hands_now |= at_once;
                 self.handing[keep] = Some((place, hold, peer));
                 self.handed = keep + 1;
                 self.offer_behind(place.table(), now_us);
@@ -8475,11 +8484,18 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>, const N: usize>(
 struct Opening {
     opened: Opened,
     table: RequestId,
+    count: u32,
 }
 
 struct Run {
     opening: Opening,
     header: [u8; HEADER_LEN],
+}
+
+/// A turn hands over a queued fragment at once when the upload copies it or has at most [`SHORT_FRAGMENTS`] fragments.
+#[inline(always)]
+fn goes_at_once(place: Place, count: u32) -> bool {
+    place.copied() || count <= SHORT_FRAGMENTS
 }
 
 #[inline(always)]
