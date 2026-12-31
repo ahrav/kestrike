@@ -915,6 +915,69 @@ fn an_invalidate_whose_first_endpoint_spent_its_request_numbers_is_sent_by_the_n
     });
 }
 
+/// Spent request numbers at a slot's serving endpoint end each invalidate that its standby refuses. Slot 0 lists endpoints 0 and 1. Endpoint 1's owner serves first, under the slot's first tenure; endpoint 0's owner then takes the slot under the second, so endpoint 1's record reads up over a deposed session, as a standby's does where a tenure is one host's. The count of invalidate request fields of endpoint 0's client stands at its last value, `u64::MAX`. Two invalidates of two keys are submitted together. The turn behind them offers each to endpoint 0, whose client refuses it with nothing sent, and then to endpoint 1, whose client refuses it for no route; past the slot's last endpoint each ends `OwnerUnavailable` in that turn, never admitted and decided by no endpoint, with its one terminal, and no INVALIDATE leaves toward either endpoint. Endpoint 0's policy record stands as it stood, and endpoint 1's reads down for one opening time: the standby's refusal is shown to its policy as any offer's is, and the refusal for spent request numbers shows the serving endpoint's policy nothing. A walk that leaves an invalidate waiting at the endpoint that refuses it behind the spent request numbers writes no terminal in that turn, and a walk that shows no policy a refusal behind them leaves endpoint 1's record up; each sends the invalidate where the second endpoint serves under the first's tenure, as the right walk does.
+#[test]
+fn each_invalidate_refused_for_spent_request_numbers_ends_owner_unavailable_past_a_deposed_second_endpoint()
+ {
+    owners(0x5BE4, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "the first owner serves", |scene| scene.serves(1));
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the second owner's READY", |scene| scene.serves(0));
+        assert_eq!(
+            (
+                scene.driver.record_of(1).standing,
+                tenure_of(&scene, 1),
+                bound(&scene)
+            ),
+            (Standing::Up { silence_us: None }, Some(1), Some(2)),
+            "premise: the second endpoint reads up over a deposed session"
+        );
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let (before, now) = (scene.driver.record_of(0), scene.now());
+        assert!(before.up(), "premise: the first endpoint's record reads up");
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let ids = [100, 101].map(|n| scene.submit(key(n), asked, &[], 400_000));
+        scene.round();
+        for id in ids {
+            let Taken::Done(ended) = scene.driver.take(id) else {
+                panic!(
+                    "an invalidate that both endpoints refused outlived the turn that offered it"
+                );
+            };
+            assert_eq!(
+                (
+                    ended.outcome,
+                    ended.admitted_us,
+                    ended.endpoint,
+                    ended.decided_us
+                ),
+                (Outcome::OwnerUnavailable, None, None, now),
+                "the invalidate that both endpoints refused"
+            );
+            assert_eq!(scene.driver.take(id), Taken::Gone, "its one terminal");
+        }
+        let sent = |endpoint: usize| scene.cells[endpoint].invalidates.len();
+        assert_eq!(
+            (sent(0), sent(1)),
+            (0, 0),
+            "an INVALIDATE left toward an endpoint that refused it"
+        );
+        assert_eq!(
+            scene.driver.record_of(0),
+            before,
+            "the spent request numbers show the first endpoint's policy nothing"
+        );
+        assert_eq!(
+            scene.driver.record_of(1).standing,
+            Standing::Down {
+                next_open_us: now + OPEN_US
+            },
+            "the second endpoint's refusal for no route is shown to its policy"
+        );
+    });
+}
+
 /// A get that both endpoints of its slot refuse for no session counts once. Slot 0 lists endpoints 0 and 1 and no owner stands at either, so neither client holds a session. The first turn offers the get to endpoint 0, whose client refuses it for no session, then to endpoint 1, whose client refuses it alike, and past the slot's last endpoint it ends `OwnerUnavailable`. Each client counts its own refused offer, and the driver counts the one get once, at the first endpoint that refused it. A count summed over the clients, or a mark the get lost where the walk moved it, reads two.
 #[test]
 fn a_get_that_both_endpoints_of_its_slot_refuse_for_no_session_counts_once() {

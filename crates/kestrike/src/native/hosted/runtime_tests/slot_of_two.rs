@@ -26,7 +26,9 @@ use super::{
 };
 use crate::net::driver::{DriverError, Outcome};
 use crate::net::driver_tests::{LinkedOwners, OwnersSide, linked_client, linked_owners};
-use crate::net::{SessionObserved, SessionState, SourceSlot, SourcesError};
+use crate::net::{
+    ClientConfigField, ClientError, SessionObserved, SessionState, SourceSlot, SourcesError,
+};
 use crate::storage::{EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
 /// One round of simulated time, in microseconds: the request driver's own scenes turn in the same rounds.
@@ -549,23 +551,39 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 passes the load, since each client's boxes are within the 36, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load holds no client's boxes to the receive pool, so a pool sized for one endpoint is refused there for two.
+/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at load, and a standby's upload retry interval of zero is refused at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 is refused as the configuration's `Boxes`, though each client's boxes are within the 36, with the reserve not called and no stage reached, so a pool sized for one endpoint is refused for two and the corrected slot starts in the same process. The standby's upload interval of zero is turned away by no check of the configuration, whose one read of that interval holds the silence floor at or above it: the start reaches the driver's stage, behind the bring-up's stages, where the standby's engine client refuses it.
+///
+/// The case rejects a start that leaves the boxes together to the driver's stage, which stands behind the point where the process's one start is spent, and a driver's build that reads the owner's interval alone.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn the_fetch_boxes_of_both_clients_are_held_to_the_receive_pool_at_the_driver_s_stage() {
+fn the_fetch_boxes_of_both_clients_are_held_to_the_receive_pool_at_load_and_a_standby_s_upload_interval_at_the_driver_s_stage()
+ {
     let fitting = Scripted::new().start(scripted_pair(32, 2), None, None);
     let runtime = fitting.expect("36 boxes over 36 data buffers start");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     let scene = Scripted::new();
     let refused = scene.start(scripted_pair(33, 2), None, None).err();
+    assert_eq!(refused, Some(StartError::Config(ConfigError::Boxes)));
+    assert_eq!(scene.counts(), (0, 0), "no reservation and no stage");
+    let corrected = scene.start(scripted_pair(32, 2), None, None);
+    let runtime = corrected.expect("the corrected slot starts in the same process");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let scene = Scripted::new();
+    let mut unheld = scripted_pair(4, 2);
+    unheld.clients[1].upload.retry_us = 0;
+    let refused = scene.start(unheld, None, None).err();
     let Some(StartError::Stage(refusal)) = refused else {
-        panic!("37 boxes over 36 data buffers are refused at a stage: {refused:?}");
+        panic!("a standby's upload interval of zero is refused at a stage: {refused:?}");
     };
     assert_eq!(refusal.stage, Stage::Driver);
-    assert_eq!(refusal.cause, Failure::Driver(DriverError::Boxes));
+    let interval = ClientError::Config(ClientConfigField::UploadRetryUs);
+    assert_eq!(
+        refusal.cause,
+        Failure::Driver(DriverError::Client(interval))
+    );
 }
 
 /// The scripted pair whose clients differ: the standby's request-slot cap, 3, is above the owner's 2, so the kept shape is the standby's, and its batch, 1, is below the owner's 2.
