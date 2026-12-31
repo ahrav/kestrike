@@ -4068,7 +4068,8 @@ fn turns_behind_a_due_publication_whose_start_is_held_read_no_log_for_one_ahead(
 }
 
 /// The measure of a pass counts the time from its end until the log has the room that the pass freed. Here that room
-/// comes a millisecond behind the end, and the first reading of the log behind it adds the time until then.
+/// comes at the first turn a millisecond or more behind the end. The first reading of the open log behind it adds the
+/// time from the pass's end to that reading, and the reading behind that one adds nothing.
 #[test]
 fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
     use super::step_tests::Churn;
@@ -4078,8 +4079,8 @@ fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
         duties.margin_only = false;
         let storage = stage.storage;
         let capacity = || storage.with_suffix(|log| log.capacity()).unwrap();
-        let (mut churn, mut ended, mut counted) = (Churn::new(), None, None);
-        let mut rose = None;
+        let (mut churn, mut ended, mut waits) = (Churn::new(), None, None);
+        let mut readings = Vec::new();
         let (served, _) = crate::host::serve::tests::inline(|| {
             stage.serve_until(
                 |_, _, _| {},
@@ -4087,37 +4088,44 @@ fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
                     if let Some(exit) = duties.turn(owner, now) {
                         return Some(exit);
                     }
-                    let measured = duties.capture.as_ref().unwrap().measured;
+                    let capture = duties.capture.as_ref().unwrap();
+                    // A reading of an open log moves `ahead_at` to the end of its rest.
+                    let (measured, ahead_at) = (capture.measured, capture.ahead_at);
                     churn.step(owner, storage, now);
                     let (end, pass) = *ended.get_or_insert((now, measured?));
-                    let Some(rose_us) = rose else {
+                    let Some((since, read_at)) = waits else {
                         assert_eq!(measured, Some(pass), "{} behind the end", now - end);
                         if now >= end + RISES_US {
                             let before = capacity();
                             storage.with_suffix(|log| log.covered(u64::MAX)).unwrap();
                             assert!(capacity() > before, "premise: the room rises");
-                            rose = Some(now);
-                            super::capture::AHEAD_READS.take();
+                            waits = Some((now, ahead_at));
                         }
                         return None;
                     };
-                    assert!(
-                        now <= rose_us + RISES_US,
-                        "a turn reads the log within a millisecond of the rise"
-                    );
-                    let read = super::capture::AHEAD_READS.take() > 0;
-                    counted = read.then_some((now - end, measured));
-                    read.then_some(Exit::Stopped)
+                    if ahead_at == read_at {
+                        assert!(
+                            now <= since + RISES_US,
+                            "the log is read within a millisecond of the rise, and of the reading ahead"
+                        );
+                        return None;
+                    }
+                    waits = Some((now, ahead_at));
+                    readings.push((now - end, measured));
+                    (readings.len() == 2).then_some(Exit::Stopped)
                 },
             )
         });
         assert_eq!(served.exit, Exit::Stopped);
         let (_, (run_us, beside_us)) = ended.expect("a measured pass");
-        let (behind_us, measured) = counted.expect("a reading behind the rise");
+        let [(behind_us, first), (later_us, second)] = readings[..] else {
+            panic!("two readings behind the rise: {readings:?}");
+        };
+        let counted = Some((run_us, beside_us + behind_us));
+        assert_eq!(first, counted, "{behind_us} us behind the end");
         assert_eq!(
-            measured,
-            Some((run_us, beside_us + behind_us)),
-            "{behind_us} us behind the end"
+            second, counted,
+            "{later_us} us behind the end, over the same room"
         );
     });
 }

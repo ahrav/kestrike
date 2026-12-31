@@ -214,7 +214,7 @@ pub(super) struct Capture {
     asked: Option<Asked>,
     due_ahead: bool,
     /// The time from which [`Duties::publish_ahead`] reads the log again.
-    ahead_at: u64,
+    pub(super) ahead_at: u64,
     pub(super) slow: bool,
     pub(super) paced_lets: u64,
     pub(super) apart: bool,
