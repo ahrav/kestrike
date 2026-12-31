@@ -3370,9 +3370,10 @@ fn admits(limit: usize, longest: usize) {
 /// so [`admits`] panics where that catalog is not under the limit. A third record holds fewer U+007F
 /// in the same place: its report is shorter than the limit and longer than half of `UNFIT_BUFFER`,
 /// so its writer asks for that whole buffer and the case fails under a limit of its own below it.
-/// The buffer is as large as the shared limit where that is a power of two. [`RECORD_LIMIT`] bounds
-/// the padding: a record one byte under it gives a report of 28,973,111 bytes, and a raise of
-/// `UNFIT_LIMIT` past that needs another fixture.
+/// The buffer is as large as the shared limit where that is a power of two. The report is held to
+/// the one that is written with no limit. [`RECORD_LIMIT`] bounds the padding to 963,509 U+007F,
+/// whose report has 28,973,111 bytes. The formula of the count passes that bound from a limit of
+/// 28,905,270 bytes on, so a raise of `UNFIT_LIMIT` to that size needs another fixture.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     const WAIVED: &str = "rollback-refusal-retention";
@@ -3409,14 +3410,18 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let close = ran_within(limit, &near_path, &mut twin.sources);
     let refused = ran_within(limit, &wide_path, &mut twin.sources);
     let whole = ran(&wide_path, &mut twin.sources);
+    let roomy = ran(&near_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
     assert!(narrow.1.contains(&plain), "the report holds the id");
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
     assert_eq!((close.0, close.2.as_str()), (0, ""));
+    let id = format!("{WAIVED}{}", r"\u007f".repeat(fewer));
+    assert_eq!(close.1.matches(&id).count(), 5, "the escaped id");
+    assert_eq!(verdict_of(&close.1), "NOT READY");
     assert!(
-        close.1.contains(&r"\u007f".repeat(fewer)),
-        "the third record's report holds the id"
+        close == roomy,
+        "the limit changes the third record's report"
     );
     assert!(
         close.1.len() > UNFIT_BUFFER / 2 && close.1.len() < UNFIT_BUFFER,
