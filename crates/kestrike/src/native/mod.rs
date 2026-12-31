@@ -48,9 +48,10 @@
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
 //!   arena stays mapped. A release held behind a port's stop that stayed
-//!   unproven or an
-//!   expired teardown watchdog returns once the supervisor's `contain`
-//!   returns, so under a supervisor that parks it does not return. One held
+//!   unproven returns once the supervisor's `contain` returns, and one
+//!   held behind an expired teardown watchdog once that `contain` has
+//!   returned or unwound, so under a supervisor that parks it does not
+//!   return. One held
 //!   where a start that claimed no function and attached no port could not
 //!   prove the stop of a
 //!   function its environment was allowed asks nothing and returns, and
