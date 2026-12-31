@@ -1390,7 +1390,9 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 /// that wait for bytes. The device holds the standing read through the 60
 /// turns behind the wake, in which no frame of the request arrives: no
 /// PARKED frame leaves for it there, and no DATA of it, since the standing
-/// read's bytes are out. The case then releases the standing read and reads
+/// read's bytes are out. No DATA of it leaves in a turn ahead of the wake
+/// either: the case reads the frames of each of those turns. The case then
+/// releases the standing read and reads
 /// the turn of each frame against the turn of the release: the request's
 /// first DATA leaves in no turn ahead of it. An owner that took the
 /// standing read's bytes off its count while the device held the read
@@ -1462,6 +1464,10 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
             let duplicate = scene.get(1, at, NAME);
             scene.inject(1, &duplicate);
             let sent = sent_at(&mut scene, 1);
+            assert!(
+                (sent.iter()).all(|(_, sent)| (sent.kind, sent.request) != (Kind::Data, at)),
+                "no DATA of the request leaves in a turn up to its wake's: {sent:?}"
+            );
             if parked(&scene) == 0 {
                 let (queued, shared, ..) = counts(&scene, &before);
                 woke = Some((queued + shared, sent));
