@@ -8,6 +8,10 @@
 //! - NO-DEVICE-ACT: neither command sends a fill, a get or an invalidation to the owner's channel, or a command
 //!   to the device. `settle` places asks for the owner's record and publishes its own record; `quiet` reads the
 //!   delay's record and the clocks.
+//! - ONE-WRITER-OF-THE-FORM: [`stated`] alone builds and publishes the settle record, and [`disagreeing`] alone
+//!   holds a taken record to the rules of a late start. `settle` calls both, and so does the `reuse` of a first
+//!   tenure in the form `killed`, which takes its record inside its pass, so a settle record reads the same
+//!   whichever of the two commands wrote it.
 //! - ONE-DIRECTORY: each command holds the state directory once, ahead of its first read, in the form `fill`,
 //!   `reuse` and `check` hold it, and reads and writes every record through that hold. The directory that the
 //!   configured path names later is read by neither.
@@ -144,14 +148,17 @@ fn opened_under(dir: &std::path::Path, base: &Base, last: u64) -> Result<u64, St
     opened.ok_or_else(|| format!("the open record of start {last} names no session"))
 }
 
-/// `settle` requires the owner of start `last` to report `late` counts. A ranged record requires a hold. A
-/// start armed with `late` conflicts with that hold in both `settle` and `check` (see [`ranged_unheld`]).
+/// `disagreeing` names why a command states no form over `record`, the record that it took of the owner of
+/// start `last`, where it states none: `settle` in either form, and the `reuse` of a first tenure in the form
+/// `killed`. The owner of a start that was armed with `late` reports the counts of `late`. A ranged record
+/// requires a hold, and a start armed with `late` conflicts with that hold in both commands and in `check` (see
+/// [`ranged_unheld`]).
 /// `check`
-/// names a cycle over either record no result, so `settle` states no form over one. A record of another
-/// session than the open record's is refused where it is asked for, by [`answer`]. An unlisted rise is read by
-/// no rule of `check`, and `settle` takes a record that states one.
+/// names a cycle over either record no result, so neither command states a form over one. A record of another
+/// session than the open record's is refused where it is asked for, by [`answer`] and by the wait of `reuse`.
+/// An unlisted rise is read by no rule of `check`, and a command takes a record that states one.
 /// [`Record::read`] rejects a record that counts more acts owed than acknowledged.
-fn disagreeing(last: u64, record: &Record) -> Option<String> {
+pub(crate) fn disagreeing(last: u64, record: &Record) -> Option<String> {
     if record.late.is_none() {
         return Some(format!("the owner of start {last} kept no counts"));
     }
@@ -160,6 +167,29 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
             "the record of start {last} names a range, and a start that was armed with late arms no hold"
         )
     })
+}
+
+/// `stated` builds the settle record of the start that `at` names and publishes it as `cell-settle.<ordinal>`:
+/// the form `form`, the number of the ask that `record` answers and [`digest`] of `record`, the owner's record
+/// that the command took. `settle` calls it behind the record it took, and the `reuse` of a first tenure in
+/// the form `killed` at the end of a pass that the kill cut, with the record it took inside that pass.
+///
+/// # Errors
+///
+/// `stated` returns the failure of the publication, which names the record.
+pub(crate) fn stated((dir, base, last): At<'_>, form: Form, record: &Record) -> Result<(), String> {
+    let settled = Settled {
+        form: FORM,
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ordinal: last,
+        settle: form,
+        ask: record.ask.unwrap_or(0),
+        record_sha256: digest(record),
+    };
+    let name = record_name("settle", last);
+    state::publish(dir, &name, instants::line(&settled).as_bytes())
+        .map_err(|error| format!("{name}: {:?}", error.kind()))
 }
 
 /// `settling` runs `settle` behind the cycle's last start, which was armed with `late`, and publishes
@@ -265,18 +295,8 @@ pub(crate) fn settling(
     if let Some(why) = disagreeing(last, &record) {
         return failed(&why);
     }
-    let settled = Settled {
-        form: FORM,
-        run: base.run.clone(),
-        cycle: base.cycle,
-        ordinal: last,
-        settle: form,
-        ask: record.ask.unwrap_or(0),
-        record_sha256: digest(&record),
-    };
-    let name = record_name("settle", last);
-    if let Err(error) = state::publish(dir, &name, instants::line(&settled).as_bytes()) {
-        return failed(&format!("{name}: {:?}", error.kind()));
+    if let Err(why) = stated(at, form, &record) {
+        return failed(&why);
     }
     let tag = match form {
         Form::Settled => "SETTLED",
