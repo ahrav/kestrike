@@ -651,14 +651,9 @@ fn taken_over_rows(store: &Shared, media: &Media) -> Loaded {
     })
 }
 
-/// Whether the blocks `replayed` of `session` on `media` hold the INSERT of `row` ahead of its REMOVE; `None` where they
+/// Whether `records`, in the order of their blocks, hold the INSERT of `row` ahead of its REMOVE; `None` where they
 /// exclude the row by another record than the one REMOVE of its INVALIDATE, more than once or not at all.
-fn removed_once(
-    row: &CaptureEntry,
-    media: &Media,
-    (session, replayed): (u64, std::ops::Range<u64>),
-) -> Option<bool> {
-    let records = range_records(&media.borrow(), session, replayed);
+fn removed_once(row: &CaptureEntry, records: &[SuffixRecord]) -> Option<bool> {
     let invalidation = invalidation_of(row);
     let SuffixRecord::Remove { identity: gone, .. } = &invalidation else {
         unreachable!("an invalidation is a REMOVE");
@@ -728,9 +723,8 @@ fn judged_by_the_ledger(turned: &Turned) {
         left.rounds - left.first,
         turned.witness
     );
-    let replayed = (turned.session, suffix.clone());
-    let inserted =
-        removed_once(&turned.witness, &left.media, replayed).unwrap_or_else(|| panic!("{lacks}"));
+    let records = range_records(&left.media.borrow(), turned.session, suffix.clone());
+    let inserted = removed_once(&turned.witness, &records).unwrap_or_else(|| panic!("{lacks}"));
     for store in [&left.store, &turned.unpaged] {
         let loaded = taken_over_rows(store, &left.media);
         assert_eq!((loaded.warm, loaded.record.checkpoint), (true, Some(third)));

@@ -1018,6 +1018,9 @@ fn tenure_or_cut(
                             true => {
                                 let filled = fill_sized(owner, storage, &mut filling, (n, payload));
                                 pending.replace(filling.is_some().then(|| (n, payload.clone())));
+                                if matches!(filled, Some(Err(_))) {
+                                    passes.borrow_mut().refused = acked.borrow().len();
+                                }
                                 match filled {
                                     None if filling.is_none() => target = None,
                                     None => {}
@@ -1868,7 +1871,8 @@ fn prefix_and_marks(
 }
 
 /// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart. `pass` is
-/// `PassNotes::at_cut` with the count of FILLs first, and `None` also at a cut in the teardown.
+/// `PassNotes::at_cut` with the count of FILLs first, and `None` also at a cut in the teardown. `witnesses` counts the
+/// rows of `left_to_their_removes` in a shape that states its walk.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     round: u64,
@@ -1879,6 +1883,7 @@ struct Row {
     landed: String,
     named: bool,
     pass: Option<(usize, [usize; 2])>,
+    witnesses: usize,
     ledger: usize,
     prefix: Option<usize>,
     covered: usize,
@@ -2288,6 +2293,7 @@ fn sweep(
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
+            let witnesses = (shape.walk).map_or(0, |_| left_to_their_removes(&left).len());
             rows.push(Row {
                 round,
                 draw: cut_seed,
@@ -2297,6 +2303,7 @@ fn sweep(
                 changed: left.landed,
                 named: left.record.checkpoint.is_some(),
                 pass: (left.passes.at_cut(&left.acked)).filter(|_| left.ended.is_none()),
+                witnesses,
                 ledger: left.acked.len(),
                 prefix: served_prefix,
                 covered: left.covers_acked.len(),
@@ -4907,7 +4914,7 @@ mod replacement_tests;
 
 #[path = "duties_later_walk_tests.rs"]
 mod later_walk_tests;
-use later_walk_tests::walk_removal_tests::PassNotes;
+use later_walk_tests::walk_removal_tests::{PassNotes, left_to_their_removes};
 
 pub(crate) use replacement_tests::single_reach_replacements;
 
