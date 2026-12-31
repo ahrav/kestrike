@@ -2538,11 +2538,12 @@ unsafe impl Disk for SimDisk {
     }
 
     /// The device runs its commands at the control half's ticks and inside no pick, so its pick releases
-    /// nothing (I13); the count is the completions this pick took out of the posted queue.
+    /// nothing (I13). The count is the posted entries this pick consumed, among them the end of a part whose
+    /// command stays open.
     fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
-        let room = sink.remaining();
+        let posted = self.0.borrow().posted.len();
         self.pick_completions(sink);
-        room - sink.remaining()
+        posted - self.0.borrow().posted.len()
     }
 
     fn service(&mut self) {
