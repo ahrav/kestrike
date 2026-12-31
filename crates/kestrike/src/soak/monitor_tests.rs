@@ -1495,6 +1495,109 @@ fn a_command_the_poll_at_a_deadline_writes_stays_unrung_through_the_takes_and_it
     assert_eq!(ended.failure, Some(stalled));
 }
 
+thread_local! {
+    /// The device a case's clock runs: its control half, the command it holds until then, and the count of read
+    /// commands the device has accepted where it runs.
+    static RUN: std::cell::RefCell<Option<(SimControl, CommandToken, usize)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the device of [`RUN`] at a reading of the case's clock, once: where the device has accepted its count of
+/// read commands it ticks, which finishes each command it has that is neither held nor unrung, and then
+/// finishes the command it held. It marks no reading.
+fn device_runs() -> bool {
+    use crate::storage::Operation;
+    let run = RUN.with_borrow_mut(|run| {
+        run.take_if(|(control, _, reads)| control.accepted(Operation::Read) == *reads)
+    });
+    if let Some((control, held, _)) = run {
+        control.tick(64);
+        control.release(held);
+        control.post(held);
+    }
+    false
+}
+
+/// A second read that a take writes ends within the takes where the driver hands it to the device at its submit,
+/// and its terminal spends one take of the bound. The driver leaves no submit unrung, as the simulated disk
+/// accepts it, and each pick hands over one completion. Three reads of one command each are out: the first's
+/// completion is posted, the next's is posted with its bytes corrupted, and the device holds the last's
+/// command. The poll that reads the clock at the last deadline takes the first completion with its own pick,
+/// so the table holds two commands behind it and the soak makes at most three takes. The first take takes the
+/// corrupted completion: the read fails its check and leaves the ledger with that failure, and the take writes
+/// its second read. At the clock's next reading the device ticks, which finishes that command, and then
+/// finishes the command it held. The second take applies the second read's terminal, which the bound did not
+/// count: the takes have then applied two terminals, as many as the table held commands behind the poll. The
+/// third, the one further take of the bound, credits the last read: the poll ends with no read left, none
+/// Stalled, the one failure and no command in the table. A soak that ends its taking once its takes applied as
+/// many terminals as the table held commands behind the poll stops behind the second read's terminal and ends
+/// the last read Stalled with its completion at the device.
+#[test]
+fn a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take()
+ {
+    use super::stepped::{Stepped, Trace};
+    use crate::storage::Operation;
+    use crate::storage::device::sim::Fault;
+    let _uncapped = Uncapped;
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control) = reserving_soak(
+        &storage,
+        &arena,
+        crate::storage::volume_fixture::TICK.validate_bytes,
+    );
+    publish_sized(&mut soak, 0, 1..=100);
+    publish_sized(&mut soak, 1, 1..=100);
+    let idle = soak.volume.table_report();
+    let before = control.accepted(Operation::Read);
+    let ahead = held_first(&mut soak, &control, 1);
+    let failing = held_first(&mut soak, &control, 0);
+    let behind = held_first(&mut soak, &control, 1);
+    control.fault(failing, Fault::CorruptSuccess);
+    for token in [ahead, failing] {
+        control.release(token);
+        control.post(token);
+    }
+    let table = soak.volume.table_report();
+    assert_eq!(
+        (
+            idle.pending + idle.abandoned,
+            table.pending + table.abandoned
+        ),
+        (0, 3),
+        "premise: the table holds the three reads' commands and no other"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("three reads");
+    RUN.set(Some((control.clone(), behind, before + 4)));
+    soak.clock = Some(Stepped::by(due, 1).traced(&Trace::of(device_runs)));
+    crate::storage::gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    crate::storage::gate_fixture::PICK_CAP.set(None);
+    let table = soak.volume.table_report();
+    assert_eq!(
+        (
+            control.accepted(Operation::Read) - before,
+            table.pending + table.abandoned,
+            soak.reads.len(),
+            soak.stalled,
+        ),
+        (4, 0, 0, 0),
+        "(the read commands the device accepted, the commands the table holds behind the poll, the reads the \
+         ledger holds, the reads marked Stalled)"
+    );
+    assert!(
+        matches!(soak.failure(), Some(SoakFailure::Read { key: 0, .. })),
+        "the one failure is the read whose bytes the device corrupted: {:?}",
+        soak.failure()
+    );
+    let ended = soak.close();
+    assert!(
+        matches!(ended.failure, Some(SoakFailure::Read { key: 0, .. })),
+        "{:?}",
+        ended.failure
+    );
+}
+
 /// Control: arrived bytes that wait for their check with no command out are checked by the collection's one take. The
 /// volume folds 4,096 bytes of arrived reads in a tick, so an ordinary poll that applies the terminals of four
 /// posted reads of about 12,000 bytes leaves their bytes unchecked and the table with no command of theirs. At

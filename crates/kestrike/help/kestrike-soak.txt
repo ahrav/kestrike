@@ -536,19 +536,32 @@ seconds, the takes behind that poll and the judgment behind the last
 take. The poll is one whole poll and may dispatch: it gives a waiting
 read its command and submits what any poll submits. Behind it the soak
 takes the completions the device hands over, of any command, and checks
-what is verifiable of each read it took. The takes release no submission:
-until it has judged, the soak gives no read its next command and advances
-no fill, and a take reaps the device's completions through a pick that
-leaves each command written and not yet released to the device as it
-stands, one the poll wrote among them. A take can write one kind of
-command: the second read of a read that failed its check or, on the kinds
-`nvme` and `hdd`, that the device failed or cut short. No take releases
-it: it waits, written, for the next whole poll. A take is idle
+what is verifiable of each read it took. The takes release no submission
+that waits: until it has judged, the soak gives no read its next command
+and advances no fill, and a take reaps the device's completions through a
+pick that leaves each command the driver accepted and has not yet
+released to the device unreleased, one the poll wrote among them. A take
+can write one kind of command: the second read of a read that failed its
+check or, on the kinds `nvme` and `hdd`, that the device failed or cut
+short. The shipped driver defers each command it accepts. On the kinds
+`ebs` and `hdd` its submit writes the read to its queue, whose submission
+doorbell the driver's next ordinary poll of that queue rings. On kind
+`nvme` it keeps the read, written to no queue, until a pick with room or
+the driver's ring behind a fill's write puts it on its queue, where it
+waits for the same doorbell. A take's pick rings no submission doorbell
+and a take advances no fill, so no take releases that read: it waits,
+accepted and not released to the device, for a later whole poll. A driver
+that hands a command to its device at the submit sends that read within
+the take, and its completion can come within the takes. A take is idle
 where it takes no completion from the device, applies none and leaves no
 read it took waiting for its check. The taking has three exits: an idle
 take, a ledger with no read left to judge, and a bound. The bound: the
 soak makes at most one take more than the commands the volume held behind
-the poll, the cancelled ones among them. A take spends one of that bound
+the poll, the cancelled ones among them. Under a driver that defers, no
+other command can end within the takes. Under one that does not, the
+second read can: the bound counts no command for it, and a take that
+takes its completion and no other spends one of the bound as a take that
+ends no command does. A take spends one of that bound
 however many completions it takes, and a take that takes only completions
 which end no command spends one and ends none: a completion of no command,
 one part of a command that the driver's library split at the namespace's
@@ -565,8 +578,8 @@ judgment reads the clock behind the last take: a read that
 then has no verdict and has reached its 30 seconds fails the run
 `Stalled`. A record that takes two commands ends `Stalled` there where
 its second command still waited for the soak to give it, and so do a read
-that waited for a free command and a read whose command the poll wrote,
-which no take released. The read-back judges so at its patience and the
+that waited for a free command and a read whose command the poll wrote
+and the driver deferred. The read-back judges so at its patience and the
 close ahead of its cancels, a read of the workload that is still out as a
 read of the read-back. The receipt witnesses a verdict by the end of the
 deadline collection and no time of arrival: the soak holds no time at
