@@ -64,7 +64,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::slice;
 
 use sha2::{Digest, Sha256};
@@ -811,6 +811,17 @@ pub(crate) struct SimDisk(Rc<RefCell<Core>>, Option<AttachFacts>);
 /// The control half, kept by the test.
 #[derive(Debug, Clone)]
 pub(crate) struct SimControl(Rc<RefCell<Core>>);
+
+/// A handle on a simulated device that keeps nothing of it alive.
+#[derive(Debug, Clone)]
+pub(crate) struct WeakControl(Weak<RefCell<Core>>);
+
+impl WeakControl {
+    /// The device's control half, while a half of the device lives.
+    pub(crate) fn upgrade(&self) -> Option<SimControl> {
+        self.0.upgrade().map(SimControl)
+    }
+}
 
 /// Media bytes one or more simulated devices share: each incarnation's device
 /// queues its own commands, and every executed write lands in the one store.
@@ -2784,6 +2795,10 @@ impl SimDisk {
 }
 
 impl SimControl {
+    pub(crate) fn downgrade(&self) -> WeakControl {
+        WeakControl(Rc::downgrade(&self.0))
+    }
+
     /// The seed and the event ring, for assertion messages.
     pub(crate) fn describe(&self) -> String {
         self.0.borrow().describe()

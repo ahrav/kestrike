@@ -1269,7 +1269,31 @@ fn a_predecessor_s_takeover_that_stops_behind_its_write_leaves_the_successor_s_l
 /// The reservation commands of A's takeover over C, whose restart preempted A's registration.
 const TAKES_FROM_C: [&str; 4] = ["report", "register", "lineage", "report"];
 
-/// What stood behind C's load over a reservation double with a rule of its own.
+/// The rules of the reservation double that a case switches on (`Registry::exclusion` and `Registry::abort`).
+#[derive(Debug, Clone, Copy)]
+struct Rules {
+    exclusion: bool,
+    abort: bool,
+}
+
+const NEITHER: Rules = Rules {
+    exclusion: false,
+    abort: false,
+};
+const EXCLUSION: Rules = Rules {
+    exclusion: true,
+    ..NEITHER
+};
+const ABORT: Rules = Rules {
+    abort: true,
+    ..NEITHER
+};
+const BOTH: Rules = Rules {
+    exclusion: true,
+    abort: true,
+};
+
+/// What stood behind C's load over a reservation double with rules of its own.
 #[derive(Debug, PartialEq)]
 struct Ruled {
     /// The reading of the turn clock at which the hook acted.
@@ -1277,31 +1301,36 @@ struct Ruled {
     /// The readings with a medium command of C's not yet executed.
     waiting: u32,
     taken: Option<Taken>,
-    /// The medium commands that the exclusion ended.
+    /// The medium commands that the exclusion ended, and those that the abort ended.
     excluded: usize,
+    aborted: usize,
     /// The table's registrants, each with whether it holds.
     table: Vec<(Pair, bool)>,
 }
 
 impl Ruled {
     /// Behind A's takeover at the reading `at`, which completed: A's pair stands alone in the table and holds.
-    fn taken_at(at: u32, waiting: u32, excluded: usize) -> Self {
+    fn taken_at(at: u32, waiting: u32, (excluded, aborted): (usize, usize)) -> Self {
         let designated: Road = (c_host(), Some(a_host()), 7);
         Self {
             at: Some(at),
             waiting,
             taken: Some(Taken::completed((designated, a_host()), &TAKES_FROM_C)),
             excluded,
+            aborted,
             table: vec![(own(), true)],
         }
     }
 }
 
-/// C's restart behind A's transfer over a double whose exclusion is switched as given, with `act` at the `nth`
-/// reading at which a medium command of C's waits, and no status given by hand.
-fn loads(exclusion: bool, nth: u32, act: Act) -> (World, Ends, Ruled) {
+/// C's restart behind A's transfer over a double with `rules` switched on and each other switch at its default, with
+/// `act` at the `nth` reading at which a medium command of C's waits, and no status given by hand.
+fn loads(rules: Rules, nth: u32, act: Act) -> (World, Ends, Ruled) {
     let Named { world, ended, .. } = handed().1;
-    world.registry.borrow_mut().exclusion = exclusion;
+    let mut table = world.registry.borrow_mut();
+    table.exclusion |= rules.exclusion;
+    table.abort |= rules.abort;
+    drop(table);
     let inside = Inside {
         nth,
         act,
@@ -1320,6 +1349,7 @@ fn loads(exclusion: bool, nth: u32, act: Act) -> (World, Ends, Ruled) {
         waiting: acted.waiting.get(),
         taken: acted.taken.take(),
         excluded: table.excluded,
+        aborted: table.aborted,
         table: registrants
             .map(|entry| (entry.pair, entry.holder))
             .collect(),
@@ -1328,19 +1358,40 @@ fn loads(exclusion: bool, nth: u32, act: Act) -> (World, Ends, Ruled) {
     (world, ends, ruled)
 }
 
-/// A's takeover at each reading at which a medium command of C's load waits, in turn, over a world each: the
-/// reading, the commands that the exclusion ended and C's ends. The last entry is the load with no such reading
-/// left for the takeover.
-fn sweep(exclusion: bool) -> Vec<(Option<u32>, usize, Ends)> {
+/// A takeover of A inside C's load: the reading it fell at, the commands that the exclusion and the abort ended, and
+/// C's ends.
+type Swept = (Option<u32>, (usize, usize), Ends);
+
+/// A's takeover at each reading at which a medium command of C's load waits, in turn, over a world each. The last
+/// entry is the load with no such reading left for the takeover.
+fn sweep(rules: Rules) -> Vec<Swept> {
     let mut swept = Vec::new();
     for nth in 1.. {
-        let (_, ends, ruled) = loads(exclusion, nth, Act::Takes(None));
-        swept.push((ruled.at, ruled.excluded, ends));
+        let (_, ends, ruled) = loads(rules, nth, Act::Takes(None));
+        swept.push((ruled.at, (ruled.excluded, ruled.aborted), ends));
         if ruled.at.is_none() {
             break;
         }
     }
     swept
+}
+
+/// A sweep's last entry: no reading is left for the takeover, and C's load serves with nothing inside it.
+fn swept_past() -> Swept {
+    let successor: Road = (c_host(), None, 6);
+    let serves = Ends::serves(successor, RecoveryKind::Lineage, Label::Rerun);
+    (None, (0, 0), serves)
+}
+
+/// The sweep under the exclusion alone over a load of `length` readings, the first of which is the clock's fifth. A
+/// takeover ahead of the last one cuts the load at the next command that C submits, and at the last one C submits no
+/// further command of the load.
+fn swept_by_exclusion(length: u32) -> Vec<Swept> {
+    let back: Road = (a_host(), None, 8);
+    let cut = |nth| (Some(4 + nth), (1, 0), load_cut(back, &TAKES_FROM_C));
+    let deposed = load_deposed(&TAKES_FROM_C);
+    let last = (Some(4 + length), (0, 0), deposed);
+    (1..length).map(cut).chain([last, swept_past()]).collect()
 }
 
 /// Under the double's exclusion rule (NEW-EXCLUSION, `Registry::exclusion`) A's takeover inside the load of the
@@ -1369,8 +1420,10 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
     let back: Road = (a_host(), None, 8);
     let serves = || Ends::serves(successor, RecoveryKind::Lineage, Label::Rerun);
 
-    let (_, ends, ruled) = loads(true, 0, Act::Nothing);
+    let (_, ends, ruled) = loads(EXCLUSION, 0, Act::Nothing);
     let length = ruled.waiting;
+    // The arm at the third reading needs a later command to exclude, so the load holds a first, a middle and a last
+    // reading at the least, and no sweep passes empty.
     assert!(length > 3, "the load outlasts its third reading");
     assert_eq!(ends, serves(), "control: the rule with nothing inside");
     let quiet = Ruled {
@@ -1378,34 +1431,36 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
         waiting: length,
         taken: None,
         excluded: 0,
+        aborted: 0,
         table: vec![(c_pair(), true)],
     };
     assert_eq!(ruled, quiet, "control: the rule ends nothing of its holder");
 
-    let (_, ends, ruled) = loads(false, 1, Act::Takes(None));
+    let (_, ends, ruled) = loads(NEITHER, 1, Act::Takes(None));
     let deposed = load_deposed(&TAKES_FROM_C);
     assert_eq!(ends, deposed, "control: the takeover with the rule off");
-    let taken = Ruled::taken_at(5, length, 0);
+    let taken = Ruled::taken_at(5, length, (0, 0));
     assert_eq!(ruled, taken, "control: the rule that is off ends nothing");
 
     for (nth, at, waiting) in [(1, 5, 2), (3, 7, 4)] {
-        let (world, ends, ruled) = loads(true, nth, Act::Takes(None));
+        let (world, ends, ruled) = loads(EXCLUSION, nth, Act::Takes(None));
         let cut = load_cut(back, &TAKES_FROM_C);
         assert_eq!(ends, cut, "the load with the takeover at {at}");
-        let taken = Ruled::taken_at(at, waiting, 1);
+        let taken = Ruled::taken_at(at, waiting, (1, 0));
         assert_eq!(ruled, taken, "the takeover at {at}");
         let (ends, _) = comes_up(&world, Begins::under(Label::Held));
         let waits = waits_unnamed(back);
         assert_eq!(ends, waits, "C's next incarnation behind {at}");
     }
 
-    let (world, ends, ruled) = loads(true, 1, Act::TableOfA);
+    let (world, ends, ruled) = loads(EXCLUSION, 1, Act::TableOfA);
     assert_eq!(ends, load_cut(loaded, &[]), "the load over A's table");
     let table = Ruled {
         at: Some(5),
         waiting: 2,
         taken: None,
         excluded: 1,
+        aborted: 0,
         table: vec![(own(), true)],
     };
     assert_eq!(ruled, table, "A's table by hand");
@@ -1413,14 +1468,75 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
     let rerun = Ends::serves(loaded, RecoveryKind::Lineage, Label::Held);
     assert_eq!(ends, rerun, "the rerun behind A's table");
 
-    let cut = |nth| (Some(4 + nth), 1, load_cut(back, &TAKES_FROM_C));
-    let deposed = |nth| (Some(4 + nth), 0, load_deposed(&TAKES_FROM_C));
-    let past = || (None, 0, serves());
-    let ruled: Vec<_> = (1..length)
-        .map(cut)
-        .chain([deposed(length), past()])
-        .collect();
-    assert_eq!(sweep(true), ruled, "the sweep with the rule on");
-    let unruled: Vec<_> = (1..=length).map(deposed).chain([past()]).collect();
-    assert_eq!(sweep(false), unruled, "the sweep with the rule off");
+    assert_eq!(
+        sweep(EXCLUSION),
+        swept_by_exclusion(length),
+        "the sweep with the rule on"
+    );
+    let deposed = |nth| (Some(4 + nth), (0, 0), load_deposed(&TAKES_FROM_C));
+    let unruled: Vec<_> = (1..=length).map(deposed).chain([swept_past()]).collect();
+    assert_eq!(sweep(NEITHER), unruled, "the sweep with the rule off");
+}
+
+/// Under the double's abort rule (END-foreign, `Registry::abort`) A's takeover inside the load of the successor that
+/// preempted it ends the command of that load that waits at the device: the takeover's preempt completes it with the
+/// status of an abort, and no byte of it moves. C ends held at its own tenure with the checkpoint kept, and its next
+/// incarnation waits unnamed. The abort cuts the load at each reading with a command waiting, the last one among
+/// them, where the exclusion alone lets the load go on to its end. Under both rules the abort acts first and leaves
+/// the exclusion nothing to end.
+///
+/// The rule models an external assumption for a reservation of type 2 and shows nothing of a device. It acts at a
+/// preempt of another host's key: the first arm's restart preempts A's registration, whose device holds no command, and
+/// no arm preempts an issuer's own key.
+///
+/// The readings are those of the exclusion's case, and the load's length is its control's.
+#[test]
+fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_the_command_in_flight_by_the_double_s_abort_rule()
+ {
+    let successor: Road = (c_host(), None, 6);
+    let back: Road = (a_host(), None, 8);
+
+    let (_, ends, ruled) = loads(ABORT, 0, Act::Nothing);
+    let length = ruled.waiting;
+    assert!(length > 2, "a first, a middle and a last reading");
+    let serves = Ends::serves(successor, RecoveryKind::Lineage, Label::Rerun);
+    assert_eq!(ends, serves, "control: the rule with nothing inside");
+    let quiet = Ruled {
+        at: None,
+        waiting: length,
+        taken: None,
+        excluded: 0,
+        aborted: 0,
+        table: vec![(c_pair(), true)],
+    };
+    assert_eq!(ruled, quiet, "control: the rule ends nothing");
+
+    let cut = || load_cut(back, &TAKES_FROM_C);
+    for (rules, nth) in [(ABORT, 1), (ABORT, length), (BOTH, length)] {
+        let (world, ends, ruled) = loads(rules, nth, Act::Takes(None));
+        let arm = format!("{rules:?} at reading {nth} of the load");
+        assert_eq!(ends, cut(), "the load under {arm}");
+        let taken = Ruled::taken_at(4 + nth, nth, (0, 1));
+        assert_eq!(ruled, taken, "the takeover under {arm}");
+        let (ends, _) = comes_up(&world, Begins::under(Label::Held));
+        let waits = waits_unnamed(back);
+        assert_eq!(ends, waits, "C's next incarnation under {arm}");
+    }
+
+    let (_, ends, ruled) = loads(EXCLUSION, length, Act::Takes(None));
+    let deposed = load_deposed(&TAKES_FROM_C);
+    assert_eq!(ends, deposed, "control: the exclusion at the last reading");
+    let taken = Ruled::taken_at(4 + length, length, (0, 0));
+    assert_eq!(ruled, taken, "control: the exclusion ends nothing there");
+
+    for rules in [ABORT, BOTH] {
+        let aborted = (1..=length).map(|nth| (Some(4 + nth), (0, 1), cut()));
+        let aborted: Vec<_> = aborted.chain([swept_past()]).collect();
+        assert_eq!(sweep(rules), aborted, "the sweep under {rules:?}");
+    }
+    assert_eq!(
+        sweep(EXCLUSION),
+        swept_by_exclusion(length),
+        "control: the sweep under the exclusion alone"
+    );
 }
