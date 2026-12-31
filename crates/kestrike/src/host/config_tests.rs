@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 
 use super::{
     AGREED, CLIENTS_MAX, Client, ClockSource, Config, ConfigError, DEVICE_REPORT_PERIOD_FLOOR_US,
-    FIELDS, FILE_BYTES, FileError, Key, admit, agreed, lines_of, mapped, read, user,
+    FIELDS, FILE_BYTES, FileError, Key, PERIODS, admit, agreed, lines_of, mapped, read, user,
 };
 use crate::bind::fixture::StandInOverflow;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
+use crate::failover::records::Host;
 use crate::host::duties::{PeriodRefusal, Periods};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
@@ -106,6 +107,11 @@ volume_bytes=1073741824
 keys_max=1024
 object_bytes=1048576
 attachment=i-0123456789abcdef0
+table=kestrike-lab
+region=us-east-1
+host=1
+store_request_deadline_us=4000
+host.1=i-0123456789abcdef0
 ";
 
 /// `text` with the line of `key` holding `value`, or without that line for no value.
@@ -130,7 +136,7 @@ fn without(key: &str) -> String {
     edited(VALID, key, None)
 }
 
-/// [`VALID`] with `line` behind it, at line 26.
+/// [`VALID`] with `line` behind it, at line 31.
 fn and(line: &str) -> String {
     format!("{VALID}{line}\n")
 }
@@ -153,7 +159,7 @@ fn row(name: &str, text: String, error: ConfigError, planted: &'static str) -> R
 }
 
 /// A value outside the type of its key.
-const MISTYPED: [(&str, &str); 27] = [
+const MISTYPED: [(&str, &str); 37] = [
     ("state", "var/lib/kestrike"),
     ("state", "/run/kestrike/owner-1"),
     ("state", "/var/run/kestrike"),
@@ -181,10 +187,20 @@ const MISTYPED: [(&str, &str); 27] = [
     ("attachment", "attach-1"),
     ("attachment", "i-0123456789ABCDEF0"),
     ("attachment", ""),
+    ("table", "tb"),
+    ("table", "kestrike lab"),
+    ("table", "kestrike/lab"),
+    ("region", ""),
+    ("region", "US-EAST-1"),
+    ("region", "us_east_1"),
+    ("region", "us-east-1.amazonaws.com"),
+    ("host", "0"),
+    ("host", "18446744073709551616"),
+    ("store_request_deadline_us", "0"),
 ];
 
 /// The format's numbers, each refused where its value is no number.
-const NUMBERS: [&str; 16] = [
+const NUMBERS: [&str; 18] = [
     "endpoint",
     "port",
     "registrant_max",
@@ -201,6 +217,8 @@ const NUMBERS: [&str; 16] = [
     "volume_bytes",
     "keys_max",
     "object_bytes",
+    "host",
+    "store_request_deadline_us",
 ];
 
 fn rows() -> Vec<Row> {
@@ -209,43 +227,43 @@ fn rows() -> Vec<Row> {
         row(
             "a line with no `=`",
             and("colorblue"),
-            ConfigError::Line(26),
+            ConfigError::Line(31),
             "colorblue",
         ),
         row(
             "an unknown key",
             and("color=blue"),
-            ConfigError::Unknown(26),
+            ConfigError::Unknown(31),
             "color",
         ),
         row(
             "a line that begins with `#`",
             and("# a comment"),
-            ConfigError::Line(26),
+            ConfigError::Line(31),
             "comment",
         ),
         row(
             "a key of the format behind a space",
             and(" port=4001"),
-            ConfigError::Unknown(26),
+            ConfigError::Unknown(31),
             "4001",
         ),
         row(
             "a key of the format ahead of a space",
             and("port =4001"),
-            ConfigError::Unknown(26),
+            ConfigError::Unknown(31),
             "4001",
         ),
         row(
             "a key of the format in capitals",
             and("PORT=4001"),
-            ConfigError::Unknown(26),
+            ConfigError::Unknown(31),
             "4001",
         ),
         row(
             "a client key with no number",
             and("client.first=13@10.0.0.13:4100"),
-            ConfigError::Unknown(26),
+            ConfigError::Unknown(31),
             "first",
         ),
         row(
@@ -423,6 +441,67 @@ fn rows() -> Vec<Row> {
             ConfigError::Clients(Key::Client(862)),
             "10.0.0.13",
         ),
+        row(
+            "a host key with no number",
+            and("host.first=i-0fedcba9876543210"),
+            ConfigError::Unknown(31),
+            "first",
+        ),
+        row(
+            "a host key whose number is no host's",
+            and("host.0=i-0fedcba9876543210"),
+            ConfigError::Unknown(31),
+            "0fedcba",
+        ),
+        // The key of an owner host is `host.<n>` alone: a line of another prefix names no host.
+        row(
+            "a host's line under the prefix `owner.`",
+            and("owner.2=i-0fedcba9876543210"),
+            ConfigError::Unknown(31),
+            "0fedcba",
+        ),
+        row(
+            "a repeated host key",
+            and("host.1=i-0fedcba9876543210"),
+            ConfigError::Repeated(Key::Host(1)),
+            "0fedcba",
+        ),
+        row(
+            "a host key's value outside its type",
+            and("host.2=attach-2"),
+            ConfigError::Value(Key::Host(2)),
+            "attach-2",
+        ),
+        row(
+            "an own host with no host line",
+            with("host", "2"),
+            ConfigError::Missing(Key::Host(2)),
+            "",
+        ),
+        row(
+            "no host line",
+            without("host.1"),
+            ConfigError::Missing(Key::Host(1)),
+            "",
+        ),
+        row(
+            "an own host whose host line names another instance than the attachment",
+            with("host.1", "i-0fedcba9876543210"),
+            ConfigError::Own([Key::Host(1), Key::Field("attachment")]),
+            "0fedcba",
+        ),
+        row(
+            "a peer's host line that names the own host's instance",
+            and("host.2=i-0123456789abcdef0"),
+            ConfigError::Twice([Key::Host(1), Key::Host(2)]),
+            "0123456",
+        ),
+        row(
+            "two peers' host lines that name one instance",
+            and("host.3=i-0fedcba9876543210\nhost.2=i-0fedcba9876543210"),
+            ConfigError::Twice([Key::Host(2), Key::Host(3)]),
+            "0fedcba",
+        ),
     ];
     for client in [
         "11@10.0.0.11",
@@ -476,7 +555,7 @@ fn rows() -> Vec<Row> {
     rows.push(row(
         "an unknown key in a file that lacks a field",
         format!("{}color=blue\n", without("state")),
-        ConfigError::Unknown(25),
+        ConfigError::Unknown(30),
         "color",
     ));
     for pair in FIELDS[1..].windows(2) {
@@ -568,6 +647,9 @@ fn negative_control_a_loader_that_takes_an_unknown_field_fails_the_table() {
                     || key
                         .strip_prefix("client.")
                         .is_some_and(|peer| peer.parse::<u32>().is_ok())
+                    || key
+                        .strip_prefix("host.")
+                        .is_some_and(|host| host.parse::<u64>().is_ok())
             })
         };
         let kept: Vec<&str> = text.lines().filter(known).collect();
@@ -609,6 +691,14 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         volume_bytes_per_sec: None,
         owners: 1,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+        table: "kestrike-lab".to_owned(),
+        region: "us-east-1".to_owned(),
+        host: Host::new(1).unwrap(),
+        store_request_deadline_us: 4_000,
+        hosts: vec![(
+            Host::new(1).unwrap(),
+            InstanceId::new("i-0123456789abcdef0").unwrap(),
+        )],
     };
     assert_eq!(Config::load(&path), Ok(expected.clone()));
     assert!(limits.agrees_with(&bounds));
@@ -671,6 +761,119 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // grant is the grant's own load's, which the key source runs.
     let listed = parse(&with("put", "12;11;12"));
     assert_eq!(listed.map(|config| config.put), Ok(vec![12, 11, 12]));
+    // The owner hosts are read by number, whatever the order of their lines, and a sign and leading zeros
+    // name the same host. The lookup of a host's instance answers each listed host with its own instance and
+    // no other host: here host 9 stands ahead of host 1 in the file, the own host is 9, and host 2 has no
+    // line.
+    let second = InstanceId::new("i-0fedcba9876543210").unwrap();
+    let paired = without("host.1") + "host.+09=i-0fedcba9876543210\nhost.1=i-0123456789abcdef0\n";
+    let paired = edited(&paired, "attachment", Some("i-0fedcba9876543210"));
+    let paired = parse(&edited(&paired, "host", Some("9"))).unwrap();
+    let (one, nine) = (Host::new(1).unwrap(), Host::new(9).unwrap());
+    assert_eq!(paired.host, nine);
+    assert_eq!(paired.hosts, [(one, expected_attachment()), (nine, second)]);
+    assert_eq!(
+        [1, 2, 9].map(|number| paired.instance(Host::new(number).unwrap())),
+        [Some(expected_attachment()), None, Some(second)]
+    );
+    // A table's name and a Region at the ends of their lengths load as written.
+    let longest = "t".repeat(255);
+    let named = edited(&with("table", &longest), "region", Some(&"r".repeat(32)));
+    let named = parse(&named).unwrap();
+    assert_eq!((named.table, named.region), (longest, "r".repeat(32)));
+    let short = parse(&edited(&with("table", "a.B"), "region", Some("1"))).unwrap();
+    assert_eq!((short.table.as_str(), short.region.as_str()), ("a.B", "1"));
+    for (key, long) in [("table", "t".repeat(256)), ("region", "r".repeat(33))] {
+        let refused = parse(&with(key, &long)).map(drop);
+        assert_eq!(refused, Err(ConfigError::Value(Key::Field(key))));
+    }
+}
+
+/// The instance of the valid file's attachment and of its one owner host.
+fn expected_attachment() -> InstanceId {
+    InstanceId::new("i-0123456789abcdef0").unwrap()
+}
+
+/// REQUEST-WITHIN-CALL, through `parse`: the deadline of one request of the store client loads where it is at
+/// most the deadline of one store call, and one microsecond above it is refused by both keys. Under the valid
+/// file's store call of 5,000 us a request of 1, of 4,999 and of 5,000 us loads, and one of 5,001 us and of
+/// the store class's standing 1,000,000 us is refused; a store call of 4,999 us refuses a request of 5,000
+/// us, and one of 7,000 us takes a request of 5,001 us. Under the longest view period, 2,500,000 us, the
+/// periods take a store call of 833,333 us at the most: a request of 833,333 us loads there, a request of
+/// 1,000,000 us is refused by this rule, and a store call of 833,334 us is the periods' own refusal, which
+/// stands ahead of this rule's: the row's request is 833,335 us, one above its call, which this rule refuses
+/// too, so a loader that judged the request ahead of the periods names the wrong refusal there. So the two
+/// refusals leave values a file can state, and a client built with a request deadline of one second fits
+/// under no periods.
+fn holds_the_request_within_the_call(parse: impl Fn(&str) -> Result<Config, ConfigError>) {
+    let field = Key::Field;
+    let refused = ConfigError::Request([
+        field("store_request_deadline_us"),
+        field("store_deadline_us"),
+    ]);
+    let periods = ConfigError::Periods(&PERIODS, PeriodRefusal::Deadlines);
+    let widest = edited(&with("view_us", "2500000"), "listing_us", Some("2500000"));
+    let rows = [
+        (VALID, 5_000, 1, None),
+        (VALID, 5_000, 4_999, None),
+        (VALID, 5_000, 5_000, None),
+        (VALID, 5_000, 5_001, Some(refused.clone())),
+        (VALID, 5_000, 1_000_000, Some(refused.clone())),
+        (VALID, 4_999, 5_000, Some(refused.clone())),
+        (VALID, 7_000, 5_001, None),
+        (&widest, 833_333, 833_333, None),
+        (&widest, 833_333, 1_000_000, Some(refused)),
+        (&widest, 833_334, 833_335, Some(periods)),
+    ];
+    // A row's text holds the row's two deadlines, whether or not that changes a line of it.
+    let stated = |text: &str, key: &str, value: u64| -> String {
+        let line = |line: &str| match line.split_once('=') {
+            Some((named, _)) if named == key => format!("{key}={value}\n"),
+            _ => format!("{line}\n"),
+        };
+        text.lines().map(line).collect()
+    };
+    for (text, call, request, refusal) in rows {
+        let text = stated(text, "store_deadline_us", call);
+        let text = stated(&text, "store_request_deadline_us", request);
+        let read = parse(&text).map(|config| {
+            (
+                config.periods.store_deadline_us(),
+                config.store_request_deadline_us,
+            )
+        });
+        let expected = refusal.map_or(Ok((call, request)), Err);
+        assert!(
+            read == expected,
+            "a request of {request} us under a store call of {call} us: loaded {read:?}"
+        );
+    }
+}
+
+#[test]
+fn a_request_deadline_above_the_store_call_s_deadline_is_refused_by_both_keys() {
+    holds_the_request_within_the_call(parse);
+}
+
+/// Control for `a_request_deadline_above_the_store_call_s_deadline_is_refused_by_both_keys`. The planted
+/// loader compares no request deadline with the store call's: it loads the file with a request of two
+/// microseconds in the stated one's place and hands the stated value on. The case fails at its first row
+/// above the store call, the request of 5,001 us.
+#[test]
+#[should_panic(expected = "a request of 5001 us under a store call of 5000 us: loaded Ok")]
+fn negative_control_a_loader_that_takes_a_request_deadline_above_the_store_call_s_fails_the_case() {
+    holds_the_request_within_the_call(|text| {
+        let stated = text
+            .lines()
+            .find_map(|line| line.strip_prefix("store_request_deadline_us="))
+            .and_then(|value| value.parse().ok())
+            .expect("the text states a request deadline");
+        let loaded = parse(&edited(text, "store_request_deadline_us", Some("2")))?;
+        Ok(Config {
+            store_request_deadline_us: stated,
+            ..loaded
+        })
+    });
 }
 
 #[test]
@@ -823,7 +1026,7 @@ fn the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture(
     }
 }
 
-/// A build without the lab cfg opens no file store, so it refuses the key `store_call_us` by its name, at 0 as well,
+/// A build without the lab cfg opens no store session, so it refuses the key `store_call_us` by its name, at 0 as well,
 /// and a file without the key loads with none. A loader that took the key here would let a file that a lab run wrote
 /// start under a build that keeps no such pace.
 #[test]
@@ -1034,7 +1237,7 @@ fn a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key() 
     refused(and("client.4294967295=x"), u32::MAX);
     assert_eq!(
         parse(&and("client.4294967296=x")).map(drop),
-        Err(ConfigError::Unknown(26))
+        Err(ConfigError::Unknown(31))
     );
     // The last client inside the ceiling is a client like every other: here its number leaves a gap.
     assert_eq!(
@@ -1322,7 +1525,7 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     assert_eq!(load(&large), refused(FileError::Size));
     // A file of exactly the bound is read: the refusal is of its text, an empty line.
     let full = scratch.file("full.conf", &filler(FILE_BYTES), 0o600);
-    assert_eq!(load(&full), Err(ConfigError::Line(26)));
+    assert_eq!(load(&full), Err(ConfigError::Line(31)));
 }
 
 /// The first line is judged alone and every later line by itself, from the file's bytes: a file of another
@@ -1359,7 +1562,7 @@ fn a_line_that_is_no_text_is_refused_by_its_key_or_its_line_behind_the_format_li
     assert_eq!(parse(cut), parse(VALID));
     assert_eq!(
         parse(&format!("{cut}\r")),
-        Err(ConfigError::Value(Key::Field("attachment")))
+        Err(ConfigError::Value(Key::Host(1)))
     );
     // A path value takes the byte as its own: the file names another path than the one a line feed would end.
     let last = format!("{}keys=/etc/kestrike/owner-1.keys\r", without("keys"));

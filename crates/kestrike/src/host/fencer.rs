@@ -56,7 +56,7 @@
 
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
-use crate::failover::evidence::Pair;
+use crate::failover::evidence::{Pair, Registrant, RegistrantDigests};
 use crate::failover::fresh;
 use crate::failover::identity::Exhid;
 use crate::failover::records::Reach;
@@ -113,6 +113,8 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     /// `unconfirmed` preserves the host-ID failure distinction so `ready()` can return `Ok(())` in
     /// `Mode::Reserving` even in `State::Unready`.
     unconfirmed: bool,
+    /// The bytes of the last Report a step returned to its sequence.
+    reported: Option<Vec<u8>>,
     /// A step's wait ended because the clock passed the step's deadline (DEADLINE-NAMED).
     late: bool,
     /// `began` pairs the start's clock with its first reading ([`Fencer::dated`]).
@@ -268,6 +270,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: None,
             admitted: None,
             unconfirmed: false,
+            reported: None,
             late: false,
             began: None,
             waited: None,
@@ -339,6 +342,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: Some(mapped.clone()),
             admitted: None,
             unconfirmed: false,
+            reported: None,
             late: false,
             began: None,
             waited: None,
@@ -674,11 +678,39 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let State::Ready { table, .. } = &self.state else {
             unreachable!("a command that completed ran on the fencer's table")
         };
-        table
+        let bytes = table
             .reservation_report(token)
             .or_else(|| refused.then(|| table.refused_report(token)).flatten())
             .map(<[u8]>::to_vec)
-            .ok_or(Failed(None))
+            .ok_or(Failed(None))?;
+        self.reported = Some(bytes.clone());
+        Ok(bytes)
+    }
+
+    /// What the fencer's sequence knows of its host's registrant ([`RegistrantDigests`]): the connected pair, which
+    /// is the local record's, and what the last Report a step returned listed of it, read under the fencer's
+    /// limits as the sequences read a Report. `None` for a fencer that connected no driver. The read judges
+    /// nothing: each sequence's own checks decide its open.
+    pub(super) fn registrants(&self) -> Option<RegistrantDigests> {
+        let (State::Connected { pair, .. }
+        | State::Ready { pair, .. }
+        | State::Stated { pair, .. }) = &self.state
+        else {
+            return None;
+        };
+        let Mode::Reserving { limits, .. } = self.mode else {
+            return Some(RegistrantDigests::of(*pair, None));
+        };
+        let blank = Registrant {
+            cntlid: 0,
+            holder: false,
+            pair: *pair,
+        };
+        let mut rows = vec![blank; limits.registrants() as usize];
+        let listed = self.reported.as_deref().and_then(|bytes| {
+            crate::storage::parse_extended_report(bytes, limits, 0, &mut rows).ok()
+        });
+        Some(RegistrantDigests::of(*pair, listed.as_ref()))
     }
 
     fn medium(

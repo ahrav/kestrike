@@ -258,16 +258,17 @@
 //! runbook (`docs/runbooks/failover/RB-hold-device.md`) then restores the host. No recorded run has
 //! shown a restart under the mark.
 //!
-//! No run of either case on a host is recorded. Over a volume that no earlier run seeded, neither can
-//! pass at this revision of the tree. The lab build
-//! answers each command line a case sends, but the owner program has no word that seeds a fresh volume's
-//! records: `init` writes neither the volume's record nor the shard's, and `reset` seeds nothing. A child
-//! of the unit that comes as far as its read of the two ends there, `rerun` at status 3, and the
-//! supervisor starts the next behind it, so no child reaches `Serving`. `start` waits for a serving child
-//! only while its unit stays active and ends short where the unit reads `inactive` or `failed`; behind
-//! such children the unit stays active, so the wait has no end of its own. The cases require only that
-//! no mappings file stands ahead of their `start`, and call neither `init` nor `reset`: over a volume
-//! whose records an earlier run seeded, a child can reach `Serving`, and the second case its kill. The cases give `start` and
+//! No run of either case on a host is recorded. The lab build answers each command line a case sends, and
+//! the owner program's `reset --config FILE fresh` seeds a fresh volume's records in the table its
+//! configuration names: the volume's record with the layout a start plans, and the shard's with the
+//! configuration's own host as the owner. `init` writes neither record, and `reset` with no word behind
+//! its file seeds nothing. The cases require only that no mappings file stands ahead of their `start`, and
+//! call neither `init` nor `reset`, so they send no seed: the seed is a step of the cell ahead of them,
+//! with the table, its key `pk` and the hosts' role for it. Over a table that holds the volume's records a
+//! child can reach `Serving`, and the second case its kill. Over a table with no record of the volume the
+//! first child of the unit ends ahead of its plan, refused at status 2, the supervisor starts no child
+//! behind a refusal, and `start`, which waits for a serving child only while its unit stays active, ends
+//! short where the unit reads `inactive` or `failed`, as it reads behind that end. The cases give `start` and
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!

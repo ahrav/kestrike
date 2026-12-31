@@ -7,7 +7,16 @@
 //!   run (`frames::sink`), the configuration, the key file, the host that built the program (`BuiltHere::ask`) and
 //!   every value with a
 //!   constructor of its own (`Plan::of`) are judged, in that order, ahead of the owner lock and of the first
-//!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
+//!   device or port and of the store's first write, and a refusal of any of them ends the run with the status
+//!   of a refusal. The plan's layout is the store's: ahead of the plan the start opens the store the
+//!   configuration names and sends it one read of the volume's record (`lab_layout`), which writes nothing,
+//!   takes no lock and makes no client and no watermark. That read is the store's read of one key
+//!   (`Store::read`), which the table answers by a consistent read (`ConsistentRead` of its `GetItem`), so
+//!   a read that answers with no record says that the table held none at one point inside the call: it
+//!   misses no record whose create was acknowledged ahead of the call, and a seed that overlaps the call or
+//!   follows it is not seen. The two ends are told apart by what the read returned: a store that does not open, or a read
+//!   that does not answer, ends the run with one line and the status of a start that ended short, and a
+//!   read that answers with no record of the volume with one line and the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
 //!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
 //!   words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
@@ -59,8 +68,8 @@
 //!   for neither.
 //! - ORDER: under the mark's rule the start reads the mappings and the verified assignment with the binding
 //!   its admission checks admit, ends short where that assignment gives no permission to format
-//!   (`permits_format`), builds the qualification and both lab gates from that assignment, opens the file
-//!   store's client, and only then brings the dataplane up, whose owner stage takes its bound claim ahead of
+//!   (`permits_format`), builds the qualification and both lab gates from that assignment, opens the store
+//!   session's client over the store the plan read (`lab_store`), and only then brings the dataplane up, whose owner stage takes its bound claim ahead of
 //!   every acquisition and, behind a claim that held, attaches the volume's controller with the medium
 //!   withheld. The incarnation is the bring-up's body.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
@@ -89,19 +98,20 @@ use std::sync::atomic::Ordering;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, Mappings,
-    Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded, node_of,
+    self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, KEPT_ACT,
+    Mappings, Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded,
+    node_of,
 };
 use kestrike::failover::assignment::{AuthenticatedAssignment, Content};
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
 use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::{Layout, VolumeId};
+use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabRangesStore, LabStop, lab_client, lab_provision};
+use kestrike::host::lab::{LabStop, lab_layout, lab_provision, lab_store};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::several::{self, Road, Unplanned};
@@ -110,9 +120,9 @@ use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
 use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, leave, short_pool};
 use kestrike::net::OwnerConfig;
-use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+use kestrike::storage::store::Store;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::clock::clocks;
@@ -215,15 +225,17 @@ pub(crate) type Entered<'a> =
     dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
-/// boot, its metadata, the one sample of its thread's CPUs, the stream that takes the lines of a run that
-/// ends ahead of its handoffs, and the maker of the two handoffs. The process's own invocation gives the
-/// reader the binder stamps its record by (`Host::shown_instance_and_boot`) as the read of the pair, and the
-/// plan's own sample (`plan::recovery_cpus`) as the sample. The start judges the mark against the boot of
+/// boot, its metadata, the one sample of its thread's CPUs, the open of the store the configuration names,
+/// the stream that takes the lines of a run that ends ahead of its handoffs, and the maker of the two
+/// handoffs. The process's own invocation gives the reader the binder stamps its record by
+/// (`Host::shown_instance_and_boot`) as the read of the pair, the plan's own sample
+/// (`plan::recovery_cpus`) as the sample, and the open of the configuration's table (`table::opened`) as
+/// the open of the store ([`on`], [`invoked`]). The start judges the mark against the boot of
 /// that pair and holds the mappings to the pair itself, ahead of the assignment's admission and of the
 /// bring-up. Each of those two reads the host again for itself, by the same reader: the admission to hold
 /// the assignment and the mappings to the running instance and boot, and the bring-up for its own check of
 /// the inventory.
-pub(crate) struct Start<'a> {
+pub(crate) struct Start<'a, S> {
     pub(crate) host: &'a Host,
     /// The host's answer to whether this binary was built on it (`BuiltHere::ask`).
     pub(crate) built: &'a Built,
@@ -232,6 +244,8 @@ pub(crate) struct Start<'a> {
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
     /// `mapped` reads the NVMe binding from the mappings file under `config.state`.
     pub(crate) mapped: &'a dyn Fn(&Config) -> Result<NvmeBinding, String>,
+    /// `store` opens the store `config` names, once a run, ahead of the plan.
+    pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
     /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
     pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
     /// `entered` records the owner's byte budget under its configuration path in the host's table of owner
@@ -266,7 +280,15 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let run = || {
         let locks = Path::new(DEVICE_LOCKS);
         let asked = (&host, &BuiltHere::ask as &Built);
-        on(asked, locks, words, &mut io::stderr(), &Lines::standard)
+        let store = &crate::table::opened;
+        on(
+            asked,
+            locks,
+            words,
+            &mut io::stderr(),
+            &Lines::standard,
+            store,
+        )
     };
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(status) => Some(status),
@@ -277,18 +299,6 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
             resume_unwind(unwound)
         }
     }
-}
-
-pub(crate) fn first_records(
-    lock: &OwnerLock,
-    mappings: &Mappings,
-    (volume, layout): (&VolumeId, Layout),
-    call_us: u64,
-) -> Result<(), String> {
-    let mapped = mappings.nvme.as_ref();
-    let mapped = mapped.ok_or("the mappings record no volume")?;
-    let store = LabRangesStore::of_one_owner(lock, mapped)?.paced(call_us);
-    store.first_records(&[(volume.as_str(), layout)], mappings)
 }
 
 /// Whether an assignment of `content` lets this build bring its volume up (ORDER). A bring-up formats a
@@ -309,17 +319,19 @@ pub(crate) fn permits_format(content: Content) -> Result<(), String> {
     }
 }
 
-/// The run of `words` on `host`, with the lines of an end ahead of its handoffs on `err` and its handoffs
-/// made by `lines`. The host's instance and boot are read by the reader the binder stamps its record by
+/// The run of `words` on `host`, with the lines of an end ahead of its handoffs on `err`, its handoffs
+/// made by `lines` and its store opened by `store`, which the process's own invocation gives as the open
+/// of the configuration's table. The host's instance and boot are read by the reader the binder stamps its record by
 /// (`Host::shown_instance_and_boot`), which takes a text for the kernel's only where no mount covers it. A
 /// reader that reads past a mount could show the running boot's mark as another boot's, and the admission
 /// would then remove a mark it is to refuse over.
-pub(crate) fn on(
+pub(crate) fn on<S: Store + Send>(
     (host, built): (&Host, &Built),
     locks: &Path,
     words: &[OsString],
     err: &mut dyn Write,
     lines: &dyn Fn(usize) -> io::Result<Lines>,
+    store: &dyn Fn(&Config) -> Result<S, String>,
 ) -> u8 {
     let entry = OnceCell::new();
     let start = Start {
@@ -330,6 +342,7 @@ pub(crate) fn on(
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
+        store,
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
         entered: &|config, owner, (budgets, arena, checks), (mut permitted, standing)| {
             permitted.insert(standing as usize);
@@ -362,8 +375,20 @@ pub(crate) fn on(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
+    mapped_on(state, None)
+}
+
+/// The volume of the mappings of `state`, with the mappings held to the instance and the boot of `pair`
+/// where it gives them (`Mappings::check_current`), under the words a start refuses such mappings by.
+pub(crate) fn mapped_on(state: &Path, pair: Option<(&str, &str)>) -> Result<NvmeBinding, String> {
     let mappings = Mappings::ruled_at(state);
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    if let Some((instance, boot)) = pair {
+        let current = mappings.check_current(instance, boot);
+        current.map_err(|other| {
+            format!("the mappings are not this host's from this boot: {other:?}")
+        })?;
+    }
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
 
@@ -606,7 +631,7 @@ struct Planned<'p> {
     ahead: &'p MarkAhead,
 }
 
-impl Start<'_> {
+impl<S: Store + Send> Start<'_, S> {
     /// Prints `line` for a run that ended ahead of its handoffs and returns the status of `end`. A stream that
     /// refuses the line changes no status.
     fn ended(&mut self, end: End, line: impl Display) -> u8 {
@@ -614,23 +639,39 @@ impl Start<'_> {
         end.status()
     }
 
-    /// Returns the mapped NVMe binding together with the plan built for that binding.
+    /// Returns the mapped NVMe binding, the plan built for that binding and the store the plan's layout
+    /// was read from: the store is opened here, once a run, and sent one read of the volume's record
+    /// (`lab_layout`). A store that does not open or answer ends the run with one line and the status of a
+    /// start that ended short, behind which a supervisor starts the next. A store that holds no record of
+    /// the volume ends it with one line and the status of a refusal: the layout is a value the start is
+    /// planned from, no restart writes it, and a supervisor starts no child behind it.
     pub(crate) fn plan(
         &mut self,
         config: &Config,
         recovery: CpuSet,
-    ) -> Result<(NvmeBinding, Plan), u8> {
+    ) -> Result<(NvmeBinding, Plan, S), u8> {
         let mapped = match (self.mapped)(config) {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        let planned = match recorded_layout(&config.state, &mapped) {
+        let mut store = match (self.store)(config) {
+            Ok(store) => store,
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        let planned = match lab_layout(&mut store, &mapped) {
             Ok(Some(layout)) => Plan::recorded(config, recovery, Some(&mapped), &layout),
-            Ok(None) => Plan::starting(config, recovery, Some(&mapped)),
+            Ok(None) => {
+                let unseeded = format!(
+                    "the table {} holds no record of the volume {}: a cycle starts with `reset --config \
+                     FILE fresh`",
+                    config.table, mapped.volume
+                );
+                return Err(self.ended(End::Refused, unseeded));
+            }
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
         match planned {
-            Ok(plan) => Ok((mapped, plan)),
+            Ok(plan) => Ok((mapped, plan, store)),
             Err(refused) => {
                 let line = format!(
                     "the configuration is refused for the mapped {} device {}: {refused}",
@@ -862,7 +903,7 @@ impl Start<'_> {
         if config.owners != kestrike::host::config::OWNERS {
             return self.of_ranges((&words, &keys, status.as_ref()), &config, (here, cpus));
         }
-        let (mapped, plan) = match self.plan(&config, cpus.0) {
+        let (mapped, plan, store) = match self.plan(&config, cpus.0) {
             Ok(planned) => planned,
             Err(status) => return status,
         };
@@ -965,12 +1006,12 @@ impl Start<'_> {
             status: status.as_ref(),
             ahead: &ahead,
         };
-        let status = over(self.started(&planned, &lines), lines);
+        let status = over(self.started(&planned, store, &lines), lines);
         drop(stop);
         status
     }
 
-    fn started(&self, planned: &Planned<'_>, lines: &Lines) -> Came {
+    fn started(&self, planned: &Planned<'_>, store: S, lines: &Lines) -> Came {
         let Planned {
             here,
             words,
@@ -1012,7 +1053,7 @@ impl Start<'_> {
         // device, no arena and no port; the first reader's descriptors of the segment and of the marker device
         // stay open beside it.
         lines.say(format_args!(
-            "store_call_us={}: each request of the file store takes at least that long",
+            "store_call_us={}: each request of the store session takes at least that long",
             config.store_call_us
         ));
         lines.say(match config.clock {
@@ -1073,18 +1114,17 @@ impl Start<'_> {
                 let unnamed = "the assignment names a volume or an instance no record names";
                 return short(unnamed.to_owned());
             };
-            let first = (&volume, plan.layout());
-            if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) {
-                return short(refused);
-            }
-            let (lock, client, (shard, serving, _)) =
-                match lab_client(lock, &nvme, config.store_call_us) {
+            let (lock, client, (shard, swept)) =
+                match lab_store(lock, &nvme, store, config.store_call_us) {
                     Ok(opened) => opened,
                     Err(refused) => return short(refused),
                 };
+            for removed in &swept {
+                lines.say(removed.located(&config.state, KEPT_ACT));
+            }
             let holder = Holder {
                 volume,
-                host: serving,
+                host: config.host,
                 instance,
             };
             let limits = config.limits;

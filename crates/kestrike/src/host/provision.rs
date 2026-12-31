@@ -188,7 +188,7 @@ use super::keys::{KeysError, PrincipalKeys};
 use super::plan::range_entry;
 use crate::bind::supervise::page::DIRECTORY_NAME as PAGE_NAME;
 use crate::bind::supervise::{
-    KILL_NAME, OPEN_NAME, RECORD_NAME, REPORT_NAME, emptied_in_place, reset_files,
+    KILL_NAME, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, REPORT_NAME, emptied_in_place, reset_files,
 };
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DEVICE_LOCKS, DISPLACED_SUFFIX, Family,
@@ -374,12 +374,13 @@ impl fmt::Display for Unplaced {
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
-/// record, the open file, the report file of a supervised host, the kill file, the directory of the page
-/// exchange, or by its prefix a retained
-/// record, the mark of the boot or an entry that a removal of the mark set aside. The two record files of the
-/// supervisor and the report file stand under the names the supervisor's shell gives them
-/// (`bind::supervise`): a reset empties the two record files in place and leaves the report file, which the
-/// supervisor's agent replaces at each seal. The kill file stands under the name the lab exercise's kill
+/// record, the open file, the registrant file, the report file of a supervised host, the kill file, the
+/// directory of the page exchange, an entry of the store session's watermark log
+/// ([`log_entry`](super::owner_store::log_entry)), or by its prefix a retained
+/// record, the mark of the boot or an entry that a removal of the mark set aside. The three record files of
+/// the supervisor and the report file stand under the names the supervisor's shell gives them
+/// (`bind::supervise`): a reset empties the three record files in place and leaves the report file, which
+/// the supervisor's agent replaces at each seal. The kill file stands under the name the lab exercise's kill
 /// replaces it by, and a reset leaves it. The page exchange's directory stands under the name
 /// its module gives it (`bind::supervise::page`): a reset leaves it, and a serving owner removes its requests
 /// and answers at its start. A record's staging name is refused ahead of this, wherever its
@@ -395,6 +396,7 @@ fn entry(name: &OsStr) -> bool {
         STORE_DIR,
         RECORD_NAME,
         OPEN_NAME,
+        REGISTRANT_NAME,
         REPORT_NAME,
         KILL_NAME,
         PAGE_NAME,
@@ -404,6 +406,7 @@ fn entry(name: &OsStr) -> bool {
     };
     own.iter()
         .any(|entry| name.eq_ignore_ascii_case(entry.as_bytes()))
+        || super::owner_store::log_entry(name)
         || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME]
             .iter()
             .any(opens)
@@ -1250,23 +1253,32 @@ impl Provision {
     /// ([`kept`](Self::kept)) and removes nothing where an entry is one of them under another name. The two
     /// files' descriptors are held until the last removal has returned, so the numbers the entries are
     /// compared with are those files' for the whole reset. Behind the removals it empties, in place, the
-    /// supervisor's record and the open file of the state directory where they stand
-    /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of the two is held to a
-    /// regular file with one link that is neither the configuration nor the key file under another name, so
-    /// a refusal there removes and empties nothing. The reset takes no lock of a supervisor, which is the
-    /// state directory's: it runs under the owner lock, so with no owner over the directory.
+    /// supervisor's record, the open file and the registrant file of the state directory where they stand
+    /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of them is held to a
+    /// regular file of the state directory's own mount with one link that is neither the configuration nor
+    /// the key file under another name, so
+    /// a refusal there removes and empties nothing. Last, where the configuration names one owner, it records
+    /// the empty watermark of the store session, the log's first record
+    /// ([`first_log`](super::owner_store::first_log)), so a session's
+    /// first open stands behind every removal and emptying of a reset. The log is renamed into its place
+    /// ahead of its directory's sync: a reset that ends between the two, or whose sync fails, leaves a log
+    /// that opens. The reset takes no lock of a supervisor,
+    /// which is the state directory's: it runs under the owner lock, so with no owner over the directory.
     /// Where the configuration names several owners it takes each owner's lock behind `lock`, in the owners' order,
     /// and removes the local records of each `owner.<k>` behind the root's: the one store holds every owner's shard,
-    /// so a local record that stayed would name a tenure of the ended cycle.
-    /// Returns the count of entries removed, which counts neither of the two record files.
+    /// so a local record that stayed would name a tenure of the ended cycle. It records no log there: the session
+    /// that the log belongs to is one owner's over the table, and the owners of a shared drive keep the file store.
+    /// Returns the count of entries removed, which counts none of those record files.
     ///
     /// # Errors
     ///
     /// The line of `Lock` or of `Store`, with nothing removed; an owner's lock that is refused, with nothing removed; a
     /// configuration that does not stand at its
     /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
-    /// is no regular file, has more than one link or is a kept file under another name, with nothing
-    /// removed; then the failures of [`emptied_with`], and behind them a record file that did not empty.
+    /// is no regular file, stands on another mount, has more than one link or is a kept file under another
+    /// name, with nothing removed; then the failures of [`emptied_with`], behind them a record file that did not
+    /// empty, and last, for one owner, the watermark log's first record, which was not written or whose write
+    /// was not confirmed.
     fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
@@ -1285,7 +1297,11 @@ impl Provision {
             .collect();
         let records = reset_files(lock.directory(), &kept)?;
         let ended = emptied_with(lock, &owners, &kept)
-            .and_then(|removed| emptied_in_place(records).map(|()| removed));
+            .and_then(|removed| emptied_in_place(records).map(|()| removed))
+            .and_then(|removed| match self.owners.is_empty() {
+                true => super::owner_store::first_log(lock).map(|()| removed),
+                false => Ok(removed),
+            });
         drop(held);
         ended
     }
@@ -1769,9 +1785,10 @@ impl LabProvision {
     }
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
-    /// the store's records, their watermark and the volume's local records go, the supervisor's record and
-    /// the open file are emptied in place where they stand, the host's identity stays, and
-    /// nothing is seeded, as [`emptied_with`] states it; over a store with no shard record whose next open is
+    /// the store's records, their watermark and the volume's local records go, the supervisor's record, the
+    /// open file and the registrant file are emptied in place where they stand, the host's identity stays,
+    /// no record of a store is seeded, as [`emptied_with`] states it, and last, where the configuration names one
+    /// owner, the store session's watermark log takes its first record; over a store with no shard record whose next open is
     /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
     /// and removes nothing. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
@@ -1805,7 +1822,9 @@ impl LabProvision {
     /// longer stands at its path, with nothing removed; an owner's lock that is refused, with nothing removed; a
     /// record file of the supervisor that is no regular
     /// file with one link, or is a kept file under another name, with nothing removed; then
-    /// the failures of [`emptied_with`], and behind them a record file that did not empty.
+    /// the failures of [`emptied_with`], behind them a record file that did not empty, and last, for one owner, the
+    /// watermark log's first record, which was not written or whose write was not confirmed: a log can stand behind
+    /// that error, and what it shows is that every removal and emptying was done ahead of it.
     pub fn reset(self, lock: &mut OwnerLock) -> (Result<usize, String>, Swept) {
         let mut swept = Vec::new();
         (self.0.reset_swept(lock, &mut swept), swept)

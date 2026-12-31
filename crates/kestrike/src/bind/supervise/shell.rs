@@ -1,7 +1,7 @@
 //! The supervisor's shell: the loop of the parent process that runs the supervisor core of one volume. It
 //! gives the core the events it reads, the clock's readings, each child's end and a stop request, and carries
 //! out each output the core answers with: it starts the next incarnation as its child, forwards a stop to
-//! the running child and exits. It writes the two record files of its state directory as it goes, and gives
+//! the running child and exits. It writes the record files of its state directory as it goes, and gives
 //! the host agent it built behind its one read a turn in each of its own, which leaves the latest sealed
 //! report in the state directory's report file.
 //!
@@ -171,10 +171,10 @@ use super::keyed;
 use super::record::{Record, Waited};
 use super::volumes::Volumes;
 use crate::failover::attachments::InstanceId;
-use crate::failover::records::VolumeId;
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::incarnation::OPEN;
+use crate::host::incarnation::{OPEN, REGISTRANT};
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Faulted, Output, PUBLISH_TRIES, Policy, State, Terms,
@@ -278,6 +278,11 @@ pub struct Supervision<'s> {
     /// The instance of the owner's attachment, as the owner's configuration names it. The shell's one read
     /// holds the state directory's assignment to it (`keyed`).
     pub instance: InstanceId,
+    /// The owner host's number, as the owner's configuration names it: the host of the shell's agent and of
+    /// its report's writer. For a configuration of one owner it is the host a seed of the owner's store
+    /// names the shard's owner; the ranges of a drive of several owners stand under the file store's one
+    /// host, whatever this number.
+    pub host: Host,
     pub program: Program<'s>,
     pub policy: Policy,
     /// `Core::new` checks this time namespace source before `Record::open`.
@@ -421,6 +426,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         state,
         volume,
         instance,
+        host,
         program,
         policy,
         time,
@@ -468,7 +474,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         Some(Plant::BuildsUnverified) => Ok(super::tests::fixture_pair()),
         _ => read,
     };
-    match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time)) {
+    match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time, host)) {
         Ok(sealer) => shell.sealer = Some(sealer),
         Err(refused) => shell.say(format_args!("agent none: {refused}")),
     }
@@ -890,8 +896,9 @@ impl Shell<'_> {
 
     /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line
     /// replaces the open file, and any other line goes into the record, each as [`Child::lines`] gives it,
-    /// which is cut at [`LINE_BYTES`]. Returns what [`Child::lines`] does: whether that count ended the take
-    /// with the stream still open.
+    /// which is cut at [`LINE_BYTES`]. A registrant line is such another line, read for its tag alone: it
+    /// replaces the registrant file and goes into the record as well. Returns what [`Child::lines`] does:
+    /// whether that count ended the take with the stream still open.
     fn heard(&mut self, child: &mut Child, reads: usize) -> bool {
         let incarnation = child.incarnation;
         child.lines(reads, |line| {
@@ -903,6 +910,13 @@ impl Shell<'_> {
                     ));
                 }
             } else {
+                if line.starts_with(REGISTRANT.as_bytes())
+                    && let Err(error) = self.record.registered(line)
+                {
+                    self.say(format_args!(
+                        "the registrant file's replacement did not complete: {error}"
+                    ));
+                }
                 let at_us = self.now_us();
                 let written = self.record.line(incarnation, at_us, line);
                 self.noted(written, "line");

@@ -34,14 +34,17 @@
 //! words and of the word `page`.
 //! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
-//! `reset` each load the configuration their command line names and work on the files and the store records that
-//! the lab module's documentation lists, and `format-set` prints the format set the build declares, under the
+//! `reset` each load the configuration their command line names and work on the files that the lab module's
+//! documentation lists, `reset --config FILE fresh` seeds a fresh volume's records in the configuration's table
+//! behind its reset, and `format-set` prints the format set the build declares, under the
 //! SHA-256 of the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
 //! started, the program's executable where the program is started by that executable's path, on standard
 //! output and reads nothing else.
-//! `retire` and `abandon` use `kestrike::failover::acts` to operate on the state directory's store.
+//! `retire` and `abandon` use `kestrike::failover::acts` to operate on the store the configuration names, the
+//! table that `run` opens as well (the module `table`).
 //! `run` executes one owner incarnation. It first validates its command line, the named configuration, its key file
-//! and the startup planning inputs. It then
+//! and the startup planning inputs, the layout it reads from the volume's record in the configuration's table
+//! among them. It then
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
 //! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
@@ -101,6 +104,8 @@ mod run;
 mod supervise;
 #[cfg(all(test, kestrike_lab))]
 mod supervise_tests;
+#[cfg(kestrike_lab)]
+mod table;
 
 /// The refusal's line: the one line a default build prints. A build under the lab cfg prints it at no command
 /// line: `answered` gives a status for every one, and `main` returns that status ahead of the statement that
@@ -129,8 +134,8 @@ const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the wo
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
 /// the lines its incarnation and its port hand to its two handoffs, whose drain threads write them, the one
 /// line of a process it keeps, and the native environment its own log. `supervise` appends its record's lines and
-/// replaces the open file while a child of its own runs and, where its shell built an agent, replaces the
-/// file `report` of the state directory with each report the agent seals. Each such write can meet a
+/// replaces the open file and the registrant file while a child of its own runs and, where its shell built an
+/// agent, replaces the file `report` of the state directory with each report the agent seals. Each such write can meet a
 /// file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or

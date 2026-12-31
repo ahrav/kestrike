@@ -3232,11 +3232,11 @@ fn the_owner_opens_its_client_ahead_of_its_bring_up_and_composes_a_single_reach_
     };
     let client = once(
         &start,
-        "match lab_client(lock, &nvme, config.store_call_us) {",
+        "match lab_store(lock, &nvme, store, config.store_call_us) {",
     );
     let refused = once(
         &start,
-        "Err(refused) => return short(refused),\n                };\n            let holder",
+        "Err(refused) => return short(refused),\n                };\n            for removed in &swept {",
     );
     let brought = once(&start, "let ended = bring_up(");
     assert!(client < refused && refused < brought);

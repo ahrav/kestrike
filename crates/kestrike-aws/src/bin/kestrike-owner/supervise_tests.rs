@@ -39,11 +39,10 @@ use kept_threads::child;
 use kestrike::bind::supervise::{
     Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
-use kestrike::bind::{DeviceKind, LOCK_NAME, Mappings, NvmeBinding, OwnerLock};
+use kestrike::bind::{DeviceKind, LOCK_NAME, NvmeBinding};
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::{Ended as Label, Phase, Reader, ReportKey};
 use kestrike::host::config::Config;
-use kestrike::host::lab::lab_client;
 use kestrike::host::link::{Incarnation, STATUS_LEN, Status, encode_status};
 use kestrike::net::ownership::Shard;
 
@@ -720,8 +719,9 @@ const SEALED_CASE: &str = "supervise_tests::a_supervision_seals_its_host_s_repor
 /// store cycle, in a process that runs this case alone. Over the first the shell's one read passes: the
 /// shell builds its agent under the lab build's gate and says no line of its own, and the report file
 /// holds a seal that the report's reader accepts under the key derived from the directory's host key.
-/// The report's writer is the host that the lab client hands its holder over the same directory, so the
-/// shell's host number is the lab holder's. Over the second, whose host key was replaced behind `init`,
+/// The report's writer is the configuration's own host, host 7 of the lab host's file, which a seed of the
+/// owner's store names the shard's owner, so the shell's host number is the lab holder's and not the file
+/// store's constant 1. Over the second, whose host key was replaced behind `init`,
 /// the assignment does not verify: the shell says the refusal's class, supervises its child as over the
 /// first, and no report file stands.
 fn sealed() {
@@ -756,12 +756,7 @@ fn sealed() {
     let report = Reader::default()
         .accept(&sealed, |_| Some(ReportKey::derive(&key)))
         .expect("the report's reader accepts the file");
-    let mappings = Mappings::ruled_at(&state).expect("the mappings");
-    let nvme = mappings.nvme.expect("the mappings' volume");
-    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
-    let holder = lab_client(&mut lock, &nvme, 0).map(|(_, _, (_, host, _))| host);
-    assert_eq!(holder, Ok(report.writer.host));
-    drop(lock);
+    assert_eq!(report.writer.host, loaded.host);
     removed([files, state]);
     let (files, state, config, loaded) = provisioned("supervise-unsealed");
     std::fs::write(state.join("host.key"), [0x24; 32]).expect("another host key");
@@ -779,7 +774,7 @@ fn sealed() {
 /// A supervision over a state directory whose assignment verifies builds its host agent under the lab
 /// build's gate and seals its host's report, and one over a state directory whose assignment does not
 /// verify builds none and says so ([`sealed`]): the word hands the shell the configuration's attachment as
-/// its instance. A word that named another instance would end the first supervision's read as `instance`
+/// its instance and the configuration's own host as its agent's. A word that named another instance would end the first supervision's read as `instance`
 /// and leave no report file, and a shell whose agent ran under another host number than the lab holder's
 /// would seal a report of another writer.
 #[test]

@@ -84,11 +84,13 @@
 //!    the lab clock's private provider and the value the provision returns) and no other, each under its own
 //!    name, so an item that reaches the binary through it is
 //!    one the clause reads. In the tree as it stands the door is the one path to an item of a crate-private
-//!    module: the client, the stop guard, the lab clock, the provision and the withheld attach with its three
+//!    module: the store session's five functions, the stop guard, the lab clock, the provision
+//!    and the withheld attach with its three
 //!    types. The clause reads spelled names and
-//!    the door's contents, and it does not hold that: a public glob re-export of `soak::store`, of
+//!    the door's contents, and it does not hold that: a public glob re-export of the store session's module, of
 //!    `net::serving`, of the fixture's module or of the door itself, which spells no item's name, and a wider
-//!    visibility of `soak::store`, of `net::serving` or of the withheld attach's module, each give an item a
+//!    visibility of `net::serving`, of the store session's module or of the withheld
+//!    attach's module, each give an item a
 //!    second public path and pass. The
 //!    listing stands in the public module `host::config`, where a lab build
 //!    can name it beside the door, and its constructor is a method of the configuration, which no door
@@ -388,7 +390,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 36] = [
+const LAB_SOURCES: [&str; 37] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
@@ -402,6 +404,7 @@ const LAB_SOURCES: [&str; 36] = [
     GATE,
     BUILT,
     HOST_MOD,
+    OWNER_STORE,
     PROVISION,
     SERVING,
     "crates/kestrike/src/native/device_file.rs",
@@ -433,6 +436,7 @@ const ACCEPTANCE: &str = "crates/kestrike/src/storage/device/acceptance.rs";
 const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
 const CONFIG: &str = "crates/kestrike/src/host/config.rs";
 const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
+const OWNER_STORE: &str = "crates/kestrike/src/host/owner_store.rs";
 const PROVISION: &str = "crates/kestrike/src/host/provision.rs";
 const SERVING: &str = "crates/kestrike/src/net/serving.rs";
 const STORE: &str = "crates/kestrike/src/soak/store.rs";
@@ -448,7 +452,9 @@ const DEVICE_MOD: &str = "crates/kestrike/src/storage/device/mod.rs";
 const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 
 /// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
-/// file that declares it under the lab cfg: the file store's client, the
+/// file that declares it under the lab cfg: the five functions of the owner's store
+/// session, its open over the store the caller built, its seed, its read of a volume's layout, its
+/// mapping refusals and its sizing of a seed's pages, the
 /// configured listing, the provision with the value it admits, whose methods are the provision's writes and
 /// the reset of a cycle's start, the guard of the process's SIGTERM, the lab
 /// clock with its provider, and the withheld attach of the storage controller with the handle it returns, what
@@ -458,8 +464,12 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
 /// ahead of its handle for the same reason.
-const LAB_ITEMS: [(&str, &str); 13] = [
-    ("lab_client", STORE),
+const LAB_ITEMS: [(&str, &str); 17] = [
+    ("lab_store", OWNER_STORE),
+    ("lab_seed", OWNER_STORE),
+    ("lab_layout", OWNER_STORE),
+    ("lab_mapped", OWNER_STORE),
+    ("lab_paged", OWNER_STORE),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
     ("LabProvision", PROVISION),
@@ -491,8 +501,12 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// The withheld attach's three types are
 /// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
 /// is theirs alone.
-const LAB_DECLARED: [(&str, &str, &str); 18] = [
-    (STORE, "fn", "lab_client"),
+const LAB_DECLARED: [(&str, &str, &str); 22] = [
+    (OWNER_STORE, "fn", "lab_store"),
+    (OWNER_STORE, "fn", "lab_seed"),
+    (OWNER_STORE, "fn", "lab_layout"),
+    (OWNER_STORE, "fn", "lab_mapped"),
+    (OWNER_STORE, "fn", "lab_paged"),
     (CONFIG, "struct", "LabListing"),
     (CONFIG, "fn", "listing"),
     (CONFIG, "impl", "LabListing"),
@@ -3209,7 +3223,37 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 171] = [
+    let plants: [(&str, &str, &str, &str); 174] = [
+        (
+            OWNER_STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",
+            "pub fn lab_store<'l, S: Store + Send>(",
+            "clause 7: crates/kestrike/src/host/owner_store.rs: a build without kestrike_lab compiles lab_store",
+        ),
+        (
+            OWNER_STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_seed<S: Store>(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_seed<S: Store>(",
+            "clause 7: crates/kestrike/src/host/owner_store.rs: a build without kestrike_lab compiles lab_seed",
+        ),
+        (
+            OWNER_STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_layout<S: Store>(",
+            "pub fn lab_layout<S: Store>(",
+            "clause 7: crates/kestrike/src/host/owner_store.rs: a build without kestrike_lab compiles lab_layout",
+        ),
+        (
+            OWNER_STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_mapped(",
+            "pub fn lab_mapped(",
+            "clause 7: crates/kestrike/src/host/owner_store.rs: a build without kestrike_lab compiles lab_mapped",
+        ),
+        (
+            OWNER_STORE,
+            "#[cfg(kestrike_lab)]\npub fn lab_paged<S: Store>(",
+            "pub fn lab_paged<S: Store>(",
+            "clause 7: crates/kestrike/src/host/owner_store.rs: a build without kestrike_lab compiles lab_paged",
+        ),
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -3293,18 +3337,6 @@ fn each_planted_opening_fails_its_own_clause() {
             "pub(crate) fn sign(",
             "pub fn sign(",
             "clause 7: crates/kestrike/src/failover/assignment.rs: the assignment's signer is declared otherwise than pub(crate) fn sign",
-        ),
-        (
-            STORE,
-            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
-            "pub fn lab_client<'l>(",
-            "clause 7: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
-        ),
-        (
-            STORE,
-            "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
-            "#[cfg(any(test, kestrike_lab))]\npub fn lab_client<'l>(",
-            "clause 7: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles lab_client",
         ),
         (
             CONFIG,
@@ -3626,10 +3658,10 @@ fn each_planted_opening_fails_its_own_clause() {
             "clause 7: crates/kestrike/src/host/config.rs: fn listing holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
         ),
         (
-            STORE,
-            "    owner_client(lock, nvme, call_us)\n",
-            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    owner_client(lock, nvme, call_us)\n",
-            "clause 7: crates/kestrike/src/soak/store.rs: fn lab_client holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
+            OWNER_STORE,
+            "    opened(lock, nvme, Paced::over(store, call_us))\n",
+            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    opened(lock, nvme, Paced::over(store, call_us))\n",
+            "clause 7: crates/kestrike/src/host/owner_store.rs: fn lab_store holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
         ),
         (
             CONFIG,
@@ -4878,24 +4910,24 @@ fn a_listed_text_case_that_holds_no_name_fails_each_clause_that_passes_it() {
 /// reference and constructs no gate.
 #[test]
 fn each_admitted_form_leaves_the_rule_without_a_finding() {
-    const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(";
+    const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(";
     const FIXTURE_CLOCK: &str =
         "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(";
     let forms = [
         (
-            STORE,
+            OWNER_STORE,
             CLIENT,
-            "#[cfg(kestrike_lab)]\nfn spare() {\n    let _client = |lock, nvme| lab_client(lock, nvme);\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "#[cfg(kestrike_lab)]\nfn spare() {\n    let _client = |lock, nvme, store| lab_store(lock, nvme, store);\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",
         ),
         (
-            STORE,
+            OWNER_STORE,
             CLIENT,
-            "#[cfg(kestrike_lab)]\nfn spare<L>(lock: L)\nwhere\n    L: Send,\n{\n    drop((lock, lab_client));\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "#[cfg(kestrike_lab)]\nfn spare<L>(lock: L)\nwhere\n    L: Send,\n{\n    drop((lock, lab_store));\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",
         ),
         (
-            STORE,
+            OWNER_STORE,
             CLIENT,
-            "#[cfg(kestrike_lab)]\nimpl<L> Spare for L\nwhere\n    L: Send,\n{\n    fn spare(&self) {\n        drop(lab_client);\n    }\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
+            "#[cfg(kestrike_lab)]\nimpl<L> Spare for L\nwhere\n    L: Send,\n{\n    fn spare(&self) {\n        drop(lab_store);\n    }\n}\n\n#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",
         ),
         (
             SCRIPTED,

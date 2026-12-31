@@ -26,7 +26,8 @@ function at the recorded address to the mark that a record of mappings format
 5 states, and it is refused over a record of format 4, which states none. On
 one host of the kind `ebs` an owner of a lab build answered a client's
 requests this way, over first shard and volume records that a program outside
-this tree had made. The takeover and
+this tree had made, since no program of this tree made them then; a lab build's
+`reset --config FILE fresh` now makes them. The takeover and
 the volume replacement that this page describes run in the crate's test builds
 alone, and the reconciler service observes and plans with no store write and
 no mutating provider call ([the reconciler guide](agents/reconciler.md)).
@@ -2702,7 +2703,8 @@ a new volume, which starts cold and fills anew.
 The region stands in the volume's record for the volume's life, and a start
 plans by it: it reads the layout of its volume's record ahead of its plan
 and plans the region that layout states. On every kind it plans a record of
-each of the three limits. Where no record stands it plans a new volume. A
+each of the three limits. Where no record stands the owner program's start ends refused ahead of its plan, and
+the seed of a lab build plans the new volume and records its layout. A
 record of another layout ends the start refused ahead of every write, with
 both layouts and the record's delta blocks in its words.
 
@@ -3104,11 +3106,18 @@ behind the exit: the host's available memory and its table of owner
 budgets, the owner lock, the mark of the boot, the mappings and the
 assignment. Where the record names no standby, the lab owner program also
 has its configuration file read again ahead of the roll and judged as a
-start judges it: the loader, then the plan (`judged` in
-`crates/kestrike/src/host/plan.rs`). A thread on the recovery CPUs reads
+start judges it: the loader, then the plan (`reread` in
+`crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs`, over one load
+of the file). Between the two its reader refuses six files that the plan
+alone would pass: one that names another `table` or `region` than the
+serving owner's, one that names another `host`, one that names another
+`state` directory, one that names another instance for its own host, one that names another clock source, and one whose
+`store_request_deadline_us` stands at or under the store client's floor,
+at which the next start's open of the table ends refused. A thread on the
+recovery CPUs reads
 the file. The owner's thread asks it and takes its answer with no wait,
 and the answer that let a roll start stands at that roll's withdrawal. A
-file that loads and plans lets the roll go on, also where it differs from
+file that passes the three lets the roll go on, also where it differs from
 the file the process loaded. The judgment compares the file with no volume,
 so a change of three keys passes it and can be refused behind the exit.
 Another `keys_max` plans another layout, which the start refuses against the
@@ -3124,7 +3133,7 @@ named the shard then stays down until a person corrects the file and
 starts the unit. A start that is refused ahead of the exit
 holds the roll, which asks again one view period later, and a refused file
 holds it under the stage `configuration` with the start's words for the
-file: at the last
+file, or the reader's: at the last
 block each PUT ends failed, and each removal that needs a record is
 refused, until the start is admitted, a standby is named or the process
 stops.

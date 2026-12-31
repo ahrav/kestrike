@@ -40,11 +40,10 @@ use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
 use kestrike::bind::supervise::page::{Edge, Request};
 use kestrike::bind::{
-    Custody, DeviceKind, HeldStart, Host, Mappings, Metadata, NvmeBinding, OwnerBudgets, OwnerLock,
-    Seating,
+    Custody, DeviceKind, HeldStart, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
 };
 use kestrike::failover::assignment::Content;
-use kestrike::failover::records::{CoveragePage, Layout, NamedCheckpoint, Namespace, VolumeId};
+use kestrike::failover::records::{CoveragePage, NamedCheckpoint, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
@@ -80,13 +79,13 @@ use super::lines::{
 };
 use super::relayed::relayed;
 use super::start::{
-    Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
-    left, mapped, on, over, permits_format, settled,
+    Built, Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
+    over, permits_format, settled,
 };
-use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading, reread};
 use crate::lab_tests::{
-    identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
-    verified,
+    SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_layout, seed_table,
+    seed_volume, served, simulated, snapshot, spawning, state_dir, tabled, verified,
 };
 
 /// The usage text, whole.
@@ -383,6 +382,7 @@ fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             mapped: &|config| mapped(&config.state),
+            store: &opened,
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
             posture: &|| {
@@ -538,12 +538,14 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
     }
 }
 
-/// The lab host of one case with a key file for both of its configuration's clients: its files' directory,
-/// its state directory and its configuration.
+/// The lab host of one case with a key file for both of its configuration's clients, and with its cell's
+/// table seeded for a plan ([`seed_table`]): its files' directory, its state directory and its
+/// configuration.
 pub(super) fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state, config) = lab_host(row, None);
     let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
     private(&files.join("principals.1"), &keys);
+    seed_table(&config);
     (files, state, config)
 }
 
@@ -562,12 +564,13 @@ pub(crate) fn removed(dirs: [PathBuf; 2]) {
     }
 }
 
-/// The lines a run of these cases ends with behind its plan and the mark's rule. The first names the clock
-/// source the start loaded, the fixture's, since a case's configuration holds no `clock` line. The second
-/// is cut behind its head: the state directory of a case holds no host key, so the assignment's read ends
-/// the start ahead of the gates, the store and the dataplane.
+/// The three lines a run of these cases ends with behind its plan and the mark's rule. The first states the
+/// pace of a store call, none here, since a case's configuration holds no `store_call_us` line. The second
+/// names the clock source the start loaded, the fixture's, since a case's configuration holds no `clock`
+/// line. The third is cut behind its head: the state directory of a case holds no host key, so the
+/// assignment's read ends the start ahead of the gates, the store session and the dataplane.
 const UNSTARTED: &str = concat!(
-    "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n",
+    "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n",
     "kestrike-owner: run: the clock source this start loaded: fixture\n",
     "kestrike-owner: run: the assignment: ",
 );
@@ -593,7 +596,14 @@ fn a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_l
     let handoffs = |_: usize| patient(Kept::default(), Kept::default());
     let line = words(&line(&config, "1", "none"));
     let asked = (&host, &BuiltHere::ask as &Built);
-    let status = on(asked, &trees.join("locks"), &line, &mut direct, &handoffs);
+    let status = on(
+        asked,
+        &trees.join("locks"),
+        &line,
+        &mut direct,
+        &handoffs,
+        &opened,
+    );
     let said = String::from_utf8(direct).expect("the lines are text");
     assert_eq!(status, 2, "{said}");
     assert!(
@@ -673,6 +683,7 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
         &keys,
         &format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32)),
     );
+    seed_table(&config);
     let text = std::fs::read_to_string(&config).expect("the configuration's text");
     assert!(text.contains("\nput=11;12\n"), "{text}");
     let ungranted = files.join("ungranted.conf");
@@ -723,6 +734,112 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     removed([files, state]);
 }
 
+/// The plan's layout is the store's. A table whose open is refused and a table that does not answer the read
+/// each end the run with status 1 and one line, and a table that holds no record of the mapped volume with
+/// status 2, the status of a refused value of the plan, and one line that names the word that seeds one.
+/// Each stands ahead of the owner lock: the run leaves every entry of the two directories as it stood, no
+/// lock file among them, and the table was sent the one read of the volume's record at the most and no
+/// write. A record whose layout the configuration does not plan ends the run refused as well, by the plan
+/// over the recorded layout: a start that planned such a volume as one with no record would pass its plan
+/// and take the lock. Each run opens its store once, which the count of opens behind each run holds; a run
+/// that opened a second time for its plan would double it. Over the table a seed left, the same
+/// command line passes its plan and ends at the assignment, under the lock. A run that planned a volume
+/// with no record as a fresh one would pass the plan
+/// over the empty table and take the lock.
+#[test]
+fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead_of_the_owner_lock()
+{
+    let _locks = locking();
+    let (files, state, config) = lab_host("run-table", None);
+    let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
+    private(&files.join("principals.1"), &keys);
+    let dirs = [files.as_path(), state.as_path()];
+    let table = tabled(&state);
+    let run = || kept(dirs, &line(&config, "1", "none"));
+    table.set_away(false, true);
+    let shut = format!("kestrike-owner: run: {SHUT}\n");
+    assert_eq!((run(), table.calls()), ((1, shut), (0, 0)));
+    assert_eq!(table.opens(), 1, "a run opens its store once");
+    table.set_away(false, false);
+    let unseeded = "kestrike-owner: run: the table kestrike-lab holds no record of the volume \
+                    vol-0123456789abcdef0: a cycle starts with `reset --config FILE fresh`\n";
+    assert_eq!((run(), table.calls()), ((2, unseeded.to_owned()), (1, 0)));
+    assert_eq!(table.opens(), 2, "each run opens its store once");
+    // A record whose layout the configuration does not plan: the fixture's 64 entries, where the file's
+    // 1,024 keys plan 1,088. The run plans from the record and ends refused, ahead of the lock.
+    seed_volume(&state, &mapping(DeviceKind::Ebs, 0x8061), seed_layout());
+    let (status, lines) = run();
+    let unplanned = "kestrike-owner: run: the configuration is refused for the mapped ebs device \
+                     0000:00:1f.0: ";
+    assert!(
+        status == 2 && lines.starts_with(unplanned) && lines.lines().count() == 1,
+        "{status}: {lines}"
+    );
+    assert_eq!(
+        (table.opens(), table.calls().1),
+        (3, 1),
+        "one open and no write"
+    );
+    seed_table(&config);
+    let seeded = table.calls();
+    table.set_away(true, false);
+    let away = "kestrike-owner: run: owner store: the volume record ahead of the plan: the store \
+                returned no value\n";
+    assert_eq!(run(), (1, away.to_owned()));
+    assert_eq!(table.calls(), (seeded.0 + 1, seeded.1));
+    assert_eq!(table.opens(), 4, "each run opens its store once");
+    table.set_away(false, false);
+    assert!(
+        !state.join("bind.lock").exists(),
+        "no run took the owner lock"
+    );
+    let (status, lines) = ran(&line(&config, "1", "none"));
+    assert!(status == 1 && placed_unstarted(&lines), "{status}: {lines}");
+    assert!(
+        state.join("bind.lock").exists(),
+        "the seeded run took the owner lock"
+    );
+    assert_eq!(table.opens(), 5, "each run opens its store once");
+    removed([files, state]);
+}
+
+/// A start of one owner makes no first records. The seed word is their one writer in the table, and the
+/// road of several owners alone makes its own, in the file store (`raised` of `ranges.rs`). Each source of
+/// `run` but that one is read as tokens, so a name in a comment or in a literal counts for nothing, and
+/// none names the ranges' store, its creator, the seed or a first create of the reconciler. A start of one
+/// owner that made a volume's first records again, behind its assignment's admission or elsewhere, would
+/// name one of them.
+#[test]
+fn the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records() {
+    let creators = [
+        "LabRangesStore",
+        "first_records",
+        "lab_seed",
+        "create_first",
+        "provision_first",
+        "create_shard",
+    ];
+    let sources = [
+        ("clock.rs", include_str!("clock.rs")),
+        ("exits.rs", include_str!("exits.rs")),
+        ("hold.rs", include_str!("hold.rs")),
+        ("lines.rs", include_str!("lines.rs")),
+        ("mod.rs", include_str!("mod.rs")),
+        ("relayed.rs", include_str!("relayed.rs")),
+        ("stage.rs", include_str!("stage.rs")),
+        ("start.rs", include_str!("start.rs")),
+        ("tenure.rs", include_str!("tenure.rs")),
+    ];
+    for (name, source) in sources {
+        let mut named = tokens(source);
+        named.retain(|token| creators.contains(token));
+        assert_eq!(named, [""; 0], "{name}");
+    }
+    let ranges = tokens(include_str!("ranges.rs"));
+    let premise = "premise: the road of several owners names its creator, and the reader finds it";
+    assert!(ranges.contains(&"first_records"), "{premise}");
+}
+
 #[test]
 fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let _locks = locking();
@@ -770,6 +887,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             metadata: &Unread,
             cpus: &|| sample.clone(),
             mapped: &|config| mapped(&config.state),
+            store: &opened,
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
             posture: &|| UNCONTAINED,
@@ -841,6 +959,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 mapped: &|config| mapped(&config.state),
+                store: &opened,
                 memory: &memory,
                 entered: &|_, _, _, sample| seated(sample),
                 posture: &|| UNCONTAINED,
@@ -934,6 +1053,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 &line,
                 &mut direct,
                 &handoffs,
+                &opened,
             );
             (
                 status,
@@ -998,7 +1118,14 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             patient(Kept::default(), Kept::default())
         };
         let line = words(&line(&config, "1", "none"));
-        let _status = on((&host, &simulated), &locks, &line, &mut direct, &handoffs);
+        let _status = on(
+            (&host, &simulated),
+            &locks,
+            &line,
+            &mut direct,
+            &handoffs,
+            &opened,
+        );
         asked.take()
     };
     let during = {
@@ -1045,6 +1172,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             mapped: &read,
+            store: &opened,
             memory: &memory,
             entered: &|_, _, _, sample| seated(sample),
             posture: &|| UNCONTAINED,
@@ -1086,6 +1214,11 @@ fn several_run_over(
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = |_: usize| patient(out.clone(), err.clone());
+        let opens = Cell::new(0);
+        let counted = |config: &Config| {
+            opens.set(opens.get() + 1);
+            opened(config)
+        };
         let start = Start {
             host: &host,
             built: &simulated,
@@ -1100,12 +1233,19 @@ fn several_run_over(
             },
             posture: &|| UNCONTAINED,
             locks,
+            store: &counted,
             err: &mut direct,
             lines: &handoffs,
             rings,
             gate,
         };
         let status = start.run(&words(&line(config, "1", "none")));
+        // The owners of one drive keep the file store: a start of several owners asks no open of the table.
+        let several = Config::load(config).is_ok_and(|file| file.owners != 1);
+        assert!(
+            !several || opens.get() == 0,
+            "a start of several owners opened the table"
+        );
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, format!("{direct}{}", err.text()))
     };
@@ -1122,6 +1262,9 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
         capacity: 5_625_000_000_000,
         ..mapping(DeviceKind::Nvme, 0xcd01)
     };
+    // The run's drive is another volume than the state directory's mappings name, so the cell's table takes
+    // its record as well: a start reads its layout there ahead of its plan.
+    crate::lab_tests::seed_drive(&config, &drive);
     let table = files.join("table");
     drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
     let two_cpus = (
@@ -1172,12 +1315,13 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
     assert!(!ahead.exists(), "the table is not asked");
     std::fs::remove_file(&mark).expect("the case's mark");
     let unasked = files.join("table-of-an-older-driver");
-    let lacks = "the linked ENA driver lacks its mark: build the native install again\n";
+    let lacks =
+        "the linked ENA driver lacks the_mark: it predates the repair of its start and its stop\n";
     let older = || Err(lacks.to_owned());
     let open = |_: &NvmeBinding| Ok(());
     let (status, lines) = several_run_over(&two, &drive, two_cpus, &unasked, (&older, &open));
     let refused = "kestrike-owner: run: a process of several owners starts none: the linked ENA driver lacks \
-                   its mark: build the native install again";
+                   the_mark: it predates the repair of its start and its stop";
     assert!(
         status == 2 && lines.strip_prefix(cost).map(str::trim_end) == Some(refused),
         "over a driver that keeps no rings the run ends refused by the mark's line: {status}: {lines}"
@@ -1245,6 +1389,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
     let recovery = CpuSet::current().expect("the thread's affinity mask");
     let asked = |kind: DeviceKind, device: u16| {
         record(&state, Some(&mapping(kind, device)));
+        seed_table(&config);
         let mut direct = Vec::new();
         let planned = {
             let mut start = Start {
@@ -1254,6 +1399,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 mapped: &|config| mapped(&config.state),
+                store: &opened,
                 memory: &|| Ok(BUDGETS),
                 entered: &|_, _, _, sample| seated(sample),
                 posture: &|| UNCONTAINED,
@@ -1265,7 +1411,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
             };
             start.plan(&loaded, recovery)
         };
-        let (binding, planned) = planned.unwrap_or_else(|status| {
+        let (binding, planned, _) = planned.unwrap_or_else(|status| {
             let lines = String::from_utf8_lossy(&direct);
             panic!("{kind}: status {status}: {lines}")
         });
@@ -1324,7 +1470,7 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
          storage's {slots} slots\n\
          kestrike-owner: run: places of the payload that take new records at once: 1, and 8 from a payload of \
          48 GiB\n\
-         kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+         kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
          kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
          was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n"
@@ -1367,7 +1513,7 @@ fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_un
         let planned = mapping(DeviceKind::Ebs, 0x8061);
         let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
         let locked = format!(
-            "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+            "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                      kestrike-owner: run: the clock source this start loaded: fixture\n{refused}"
         );
         assert_eq!(
@@ -1423,7 +1569,7 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
                    the mapped device entry carries no mark of the instance its bind bound; reboot the host \
                    before the next start\n";
     assert_eq!(run(&config, Some(BOOT)), (10, placed(current)));
-    let unread = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+    let unread = "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
@@ -1457,7 +1603,7 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     let aside = state.join("cell-unstopped.4242.aside");
     std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
     let before = snapshot([&files, &state]);
-    let set_aside = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+    let set_aside = "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                      kestrike-owner: run: the clock source this start loaded: fixture\n\
                      kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
                      taken this state directory's device in this boot, and no stop of it was proven; reboot \
@@ -1473,17 +1619,17 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert!(!mark.exists(), "the stale mark is removed");
 
     let listed = changed(&config, "listed.conf", "no_iommu=0\n", "no_iommu=1\n");
-    let unlaid = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+    let unlaid = "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: the host's boot id cannot be read, so no mark of the boot is laid, \
                   and this host may run without an IOMMU\n";
     assert_eq!(run(&listed, None), (1, placed(unlaid)));
-    let unheld = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+    let unheld = "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: the host's instance and boot cannot be read, so the mappings are \
                   held to no boot\n";
     assert_eq!(run(&config, None), (1, placed(unheld)));
-    let other = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+    let other = "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
                  kestrike-owner: run: the mappings are not this host's from this boot: Boot\n";
     assert_eq!(run(&config, Some(EARLIER)), (1, placed(other)));
@@ -1493,113 +1639,6 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
         !mark.exists(),
         "a start that acquired nothing leaves no mark"
     );
-    removed([files, state]);
-}
-
-#[test]
-fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_makes_no_lost_one_again()
- {
-    let start = tokens(include_str!("start.rs"));
-    let at = |run: &str| {
-        let run = tokens(run);
-        let found = start.windows(run.len()).position(|held| *held == run);
-        found.unwrap_or_else(|| panic!("{run:?} stands in the start"))
-    };
-    let call = "if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) { return \
-                short(refused); } let (lock, client, (shard, serving, _)) = match lab_client(";
-    assert_eq!(stands(&start, call), 1);
-    let (admitted, permitted) = (
-        "lock.admitted_binding(host, metadata)",
-        "permits_format(assignment.fields().content)",
-    );
-    assert!(at(admitted) < at(permitted) && at(permitted) < at(call));
-
-    let _locks = locking();
-    let (files, state, _) = lab_host("run-records", None);
-    let lock = OwnerLock::acquire(&state).expect("the owner lock");
-    let mappings = lock.mappings().expect("the mappings");
-    let volume = VolumeId::new("vol-0123456789abcdef0").expect("the volume's name");
-    let layout = Layout {
-        units: 64,
-        slots: 3,
-        slot_units: 3,
-        entries: 64,
-    };
-    let made = || first_records(&lock, &mappings, (&volume, layout), 0);
-    let store = state.join("soak-store");
-    let records = || {
-        let read = |name: &str| std::fs::read(store.join(name)).ok();
-        [read("shard-1"), read("volume-vol-0123456789abcdef0")]
-    };
-    assert_eq!(made(), Ok(()));
-    let first = records();
-    assert!(first.iter().all(Option::is_some), "{first:?}");
-    assert_eq!(
-        (made(), records()),
-        (Ok(()), first),
-        "a later start writes none"
-    );
-    std::fs::remove_file(store.join("shard-1")).expect("the lost record");
-    let lost = made().expect_err("a lost record");
-    let named = "soak store: shard 1 is absent while the watermark holds its mark; ";
-    assert!(lost.starts_with(named), "{lost}");
-    assert_eq!(records()[0], None);
-    drop(lock);
-    removed([files, state]);
-}
-
-#[test]
-fn a_first_start_of_one_owner_that_its_client_would_refuse_makes_no_store() {
-    let _locks = locking();
-    let (files, state, _) = lab_host("run-records-refused", None);
-    let lock = OwnerLock::acquire(&state).expect("the owner lock");
-    let own = lock.mappings().expect("the mappings");
-    let (shared, drive) = (
-        own.nvme.clone().expect("the volume"),
-        mapping(DeviceKind::Nvme, 0xcd01),
-    );
-    let unnamed = NvmeBinding {
-        nsid: 0,
-        ..shared.clone()
-    };
-    let other = NvmeBinding {
-        capacity: shared.capacity * 2,
-        ..shared
-    };
-    for (row, nvme, refused) in [
-        (
-            "the serving gate",
-            drive,
-            "the mappings record kind nvme on reach Instance, ",
-        ),
-        (
-            "the device's form",
-            unnamed,
-            "the mappings record namespace ID 0x0, ",
-        ),
-        (
-            "the record's binding",
-            other,
-            "soak store: the mappings of the locked state directory ",
-        ),
-    ] {
-        let volume = VolumeId::new(&nvme.volume).expect("the volume's name");
-        let mappings = Mappings {
-            nvme: Some(nvme),
-            ..own.clone()
-        };
-        let layout = Layout {
-            units: 64,
-            slots: 3,
-            slot_units: 3,
-            entries: 64,
-        };
-        let ended = first_records(&lock, &mappings, (&volume, layout), 0);
-        let ended = ended.expect_err(row);
-        assert!(ended.starts_with(refused), "{row}: {ended}");
-        assert!(!state.join("soak-store").exists(), "{row}: no store stands");
-    }
-    drop(lock);
     removed([files, state]);
 }
 
@@ -1688,6 +1727,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
             &line,
             &mut direct,
             &handoffs,
+            &opened,
         );
         let direct = unpaged(direct);
         (status, direct, err.text(), held.get())
@@ -1696,7 +1736,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
         std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
     };
-    let unread = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+    let unread = "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
@@ -2775,6 +2815,139 @@ impl WatermarkLog for Marks {
     }
 }
 
+/// TABLE-STAYS. The control is a file the tenure can serve under, the fixture's with a request deadline the
+/// store client takes (`served`), which the reader judges as a start with no record does and admits. Seven
+/// files are refused, each the control with one value changed. Another `table` and another `region` are
+/// refused with a line that names the serving pair and neither value of the reread file. Another `host`,
+/// with its own `host.<n>` line so that the loader takes the file, is refused with a line that names the
+/// serving host. Another instance for the own host, in `attachment` and in the own `host.<n>` line so
+/// that the loader takes the file, is refused with a line that names the serving instance; a second
+/// host's line beside the own one is admitted. Another `state` directory is refused with a line that names the serving one; the same
+/// directory written with a separator at its end is admitted, since the two paths are compared by their
+/// components and no file system is read. Another clock source is refused each way, a file that names
+/// the segment under an owner that serves under the fixture and the control under an owner that serves
+/// under the segment, with a line that names neither. A request deadline at the store client's floor is refused in the
+/// words of the table's settings, which the next start's open of the table would end on. A reader that
+/// judged the reread file as a start with no record alone admits all seven: its roll ends the tenure for a
+/// start that finds no record of the volume in that table, that holds the volume under another host's
+/// number, that lists another instance in the host's place, that reads another directory's mappings, that
+/// reads the kept volume under another clock source, or that the table's open refuses. The tenure's reader
+/// is held to this judgment by the module's text, where it stands once, inside the reader's closure, over
+/// one load of the file and one plan; what a refused judgment does to a roll is the kernel crate's cases'.
+#[test]
+fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_request_too_short() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("run-reread", None);
+    let mapped = mapping(DeviceKind::Ebs, 0x8061);
+    let text = served(&std::fs::read_to_string(&path).expect("the configuration"));
+    std::fs::write(&path, &text).expect("the configuration");
+    let serving = Config::load(&path).expect("the file the tenure serves under");
+    let judged = || reread(&path, CpuSet::empty(), &mapped, &serving);
+    assert_eq!(judged(), Ok(()), "the file the tenure serves under");
+    let moved = "the file names another table or Region than the serving owner's, kestrike-lab in \
+                 us-east-1: a move to another table needs a stopped owner and a seed of that table";
+    let renumbered = "the file names another host than the serving owner's, 7: the shard's record names \
+                      the serving host its owner, and the next start would hold the volume under the \
+                      file's number";
+    let reinstanced = "the file names another instance for its own host than the serving owner's, \
+                       i-0123456789abcdef0: the next start's listing would name the file's instance in its \
+                       place";
+    let stated = format!("state={}\n", state.display());
+    let elsewhere = format!("state={}.other\n", state.display());
+    let slashed = format!("state={}/\n", state.display());
+    let relocated = format!(
+        "the file names another state directory than the serving owner's, {}: the next start would \
+         read another directory's mappings, assignment and watermark log, or none",
+        state.display()
+    );
+    let floor = "the table kestrike-lab: the store client takes no request of 250000 us, which stands at \
+                 or under its floor of 250000 us";
+    let reclocked = "the file names another clock source than the serving owner's: a change of the key \
+                     `clock` needs a stopped owner and a new cycle on a wiped volume";
+    let oversized = "the values of object_bytes are refused: the largest object of 253889 bytes passes its \
+                     limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 \
+                     bytes holds an object with the 64 bytes of its metadata; set object_bytes to the \
+                     limit, and over a volume that a larger value laid out set keys_max to the count the \
+                     start then names for the volume's record";
+    type Row<'a> = (&'a [(&'a str, &'a str)], Result<(), &'a str>);
+    let rows: [Row<'_>; 11] = [
+        (
+            &[("table=kestrike-lab\n", "table=kestrike-cell-2\n")],
+            Err(moved),
+        ),
+        (&[("region=us-east-1\n", "region=eu-west-1\n")], Err(moved)),
+        (
+            &[("host=7\n", "host=8\n"), ("host.7=", "host.8=")],
+            Err(renumbered),
+        ),
+        (
+            &[
+                (
+                    "attachment=i-0123456789abcdef0\n",
+                    "attachment=i-0fedcba9876543210\n",
+                ),
+                (
+                    "host.7=i-0123456789abcdef0\n",
+                    "host.7=i-0fedcba9876543210\n",
+                ),
+            ],
+            Err(reinstanced),
+        ),
+        (
+            &[("host=7\n", "host=7\nhost.8=i-0fedcba9876543210\n")],
+            Ok(()),
+        ),
+        (&[(stated.as_str(), elsewhere.as_str())], Err(&relocated)),
+        (&[(stated.as_str(), slashed.as_str())], Ok(())),
+        (&[("host=7\n", "host=7\nclock=segment\n")], Err(reclocked)),
+        (
+            &[(
+                "store_request_deadline_us=300000\n",
+                "store_request_deadline_us=250000\n",
+            )],
+            Err(floor),
+        ),
+        // The two judgments at the reader's ends, each by its words: a file with no `keys_max` line,
+        // which the loader refuses, and a largest object one byte above the plan's limit, which every
+        // judgment ahead of the plan passes. A reader that gave no refusal of the loader, or that
+        // ignored the plan's, would admit the one or the other.
+        (
+            &[("keys_max=1024\n", "")],
+            Err("Missing(Field(\"keys_max\"))"),
+        ),
+        (
+            &[("object_bytes=253888\n", "object_bytes=253889\n")],
+            Err(oversized),
+        ),
+    ];
+    for (lines, judgment) in rows {
+        let other = lines.iter().fold(text.clone(), |other, (from, to)| {
+            assert_eq!(other.matches(from).count(), 1, "{from}");
+            other.replace(from, to)
+        });
+        std::fs::write(&path, other).expect("the configuration");
+        assert_eq!(judged(), judgment.map_err(str::to_owned), "{lines:?}");
+    }
+    // The other way: an owner that serves under the segment, and the control, whose file names the fixture
+    // by holding no `clock` line.
+    std::fs::write(&path, &text).expect("the configuration");
+    let segment = Config {
+        clock: ClockSource::Segment,
+        ..serving.clone()
+    };
+    let back = reread(&path, CpuSet::empty(), &mapped, &segment);
+    assert_eq!(back, Err(reclocked.to_owned()), "segment to fixture");
+    let module = include_str!("tenure.rs");
+    let call = "Ok(()) => reread(&file, cpus, &mapped, &serving),";
+    assert_eq!(module.matches(call).count(), 1, "the reader's judgment");
+    for once in ["Config::load(", "plan::judged("] {
+        assert_eq!(module.matches(once).count(), 1, "{once} inside `reread`");
+    }
+    for directory in [files, state] {
+        std::fs::remove_dir_all(directory).expect("the case's directory");
+    }
+}
+
 /// CYCLE-ENDS-THE-RUN ahead of the lane. Behind a client whose own tally names no end the lane's start is
 /// called with the client in its place. Behind a client that tallied one read as unavailable, and behind
 /// one that tallied one write as unknown, no start is called: the error holds the end's words, the end is
@@ -3410,7 +3583,8 @@ fn unanswered() {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
         assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
     }
-    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n       \
+                 kestrike-owner reset --config FILE fresh\n";
     let answer = answered_over_a_pipe(&words(&["reset"]));
     assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
     let run: Vec<&str> = std::iter::once("run")
@@ -3863,6 +4037,7 @@ fn termed() {
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
+        store: &opened,
         memory: &|| Ok(BUDGETS),
         entered: &|_, _, _, sample| seated(sample),
         posture: &|| UNCONTAINED,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -258,8 +258,8 @@
       have no production command: `TBD - BLOCKS EXECUTION`. The next attempt keeps the receipt's layout, which
       the adapter refuses, so the two acts leave the receipt `Open` with no create sent. A lab build of the owner's
       program runs the two acts by one word, `kestrike-owner abandon --config FILE --shard ID --volume ID --others N`.
-      It runs only on the lab host that built it ([RB-activation](RB-activation.md)), on the file store of the state
-      directory that FILE names, and a default build refuses it with status 2. The volume is the one that the receipt
+      It runs only on the lab host that built it ([RB-activation](RB-activation.md)), on the table that FILE
+      names, and a default build refuses it with status 2. The volume is the one that the receipt
       records, and N is a count that the caller gives of other volumes that read impaired or lost. Above 0 the next
       attempt of a receipt that reads `cause: loss` opens held, unless the receipt was released. The receipt of an
       exit has cases of its own with N above 0. An exit that still stands, whose receipt was not released and whose
@@ -430,7 +430,7 @@
 - **Action:** `TBD - BLOCKS EXECUTION`. The act is `Reconciler::retire(shard, volume)` with the token's shard
   (`failover/reconcile.rs`), which takes no gate; no production command reaches it. A lab build of the owner's
   program runs the act by the word `kestrike-owner retire --config FILE --shard ID --volume ID`, on the lab host
-  that built it alone and on the file store of the state directory that FILE names, and a default build refuses it
+  that built it alone and on the table that FILE names, and a default build refuses it
   ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) gives its access, its line and
   its statuses).
   The production command takes the version of the volume record that both persons read, the `ver:` line of step 2's

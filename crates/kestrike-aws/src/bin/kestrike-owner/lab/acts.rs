@@ -1,6 +1,10 @@
-//! `retire` and `abandon`: each opens the store of the state directory its configuration names, runs one act of
-//! `kestrike::failover::acts` and reports each record's read and write outcomes, including known versions, on one
-//! line.
+//! `retire` and `abandon`: each opens the store its configuration names, the store session's client over it
+//! under the state directory's watermark log (`lab_store`), runs one act of `kestrike::failover::acts` and
+//! reports each record's read and write outcomes, including known versions, on one line. The store is opened
+//! under the owner lock, behind the verified assignment and the mappings, so a state directory whose
+//! assignment does not verify opens none. A configuration of several owners is refused by the key `owners`
+//! with [`REFUSED`], ahead of the lock and of the open: the owners of one drive keep the file store, and
+//! these words act on the table's records alone.
 //!
 //! Each command acquires the state directory's owner lock without waiting and holds it throughout the client's
 //! lifetime. If another command or owner holds that directory's lock, the command exits with [`FAILED`].
@@ -12,9 +16,10 @@ use kestrike::bind::OwnerLock;
 use kestrike::failover::acts::{self, Act};
 use kestrike::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, Touched, Written};
 use kestrike::failover::records::VolumeId;
-use kestrike::host::lab::{lab_client, lab_provision};
+use kestrike::host::lab::{lab_provision, lab_store};
 use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
 use kestrike::net::ownership::Shard;
+use kestrike::storage::store::Store;
 
 use super::{DONE, FAILED, Lab, REFUSED};
 
@@ -67,9 +72,10 @@ impl<'a> Words<'a> {
     }
 }
 
-fn acted(
+fn acted<S: Store + Send>(
     lock: &mut OwnerLock,
     words: &Words<'_>,
+    store: impl FnOnce() -> Result<S, String>,
     call_us: u64,
     built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
 ) -> Result<Act, String> {
@@ -79,7 +85,7 @@ fn acted(
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
     let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
-    let (_, client, _) = lab_client(lock, &nvme, call_us)?;
+    let (_, client, _) = lab_store(lock, &nvme, store()?, call_us)?;
     let mut reconciler = Reconciler::new(client);
     let (shard, volume) = (words.shard, words.volume);
     Ok(match words.asked {
@@ -137,7 +143,7 @@ fn line(act: &Act, asked: Asked) -> String {
     format!("{end}: {}", records.join("; "))
 }
 
-impl Lab<'_> {
+impl<S: Store + Send> Lab<'_, S> {
     pub(super) fn act(&mut self, word: &str, rest: &[OsString]) -> Option<u8> {
         let word = ["retire", "abandon"].into_iter().find(|own| *own == word)?;
         let Some(words) = Words::read(word, rest) else {
@@ -149,9 +155,23 @@ impl Lab<'_> {
     fn acts(&mut self, words: &Words<'_>) -> Result<u8, u8> {
         let word = words.word;
         let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
+        if config.owners != kestrike::host::config::OWNERS {
+            let line = format!(
+                "{word}: the configuration is refused: owners={}: the word acts on the table's records \
+                 of one owner, and several owners keep the file store",
+                config.owners
+            );
+            return Err(self.ended(REFUSED, line));
+        }
         let (mut lock, swept) = self.locked(word, &config)?;
         let built = || (self.built)(self.host);
-        let act = acted(&mut lock, words, config.store_call_us, built);
+        let act = acted(
+            &mut lock,
+            words,
+            || (self.store)(&config),
+            config.store_call_us,
+            built,
+        );
         drop(lock);
         self.swept(word, &swept, &config.state);
         let act = act.map_err(|short| self.ended(FAILED, format!("{word}: {short}")))?;

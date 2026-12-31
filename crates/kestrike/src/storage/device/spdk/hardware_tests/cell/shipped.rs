@@ -321,6 +321,9 @@ impl Plan {
         let address = |last: u8| {
             std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(10, 0, 0, last), PORTS.1)
         };
+        // The cell's owner runs over the file store, whose one holder is the host of this number.
+        let host = crate::failover::records::Host::new(crate::soak::store::HOST)
+            .ok_or("the store's host number")?;
         let config = Config {
             state: state.to_owned(),
             keys: state.join("cell.keys"),
@@ -354,6 +357,11 @@ impl Plan {
             clock: ClockSource::Fixture,
             store_call_us: 0,
             attachment: instance,
+            table: "cell".to_owned(),
+            region: "cell".to_owned(),
+            host,
+            store_request_deadline_us: call,
+            hosts: vec![(host, instance)],
         };
         let facts = AttachShape::facts(drive.kind);
         let refused = match seats.prepares {

@@ -32,6 +32,8 @@ use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::host::recover_reach_tests::mapped;
 use crate::net::KeyError;
+use crate::storage::store::sim::Shared;
+use crate::storage::store::{FileLog, Watermark};
 
 /// The instance and the volume of the sample mappings.
 const INSTANCE: &str = "i-0123456789abcdef0";
@@ -692,9 +694,10 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
         assert_eq!((rig.entries(), fs::read(&entry).unwrap()), before, "{what}");
         fs::remove_file(&entry).unwrap();
     }
-    // A file of its own in that store directory goes.
+    // A file of its own in that store directory goes, and with it the session's log, which the reset that
+    // ran to its end above recorded and each reset that does so records again.
     fs::write(store.join("watermark"), b"a record").unwrap();
-    assert_eq!(reset(&mut lock), Ok(1));
+    assert_eq!(reset(&mut lock), Ok(2));
     assert_eq!(fs::read(&keys).unwrap(), b"a key file");
     for (file, what) in [
         (&config, "the configuration"),
@@ -716,7 +719,7 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
         assert_eq!(ended, Err(unread), "{what}");
         assert_eq!(rig.entries(), before, "{what}: nothing is removed");
     }
-    assert_eq!(reset(&mut lock), Ok(1));
+    assert_eq!(reset(&mut lock), Ok(2), "the record and the log");
     // The key file's name as a link, made behind the admission, to an entry of the store directory: the reset
     // holds the file the link names, so the entry is the key file under another name and stays.
     let entry = store.join("watermark");
@@ -732,17 +735,25 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     // A key file that does not stand is not compared, and the reset goes on.
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
-    assert_eq!(reset(&mut lock), Ok(0));
+    assert_eq!(reset(&mut lock), Ok(1), "the log alone");
 }
 
 /// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
 /// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
-/// state directory that holds neither gains neither. Ahead of the first removal each of the two names is held
+/// state directory that holds neither gains neither. The registrant file is emptied in place as the open
+/// file is, and a reset makes none. The one file a reset makes is the session's watermark log, last: it is
+/// loaded and held to the empty watermark under one link, where a log that held a mark would start a session
+/// that refuses the table's first records as older than its watermark, and a read that fails fails the
+/// case. The next reset counts the log among its removals. Ahead of the first removal each of the two names is held
 /// to a regular file with one link that is no kept file: under the key file's own file at the open file's
 /// name, under a record that has a second name, and under a directory at the record's name, the reset ends
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
-/// links, and one that emptied a file with a second name would lose the bytes that name holds.
+/// links, and one that emptied a file with a second name would lose the bytes that name holds. Each of the
+/// three is opened held to the state directory's mount: with that comparison failed at the first name,
+/// through the bind module's seam, the reset ends with the line of the supervisor's records and nothing is
+/// removed or emptied, where a reset that opened the files by their names alone would carry the failure on
+/// to the store directory's entries and end with their line. No file mount is made by the case.
 #[test]
 fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
  {
@@ -754,21 +765,30 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     let store = rig.state.path("soak-store");
     fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
     let (record, open) = (rig.state.path("supervisor"), rig.state.path("open"));
+    let registrant = rig.state.path("registrant");
     let mut lock = rig.lock();
     assert_eq!(provision.reset(&mut lock), Ok(0));
     let stand = |path: &Path| fs::exists(path).unwrap();
     assert_eq!((stand(&record), stand(&open)), (false, false));
+    assert!(!stand(&registrant), "a reset makes no registrant file");
+    assert_eq!(
+        looked(&rig),
+        Ok((Watermark::default(), 1)),
+        "the reset's last act is the session's log, at the empty watermark"
+    );
 
     let mut supervisor = fs::OpenOptions::new();
     let mut supervisor = supervisor.append(true).create(true).open(&record).unwrap();
     supervisor.write_all(b"start volume=vol-0a\n").unwrap();
     fs::write(&open, b"open volume=vol-0a\n").unwrap();
+    fs::write(&registrant, b"registrant volume=vol-0a\n").unwrap();
     fs::write(store.join("watermark"), b"a record").unwrap();
     let numbers = [identity(&record).unwrap(), identity(&open).unwrap()];
+    let registered = identity(&registrant).unwrap();
     assert_eq!(
         provision.reset(&mut lock),
-        Ok(1),
-        "the store's entry alone is removed"
+        Ok(2),
+        "the store's entry and the log of the reset before are removed, and no record file"
     );
     assert_eq!(fs::read(&record).unwrap(), b"");
     assert_eq!(fs::read(&open).unwrap(), b"");
@@ -776,10 +796,26 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
         [identity(&record).unwrap(), identity(&open).unwrap()],
         numbers
     );
+    let emptied = (
+        fs::read(&registrant).unwrap(),
+        identity(&registrant).unwrap(),
+    );
+    let in_place = "the registrant file is emptied in place, as the open file is";
+    assert_eq!(emptied, (Vec::new(), registered), "{in_place}");
+    fs::remove_file(&registrant).unwrap();
     supervisor.write_all(b"end volume=vol-0a\n").unwrap();
     assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
 
     fs::write(store.join("watermark"), b"a record").unwrap();
+    let before = rig.entries();
+    crate::bind::UNREAD.set(Some(libc::EIO));
+    let unplaced = provision.reset(&mut lock);
+    let unplaced = unplaced.expect_err("a mount that cannot be compared");
+    let opening =
+        "supervisor's records: the entry \"supervisor\" does not open, and nothing is removed: ";
+    assert!(unplaced.starts_with(opening), "{unplaced}");
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
     fs::remove_file(&open).unwrap();
     fs::hard_link(&keys, &open).unwrap();
     let before = rig.entries();
@@ -1506,6 +1542,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "soak-store",
         "supervisor",
         "open",
+        "registrant",
         "report",
         "kill",
         "page-requests",
@@ -1515,6 +1552,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "HOST.KEY",
         "authority-refused-0a1b",
         "authority-unconfirmed-0a1b",
+        "watermark",
+        "WaterMark",
     ];
     for name in entries {
         let refused = with_keys(state.join(name));
@@ -2883,6 +2922,83 @@ fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_
         "(whether the provision opened the displaced name's file for data, control: whether the watch \
          reports a read of the file)"
     );
+}
+
+/// The watermark the log of the rig's state directory holds, with that file's links.
+fn looked(rig: &Rig) -> Result<(Watermark, u64), String> {
+    let log = FileLog::new(rig.state.path("watermark"));
+    let looked = log.and_then(|log| log.looked());
+    looked.map_err(|error| error.to_string())
+}
+
+/// A rig whose state directory holds a supervisor's record of one line and a local record, with the
+/// provision of its configuration.
+fn reset_rig() -> (Rig, Provision) {
+    let rig = Rig::new();
+    fs::write(rig.files.path("principals.1"), b"a key file").unwrap();
+    let (provision, _) = rig.provision();
+    fs::write(rig.state.path("supervisor"), b"start volume=vol-0a\n").unwrap();
+    fs::write(rig.state.path("authority"), b"a local record").unwrap();
+    (rig, provision)
+}
+
+/// The log's first record is the reset's last act, and its failure is the reset's. With the log's create
+/// failing, the reset ends with the log's error behind every removal and behind the emptying in place: the
+/// local record is gone, the supervisor's record is empty, no log stands, and the session's next open is
+/// refused. A reset that dropped the error would end well over a directory no session opens, and one that
+/// wrote the log ahead of the emptying in place would end here with the supervisor's record as it stood.
+#[test]
+fn a_reset_that_cannot_create_its_log_ends_with_that_error_behind_each_removal_and_emptying() {
+    let (rig, provision) = reset_rig();
+    let mut lock = rig.lock();
+    let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EIO))];
+    let (ended, _) = scripted_run(&outcomes, |_| {}, || provision.reset(&mut lock));
+    let ended = ended.expect_err("the log's create failed");
+    let opening = "owner store: the watermark log's first record: ";
+    assert!(ended.starts_with(opening), "{ended}");
+    let stands = |name: &str| fs::exists(rig.state.path(name)).unwrap();
+    assert_eq!((stands("watermark"), stands("authority")), (false, false));
+    let emptied = "the record is emptied ahead of the log";
+    assert_eq!(
+        fs::read(rig.state.path("supervisor")).unwrap(),
+        b"",
+        "{emptied}"
+    );
+    let nvme = sample(None).nvme.expect("the sample's controller");
+    let refused = crate::host::owner_store::opened(&mut lock, &nvme, Shared::new()).map(drop);
+    let unlogged = "owner store: the state directory holds no watermark log";
+    assert!(refused.is_err_and(|text| text.starts_with(unlogged)));
+}
+
+/// What a standing log shows, and what an error of the reset's last act leaves. The log is renamed into its
+/// place ahead of its directory's sync. With that sync failing, the last one a reset over this directory
+/// reaches, the reset ends with the log's error, and the log stands at the empty watermark: the session's
+/// next open succeeds over it. Every removal and the emptying in place stand ahead of the log, so they are
+/// done: the local record is gone and the supervisor's record is empty. The error therefore says that the
+/// record was not written or was written and not confirmed, and a reset that dropped it would end well.
+#[test]
+fn a_reset_whose_log_is_renamed_and_not_synced_ends_with_the_error_over_a_log_that_opens() {
+    let (first, provision) = reset_rig();
+    let (ended, reached) = scripted_run(&[], |_| {}, || provision.reset(&mut first.lock()));
+    assert_eq!(ended, Ok(1), "the local record");
+    let synced = |(step, _): &&(RecordStep, Option<Scripted>)| *step == RecordStep::DirectorySync;
+    let syncs = reached.iter().filter(synced).count();
+    assert_eq!(reached.last(), Some(&(RecordStep::DirectorySync, None)));
+
+    let (rig, provision) = reset_rig();
+    let mut lock = rig.lock();
+    let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); syncs - 1];
+    outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    let (ended, _) = scripted_run(&outcomes, |_| {}, || provision.reset(&mut lock));
+    let ended = ended.expect_err("the sync behind the log's rename failed");
+    let opening = "owner store: the watermark log's first record: ";
+    assert!(ended.starts_with(opening), "{ended}");
+    assert_eq!(looked(&rig), Ok((Watermark::default(), 1)));
+    assert!(!fs::exists(rig.state.path("authority")).unwrap());
+    assert_eq!(fs::read(rig.state.path("supervisor")).unwrap(), b"");
+    let nvme = sample(None).nvme.expect("the sample's controller");
+    let opened = crate::host::owner_store::opened(&mut lock, &nvme, Shared::new()).map(drop);
+    assert_eq!(opened, Ok(()), "the log that stands opens");
 }
 
 /// The drive that the owners' cases divide, and the names of its two ranges.

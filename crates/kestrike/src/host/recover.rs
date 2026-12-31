@@ -104,6 +104,7 @@ use super::serve::{Surveyed, wait_with};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
+use crate::failover::evidence::RegistrantDigests;
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
@@ -337,12 +338,21 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) fencing: Fencing,
     pub(super) disk: D,
     pub(super) arena: &'a BufferArena<P>,
-    pub(super) lineage: bool,
+    pub(super) lineage: Sequenced,
     pub(super) enrolled: Option<Enrollment>,
     /// A restart or takeover sets `named` to its [`Restarted::read`]; a fresh acquisition sets `named` to `None`.
     ///
     /// [`Restarted::read`]: crate::failover::restart::Restarted::read
     pub(super) named: Option<Read<ShardRecord>>,
+}
+
+/// How a tenure's sequence reached it: whether a restart took its lineage arm, and what the sequence's fencer
+/// knows of the host's registrant at the sequence's end ([`Fencer::registrants`]), `None` for a tenure that no
+/// fencer's sequence built.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Sequenced {
+    pub(super) lineage: bool,
+    pub(super) registrants: Option<RegistrantDigests>,
 }
 
 /// `Enrollment::read` carries the version committed by the acknowledged shard write.
@@ -374,7 +384,13 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     ///
     /// [`Restarted::lineage`]: crate::failover::restart::Restarted::lineage
     pub fn lineage(&self) -> bool {
-        self.lineage
+        self.lineage.lineage
+    }
+
+    /// What the tenure's sequence knows of its host's registrant, which an accepted open's registrant line
+    /// states.
+    pub(super) fn registrants(&self) -> Option<RegistrantDigests> {
+        self.lineage.registrants
     }
 
     #[cfg(test)]
@@ -702,8 +718,9 @@ where
     }
 }
 
-/// Ends a recovery over what its sequence acquired: the tenure with the driver `fencer` releases and the arena it
-/// built its table over, or the exit with whatever `fencer` releases. It ends the running attempt of `recovery` as
+/// Ends a recovery over what its sequence acquired: the tenure with the driver `fencer` releases, the arena it
+/// built its table over and what the fencer knows of the host's registrant, read ahead of the release
+/// ([`Fencer::registrants`]), or the exit with whatever `fencer` releases. It ends the running attempt of `recovery` as
 /// STATUS-FOLLOWS-SEQUENCE states: completed with the tenure, through the lineage arm when the restart took it, or
 /// refused with the refusal the exit carries. A success whose fencer keeps a command, and an exit with no refusal,
 /// leave `recovery` as it is. The end's cause is the sequence's check, except that the attach error the fencer
@@ -736,12 +753,16 @@ where
             lineage,
             enrolled,
             named,
-        }) => match released(fencer) {
-            (Release::Driver(disk), false) => {
+        }) => match (fencer.registrants(), released(fencer)) {
+            (registrants, (Release::Driver(disk), false)) => {
                 if lineage {
                     recovery.lineage();
                 }
                 recovery.complete();
+                let lineage = Sequenced {
+                    lineage,
+                    registrants,
+                };
                 Ok(Box::new(Tenure {
                     authority,
                     fencing,
@@ -757,7 +778,7 @@ where
             // takes no tenure either: its end carries the driver for the caller's stop.
             // No tenure takes what the sequence built, so it drops here, inside an unwind boundary, with the
             // released device in the end outside it.
-            (device, burst) => {
+            (_, (device, burst)) => {
                 let exit = match device {
                     Release::Driver(_) => Exit::Rerun(Rerun::Unwound),
                     Release::Outstanding(_) | Release::Unconnected | Release::Refused => {

@@ -12,8 +12,8 @@
 //!   of its standard output and the frames of its status pipe.
 //! - [`frames`] is the status pipe between a child and its supervisor: one status of the link codec a frame,
 //!   the two sides of the pipe and the relay of an owner's status cell.
-//! - `record` is the two record files of the state directory, the supervisor's record and the open file,
-//!   and the one table of the exit labels' words ([`LABELS`]).
+//! - `record` is the record files of the state directory, the supervisor's record, the open file and the
+//!   registrant file, and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
 //!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
 //! - `keyed` is the shell's one read of its host's key and verified assignment, under the owner lock of the
@@ -37,8 +37,8 @@
 //! of the function of the binder's module file that calls the agent's constructor (ONE-AGENT of `agent`;
 //! the closed-gates rule of `gates_closed_tests` holds each gate's constructors); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
-//! nothing but the two record files and the report file, beside what that acquisition does, and reads none
-//! of the three back into a start (`record`, `report`): of its record it reads the last byte at its
+//! nothing but the record files and the report file, beside what that acquisition does, and reads none
+//! of them back into a start (`record`, `report`): of its record it reads the last byte at its
 //! open and the length, the length also for its agent (EMPTYING-TOLD of `record`); it signals through a
 //! child's process descriptor alone and sends no `SIGKILL` (DESCRIPTOR-ONLY of `shell`).
 //!
@@ -73,7 +73,9 @@ pub use reader::{
     CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
     recorded, runs,
 };
-pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
+pub use record::{
+    LABELS, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, TAKEOVERS, Waited, takeover_word, word,
+};
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use report::REPORT_NAME;
 pub use shell::{

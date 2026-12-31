@@ -3,6 +3,8 @@
 //! A Report's holding registrants group into pairs by (EXHID, key); a Report whose header names more registrants than `N_reg`, or a count its entries do not match, holds no trusted holding. The registrant check reads a mismatched count as no observation, and an over-bound count as a second registrant or as no observation by the rule [`Bounds::covers_recorded_pairs`] states. Registrants that hold nothing, a stale registration of an earlier controller included, leave the holding unchanged.
 //!
 //! ADMITTED-REGISTRANTS: [`Report::registrants`] admits the own pair as the holder and each recorded pair as a non-holding registrant. Any holder other than the own pair refuses, recorded or not. A refusal that a recorded pair could explain yields no observation when the caller read no recorded pairs, and an over-bound count yields no observation under a bound below `MAX_REGISTRANTS` when the recorded pairs and the own pair account for every listed pair and the count; every other refusal keeps its trigger. [`NotSole::unparsed`] applies the same rule to a parse refusal, whose entries are unread. [`Report::sole`] applies the rule over an empty recorded set. `Report::census` makes one pass over the entries for the own pair. `Report::verdict`, `Report::holding_of` and, in `storage::device`, `own_record`, `held_by_recorded`, `unheld_among_recorded` and the preempt constructors read its `Census`, or a copy with `unknown` overridden, and iterate no entry for the hold test. [`Report::holding`] iterates the entries itself, and so does the ended preempt's target test, `EndedPreempt::target`, over the entries under its key.
+//!
+//! [`RegistrantDigests`] names a host's registrant for a record that holds neither a host identifier nor a key: the digest of the local record's pair ([`Pair::digest`]) beside those of the own row and of the holder of one Report. It judges nothing.
 
 use super::bounds::Bounds;
 use super::identity::{Exhid, Key};
@@ -24,6 +26,55 @@ pub enum ReservationType {
 pub struct Pair {
     pub exhid: Exhid,
     pub key: Key,
+}
+
+// The digest is compiled where its hash is a dependency, on 64-bit Linux, as the host module that reads it
+// is.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl Pair {
+    /// The SHA-256 of the pair's 24 bytes: the sixteen of its extended host identifier, then its key's eight,
+    /// least significant first, the order a Report's row carries them in. A record that names a registrant by
+    /// this digest holds neither the identifier nor the key.
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(self.exhid.bytes());
+        hash.update(self.key.encode().to_le_bytes());
+        hash.finalize().into()
+    }
+}
+
+/// What an open knows of its host's registrant, as three digests ([`Pair::digest`]): of the pair of the host's
+/// local record, which its attach connected under; of the host's own pair as the last Report its sequence took
+/// listed it, the first row that carries the local record's host identifier, whatever key that row holds; and
+/// of the pair that Report named as the reservation's holder, the first row with the holder bit under a
+/// reservation. `own` is `None` where no row carries the identifier, `holder` where the Report shows no
+/// reservation or no holding row, and both where the sequence took no Report, as a single-reach one takes
+/// none, or its last Report does not read under the sequence's limits, as one with a row above their bound
+/// does not.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistrantDigests {
+    pub local: [u8; 32],
+    pub own: Option<[u8; 32]>,
+    pub holder: Option<[u8; 32]>,
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl RegistrantDigests {
+    /// The registrants of a host whose local record holds `local`, over `report`, the last Report its open's
+    /// sequence took, where one read.
+    pub fn of(local: Pair, report: Option<&Report<'_>>) -> Self {
+        let rows = report.map_or(&[][..], |report| report.entries);
+        let reserved = report.is_some_and(|report| report.rtype != ReservationType::None);
+        let own = rows.iter().find(|row| row.pair.exhid == local.exhid);
+        let holder = rows.iter().find(|row| reserved && row.holder);
+        Self {
+            local: local.digest(),
+            own: own.map(|row| row.pair.digest()),
+            holder: holder.map(|row| row.pair.digest()),
+        }
+    }
 }
 
 /// One registered-controller entry of an extended Report.

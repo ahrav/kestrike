@@ -1140,7 +1140,10 @@ pub(super) fn nominated<'d>(deliver: &'d mut dyn FnMut()) -> Drive<'d> {
 /// Through the driver a standby's takeover goes on as a restart does: the nomination its first view period
 /// finds in the link's inbox starts the takeover, whose tenure the driver brings up warm, tells its caller of
 /// ahead of the first serving turn, serves to the stop and hands to the caller's stop once. The record names C
-/// owner at `E = 5`, and the open is at the epoch of that attempt.
+/// owner at `E = 5`, and the open is at the epoch of that attempt. The open's registrant line names C's pair
+/// in each of its three places: the takeover's last Report, behind its preempt, lists C's own pair as the
+/// holder, where its first lists the owner it took over from, so a line read from the first Report names
+/// another holder.
 #[test]
 fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
     let (world, link) = (World::fenced(), Link::default());
@@ -1149,6 +1152,17 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
     };
     let ran = incarnation(&world, &link, nominated(&mut deliver));
+    let digest = |pair: Pair| -> String {
+        let digits = pair.digest().into_iter().map(|byte| format!("{byte:02x}"));
+        digits.collect()
+    };
+    let (c, taken_from) = (digest(c_pair()), digest(own()));
+    assert_ne!(c, taken_from);
+    let [line] = registrant_lines(&ran)[..] else {
+        panic!("one registrant line: {:?}", registrant_lines(&ran));
+    };
+    let places = format!(" local={c} own={c} holder={c}");
+    assert!(line.ends_with(&places), "{line}");
     let ending = ran.ending.expect("a takeover's tenure ends at the stop");
     let record = shard_now(&world.store);
     assert_eq!(
@@ -1159,7 +1173,7 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
         commands(&world.registry)[..3],
         ["report", "lineage", "report"]
     );
-    let Opening::Warm(generation, epoch) = ending.open else {
+    let Opening::Warm(generation, epoch, _) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
     assert_eq!((generation, epoch.get()), (record.generation, 10));
@@ -1324,7 +1338,7 @@ fn an_unnamed_role_s_takeover_through_the_driver_opens_warm_and_its_park_waits_a
             (record.owner, record.standby, record.attempts),
             (owner, None, attempts)
         );
-        let Opening::Warm(generation, epoch) = ending.open else {
+        let Opening::Warm(generation, epoch, _) = ending.open else {
             panic!("the open ended {:?}", ending.open);
         };
         assert_eq!((generation, epoch.get()), (record.generation, 10));
@@ -1387,7 +1401,7 @@ fn an_unnamed_role_s_takeover_over_a_record_that_names_no_checkpoint_opens_cold(
     let record = shard_now(&world.store);
     assert_eq!((record.owner, record.attempts), (c_host(), 6));
     assert_eq!(ending.role, Some(Role::Unnamed));
-    let Opening::Cold(generation, epoch) = ending.open else {
+    let Opening::Cold(generation, epoch, _) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
     assert_eq!((generation, epoch.get()), (record.generation, 12));
@@ -1442,7 +1456,7 @@ fn a_takeover_over_a_lower_root_of_another_id_opens_cold_under_the_higher_root_s
     let ending = ran.ending.expect("a takeover's tenure ends");
     let record = shard_now(&world.store);
     assert_eq!((record.owner, record.attempts), (c_host(), 6));
-    let Opening::Cold(generation, epoch) = ending.open else {
+    let Opening::Cold(generation, epoch, _) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
     assert_eq!((generation, epoch.get()), (record.generation, 12));

@@ -7,13 +7,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, PassShape,
-    Point, Retiring, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun,
-    Waiting, begin, dutied, incarnate, settle, unserved, written,
+    Point, REGISTRANT, Retiring, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED,
+    Unbegun, Waiting, begin, dutied, incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
-use crate::failover::evidence::Pair;
+use crate::failover::evidence::{Pair, RegistrantDigests};
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
@@ -1823,7 +1823,7 @@ fn a_restart_role_runs_to_a_stopped_exit_through_a_warm_open() {
         commands(&world.registry)[..3],
         ["report", "preempt", "report"]
     );
-    let Opening::Warm(generation, epoch) = ending.open else {
+    let Opening::Warm(generation, epoch, _) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
     assert_eq!(
@@ -1897,7 +1897,7 @@ fn an_end_of_another_host_s_attach_refuses_the_owner_s_bump_and_the_next_run_ope
 
     let link = Link::default();
     let ending = (incarnation(&world, &link, Drive::plain()).ending).expect("a restart role");
-    let Opening::Warm(generation, epoch) = ending.open else {
+    let Opening::Warm(generation, epoch, _) = ending.open else {
         panic!("the next run's open ended {:?}", ending.open);
     };
     assert_eq!((generation, epoch.get()), (read.generation, 10));
@@ -1921,7 +1921,7 @@ fn a_fresh_role_runs_to_a_stopped_exit_through_a_fresh_open() {
         commands(&world.registry)[..3],
         ["register", "acquire", "report"]
     );
-    let Opening::Fresh(generation, epoch) = ending.open else {
+    let Opening::Fresh(generation, epoch, _) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
     assert_eq!(
@@ -1962,7 +1962,7 @@ fn a_restart_role_over_a_record_that_names_no_checkpoint_runs_through_a_cold_ope
     let ran = incarnation(&world, &Link::default(), Drive::plain());
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert_eq!(shard_now(&world.store).attempts, 6, "the restart's bump");
-    let Opening::Cold(generation, epoch) = ending.open else {
+    let Opening::Cold(generation, epoch, _) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
     assert_eq!(
@@ -4025,7 +4025,11 @@ fn open_lines(ran: &Ran) -> Vec<&str> {
 /// clock and each call of the record writer and of the sink beside the calls of the caller's closures, so a
 /// call of either writer between the offer and the report fails as a second call of the open writer there
 /// does. And its line is the line of the open the result carries, which is the open the caller was told of:
-/// the rule states that line itself ([`stated`]) and takes none of it from the driver's formatter.
+/// the rule states that line itself ([`stated`]) and takes none of it from the driver's formatter. The calls of
+/// the registrant line's tag are one for an accepted open that carries its registrants, the call directly
+/// ahead of the open's and at the open's place in the trace, with the line the rule states
+/// ([`registrant_stated`]), and none for a refused open; an accepted open of this harness that carries no
+/// registrants fails the rule, since each comes from a fencer's sequence.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let whole = |offer: &Offer| {
         let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
@@ -4070,7 +4074,56 @@ fn one_line(ran: &Ran) -> Result<(), &'static str> {
     if open.bytes != line.as_bytes() || ran.opened.as_ref() != Some(&ending.open) {
         return Err("an open line names another open than the result and the caller's report");
     }
-    Ok(())
+    // The calls of the registrant line's tag are the one line of an accepted open that carries its
+    // registrants, stated here, in the call directly ahead of the open's call, and none for any other open.
+    let tagged = |offer: &&Offer| offer.bytes.starts_with(REGISTRANT.as_bytes());
+    let registrants: Vec<&Offer> = ran.offered.iter().filter(tagged).collect();
+    let place = ran.offered.iter().position(Offer::opens);
+    let ahead = place.and_then(|place| ran.offered[..place].last());
+    let expected = registrant_stated(ran.volume, ran.numbered, &ending.open);
+    // Each accepted open of this harness comes from a fencer's sequence, which gives its registrants: an
+    // accepted open that carries none is owed a line it cannot print. The registrant's call shares the
+    // open's place in the trace, so no entry of the trace stands between the two.
+    let accepted = !matches!(ending.open, Opening::Refused(_));
+    let stands = match (&registrants[..], &expected) {
+        ([], None) => !accepted,
+        ([one], Some(line)) => {
+            one.bytes == line.as_bytes() && ahead == Some(*one) && one.at == open.at
+        }
+        _ => false,
+    };
+    match stands {
+        true => Ok(()),
+        false => Err(
+            "an open's registrant line does not stand once, directly ahead of an accepted open's line",
+        ),
+    }
+}
+
+/// The registrant line of an accepted open that carries its registrants, with its line feed, stated here from
+/// the form [`Composition::opens`] documents and apart from the formatter the driver prints with: the tag, the
+/// volume and the incarnation, then the three digests by their names, each in 64 lowercase hexadecimal digits
+/// or `none`. A refused open, and an accepted one whose tenure no fencer's sequence built, has no such line.
+fn registrant_stated(volume: VolumeId, incarnation: Incarnation, open: &Opening) -> Option<String> {
+    let (Opening::Warm(_, _, registrants)
+    | Opening::Cold(_, _, registrants)
+    | Opening::Fresh(_, _, registrants)) = open
+    else {
+        return None;
+    };
+    let registrants = (*registrants)?;
+    let digits = |digest: Option<[u8; 32]>| match digest {
+        Some(digest) => digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        None => "none".to_owned(),
+    };
+    Some(format!(
+        "registrant volume={} incarnation={} local={} own={} holder={}\n",
+        volume.as_str(),
+        incarnation.get(),
+        digits(Some(registrants.local)),
+        digits(registrants.own),
+        digits(registrants.holder)
+    ))
 }
 
 /// An open's line with its line feed, stated here from the form [`Composition::opens`] documents and apart from
@@ -4082,9 +4135,9 @@ fn stated(volume: VolumeId, incarnation: Incarnation, open: &Opening) -> String 
     let (volume, incarnation) = (volume.as_str(), incarnation.get());
     let head = format!("open volume={volume} incarnation={incarnation}");
     let (temperature, g, a) = match open {
-        Opening::Warm(g, a) => ("warm", g, a),
-        Opening::Cold(g, a) => ("cold", g, a),
-        Opening::Fresh(g, a) => ("fresh", g, a),
+        Opening::Warm(g, a, _) => ("warm", g, a),
+        Opening::Cold(g, a, _) => ("cold", g, a),
+        Opening::Fresh(g, a, _) => ("fresh", g, a),
         Opening::Refused(cause) => {
             let cause = cause.to_string().replace(['\n', '\r'], " ");
             return format!("{head} refused {cause}\n");
@@ -4208,7 +4261,7 @@ fn the_open_line_s_pair_is_the_generation_and_the_activated_epoch_of_the_tenure_
     let world = World::warm(false);
     let ran = incarnation(&world, &Link::default(), Drive::plain());
     let ending = ran.ending.as_ref().expect("a restart role runs");
-    let Opening::Warm(generation, epoch) = ending.open else {
+    let Opening::Warm(generation, epoch, _) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
     let record = shard_now(&world.store);
@@ -4229,7 +4282,7 @@ fn the_open_line_s_pair_is_the_generation_and_the_activated_epoch_of_the_tenure_
 fn the_open_line_prints_the_incarnation_the_generation_and_the_epoch_each_in_its_place() {
     let generation = ShardGeneration::new(5).expect("a generation");
     let epoch = ActivatedEpoch::new(4).expect("an even epoch");
-    let open = Opening::Warm(generation, epoch);
+    let open = Opening::Warm(generation, epoch, None);
     let line = OpenLine {
         volume: inputs().holder().volume,
         incarnation: crate::host::link::tests::incarnation(6),
@@ -4408,7 +4461,8 @@ fn refused_once(ran: &Ran, refusing: Refusing) {
 /// course as it does over a writer that takes the line, and its caller is still told of the open; so does the
 /// refused restart, to its stop and its park. The accepted open runs a second time over a stream that holds a
 /// whole line of another tag ahead of the open's: the writer takes that line whole, it is no open, and the
-/// open's line is still offered once.
+/// open's line is still offered once. In each run the writer takes the open's registrant line, a line of
+/// another tag that stands ahead of the open's, whole.
 #[test]
 fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves() {
     let ways = [
@@ -4429,9 +4483,13 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
         let world = World::warm(false);
         let ran = incarnation(&world, &Link::default(), drive);
         refused_once(&ran, refusing);
+        let registrant = format!(
+            "registrant volume=vol-0123456789abcdef0 incarnation=3 local={RESTART_PAIR} \
+             own={RESTART_PAIR} holder={RESTART_PAIR}\n"
+        );
         let others: Vec<&[u8]> = match beside {
-            true => vec![BESIDE],
-            false => Vec::new(),
+            true => vec![BESIDE, registrant.as_bytes()],
+            false => vec![registrant.as_bytes()],
         };
         let calls = ran.offered.iter().filter(|offer| !offer.opens());
         assert_eq!(
@@ -4440,7 +4498,7 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
             "{refusing:?}: the calls of another tag"
         );
         let ending = ran.ending.as_ref().expect("a restart role runs");
-        let Opening::Warm(generation, epoch) = ending.open else {
+        let Opening::Warm(generation, epoch, _) = ending.open else {
             panic!("{refusing:?}: the open ended {:?}", ending.open);
         };
         assert_eq!(
@@ -10874,4 +10932,291 @@ fn a_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_writ
         assert!(reads && !requests.is_empty(), "{own}: {requests:?}");
         assert!(log.borrow().is_empty(), "{own}: {:?}", log.borrow());
     }
+}
+
+/// The whole lines of the registrant line's tag among the bytes an incarnation's open writer took, without
+/// their line feeds.
+fn registrant_lines(ran: &Ran) -> Vec<&str> {
+    let whole = ran.opens.split_inclusive(|byte| *byte == b'\n');
+    let lines = whole.filter_map(|line| line.strip_suffix(b"\n"));
+    let tagged = lines.filter(|line| line.starts_with(REGISTRANT.as_bytes()));
+    let texts = tagged.map(|line| std::str::from_utf8(line).expect("a registrant line is text"));
+    texts.collect()
+}
+
+/// The digest of the fresh fixture's pair, as `sha256sum` prints it for the pair's 24 bytes: the identifier
+/// of sixteen bytes `09`, then the key `0x0000000100000001` least significant byte first.
+const FRESH_PAIR: &str = "e5c34e87c0a15753ef08b9cdae1aaffa933e8583b964e2b312ffa19dd16b1216";
+/// The digest of the restart fixtures' pair, as `sha256sum` prints it for the pair's 24 bytes: the identifier
+/// of sixteen bytes `09`, then the key `0x0000000100000002` least significant byte first.
+const RESTART_PAIR: &str = "ae2be8ba4ab9b9239b1d1498d94340c17a587ac4f7a2b9245c79619ef29a860a";
+
+/// The registrant line of an accepted fresh open, word for word, and the stream it stands in: the line, then
+/// the open's line, and nothing else. The digest is the fresh fixture's pair's ([`FRESH_PAIR`]). The fresh
+/// acquisition's last Report lists that pair as the one registrant and the reservation's holder, so the three
+/// digests are one. A line that printed the identifier or the key, one under the open line's tag, one behind
+/// the open's line and a digest of the key most significant byte first each read otherwise.
+#[test]
+fn the_registrant_line_of_an_accepted_fresh_open_is_exact() {
+    let world = World::fresh();
+    let pair = world.pair();
+    assert_eq!(
+        (pair.exhid.bytes(), pair.key.encode()),
+        ([9; 16], 0x0000_0001_0000_0001),
+        "the fresh fixture's pair"
+    );
+    let ran = incarnation(&world, &Link::default(), Drive::plain());
+    let line = format!(
+        "registrant volume=vol-0123456789abcdef0 incarnation=3 local={FRESH_PAIR} own={FRESH_PAIR} \
+         holder={FRESH_PAIR}"
+    );
+    assert_eq!(registrant_lines(&ran), [&line[..]]);
+    let open = "open volume=vol-0123456789abcdef0 incarnation=3 opened fresh tenure=3.2";
+    assert_eq!(
+        String::from_utf8_lossy(&ran.opens),
+        format!("{line}\n{open}\n")
+    );
+}
+
+/// The registrant line of an accepted restart, word for word, for a cold open and for a warm one, each
+/// directly ahead of its open's line. The digest is the restart fixtures' pair's ([`RESTART_PAIR`]), under
+/// another key than the fresh fixture's: the restart's last Report lists that pair as the reservation's
+/// holder.
+#[test]
+fn the_registrant_line_of_an_accepted_restart_is_exact() {
+    let warm: fn() -> World = || World::warm(false);
+    for (world, open) in [
+        (cold as fn() -> World, "cold tenure=3.12"),
+        (warm, "warm tenure=3.10"),
+    ] {
+        let world = world();
+        let pair = world.pair();
+        assert_eq!(
+            (pair.exhid.bytes(), pair.key.encode()),
+            ([9; 16], 0x0000_0001_0000_0002),
+            "the restart fixtures' pair"
+        );
+        let ran = incarnation(&world, &Link::default(), Drive::plain());
+        let line = format!(
+            "registrant volume=vol-0123456789abcdef0 incarnation=3 local={RESTART_PAIR} \
+             own={RESTART_PAIR} holder={RESTART_PAIR}"
+        );
+        assert_eq!(registrant_lines(&ran), [&line[..]], "{open}");
+        assert_eq!(
+            String::from_utf8_lossy(&ran.opens),
+            format!("{line}\nopen volume=vol-0123456789abcdef0 incarnation=3 opened {open}\n")
+        );
+    }
+}
+
+/// A refused open is offered no line of the registrant line's tag: a refused restart, a refused driver attach,
+/// a refused volume attach and a retired role each leave their open's line alone in the stream.
+#[test]
+fn a_refused_open_is_offered_no_registrant_line() {
+    let refused = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let closed = Drive {
+        closed: true,
+        ..Drive::plain()
+    };
+    type Row<'d> = (&'static str, fn() -> World, Drive<'d>);
+    let warm: fn() -> World = || World::warm(false);
+    let rows: [Row<'_>; 4] = [
+        ("a refused restart", unheld, Drive::plain()),
+        ("a refused driver attach", warm, refused),
+        ("a refused volume attach", warm, closed),
+        ("a retired role", World::retired, Drive::plain()),
+    ];
+    for (row, world, drive) in rows {
+        let ran = incarnation(&world(), &Link::default(), drive);
+        let ending = ran.ending.as_ref().expect("the incarnation ended");
+        assert!(matches!(ending.open, Opening::Refused(_)), "{row}");
+        let tagged = |offer: &Offer| offer.bytes.starts_with(REGISTRANT.as_bytes());
+        assert!(!ran.offered.iter().any(tagged), "{row}");
+        let [open] = open_lines(&ran)[..] else {
+            panic!("{row}: one open line");
+        };
+        assert_eq!(ran.opens, format!("{open}\n").as_bytes(), "{row}");
+    }
+}
+
+/// The registrant line prints its three digests each in its place and an absent one as `none`, ahead of the
+/// open's line and in a call of its own; an accepted open that carries no registrants is offered its open's
+/// line alone. The three digests differ here, where the fixtures' are one: a line that printed `own` in
+/// `holder`'s place, or the local digest in each place, reads otherwise.
+#[test]
+fn the_registrant_line_prints_each_digest_in_its_place_and_an_absent_one_as_none() {
+    let generation = ShardGeneration::new(5).expect("a generation");
+    let epoch = ActivatedEpoch::new(4).expect("an even epoch");
+    let calls = |digests: Option<RegistrantDigests>| {
+        let open = Opening::Warm(generation, epoch, digests);
+        let line = OpenLine {
+            volume: inputs().holder().volume,
+            incarnation: crate::host::link::tests::incarnation(6),
+            state: std::path::Path::new("/srv/state"),
+            open: &open,
+        };
+        let mut opens = Opens::new(&Rc::default(), None);
+        written(&mut opens, line);
+        let texts = opens.offered.iter();
+        let calls: Vec<String> = texts
+            .map(|offer| String::from_utf8(offer.bytes.clone()).expect("a line is text"))
+            .collect();
+        calls
+    };
+    let open = "open volume=vol-0123456789abcdef0 incarnation=7 opened warm tenure=5.4\n";
+    let (local, own, holder) = ("01".repeat(32), "a2".repeat(32), "f3".repeat(32));
+    let head = "registrant volume=vol-0123456789abcdef0 incarnation=7";
+    let digests = RegistrantDigests {
+        local: [0x01; 32],
+        own: Some([0xa2; 32]),
+        holder: Some([0xf3; 32]),
+    };
+    assert_eq!(
+        calls(Some(digests)),
+        [
+            format!("{head} local={local} own={own} holder={holder}\n"),
+            open.to_owned()
+        ]
+    );
+    let unlisted = RegistrantDigests {
+        own: None,
+        ..digests
+    };
+    assert_eq!(
+        calls(Some(unlisted)),
+        [
+            format!("{head} local={local} own=none holder={holder}\n"),
+            open.to_owned()
+        ]
+    );
+    let unheld = RegistrantDigests {
+        holder: None,
+        ..digests
+    };
+    assert_eq!(
+        calls(Some(unheld)),
+        [
+            format!("{head} local={local} own={own} holder=none\n"),
+            open.to_owned()
+        ]
+    );
+    assert_eq!(calls(None), [open.to_owned()]);
+}
+
+/// A writer that unwinds at the registrant line is still offered the open's line, and takes it: the
+/// registrant line's offer runs inside an unwind boundary of its own. An offer of the two lines under one
+/// boundary would end at the first, and the open would have no line. The writer records each call ahead of
+/// the unwind, and the calls are exactly two, the registrant line and then the open's: a driver that
+/// offered no registrant line, or offered it twice, fails the case.
+#[test]
+fn a_writer_that_unwinds_at_the_registrant_line_is_still_offered_the_open_line() {
+    struct Bursts(Vec<String>);
+    impl std::io::Write for Bursts {
+        fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+            self.0.push(String::from_utf8_lossy(line).into_owned());
+            if line.starts_with(REGISTRANT.as_bytes()) {
+                std::panic::resume_unwind(Box::new("the writer unwound at the registrant line"));
+            }
+            Ok(line.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let digests = RegistrantDigests {
+        local: [0x01; 32],
+        own: None,
+        holder: None,
+    };
+    let generation = ShardGeneration::new(5).expect("a generation");
+    let epoch = ActivatedEpoch::new(4).expect("an even epoch");
+    let open = Opening::Cold(generation, epoch, Some(digests));
+    let line = OpenLine {
+        volume: inputs().holder().volume,
+        incarnation: run(2).1,
+        state: std::path::Path::new("/srv/state"),
+        open: &open,
+    };
+    let mut opens = Bursts(Vec::new());
+    written(&mut opens, line);
+    let registrant = format!(
+        "registrant volume=vol-0123456789abcdef0 incarnation=3 local={} own=none holder=none\n",
+        "01".repeat(32)
+    );
+    let taken = "open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure=5.4\n";
+    assert_eq!(opens.0, [registrant, taken.to_owned()]);
+}
+
+/// Control of [`one_line`]'s clause on the registrant line, over the record of an accepted warm open and of a
+/// refused restart. An accepted open with no registrant line, one with two, one whose registrant line stands
+/// ahead of a line of another tag and not directly ahead of the open's, and one whose line holds another
+/// digest each fail the clause, and so does a refused open that a registrant line stands ahead of. A
+/// registrant line offered one entry of the trace ahead of the open's place fails it, as an offer ahead of
+/// a reading of the turn clock would stand, and so does an accepted open whose result carries no
+/// registrants and that offered no line. The records as the incarnations left them pass.
+#[test]
+fn control_a_registrant_line_out_of_its_place_fails_the_one_line_rule() {
+    let clause = Err(
+        "an open's registrant line does not stand once, directly ahead of an accepted open's line",
+    );
+    let tagged = |offer: &Offer| offer.bytes.starts_with(REGISTRANT.as_bytes());
+    let mut ran = incarnation(&World::warm(false), &Link::default(), Drive::plain());
+    assert_eq!(one_line(&ran), Ok(()));
+    let at = ran.offered.iter().position(tagged);
+    let at = at.expect("the registrant line's call");
+    let offer = ran.offered.remove(at);
+    assert_eq!(
+        one_line(&ran),
+        clause,
+        "an accepted open with no registrant line"
+    );
+    ran.offered.insert(at, offer.clone());
+    ran.offered.insert(at, offer.clone());
+    assert_eq!(one_line(&ran), clause, "a second registrant line");
+    ran.offered.remove(at);
+    assert_eq!(one_line(&ran), Ok(()));
+    ran.offered.insert(at + 1, Offer::whole(offer.at, BESIDE));
+    let between = "a line of another tag between the registrant line and the open's";
+    assert_eq!(one_line(&ran), clause, "{between}");
+    ran.offered.remove(at + 1);
+    ran.offered[at].at -= 1;
+    let early = "a registrant line offered ahead of the open's place in the trace";
+    assert_eq!(one_line(&ran), clause, "{early}");
+    ran.offered[at].at += 1;
+    assert_eq!(one_line(&ran), Ok(()));
+    let mut bare = incarnation(&World::warm(false), &Link::default(), Drive::plain());
+    let carried = bare.ending.as_mut().expect("the incarnation's end");
+    carried.open = match &carried.open {
+        Opening::Warm(generation, epoch, Some(_)) => Opening::Warm(*generation, *epoch, None),
+        other => panic!("a warm open with its registrants: {other:?}"),
+    };
+    bare.opened = Some(carried.open.clone());
+    bare.offered.remove(at);
+    let unowed = "an accepted open that carries no registrants and offered no line";
+    assert_eq!(one_line(&bare), clause, "{unowed}");
+    let digit = offer.bytes.len() - 2;
+    ran.offered[at].bytes[digit] = match offer.bytes[digit] {
+        b'0' => b'1',
+        _ => b'0',
+    };
+    assert_eq!(
+        one_line(&ran),
+        clause,
+        "a registrant line of another digest"
+    );
+    let mut refused = incarnation(&unheld(), &Link::default(), Drive::plain());
+    assert_eq!(one_line(&refused), Ok(()));
+    let open = refused.offered.iter().position(Offer::opens);
+    let open = open.expect("the refused open's call");
+    let ahead = Offer::whole(refused.offered[open].at, &offer.bytes);
+    refused.offered.insert(open, ahead);
+    assert_eq!(
+        one_line(&refused),
+        clause,
+        "a refused open with a registrant line"
+    );
 }

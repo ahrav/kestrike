@@ -6,14 +6,17 @@
 //!
 //! - ONE-AGENT: [`Sealer::new`] is called once in a supervision, with the host key and the verified
 //!   assignment of the shell's one read. The heartbeat key, the probe key and the report writer's key derive
-//!   from that host key and from no second read of it. The agent's host is the fleet host number of the
-//!   store's one holder (`soak::store::HOST`), read with no store opened; its boot nonce and the writer's
+//!   from that host key and from no second read of it. The agent's host is the fleet host number its
+//!   supervision names (`Supervision::host`), which the owner's configuration states and, for a
+//!   configuration of one owner, a seed of the
+//!   owner's store names the shard's owner, read with no store opened; its boot nonce and the writer's
 //!   are drawn fresh; its start is stamped with the wall clock; its build identity is the running
 //!   executable's; and its instance is the one the host shows of itself (`failover::report::shown_instance`),
 //!   read once here, and none where the host shows none. The gate the agent's constructor takes is made by
 //!   the one function of the binder's module file that calls that constructor, and nothing of this module
-//!   holds or names it. The agent and its report are one state directory's: the host number, the shard and
-//!   the key are that directory's lab store's, so two state directories on one host give two writer boots
+//!   holds or names it. The agent and its report are one state directory's: the host number is that
+//!   directory's configuration's, and the shard and the key are that directory's, so two state directories
+//!   on one host whose configurations name one host number give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
 //! - LOCAL-ALONE: the agent receives the value the shell took from the volume's cell (COUNT-ONCE), the cell's
@@ -146,7 +149,6 @@ use crate::host::duties::STATUS_US;
 use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::Shard;
-use crate::soak::store::HOST;
 
 /// The report period of the supervisor's agent: the status period (LATEST-INSTALLED).
 const PERIOD: NonZeroU64 = NonZeroU64::new(STATUS_US).unwrap();
@@ -272,8 +274,8 @@ thread_local! {
 }
 
 impl Sealer {
-    /// The agent of a supervisor whose one read returned `key` beside `assignment`, in the process whose time
-    /// namespace `time` reads (ONE-AGENT).
+    /// The agent of a supervisor whose one read returned `key` beside `assignment`, for the host `own`, in the
+    /// process whose time namespace `time` reads (ONE-AGENT).
     ///
     /// # Errors
     ///
@@ -284,9 +286,8 @@ impl Sealer {
         key: &[u8; 32],
         assignment: &AuthenticatedAssignment,
         time: &Source<'_>,
+        own: Host,
     ) -> Result<Self, Refused> {
-        // The store's host number is a nonzero constant, which a case of the store holds.
-        let own = Host::new(HOST).expect("nonzero host");
         let boot = nonce_from(os_entropy).map_err(|_| Refused::Nonce)?;
         let writer = Writer::new(own, key, PERIOD).map_err(|_| Refused::Nonce)?;
         let instance = shown_instance(&super::super::Host::system());

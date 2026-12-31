@@ -9281,7 +9281,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             true,
         ),
         (
-            "step lab-doc deadline 1m \"${lab_rustdoc[@]}\" test --locked -p kestrike --doc -- host::lab lab_client LabStop\n"
+            "step lab-doc deadline 1m \"${lab_rustdoc[@]}\" test --locked -p kestrike --doc -- host::lab lab_store LabStop\n"
                 .to_owned(),
             false,
         ),

@@ -2,17 +2,28 @@
 //! module is declared under the lab cfg alone, so no default build compiles it, and each item it names stands
 //! under that cfg in the file that declares it.
 //!
-//! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
-//!   refuses a mapping of another reach than `Shared` or than the one its locked directory records, takes the
-//!   owner lock exclusively for its life and returns the shared view of it, so a lock has one client at a
-//!   time. The lock keeps every other writer out only while two things hold, each the caller's to hold and
-//!   held by no type: the state directory's `bind.lock` entry stays bound to the file the lock was taken on,
-//!   from the acquisition's open until no guard of the lock is held, and the store directory stays under its
-//!   name in the locked state directory from the client's open through its last use.
-//!   Each request of the client takes at least the microseconds that its caller gives, on the thread that makes it: the
-//!   key `store_call_us` of the configuration, by which a measured run holds the file store to a table's pace. A start
-//!   makes requests on the owner's thread ahead of its lane and behind the lane's end, in its role reads, its sequence
-//!   and its park. While the owner serves, the thread `store-lane` holds the client and makes every request.
+//! - [`lab_store`], [`lab_seed`], [`lab_layout`], [`lab_mapped`] and [`lab_paged`]: the owner's store session over the store its caller built
+//!   and hands in, the one two owner hosts read. `lab_store` opens the session's client under the watermark
+//!   log of the locked state directory. It refuses a mapping of a single reach that this build's device
+//!   acceptance does not serve, and one that is not the one
+//!   its locked directory records, takes the owner lock exclusively for the client's life and returns the
+//!   shared view of it, so a lock has one client at a time; it records no watermark, and over a state
+//!   directory with no log it is refused. The lock keeps another process of this host off the log only
+//!   while the state directory's `bind.lock` entry stays bound to the file the lock was taken on, from the
+//!   acquisition's open until no guard of the lock is held, which is the caller's to hold and held by no
+//!   type; the store's own conditional writes are what two hosts share.
+//!   Each request of the session's client takes at least the microseconds that its caller gives, on the thread that
+//!   makes it: the key `store_call_us` of the configuration. A start makes requests on the owner's thread ahead of
+//!   its lane and behind the lane's end, in its role reads, its sequence and its park. While the owner serves, the
+//!   thread `store-lane` holds the client and makes every request. `lab_seed` is the seed of a cycle's start, behind the reset: it
+//!   opens over the watermark log the reset recorded and creates the volume's record and the shard's, with
+//!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
+//!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock. `lab_mapped` asks
+//!   the seed's three mapping refusals alone, under the lock and with no log and no store read, and holds
+//!   the mappings record they read to the host's instance and boot, for the
+//!   seed word, which asks them ahead of its reset's first removal. `lab_paged` asks whether the seed's
+//!   keys have coverage pages that the shard record's create admits, with no request and no lock, for the
+//!   seed word ahead of the lock.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -28,9 +39,13 @@
 //! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
-//!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
-//!   records, its watermark and the volume's local records, empties in place the supervisor's record and the
-//!   open file where they stand, keeps the host's identity and seeds nothing. A
+//!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it removes the store
+//!   session's watermark log and the volume's local records, empties the file store's directory, empties in
+//!   place the supervisor's record, the open file and the registrant file where they stand, records, where
+//!   the configuration names one owner, the
+//!   session's empty watermark last, the log's first record, so a host that seeds nothing opens its
+//!   session behind its reset, keeps the host's identity and seeds no record of the store; the seed is
+//!   `lab_seed`, which the binary's `reset --config FILE fresh` runs behind it under the same lock. A
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
 //!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. The
 //!   provision holds the admitted
@@ -63,11 +78,11 @@
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the client, the stop guard, the lab clock and the
-//! withheld attach with its three types, whose
+//! In the tree as it stands the door is the one path to the store session's five functions, the
+//! stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
-//! modules or of this one, and a wider visibility of `soak::store`, of `net::serving` or of the withheld
+//! modules or of this one, and a wider visibility of `host::owner_store`, of `net::serving` or of the withheld
 //! attach's module, would give an item a
 //! second public path and pass the rule. The listing's type also stands in the public module `host::config`,
 //! and its constructor is a method of the configuration, so a lab build can name both beside the door; each
@@ -90,7 +105,9 @@
 //! scale is another than the local contract's (`AttachError::ClockScale`) and tells no provider of that
 //! scale from another. So every tenure that loads a retained checkpoint and its suffixes, a restart's, a
 //! takeover's or another program's over the same state directory, must read under the provider that wrote
-//! them, which no code checks: the wipe of the volume and the `reset` are the rule for it. That covers a
+//! them, which no code checks: a new cycle is the rule for it, the wipe of the volume with, for one
+//! owner, the emptying of the table's records of the volume and the seed behind the `reset`, and for
+//! several owners of one drive the `reset`, which empties their file store. That covers a
 //! deadline a newer checkpoint carries over from an older one. What a load under the other provider does
 //! stands behind that load's own clock checks, which come ahead of every entry: an untrusted reading, a
 //! reading wider than the host's bound and a load with no monotonic sample ahead of its reading each refuse,
@@ -115,29 +132,40 @@
 //! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
 //!
 //! A reset ends the store cycle. The store ties a value read through a client, and every witness built on
-//! such a value, to no cycle, and a record made behind a reset starts again at its first version, so a
-//! value read ahead of a reset can match a record of the next cycle. The caller's duty follows: it discards
+//! such a value, to no cycle, and a record made behind a reset and the cell's emptying of the table's
+//! records, which a reset does not do, starts again at its first version, so a value read ahead of a reset
+//! can match a record of the next cycle. The caller's duty follows: it discards
 //! every value read through a client, and every witness built on one, ahead of the reset, and uses none
 //! behind it. No code holds a caller to that duty. What the types hold is the client itself: the client
 //! holds its lock's exclusive borrow for its life and the reset takes the lock exclusively, so a reset under
 //! a lock whose client still lives does not compile:
 //!
 //! ```compile_fail,E0499
-//! fn live(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+//! fn live<S: kestrike::storage::store::Store + Send>(
+//!     mut lock: kestrike::bind::OwnerLock,
+//!     nvme: &kestrike::bind::NvmeBinding,
+//!     store: S,
+//! ) {
 //!     let host = kestrike::bind::Host::system();
 //!     let config = std::path::Path::new("owner.conf");
 //!     let (provision, _) = kestrike::host::lab::lab_provision(config, &host).unwrap();
-//!     let client = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
+//!     let Ok((_, client, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, store, 0) else {
+//!         return;
+//!     };
 //!     let removed = provision.reset(&mut lock);
 //!     drop((client, removed));
 //! }
 //! ```
 
 pub use super::config::LabListing;
+pub use super::owner_store::lab_layout;
+pub use super::owner_store::lab_mapped;
+pub use super::owner_store::lab_paged;
+pub use super::owner_store::lab_seed;
+pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::LabRangesStore;
-pub use crate::soak::store::lab_client;
 pub use crate::storage::device::held::LabHeldDrive;
 pub use crate::storage::device::withheld::LabHanded;
 pub use crate::storage::device::withheld::LabPending;

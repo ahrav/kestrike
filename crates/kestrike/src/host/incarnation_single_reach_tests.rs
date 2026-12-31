@@ -723,8 +723,32 @@ fn attached() -> Reach {
     crate::bind::identity_reach(DeviceKind::Hdd, mapped_at(Reach::Attached).pci)
 }
 
+/// What an accepted open carries of its host's registrant: the local record's digest in hexadecimal digits,
+/// and whether the open names an own row and a holder.
+fn registrant_of(open: &Opening) -> Option<(String, bool, bool)> {
+    let (Opening::Warm(_, _, digests)
+    | Opening::Cold(_, _, digests)
+    | Opening::Fresh(_, _, digests)) = open
+    else {
+        return None;
+    };
+    let digests = (*digests)?;
+    let local = digests.local.iter().map(|byte| format!("{byte:02x}"));
+    Some((
+        local.collect(),
+        digests.own.is_some(),
+        digests.holder.is_some(),
+    ))
+}
+
+/// A single-reach sequence takes no Report, so its accepted opens, the fresh one and the restart, carry the
+/// digest of the local record's pair and name neither an own row nor a holder. The digest is `sha256sum`'s of
+/// the fixture's pair, the identifier of sixteen bytes `09` and then the key `0x0000000100000001` least
+/// significant byte first, which the restart of this store's fresh owner holds too.
 #[test]
 fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_opens_cold() {
+    let local = "e5c34e87c0a15753ef08b9cdae1aaffa933e8583b964e2b312ffa19dd16b1216";
+    let unlisted = Some((local.to_owned(), false, false));
     for reach in [instance(), attached()] {
         let store = fresh_store(first_generation(single(
             fresh_tests::shard_record(0),
@@ -737,10 +761,11 @@ fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_o
         assert_eq!(fresh.exit, Exit::Stopped, "{reach:?}: {:?}", fresh.open);
         assert_eq!(fresh.custody, Some("driver"), "{reach:?}");
         assert!(
-            matches!(&fresh.open, Opening::Fresh(_, a) if a.get() == 2),
+            matches!(&fresh.open, Opening::Fresh(_, a, _) if a.get() == 2),
             "{reach:?}: the fresh tenure serves at E = 1: {:?}",
             fresh.open
         );
+        assert_eq!(registrant_of(&fresh.open), unlisted, "{reach:?}");
         assert_eq!((fresh.connects, fresh.admits), (1, 1), "{reach:?}");
         let first = shard_now(&store);
         assert_eq!((first.attempts, first.reach), (1, reach), "{reach:?}");
@@ -753,10 +778,11 @@ fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_o
         assert_eq!(restart.exit, Exit::Stopped, "{reach:?}: {:?}", restart.open);
         assert_eq!(restart.custody, Some("driver"), "{reach:?}");
         assert!(
-            matches!(&restart.open, Opening::Cold(_, a) if a.get() == 4),
+            matches!(&restart.open, Opening::Cold(_, a, _) if a.get() == 4),
             "{reach:?}: the restart serves at E = 2 with no checkpoint named: {:?}",
             restart.open
         );
+        assert_eq!(registrant_of(&restart.open), unlisted, "{reach:?}");
         assert_eq!(restart.connects, 1, "{reach:?}");
         let second = shard_now(&store);
         assert_eq!(
@@ -837,7 +863,7 @@ fn an_unavailable_confirm_reread_ends_the_incarnation_and_the_next_start_serves(
             let drive = Drive::Gets(&[2]);
             let next = incarnation(world, &mut local, handed, drive);
             assert!(
-                matches!(&next.open, Opening::Cold(g, a) if *g == bumped.generation && a.get() == 4),
+                matches!(&next.open, Opening::Cold(g, a, _) if *g == bumped.generation && a.get() == 4),
                 "{case}: {:?}",
                 next.open
             );
@@ -894,7 +920,7 @@ fn a_restart_behind_an_owner_that_ended_with_a_suffix_open_opens_warm_and_keeps_
     let ran = incarnation((&store, &device), &mut local, handed, gets);
     let served_at = 2 * (u64::from(before.attempts) + 1);
     assert!(
-        matches!(&ran.open, Opening::Warm(_, a) if u64::from(a.get()) == served_at),
+        matches!(&ran.open, Opening::Warm(_, a, _) if u64::from(a.get()) == served_at),
         "{:?}",
         ran.open
     );
@@ -1589,7 +1615,7 @@ fn a_window_above_the_ceiling_parks_a_single_reach_incarnation_and_a_corrected_o
     );
     assert_eq!(corrected.exit, Exit::Stopped, "{:?}", corrected.open);
     assert!(
-        matches!(&corrected.open, Opening::Fresh(_, a) if a.get() == 2),
+        matches!(&corrected.open, Opening::Fresh(_, a, _) if a.get() == 2),
         "the same record starts under a window at the ceiling: {:?}",
         corrected.open
     );
@@ -2164,7 +2190,7 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
         let ran = incarnation((&store, &device), &mut local, handed, gets);
         let served_at = 2 * (u64::from(parked.attempts) + 1);
         assert!(
-            matches!(&ran.open, Opening::Warm(_, a) if u64::from(a.get()) == served_at),
+            matches!(&ran.open, Opening::Warm(_, a, _) if u64::from(a.get()) == served_at),
             "{reach:?}: {:?}",
             ran.open
         );

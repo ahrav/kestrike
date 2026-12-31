@@ -110,11 +110,12 @@
 //! [`MUTATING_ADAPTERS`] lists `VolumeActions`, the EC2 client of
 //! `kestrike-aws` that creates, attaches and detaches volumes; no
 //! workspace binary names it. The store table client `Table` of
-//! `kestrike-aws` sends `PutItem` from `Table::write`. The reconciler
-//! service constructs it in its library, `kestrike-reconciler`'s
-//! `src/aws.rs`, which the service's `src/main.rs` reaches, so the adapter
-//! rule does not judge that construction. These controls hold over the
-//! service's writes:
+//! `kestrike-aws` sends `PutItem` from `Table::write`. Two programs
+//! construct it: the reconciler service and a lab build of the owner
+//! binary. The reconciler service constructs it in its library,
+//! `kestrike-reconciler`'s `src/aws.rs`, which the service's `src/main.rs`
+//! reaches, so the adapter rule does not judge that construction. These
+//! controls hold over the service's writes:
 //!
 //! - Types: a `StandbyGate` closes the automated steps `record_standby`,
 //!   `enroll_standby`, `reserve`, `release`, `designate`, `replacement`,
@@ -149,6 +150,37 @@
 //!   `ec2:DescribeInstanceStatus`, as `docs/agents/reconciler.md` lists
 //!   them. The policy is deployed with the role; this repository holds no
 //!   copy of it and no check of it.
+//!
+//! A lab build of the owner binary constructs `Table` too, in the module
+//! `table` of that binary's sources, which the adapter rule reads and
+//! passes, since `Table` stands on no list. These controls hold over the
+//! owner's writes:
+//!
+//! - The lab cfg: no default build compiles that module or a word that
+//!   calls it, and no manifest, Cargo configuration, workflow, unit file or
+//!   build script sets the cfg, which the closed-gates rule holds
+//!   (`gates_closed_tests`). `kestrike-aws`'s `tests/owner_cli.rs` reads the
+//!   default build's executable and finds no name of the table's client.
+//! - Types: a `HostGate` closes every entry point of the `host` module
+//!   that drives a device or a store write for an owner's tenure, and `run`
+//!   builds its gate, and its `StandbyGate`, from the qualification of the
+//!   verified assignment of its state directory (`HostGate::lab`,
+//!   `StandbyGate::lab`). The type closes those entry points and no write
+//!   of the store's client below them.
+//! - Call path: the client that `lab_store` hands `run` has public writes
+//!   that take no gate, `Client::bump` and `Client::replace` among them,
+//!   and `run` hands it to the host module's entry point alone.
+//!   `reset --config FILE fresh` seeds a fresh volume's records
+//!   through the store client's ungated writes, the create of a shard's
+//!   first records (`Reconciler::create_first` under the lab door's
+//!   `lab_seed`), and `retire` and `abandon` run `Reconciler::retire` and,
+//!   under a standby gate, `Reconciler::abandon` through the client the lab
+//!   door opens. Each stands under the lab cfg. Review of those call paths
+//!   holds this control; no type or test rule here judges it.
+//! - Configuration outside this repository: the role of a lab cell's owner
+//!   hosts grants what the table's open, its reads and its conditional
+//!   writes need. This repository holds no copy of that policy and no check
+//!   of it.
 //!
 //! Both rules judge names in source text. A listed dependency keeps passing
 //! when its version, features, source or `package` field changes, though
@@ -202,8 +234,9 @@ const DEPENDENCIES: &[(&str, &[&str])] = &[
 /// fails every binary source that names one. `VolumeActions` sends
 /// `CreateVolume`, `AttachVolume` and `DetachVolume`. The store table client
 /// `Table` sends `PutItem` and stays off the list, because the reconciler
-/// service constructs it; the module documentation records the controls
-/// over that service's writes.
+/// service constructs it and a lab build of the owner binary does; the
+/// module documentation records the controls over the service's writes and
+/// over the owner's.
 const MUTATING_ADAPTERS: &[&str] = &["VolumeActions"];
 
 /// Each pair maps an optional dependency to its enabling feature.

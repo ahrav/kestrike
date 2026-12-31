@@ -44,6 +44,23 @@
 //!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
 //!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
 //!   client knows, and its run ends by its exit.
+//! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's, the
+//!   shard's record names the owner by its host's number, and the owner's mappings, its assignment and its
+//!   watermark log stand in one state directory. Where the shard's record names no standby, the duties have
+//!   the reread configuration judged ahead of a roll, and its reader loads the file once
+//!   and refuses, ahead of the plan, a file that names another table or Region than the one the tenure
+//!   serves over, a file that names another host than the serving one, a file that names another instance
+//!   for its own host, a file that names another state
+//!   directory, a file that names another clock source, and a file whose settings the store client does not take ([`reread`]). So no such roll ends a
+//!   tenure for a start that would find no record of the volume in the file's table, that would hold the
+//!   volume under another host's number than the one the shard's record names its owner, that would read
+//!   its listing with another instance in the host's place, that would read
+//!   another directory's mappings, assignment and watermark log, or none, that would read the kept
+//!   volume's deadlines under another clock source than the one they were written under, or whose open of the table would
+//!   refuse the file. The refusals are of the reread file alone: they hold nothing of what that table's
+//!   records or either directory state, the two directories are compared as the two configurations hold
+//!   their paths, with no read of the file system, and the judgment behind them is the plan of a start
+//!   with no record.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -123,7 +140,6 @@ use kestrike::bind::supervise::frames;
 use kestrike::bind::supervise::page::{Exchange, OWNER_LOOK, Request};
 use kestrike::bind::{FreshRecords, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
-use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
@@ -289,6 +305,65 @@ pub(crate) enum Parking {
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
+}
+
+/// The reader's judgment of the configuration file at `path`, reread while an owner serves over the table
+/// and the Region, under the host's number and from the state directory of `serving` (TABLE-STAYS). The
+/// file is loaded once, and the one loaded configuration meets seven judgments in this order: the refusal
+/// of a file that names another table or Region, the refusal of a file that names another host, the
+/// refusal of a file that names another instance for its own host (its `attachment`, which the loader
+/// holds equal to the own `host.<n>` line), the
+/// refusal of a file that names another state directory, the refusal of a file that names another clock
+/// source, the word of its key `clock` or `fixture` where it holds none, the store client's settings for the file
+/// (`table::settings`), which the next start's open of the table builds its client from and whose refusal
+/// is given as it reads, and the plan of a start with no record (`plan::judged`), in that plan's words.
+/// The state directories are compared as the loader holds them, the paths of the two files' `state`
+/// values by their components, so two texts that differ by a separator at the end are one directory and
+/// a link to the serving directory is another. The reader's own five lines name the serving table,
+/// Region, host, instance and state directory and no value of the reread file.
+pub(crate) fn reread(
+    path: &Path,
+    cpus: CpuSet,
+    mapped: &NvmeBinding,
+    serving: &Config,
+) -> Result<(), String> {
+    let (table, region) = (&serving.table, &serving.region);
+    let (host, state) = (&serving.host, &serving.state);
+    let file = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
+    if (&file.table, &file.region) != (table, region) {
+        return Err(format!(
+            "the file names another table or Region than the serving owner's, {table} in {region}: a \
+             move to another table needs a stopped owner and a seed of that table"
+        ));
+    }
+    if file.host != *host {
+        return Err(format!(
+            "the file names another host than the serving owner's, {}: the shard's record names the \
+             serving host its owner, and the next start would hold the volume under the file's number",
+            host.get()
+        ));
+    }
+    if file.attachment != serving.attachment {
+        return Err(format!(
+            "the file names another instance for its own host than the serving owner's, {}: the next \
+             start's listing would name the file's instance in its place",
+            serving.attachment.as_str()
+        ));
+    }
+    if file.state != *state {
+        return Err(format!(
+            "the file names another state directory than the serving owner's, {}: the next start would \
+             read another directory's mappings, assignment and watermark log, or none",
+            state.display()
+        ));
+    }
+    if file.clock != serving.clock {
+        let line = "the file names another clock source than the serving owner's: a change of the key \
+                    `clock` needs a stopped owner and a new cycle on a wiped volume";
+        return Err(line.to_owned());
+    }
+    crate::table::settings(&file)?;
+    plan::judged(&file, cpus, Some(mapped))
 }
 
 /// The step of a failed turn clock, in microseconds: each reading of one sleeps the step and counts it.
@@ -736,7 +811,7 @@ where
     let arena = dataplane.arena;
     let volume = inputs.holder().volume;
     let link = Link::default();
-    let unbound = |_: Host| None::<InstanceId>;
+    let listed = |host: Host| config.instance(host);
     let (mut listing, mut refusals) = (config.listing(volume), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     // The fencer's clock is borrowed for as long as the arena, a lifetime the bring-up chooses for its
@@ -768,10 +843,11 @@ where
     )
     .rereading(&mut dataplane.transport);
     let file = path.to_path_buf();
+    let serving = config.clone();
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
         reader.run(|| match &placed {
-            Ok(()) => plan::judged(&file, cpus, Some(&mapped)),
+            Ok(()) => reread(&file, cpus, &mapped, &serving),
             Err(error) => Err(format!(
                 "the reader of the configuration is not placed on the recovery CPUs: {error}"
             )),
@@ -811,7 +887,7 @@ where
             taken_us: status.map_or(0, |_| STATUS_US),
         },
         inputs: &inputs,
-        instance: &unbound,
+        instance: &listed,
         execution: run.1.execution(),
         client,
         local: &mut local,

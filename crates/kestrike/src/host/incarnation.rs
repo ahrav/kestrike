@@ -151,7 +151,9 @@
 //!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
 //!   `opened`, and no other code of the crate writes one. The wait of a standby or unnamed role that ends ahead
 //!   of a tenure, at a stop request with no takeover begun among its ends, is a refused open, and the
-//!   incarnation offers that open's line.
+//!   incarnation offers that open's line. Directly ahead of an accepted open's line it offers the same writer
+//!   one line of another tag, the registrant line ([`REGISTRANT`]), in a `write` call of its own; a refused
+//!   open has none.
 //! - RETIRE-HANDED: a restart whose own sequence refused with a request to retire publishes nothing behind its
 //!   `Starting` status, but for the park under another shard's name (ONE-EXIT), and [`incarnate`] hands the
 //!   request to its caller instead: a [`Retiring`], built from the exit, the volume's recovery status and the
@@ -217,6 +219,7 @@ use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
 use crate::failover::bounds::Bounds;
+use crate::failover::evidence::RegistrantDigests;
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::Refusals;
 use crate::failover::identity::Key as ReservationKey;
@@ -1551,6 +1554,21 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// code carries follow behind a space. A line feed or a carriage return inside a cause's text is written as
     /// a space, so an open is one line.
     ///
+    /// Directly ahead of an accepted open's line the same writer is offered the registrant line, whole with
+    /// its line feed in a `write` call of its own, where the tenure's sequence ran over a fencer:
+    ///
+    /// ```text
+    /// registrant volume=<id> incarnation=<n> local=<d> own=<d> holder=<d>
+    /// ```
+    ///
+    /// Each `<d>` is a SHA-256 in 64 lowercase hexadecimal digits, of a registrant pair's 24 bytes
+    /// (`Pair::digest`), or `none`: `local` of the pair of the host's local record, `own` of the host's own
+    /// pair as the last Report the open's sequence took listed it, and `holder` of the pair that Report
+    /// named as the reservation's holder, as `RegistrantDigests` states the three. The line holds neither a host
+    /// identifier nor a key. It begins with [`REGISTRANT`] and not with [`OPEN`], so a reader that counts
+    /// opens counts none for it. What holds for the open line's offer below holds for this one, and a
+    /// writer that unwinds at it is still offered the open's line.
+    ///
     /// The line is offered once and the driver calls no flush: a writer that answers an error or `Interrupted`,
     /// that takes a part of the line or that unwinds is offered it no second time, the incarnation goes on,
     /// `opened` is still told, and the result carries the open. What the writer answered stays with the writer:
@@ -1601,12 +1619,13 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     pub time: &'r time_namespace::Source<'r>,
 }
 
-/// How an incarnation's open ended: warm, cold or fresh at the `(g, a)` its tenure serves at, or refused.
+/// How an incarnation's open ended: warm, cold or fresh at the `(g, a)` its tenure serves at, with what the
+/// tenure's sequence knows of the host's registrant, or refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opening {
-    Warm(ShardGeneration, ActivatedEpoch),
-    Cold(ShardGeneration, ActivatedEpoch),
-    Fresh(ShardGeneration, ActivatedEpoch),
+    Warm(ShardGeneration, ActivatedEpoch, Option<RegistrantDigests>),
+    Cold(ShardGeneration, ActivatedEpoch, Option<RegistrantDigests>),
+    Fresh(ShardGeneration, ActivatedEpoch, Option<RegistrantDigests>),
     Refused(Cause),
 }
 
@@ -1614,11 +1633,11 @@ impl Opening {
     /// The opening `tenure` makes once its owner is `Live` and its duties are built, at the tenure's `(g, a)`:
     /// warm where its authority carried a warm source, fresh for a fresh role, and cold otherwise.
     pub fn accepted<P: Platform, D>(tenure: &Tenure<'_, P, D>, role: Role) -> Self {
-        let (g, a) = tenure.session();
+        let ((g, a), registrants) = (tenure.session(), tenure.registrants());
         match (tenure.opens_warm(), role) {
-            (true, _) => Self::Warm(g, a),
-            (false, Role::Fresh) => Self::Fresh(g, a),
-            (false, _) => Self::Cold(g, a),
+            (true, _) => Self::Warm(g, a, registrants),
+            (false, Role::Fresh) => Self::Fresh(g, a, registrants),
+            (false, _) => Self::Cold(g, a, registrants),
         }
     }
 }
@@ -1629,6 +1648,11 @@ impl Opening {
 /// write joined reads as a line, which is why [`Composition::opens`] takes a writer that takes a line whole or
 /// takes nothing.
 pub const OPEN: &str = "open ";
+
+/// The text every registrant line begins with: the line an accepted open's driver offers its open writer
+/// ahead of the open's own line ([`Composition::opens`]). It is another tag than [`OPEN`], so the line is no
+/// open to a reader that counts opens.
+pub const REGISTRANT: &str = "registrant ";
 
 pub const UNSTATED: &str =
     "store states no longest request, so its store_deadline_us rests on the deployment's word: ";
@@ -1652,9 +1676,9 @@ impl fmt::Display for OpenLine<'_> {
         write!(f, "{OPEN}volume={volume} incarnation={incarnation} ")?;
         // An accepted open prints the code `OpenReason` holds for it, so the label has one spelling.
         let (opened, g, a) = match self.open {
-            Opening::Warm(g, a) => (OpenReason::OpenedWarm, g, a),
-            Opening::Cold(g, a) => (OpenReason::OpenedCold, g, a),
-            Opening::Fresh(g, a) => (OpenReason::OpenedFresh, g, a),
+            Opening::Warm(g, a, _) => (OpenReason::OpenedWarm, g, a),
+            Opening::Cold(g, a, _) => (OpenReason::OpenedCold, g, a),
+            Opening::Fresh(g, a, _) => (OpenReason::OpenedFresh, g, a),
             Opening::Refused(cause) => {
                 let file = cause.file().map(|name| self.state.join(name));
                 let file =
@@ -1667,11 +1691,49 @@ impl fmt::Display for OpenLine<'_> {
     }
 }
 
-/// Offers `line` with its line feed to `opens` in one `write` call. The writer's answer is dropped here, so its
-/// destructor runs inside the caller's unwind boundary: an error, `Interrupted` or a part taken offers the line
-/// no second time, as `serve`'s recovery line is offered once, where `write_all` would offer it again for as
-/// long as the writer answers `Interrupted`.
+/// The registrant line of an accepted open without its line feed, in the form [`Composition::opens`] states: an
+/// absent digest prints `none`. The type is private to this module, as [`OpenLine`] is.
+#[derive(Debug, Clone, Copy)]
+struct RegistrantLine {
+    volume: VolumeId,
+    incarnation: Incarnation,
+    registrants: RegistrantDigests,
+}
+
+impl fmt::Display for RegistrantLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (volume, incarnation) = (self.volume.as_str(), self.incarnation.get());
+        write!(f, "{REGISTRANT}volume={volume} incarnation={incarnation}")?;
+        let RegistrantDigests { local, own, holder } = self.registrants;
+        for (name, digest) in [("local", Some(local)), ("own", own), ("holder", holder)] {
+            write!(f, " {name}=")?;
+            match digest {
+                Some(digest) => digest.iter().try_for_each(|byte| write!(f, "{byte:02x}"))?,
+                None => f.write_str("none")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Offers `line` with its line feed to `opens` in one `write` call, and directly ahead of the line of an
+/// accepted open that carries its registrants the registrant line, in a call of its own. Each answer of the
+/// writer is dropped here, so its destructor runs inside the caller's unwind boundary: an error, `Interrupted`
+/// or a part taken offers a line no second time, as `serve`'s recovery line is offered once, where
+/// `write_all` would offer it again for as long as the writer answers `Interrupted`. The registrant line's
+/// offer runs inside a boundary of its own, so the open's line is offered whatever that call does.
 fn written(opens: &mut dyn std::io::Write, line: OpenLine<'_>) {
+    if let Opening::Warm(_, _, Some(registrants))
+    | Opening::Cold(_, _, Some(registrants))
+    | Opening::Fresh(_, _, Some(registrants)) = line.open
+    {
+        let registrant = RegistrantLine {
+            volume: line.volume,
+            incarnation: line.incarnation,
+            registrants: *registrants,
+        };
+        let _ = contain(|| drop(opens.write(format!("{registrant}\n").as_bytes())));
+    }
     let mut text = line.to_string();
     text.push('\n');
     let _ = opens.write(text.as_bytes());

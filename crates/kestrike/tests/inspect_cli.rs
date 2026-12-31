@@ -3630,7 +3630,8 @@ mod plan_word {
                  report_deadline_us=100000\nreport_period_us=90000\nclock_error_us=1000\n\
                  preempt_deadline_us=200000\nview_us=50000\nlisting_us=1000000\nstore_deadline_us=5000\n\
                  listing_deadline_us=6000\nvolume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\n\
-                 attachment=i-0123456789abcdef0\n{rates}",
+                 attachment=i-0123456789abcdef0\ntable=kestrike-lab\nregion=us-east-1\nhost=7\n\
+                 store_request_deadline_us=4000\nhost.7=i-0123456789abcdef0\n{rates}",
                 state.display(),
                 dir.join("principals").display()
             );

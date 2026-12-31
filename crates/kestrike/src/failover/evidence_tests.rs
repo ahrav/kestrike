@@ -1,4 +1,6 @@
 use super::bounds::Bounds;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use super::evidence::RegistrantDigests;
 use super::evidence::{Holding, Pair, Registrant, Report, ReservationType, find_from};
 use super::identity::{Epoch, Exhid, Incarnation, Key};
 
@@ -451,4 +453,75 @@ fn ordered_lookups_resume_after_the_last_match_and_wrap() {
     assert_eq!(find(&mut from, 10), Some(10));
     assert_eq!((from, steps.get()), (1, 2));
     assert_eq!(find_from(&[0u8; 0], &mut from, |_| true), None);
+}
+
+/// A pair's digest over a reference vector: the identifier bytes `00` to `0f` and the key
+/// `0x0102030405060708`, whose 24 bytes, the identifier and then the key least significant byte first, hash
+/// under `sha256sum` to the digest written out here. A digest of the key most significant byte first, of the
+/// key ahead of the identifier or of the identifier alone reads otherwise.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[test]
+fn a_pair_s_digest_is_the_sha_256_of_its_identifier_and_then_its_key_least_significant_byte_first()
+{
+    let pair = Pair {
+        exhid: Exhid::new(std::array::from_fn(|at| at as u8)).unwrap(),
+        key: Key::decode(0x0102_0304_0506_0708).unwrap(),
+    };
+    let digits: String = (pair.digest().iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        digits,
+        "4381a17d89bedfe2edb2a70787be6bd6649ea8d9bb8898acc8e061a82b4e8c1d"
+    );
+}
+
+/// What an open's registrant digests name, a row at a time. With no Report they name the local record's pair
+/// alone. The own pair is the first row that carries the local record's identifier, whatever its key: a row
+/// under another key than the local record's reads as that row's pair, which differs from the local one, and a
+/// Report with no such row names none. The holder is the first row with the holder bit under a reservation: a
+/// holder bit on a Report that shows no reservation names none, and neither does a reservation no row holds.
+/// A read that took the own row by the whole pair would name none for the row under another key, and one that
+/// read the holder bit without the reservation's type would name a holder where none holds.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[test]
+fn an_open_s_registrant_digests_name_the_own_row_by_its_identifier_and_the_holder_under_a_reservation()
+ {
+    let (local, moved, other) = (pair(1, 1, 1), pair(1, 1, 2), pair(2, 1, 3));
+    let of = |report: Option<&Report<'_>>| {
+        let digests = RegistrantDigests::of(local, report);
+        assert_eq!(digests.local, local.digest());
+        (digests.own, digests.holder)
+    };
+    assert_eq!(of(None), (None, None), "no Report");
+    let rows = [entry(1, other, false), entry(2, local, true)];
+    let held = (Some(local.digest()), Some(local.digest()));
+    assert_eq!(of(Some(&report(&rows))), held, "the own pair holds");
+    let rows = [
+        entry(1, other, true),
+        entry(2, moved, false),
+        entry(3, local, false),
+    ];
+    let foreign = (Some(moved.digest()), Some(other.digest()));
+    assert_ne!(moved.digest(), local.digest());
+    assert_eq!(
+        of(Some(&report(&rows))),
+        foreign,
+        "the first row of the identifier, under another key, beside another host's holder"
+    );
+    let unreserved = Report {
+        rtype: ReservationType::None,
+        ..report(&rows)
+    };
+    assert_eq!(
+        of(Some(&unreserved)),
+        (Some(moved.digest()), None),
+        "a holder bit with no reservation"
+    );
+    let rows = [entry(1, other, false)];
+    assert_eq!(
+        of(Some(&report(&rows))),
+        (None, None),
+        "no row of the identifier and no holding row"
+    );
 }

@@ -4598,10 +4598,12 @@
             "host::config::tests::a_file_under_a_directory_another_user_can_write_is_refused_with_that_path",
             "host::config::tests::a_line_that_is_no_text_is_refused_by_its_key_or_its_line_behind_the_format_line",
             "host::config::tests::a_load_creates_nothing_at_the_paths_its_file_names",
+            "host::config::tests::a_request_deadline_above_the_store_call_s_deadline_is_refused_by_both_keys",
             "host::config::tests::a_valid_file_loads_into_the_values_the_constructors_accepted",
             "host::config::tests::each_number_is_read_into_the_whole_width_of_its_type",
             "host::config::tests::each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing",
             "host::config::tests::limits_that_disagree_with_the_bounds_name_the_two_agreed_keys",
+            "host::config::tests::negative_control_a_loader_that_takes_a_request_deadline_above_the_store_call_s_fails_the_case",
             "host::config::tests::negative_control_a_loader_that_takes_an_unknown_field_fails_the_table",
             "host::config::tests::the_constructors_refuse_the_limits_the_bounds_and_the_periods",
             "host::config::tests::the_file_rules_admit_a_private_bounded_file_of_root_or_of_the_process",
@@ -11215,8 +11217,10 @@
           ],
           "tests": [
             "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty",
+            "refusal::a_default_build_s_executable_holds_no_name_of_the_store_table_s_client",
             "refusal::a_default_build_whose_standard_error_refuses_the_line_exits_2_and_writes_nothing",
-            "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status"
+            "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status",
+            "refusal::the_search_of_an_executable_finds_each_name_of_the_table_s_client_its_bytes_hold"
           ]
         },
         "owner_service": {

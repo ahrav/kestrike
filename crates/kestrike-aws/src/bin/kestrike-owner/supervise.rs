@@ -426,6 +426,7 @@ impl Supervise<'_> {
             state: &config.state,
             volume,
             instance: config.attachment,
+            host: config.host,
             program: Program {
                 path: program,
                 words: &words,

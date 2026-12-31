@@ -340,6 +340,21 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/config.rs",
+     "symbol": "pub enum ConfigError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/owner_store.rs",
+     "symbol": "pub(crate) fn seeded",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/store.rs",
+     "symbol": "pub fn first_records",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bind/mod.rs",
      "symbol": "fn supervised_agent",
      "sha256": null

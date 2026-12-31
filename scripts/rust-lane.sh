@@ -230,7 +230,8 @@ LAB_CASES=(
   lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment
   lab_tests::the_lab_clock_reads_the_same_trusted_interval_twice
   lab_tests::the_configured_listing_names_the_configuration_s_attachment_for_its_own_volume_alone
-  lab_tests::the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory
+  lab_tests::the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_opens_behind_its_seed
+  lab_tests::the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does_not_take
   lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
   lab_tests::a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline
   lab_tests::init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte
@@ -243,8 +244,9 @@ LAB_CASES=(
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
+  lab_tests::reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other_word_seeds
   lab_tests::an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_2
-  lab_tests::the_act_words_run_over_the_state_directory_s_store_and_report_its_versions
+  lab_tests::the_act_words_run_over_the_configuration_s_store_and_report_its_versions
   lab_tests::an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_own
   lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
   lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest
@@ -257,6 +259,8 @@ LAB_CASES=(
   run::tests::a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::the_environment_of_the_running_host_names_no_builder
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
+  run::tests::a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead_of_the_owner_lock
+  run::tests::the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_lock_the_lift_and_the_table
@@ -264,8 +268,6 @@ LAB_CASES=(
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
-  run::tests::a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_makes_no_lost_one_again
-  run::tests::a_first_start_of_one_owner_that_its_client_would_refuse_makes_no_store
   run::tests::a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_the_mode_of_their_directory
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
@@ -279,6 +281,7 @@ LAB_CASES=(
   run::tests::a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_did_not_unwind
   run::tests::a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period
   run::tests::the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_the_stop_it_raised
+  run::tests::the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_request_too_short
   run::tests::no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle
   run::tests::the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_service_once
   run::tests::the_hook_leaves_the_helper_s_flag_set_until_a_turn_received_the_request
@@ -347,9 +350,9 @@ LAB_CASES=(
 )
 readonly LAB_CASES
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
-# `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
+# `compile_fail` blocks of the store session's open, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
-LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
+LAB_DOC_CASES=("crates/kestrike/src/host/owner_store.rs - host::owner_store::lab_store:3"
   "crates/kestrike/src/net/serving.rs - net::serving::LabStop:1"
   "crates/kestrike/src/host/lab.rs - host::lab:1")
 # With four test threads, the workspace lane fails if any process matched by `UNIT_TEST_PROCESSES` exceeds
@@ -1643,8 +1646,8 @@ workspace() {
   # behind the check of the lab cases and ahead of the lane case, whose refused builds leave the kernel library
   # to build again.
   # The third command runs the kernel crate's documentation cases whose
-  # names hold `host::lab`, `lab_client` or `LabStop`: the `compile_fail` blocks of the lab door, of the lab
-  # client and of the stop guard, which
+  # names hold `host::lab`, `lab_store` or `LabStop`: the `compile_fail` blocks of the lab door, of the store
+  # session's open and of the stop guard, which
   # compile in no other build. A block there that compiles fails its case and the step. The filter selects none
   # of the `compile_fail` doctests that name a lab constructor, which pass only where the cfg is unset, and the
   # pinned stable's rustdoc holds a block to its failure and not to its stated error code. A run that selects
@@ -1754,7 +1757,7 @@ workspace() {
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
-  step lab-doc deadline 3m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  step lab-doc deadline 3m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_store LabStop
   for lab_doc in "${LAB_DOC_CASES[@]}"; do
     passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
     [ "$passed" = "${lab_doc##*:}" ] \

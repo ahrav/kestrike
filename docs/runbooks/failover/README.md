@@ -926,7 +926,7 @@ report exists outside a lab build, whose supervisor, where it built its host
 agent, seals one each second into the file `report` of its state directory,
 and the reconciler's report source answers `Unreachable` for every host
 (`crates/kestrike-reconciler/src/sources.rs`). That file is the report of one
-state directory's lab store, under that directory's host number and key, with
+state directory's lab store, under its configuration's host number, which is the shard record's owner for a configuration of one owner alone, and that directory's key, with
 its volume's entry under the lab store's shard or, on a drive of several
 owners, each range's under a shard of its own: a reader merges no two
 directories' files and reads none as a whole host's. It holds the last report installed, which stays behind a stop, a
@@ -2178,16 +2178,19 @@ gate (`Reconciler::create_first`, `provision_first`, `create_shard`,
 and `retire_spare`), and the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
 gated step that is the change that opens the production gate. A lab build of
-the owner's program has a word for two of these writes, runs only on the lab
+the owner's program has three words that run such writes, runs only on the lab
 host that built it ([RB-activation](RB-activation.md)), and a default build
-refuses both words with status 2:
+refuses each of the three with status 2:
+`kestrike-owner reset --config FILE fresh` runs `Reconciler::create_first`
+behind its reset, for the volume that FILE's state directory maps and with
+FILE's own host as the shard's owner,
 `kestrike-owner retire --config FILE --shard ID --volume ID` runs
 `Reconciler::retire`, and
 `kestrike-owner abandon --config FILE --shard ID --volume ID --others N` runs
 that retirement for the volume the shard's receipt records, where ID names
-it, and then `Reconciler::abandon`. Each works on the file store of the state
-directory that FILE names, as the user that owns the directory, and opens no
-store table. Neither is a production command, so the marks stand. Seven of the nine
+it, and then `Reconciler::abandon`. Each works on the table that FILE names, under the
+watermark log of FILE's state directory and as the user that owns that
+directory. None is a production command, so the marks stand. Seven of the nine
 writes that take no gate take a volume and a shard from their caller as
 separate inputs. `create_first`, the act that creates a shard's first records,
 takes both in the shard record it is given: it creates the volume's record

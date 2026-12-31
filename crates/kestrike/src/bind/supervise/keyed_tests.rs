@@ -509,7 +509,7 @@ fn control_a_shell_that_keeps_the_guard_across_a_start_fails_each_child_took_the
 fn the_agent_s_construction_refuses_a_foreign_time_namespace_as_its_class() {
     let (key, assignment) = fixture_pair();
     let foreign = Source::reading(4_026_531_835);
-    let refused = Sealer::new(&key, &assignment, &foreign).err();
+    let refused = Sealer::new(&key, &assignment, &foreign, super::tests::host()).err();
     assert_eq!(refused, Some(Refused::TimeNamespace));
     let words = [
         (Refused::TimeNamespace, "time namespace"),

@@ -1900,7 +1900,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
         "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
         "  done\n",
-        "  step lab-doc deadline Nm \"${lab_rustdoc[@]}\" test --locked -p kestrike --doc -- host::lab lab_client LabStop\n",
+        "  step lab-doc deadline Nm \"${lab_rustdoc[@]}\" test --locked -p kestrike --doc -- host::lab lab_store LabStop\n",
         "  for lab_doc in \"${LAB_DOC_CASES[@]}\"; do\n",
         "    passed=$(grep -F \"test ${lab_doc%:*} (line \" \"$EVIDENCE/lab-doc.txt\" | grep -cE '\\) - compile fail \\.\\.\\. ok$' || true)\n",
         "    [ \"$passed\" = \"${lab_doc##*:}\" ] \\\n",
@@ -1960,7 +1960,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     assert_eq!(
         held,
         [
-            ("crates/kestrike/src/soak/store.rs", 3),
+            ("crates/kestrike/src/host/owner_store.rs", 3),
             ("crates/kestrike/src/net/serving.rs", 1),
             ("crates/kestrike/src/host/lab.rs", 1)
         ]

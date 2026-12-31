@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's, whatever reach that record states): the displaced volume of a flip that committed and whose retirement did not finish, the displaced volume of a completed generation change of a single-reach shard that its own record names, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). A volume that [RB-correlated-hold step 2](RB-correlated-hold.md#step-2-read-the-held-receipt) names by its shard's receipt is in scope whatever EC2 lists it as: the created volume of a receipt at or below its shard record's generation, which refuses that shard's replacement until the volume reads retired. Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -358,12 +358,13 @@ the record again (`stepped` in `host/duties.rs`).
   command that reaches it.
   A lab build of the owner's program runs the act by one word,
   `kestrike-owner retire --config FILE --shard ID --volume ID`. It runs only on the lab host that built it
-  ([RB-activation](RB-activation.md)). The word works on the file store of the state directory that FILE names and
-  opens no store table, and a default build refuses it with status 2, so the mark stands. The word does not refuse a
+  ([RB-activation](RB-activation.md)). The word works on the table that FILE names, under the watermark log of
+  FILE's state directory, and a default build refuses it with status 2, so the mark stands. The word does not refuse a
   volume that a pending receipt records as created on a shard of shared reach; the Global abort does. It takes that
-  directory's owner lock: beside a running owner, or a second word, it ends with status 1 and reads no record. A store
-  that holds no record of the volume ends it with status 1 and `failed Store(Absent)`, as the store of a fresh `init`
-  does. Its line gives the version at which it read each record and the version at which it wrote it, `not written`
+  directory's owner lock: beside a running owner, or a second word, it ends with status 1 and reads no record. A table
+  that holds no record of the volume ends it with status 1 and `failed Store(Absent)`. A state directory that holds no
+  watermark log, as one in which no `reset --config FILE` has come as far as its last act, ends it with status 1 and a line that
+  names that word, with no record read. Its line gives the version at which it read each record and the version at which it wrote it, `not written`
   for a record that it did not write, and `already retired` for a volume that was retired before. Status 0 is an act
   that ran to its end, 1 a refusal or a failure that left no write open, 2 a refused command line or configuration, 8
   an act that ran to its end whose line standard output refused, and 12 a write whose outcome stayed open, which the

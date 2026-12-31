@@ -170,7 +170,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
@@ -2554,14 +2554,18 @@ pub struct Hosted {
     file: Option<Asking>,
 }
 
-/// An `Ok(())` result means the configuration at `path` admits a plan for `recovery` and `mapped`.
+/// An `Ok(())` result means the loaded configuration `config` admits a plan for `recovery` and `mapped`: the
+/// plan's part of the judgment a reader makes of the file a next start loads, behind that reader's load.
 ///
 /// # Errors
 ///
-/// `judged` formats load errors with `Debug` and planning errors with `Display`.
-pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Result<(), String> {
-    let config = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
-    (Plan::starting(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
+/// `judged` formats planning errors with `Display`.
+pub fn judged(
+    config: &Config,
+    recovery: CpuSet,
+    mapped: Option<&NvmeBinding>,
+) -> Result<(), String> {
+    (Plan::starting(config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
 }
 
 /// What the owner's thread wakes the reader for.

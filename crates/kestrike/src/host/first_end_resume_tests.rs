@@ -223,7 +223,7 @@ pub(super) fn resumed_through<S: crate::storage::store::Store, R>(
             );
             assert_eq!(
                 Opening::accepted(&tenure, Role::Restart),
-                Opening::Cold(generation, epoch),
+                Opening::Cold(generation, epoch, tenure.registrants()),
                 "{behind:?}"
             );
             tenure
@@ -575,7 +575,7 @@ fn a_restart_whose_self_preempt_unregisters_its_caller_is_resumed_cold_at_the_ne
             assert_eq!(epoch.get(), 6, "the session of the resume's own bump");
             assert_eq!(
                 Opening::accepted(&tenure, Role::Restart),
-                Opening::Cold(generation, epoch)
+                Opening::Cold(generation, epoch, tenure.registrants())
             );
             assert!(tenure.warm().is_none() && !tenure.opens_warm());
             let own_session = (generation.get() << 32) | u64::from(epoch.get());

@@ -943,65 +943,6 @@ fn a_single_reach_shard_record_refuses_without_a_bump() {
     }
 }
 
-#[test]
-fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_serves_its_kind_alone()
- {
-    use crate::bind::DeviceKind;
-    use crate::storage::device::assume_supplies;
-    let volume = crate::bind::serial_of("vol-0a").unwrap();
-    let rows = [
-        (
-            DeviceKind::Nvme,
-            0xcd01,
-            Reach::Instance,
-            "AWS1F2E3D4C5B6A7980",
-        ),
-        (DeviceKind::Hdd, 0x8061, Reach::Attached, volume.as_str()),
-    ];
-    for (kind, device, reach, serial) in rows {
-        let other = match kind {
-            DeviceKind::Nvme => DeviceKind::Hdd,
-            _ => DeviceKind::Nvme,
-        };
-        let state = state(&format!("lab-owner-{kind}"));
-        let nvme = crate::soak::bound_tests::binding(kind, device, serial);
-        let mappings = Mappings {
-            nvme: Some(nvme.clone()),
-            ..crate::bind::mappings_tests::sample(None)
-        };
-        mappings.write(&state.join("mappings")).unwrap();
-        let mut lock = lock(&state);
-        let refused = Err(format!(
-            "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: SingleReachCheck::Unsupplied"
-        ));
-        assert_eq!(
-            owner_client(&mut lock, &nvme, 0).map(drop),
-            refused,
-            "{kind}"
-        );
-        let beside = assume_supplies(other);
-        assert_eq!(
-            owner_client(&mut lock, &nvme, 0).map(drop),
-            refused,
-            "{kind} beside {other}"
-        );
-        drop(beside);
-        assert!(
-            !state.join(STORE_DIR).exists(),
-            "{kind}: no store directory"
-        );
-        let _assumed = assume_supplies(kind);
-        open(&mut lock, &nvme).expect("the soak's first run creates the record");
-        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme, 0).unwrap();
-        let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
-        assert_eq!(read.value().reach, reach, "{kind}");
-        drop(client);
-        drop(lock);
-        fs::remove_file(state.join("mappings")).unwrap();
-        remove(&state);
-    }
-}
-
 /// A shard record in the version-1 layout, the same fields with `beat` in place of the cut, namespace and
 /// ancestry, refuses the run with the conditional format step before any write, and the record keeps its bytes.
 #[test]
@@ -6803,7 +6744,7 @@ fn the_first_record_of_one_owner_s_volume_states_the_reach_of_its_device_and_ope
         ("nvme", local_drive(), Reach::Instance),
     ] {
         let state = state(&format!("one-first-{row}"));
-        let mut held = lock(&state);
+        let held = lock(&state);
         drive.write(&crate::bind::mappings_path(&state)).unwrap();
         let nvme = drive.nvme.clone().unwrap();
         let layout = crate::failover::sim::layout();
@@ -6821,8 +6762,9 @@ fn the_first_record_of_one_owner_s_volume_states_the_reach_of_its_device_and_ope
             (&*nvme.volume, reach, 0),
             "{row}"
         );
-        let _assumed = crate::storage::device::assume_supplies(nvme.kind);
-        let (_, mut client, (shard, ..)) = owner_client(&mut held, &nvme, 0).unwrap();
+        let store = RangesStore::open(&held, 1).unwrap();
+        let (mut client, (shard, ..)) = store.client(0).unwrap();
+        drop(store);
         let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
         assert_eq!(
             *read.value(),
@@ -10729,123 +10671,4 @@ fn a_first_run_leaves_a_watermark_another_program_put_at_its_name_behind_the_run
          with the seed's staged file standing beside the watermark as a crash behind the refusal leaves \
          it, the next run's answer and the names behind it"
     );
-}
-
-fn layout_of(units: u64) -> crate::failover::records::Layout {
-    crate::failover::records::Layout {
-        units,
-        slots: 4,
-        slot_units: 403,
-        entries: 16_448,
-    }
-}
-
-fn volume_bytes(volume: &str, units: u64) -> Vec<u8> {
-    let record = crate::failover::records::VolumeRecord {
-        volume: VolumeId::new(volume).unwrap(),
-        layout: layout_of(units),
-        ..crate::failover::fresh::tests::volume_record()
-    };
-    record.encode()
-}
-
-fn bound_to(volume: &str) -> NvmeBinding {
-    NvmeBinding {
-        volume: volume.to_owned(),
-        ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
-    }
-}
-
-#[test]
-fn a_lookup_ahead_of_the_plan_reads_the_layout_of_its_volume_s_record_beside_a_held_store_and_none_where_no_record_stands()
- {
-    let state = state("plan-lookup");
-    let (own, other) = (bound_to("vol-0a"), bound_to("vol-0b"));
-    assert_eq!(recorded_layout(&state.join("absent"), &own), Ok(None));
-    assert_eq!(recorded_layout(&state, &own), Ok(None));
-    let mut held = lock(&state);
-    volume_session(&mut held, "vol-0a").unwrap();
-    assert_eq!(recorded_layout(&state, &own), Ok(None));
-    let (dir, owner) = store_dir(&held).unwrap();
-    let mut store = LocalStore::over(dir, owner).unwrap();
-    let key = Key::Volume(VolumeId::new("vol-0a").unwrap());
-    assert_eq!(
-        store.write(&key, &Write::Create(volume_bytes("vol-0a", 18_008))),
-        Outcome::Committed(Version::FIRST)
-    );
-    // The owner lock and the store directory's lock are both held here.
-    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(18_008))));
-    assert_eq!(recorded_layout(&state, &other), Ok(None));
-    let later = Write::Exact {
-        expect: Version::FIRST,
-        value: volume_bytes("vol-0a", 67_160),
-    };
-    assert!(matches!(store.write(&key, &later), Outcome::Committed(_)));
-    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(67_160))));
-    assert_eq!(
-        recorded_layout(&state, &bound_to("0a")),
-        Err("soak store: the mappings' volume ID".to_owned())
-    );
-    drop(store);
-    drop(held);
-    remove(&state);
-}
-
-#[test]
-fn a_lookup_ahead_of_the_plan_refuses_a_record_it_cannot_read_whole_as_its_volume_s() {
-    const READ: &str = "soak store: the volume record ahead of the plan";
-    let state = state("plan-lookup-refused");
-    let own = bound_to("vol-0a");
-    let mut held = lock(&state);
-    volume_session(&mut held, "vol-0a").unwrap();
-    let (dir, owner) = store_dir(&held).unwrap();
-    let mut store = LocalStore::over(dir, owner).unwrap();
-    let key = Key::Volume(VolumeId::new("vol-0a").unwrap());
-    // A record of another volume under this volume's name.
-    assert_eq!(
-        store.write(&key, &Write::Create(volume_bytes("vol-0b", 18_008))),
-        Outcome::Committed(Version::FIRST)
-    );
-    assert_eq!(
-        recorded_layout(&state, &own),
-        Err(format!(
-            "{READ}: the record names another volume than vol-0a"
-        ))
-    );
-    // An item that is no volume record.
-    let path = store.path(&key);
-    let item = Item {
-        version: Version::FIRST,
-        value: b"no record".to_vec(),
-    };
-    Mappings::write_bytes(&path, &slot(0, &item)).unwrap();
-    let refused = recorded_layout(&state, &own).unwrap_err();
-    assert!(
-        refused.starts_with(&format!("{READ}: ")) && !refused.contains("names another"),
-        "{refused}"
-    );
-    // A file whose slots hold no item.
-    Mappings::write_bytes(&path, b"torn").unwrap();
-    let refused = recorded_layout(&state, &own).unwrap_err();
-    assert!(refused.starts_with(&format!("{READ}: ")), "{refused}");
-    // A whole record in a file of another mode.
-    Mappings::write_bytes(
-        &path,
-        &slot(
-            0,
-            &Item {
-                version: Version::FIRST,
-                value: volume_bytes("vol-0a", 18_008),
-            },
-        ),
-    )
-    .unwrap();
-    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(18_008))));
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    let refused = recorded_layout(&state, &own).unwrap_err();
-    assert!(refused.starts_with(&format!("{READ}: ")), "{refused}");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    drop(store);
-    drop(held);
-    remove(&state);
 }

@@ -1628,7 +1628,7 @@ impl<S: Store, L: WatermarkLog> Prepared<S, L> {
 
 /// The reach of the device kind and PCI identity `nvme` records: its single reach, or `Shared` for a kind whose
 /// ownership mechanism is NVMe reservations.
-pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
+pub(crate) fn reach(nvme: &NvmeBinding) -> Reach {
     match exclusion(nvme.kind.name(), nvme.pci) {
         Some(Exclusion::SingleReach(reach)) => reach,
         Some(Exclusion::Reservations) | None => Reach::Shared,
@@ -1651,7 +1651,7 @@ pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, S
     open_held(lock, held, nvme)?.activate()
 }
 
-fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
+pub(crate) fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
     let broken = unattached(nvme);
     if broken == Some(Unattached::Kind) {
         return Err(refusal(Unattached::Kind, nvme));
@@ -1706,53 +1706,6 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
     let volume = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let (dir, owner) = store_dir(lock)?;
     open_in(dir, owner, &volume, reach)
-}
-
-/// `recorded_layout` performs a lock-free, read-only lookup of the layout for `nvme.volume` in the store under
-/// `state`.
-///
-/// # Errors
-///
-/// `recorded_layout` returns an error if `VolumeId::new` rejects `nvme.volume`. `recorded_layout` propagates every
-/// state-directory metadata error. It treats `NotFound` as `Ok(None)` when opening the state directory or resolving
-/// the store directory.
-pub fn recorded_layout(
-    state: &Path,
-    nvme: &NvmeBinding,
-) -> Result<Option<crate::failover::records::Layout>, String> {
-    use crate::failover::records::{Record, VolumeRecord};
-    use crate::storage::store::Tracked;
-    const READ: &str = "soak store: the volume record ahead of the plan";
-    let failed = |error: io::Error| format!("{READ}: {}", worded(&error));
-    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    let volume = VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
-    let key = Key::Volume(volume);
-    let state = match HeldDir::open(state) {
-        Ok(state) => state,
-        Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(failed(error)),
-    };
-    let owner = state.0.metadata().map_err(failed)?.uid();
-    let store = (state.held()).and_then(|held| HeldDir::within(&held, STORE_DIR));
-    let store = match store {
-        Ok(store) => store,
-        Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(failed(error)),
-    };
-    let held = store.held().map_err(failed)?;
-    let opened = LocalStore::open_in(&held, owner, &record_name(&key), false);
-    let Some(file) = opened.map_err(failed)? else {
-        return Ok(None);
-    };
-    let (_, item) = record_in(&file).map_err(failed)?;
-    match VolumeRecord::decode(&item.value) {
-        Ok(record) if record.names(&key) => Ok(Some(record.layout)),
-        Ok(_) => Err(format!(
-            "{READ}: the record names another volume than {}",
-            nvme.volume
-        )),
-        Err(error) => Err(format!("{READ}: {error:?}")),
-    }
 }
 
 fn unopened(error: io::Error, store: &Path) -> Unopened {
@@ -2324,159 +2277,9 @@ pub(crate) fn reconciler_client(
     Ok((client, Shard::new(SHARD).expect("nonzero shard")))
 }
 
-/// What a lab client's requests name: the store's one shard, its owner's host and its namespace.
+/// What a client of the ranges' store names: its owner's shard, the store's one host and its namespace.
 #[cfg(any(test, kestrike_lab))]
 type Named = (Shard, Host, Namespace);
-
-/// The file store's client for a lab owner, over the store directory of the locked state directory, with the
-/// store's one shard, its owner's host and its namespace. It is the test build's gated client with no scripted
-/// wrapper and with a store value of its own, where that client shares one among the clients of a directory
-/// in its process: it preserves the shard record's presence and contents and creates no record, so a store with no
-/// shard record stays without one. The constructor takes `lock` exclusively for the client's life and returns
-/// the shared view of it beside the client: the lock outlives the client, the caller reads the mappings, the
-/// local records and the disk through the view while the client lives, and no second call takes the lock
-/// until the client and the view are gone, so a lock has one client at a time. This borrow excludes a second
-/// client over this lock value and holds neither condition below. The file lock excludes every other writer,
-/// another process's among them, only while two conditions hold, each the caller's duty, which no type
-/// holds. The state directory's `bind.lock` entry stays bound to the file the lock was taken on, from the
-/// acquisition's open until no guard of the lock is held, under maintenance that runs as the directory's
-/// owner as well: `OwnerLock::acquire` compares the entry with the file it locked once, so behind a replaced
-/// entry a second acquisition locks the new file and its client reaches the same store directory. And the store
-/// directory stays under its name in the locked state directory from this call's open through the client's
-/// last use: a directory moved under another state directory is reached under that directory's lock as
-/// well, while this client keeps writing the directory it opened.
-/// Where a condition breaks while this client lives, the store directory's own lock still stands
-/// (DIRECTORY-LOCK): the client's store value holds it from this call until the client drops, and a second
-/// store value over the same directory, in this process or in another, fails to open meanwhile.
-/// The store's exact-version write and the watermark log's slot table are right only with one writer: two
-/// clients over one directory can acknowledge one bump twice or lose a mark. The client is `Send`, so a lane
-/// thread of a scope the lock outlives can own it while the caller's thread keeps the view.
-/// The store's requests reach files of this host alone, so one host reads and writes it.
-///
-/// The call itself works, and not the client's first request. It reads the mappings record of the locked
-/// directory. It creates the store directory where it is absent and syncs the state directory. It opens the
-/// shard record's file and, where one is there, syncs that file's data and reads the record. Over a store
-/// with neither shard record nor watermark it writes the watermark's first form. It then reads the
-/// watermark, writes its bytes back and syncs the file's data and the store directory, so the watermark the
-/// client works under is durable ahead of its first request. A caller that owes a status ahead of its first
-/// store read builds the client behind that status. Behind the store directory's open and ahead of the shard
-/// record's, the call takes the store directory's lock with no wait.
-///
-/// Three functions are refused, each by the borrow the constructor takes: one that drops the lock ahead of
-/// its client, one that calls the constructor a second time while the first client lives, and one that
-/// passes a shared borrow of the lock, under which a second call would compile. The blocks are compiled
-/// where this item is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds
-/// none of them:
-///
-/// ```compile_fail,E0505
-/// fn outlives(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let client = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
-///     drop(lock);
-///     drop(client);
-/// }
-/// ```
-///
-/// ```compile_fail,E0499
-/// fn twice(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let first = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
-///     let second = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
-///     drop(first);
-///     drop(second);
-/// }
-/// ```
-///
-/// ```compile_fail,E0308
-/// fn shared(lock: &kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     drop(kestrike::host::lab::lab_client(lock, nvme, 0));
-/// }
-/// ```
-///
-/// # Errors
-///
-/// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
-/// line names it:
-///
-/// 2. A mapping the driver does not attach, with the text of the bound soak's own open, so a record whose
-///    kind and identity state no ownership mechanism yields no client. Of a mapping that breaks several of
-///    these, the refusal returned is the first of: a kind the driver does not attach; a volume ID that is
-///    not a canonical `vol-` name, with the text `soak store: the mappings' volume ID`, which refuses a
-///    spelling the driver's identity rule alone would take; a kind and serial whose identity row the driver
-///    refuses for the volume; a namespace ID that names no single namespace; and a sector size and capacity
-///    no attach accepts.
-/// 3. A mappings record of the locked directory that does not read, that records no NVMe binding, or whose
-///    NVMe binding differs from `nvme` in any field, so the binding judged equals the one that record holds
-///    when the call reads it. Equal values do not show which bind or which boot produced `nvme`: the call
-///    checks neither the record's instance nor its boot, so an equal binding of an earlier bind or of
-///    another directory is admitted.
-///
-/// These three stand ahead of the store directory. Then, each with the soak store's
-/// text: a state directory or a store directory the store's rule refuses; a store directory whose lock another
-/// store value holds; a shard record or a watermark that does not load; a shard record absent while the
-/// watermark holds its mark; and a watermark log that `Client::open` refuses.
-#[cfg(kestrike_lab)]
-pub fn lab_client<'l>(
-    lock: &'l mut OwnerLock,
-    nvme: &NvmeBinding,
-    call_us: u64,
-) -> Result<
-    (
-        &'l OwnerLock,
-        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
-        Named,
-    ),
-    String,
-> {
-    owner_client(lock, nvme, call_us)
-}
-
-#[cfg(any(test, kestrike_lab))]
-fn servable(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
-    let single = reach(nvme);
-    if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
-        let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
-        return Err(format!(
-            "the mappings record kind {} on reach {single:?}, which this build's device acceptance does not serve: {check}",
-            nvme.kind
-        ));
-    }
-    attachable(nvme)?;
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
-    if recorded.nvme.as_ref() != Some(nvme) {
-        return Err(
-            "soak store: the mappings of the locked state directory record another binding"
-                .to_owned(),
-        );
-    }
-    Ok(())
-}
-
-#[cfg(any(test, kestrike_lab))]
-fn owner_client<'l>(
-    lock: &'l mut OwnerLock,
-    nvme: &NvmeBinding,
-    call_us: u64,
-) -> Result<
-    (
-        &'l OwnerLock,
-        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
-        Named,
-    ),
-    String,
-> {
-    let lock: &'l OwnerLock = lock;
-    servable(lock, nvme)?;
-    let (dir, owner) = store_dir(lock)?;
-    let store = LocalStore::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
-    let (log, _) = seeded(&store, &[shard_of(0)]).map_err(Unopened::text)?;
-    let dir = log.dir.clone();
-    let shard = Shard::new(SHARD).expect("nonzero shard");
-    let host = Host::new(HOST).expect("nonzero host");
-    let store = Paced::over(store, call_us);
-    let client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()).text())?;
-    Ok((lock, client, (shard, host, NAMESPACE)))
-}
 
 /// Owners share a single store at the drive's root. The root's `OwnerLock` must outlive `RangesStore<'l>`.
 #[cfg(any(test, kestrike_lab))]
@@ -2492,11 +2295,6 @@ pub type LabRangesStore<'l> = RangesStore<'l>;
 
 #[cfg(any(test, kestrike_lab))]
 impl<'l> RangesStore<'l> {
-    pub fn of_one_owner(lock: &'l OwnerLock, nvme: &NvmeBinding) -> Result<Self, String> {
-        servable(lock, nvme)?;
-        Self::open(lock, 1)
-    }
-
     pub fn open(root: &'l OwnerLock, owners: u8) -> Result<Self, String> {
         let (dir, owner) = store_dir(root)?;
         let shards: Vec<Shard> = (0..owners).map(shard_of).collect();
@@ -2621,7 +2419,8 @@ fn authority(name: &[u8]) -> bool {
 }
 
 /// Whether `name` is one of the volume's local records in the state directory, in any ASCII case: the
-/// authority record, its staging entry, a retained refusal or a single-reach hold.
+/// authority record, its staging entry, a retained refusal, a single-reach hold, or an entry of the store
+/// session's watermark log (`host::owner_store::log_entry`).
 #[cfg(any(test, kestrike_lab))]
 fn local_record(name: &std::ffi::OsStr) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -2629,7 +2428,10 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
     let retained = |prefix: &str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
     };
-    authority(name) || retained(REFUSAL_PREFIX) || retained(UNCONFIRMED_PREFIX)
+    authority(name)
+        || retained(REFUSAL_PREFIX)
+        || retained(UNCONFIRMED_PREFIX)
+        || crate::host::owner_store::log_entry(name)
 }
 
 /// The order a reset removes the store directory's entries in: the last one stands until the local records
@@ -3159,10 +2961,17 @@ fn unguarded(
     ))
 }
 
-/// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
+/// Empties the volume's records under the locked state directory, for the start of a lab cycle. The store
+/// directory it empties is the file store's: the one the soak's bound run writes under its state directory,
+/// and the one a lab owner of an earlier build left, since a lab owner's own store is its table, whose
+/// records no reset removes. In order,
 /// behind the sync of the state directory that [`store_dir`] makes: a look at each of the two names the next
 /// open reads, the shard record's and the watermark's, in the store directory, by which [`reset_order`]
-/// tells the entry that stands last; the records of the store directory but
+/// tells the entry that stands last; the entries of the owner's store session's watermark log in the state
+/// directory (`host::owner_store::log_entry`), the log first, each with a sync of the state directory: the
+/// records of the store that session reads are none of a reset's to remove, so behind a cut of the reset
+/// the absent log is what the session's next open refuses, until a reset has recorded a new log as its
+/// last act, behind these removals and its emptying in place; the records of the store directory but
 /// the last of [`reset_order`], with a sync of the store directory behind the first; the authority record and
 /// its staging entry ([`authority`]), each with a sync of the state directory; a look at the authority
 /// record's name, behind which the reset goes on only where the name links nothing; the refusals and holds
@@ -3333,18 +3142,25 @@ pub(crate) fn emptied_with(
         Some((guard, ahead)) => (Some(guard), ahead),
         None => (None, &names[..]),
     };
+    // What stands of the store while the local records go.
+    let stands = match guard {
+        Some(guard) => format!("the store's last entry {guard:?} stands"),
+        None => "the store directory is empty".to_owned(),
+    };
+    // The session's watermark log goes ahead of every other entry: a reset does not remove the records of
+    // the store two hosts read, so behind a cut of it the absent log is what the session's next open
+    // refuses, until a reset has recorded a new log as its last act.
+    let mut removed = 0;
+    for (at, local) in local.iter().enumerate() {
+        removed += of_owner(at, local.logs_removed(&stands))?;
+    }
     for (at, name) in ahead.iter().enumerate() {
         unlinked(name)?;
         if at == 0 {
             synced()?;
         }
     }
-    let mut removed = ahead.len();
-    // What stands of the store while the local records go.
-    let stands = match guard {
-        Some(guard) => format!("the store's last entry {guard:?} stands"),
-        None => "the store directory is empty".to_owned(),
-    };
+    removed += ahead.len();
     // The authority record goes ahead of what was retained for it, so no cut leaves an authority record
     // without its refusal or its hold, and the retained refusals and holds go only behind a look that finds
     // the record's name linking nothing: a look that finds an entry, or that fails otherwise, leaves them and
@@ -3394,6 +3210,8 @@ type Recorded = (std::ffi::OsString, (u64, u64));
 #[cfg(any(test, kestrike_lab))]
 struct LocalRecords<'d> {
     state: &'d crate::bind::HeldDirectory,
+    /// The entries of the store session's watermark log, the log itself first.
+    logs: Vec<std::ffi::OsString>,
     records: Vec<std::ffi::OsString>,
     retained: Vec<std::ffi::OsString>,
     judged: std::collections::BTreeMap<std::ffi::OsString, File>,
@@ -3440,9 +3258,15 @@ impl<'d> LocalRecords<'d> {
             recorded.push((name.clone(), (entry.dev(), entry.ino())));
             judged.insert(name.clone(), pinned);
         }
+        // The entries of the store session's watermark log, the log itself first; the authority record and
+        // its staging entry; and what was retained for the record.
+        let (mut logs, local): (Vec<_>, Vec<_>) = (local.into_iter())
+            .partition(|name| crate::host::owner_store::log_entry(name.as_bytes()));
+        logs.sort_by_key(|name| *name != crate::host::owner_store::WATERMARK_NAME);
         let (records, retained) = (local.into_iter()).partition(|name| authority(name.as_bytes()));
         Ok(Self {
             state,
+            logs,
             records,
             retained,
             judged,
@@ -3457,6 +3281,15 @@ impl<'d> LocalRecords<'d> {
                 "local records: the entry {name:?} is not removed or its removal is unconfirmed, and {stands}; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
             )
         })
+    }
+
+    /// Removes the entries of the store session's watermark log, the log itself first, and returns their
+    /// count.
+    fn logs_removed(&self, stands: &str) -> Result<usize, String> {
+        for name in &self.logs {
+            self.gone(name, stands)?;
+        }
+        Ok(self.logs.len())
     }
 
     fn removed(&self, stands: &str) -> Result<usize, String> {

@@ -25,12 +25,14 @@ pub(crate) enum End {
     Stopped = 0,
     /// The start ended short behind an accepted command line, configuration and key file, with no device left
     /// in reach of memory and ahead of every open: ahead of its plan where the thread's permitted CPUs or its
-    /// own CPU do not read or it is permitted no second CPU; at its storage or its output streams; at its
+    /// own CPU do not read or it is permitted no second CPU, or where the configuration's table does not open
+    /// or does not answer the read of the volume's record; at its storage or its output streams; at its
     /// thread's bind, its stop guard or the owner lock; at the mark's lay, a listed host whose boot id does
     /// not read among them; at the mappings, the assignment, the store's client or the incarnation's inputs;
     /// or at a bring-up that was refused with nothing in reach.
     Failed = 1,
-    /// The command line, the configuration, the key file or a value the start is planned from is refused, or the build
+    /// The command line, the configuration, the key file or a value the start is planned from is refused,
+    /// the layout among them where the configuration's table holds no record of the volume, or the build
     /// names another host as its builder.
     Refused = 2,
     /// The incarnation ended for a cause the next one resolves from the records, or left its park so.
