@@ -219,7 +219,19 @@ impl Manifest {
         }
     }
 
-    fn suffix_step(&mut self, step: &str) -> Result<(), String> {
+    /// The model's `certify`, which raises one end. A step raises the reserved end in the write of a certified end, to
+    /// `bounds.step` blocks past the head, so this one asks for the blocks up to the reserved end as it stands.
+    fn certify_alone(&mut self) -> Result<(), String> {
+        let reaches = |log: &mut SuffixLog| log.recorded().end - log.head();
+        let step = self.storage.with_suffix(reaches).unwrap();
+        let bounds = SuffixBounds {
+            step,
+            ..self.bounds
+        };
+        self.suffix_step("a certify", bounds)
+    }
+
+    fn suffix_step(&mut self, step: &str, bounds: SuffixBounds) -> Result<(), String> {
         let next = self.read.version().next();
         let tenure = (self.read.clone(), self.session.target());
         let (read, signals) = suffix_step_under_refused_bounds(
@@ -227,7 +239,7 @@ impl Manifest {
             &mut self.set,
             tenure,
             &self.storage,
-            self.bounds,
+            bounds,
         );
         self.read = read.map_err(|error| format!("suffix step: {error:?}"))?;
         signals.ok_or("suffix step sampled no attached log")?;
@@ -704,8 +716,8 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
                     let first = image.len() / IO_UNIT - BLOCKS as usize;
                     image[(first + unit) * IO_UNIT + IO_UNIT / 2] ^= 1;
                 }
-                "certify" => manifest.suffix_step("a certify")?,
-                "extend" => manifest.suffix_step("an extend")?,
+                "certify" => manifest.certify_alone()?,
+                "extend" => manifest.suffix_step("an extend", manifest.bounds)?,
                 "lose" if manifest.storage.with_suffix(|log| log.idle()).unwrap() => {
                     let closes = |log: &mut SuffixLog| {
                         log.close();
