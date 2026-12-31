@@ -1,0 +1,11 @@
+# 2026-12-31. A PUT refused for the journal behind its written body counts with those refused ahead of it
+
+`entries.put_refusals.journal` of the host's report holds both counts of the
+owner: PUTs refused ahead of their grant, and PUTs whose body was written and
+whose record found no journal room by the end of its wait (`record_refused`).
+
+Reason: the client reads the same status for both, and an operator asks one
+question of the field: how many PUTs did a full journal refuse? A field of its
+own would have raised the report's schema number for a share that the owner's PUT
+report states already. The field's sentence changed and its place did not, so the
+schema stays 16.
