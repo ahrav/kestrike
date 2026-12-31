@@ -434,6 +434,11 @@ fn a_reaping_poll_at_limit_one_takes_one_completion_and_rings_no_command_written
     );
 }
 
+/// A reaping poll that writes a request from the library's own queue leaves it unrung. A queue pair of 8
+/// entries holds 6 commands at a time, so the library writes six of seven submits and queues the seventh, and
+/// the ordinary poll rings the doorbell to 6. The controller answers the first command. A reaping poll at
+/// limit 1 takes that completion, runs its callback and writes the queued request with the doorbell left at
+/// 6, and the ordinary poll behind it rings it to 7. Reaping polls of the six other answers end the rest.
 #[test]
 fn a_reaping_poll_leaves_a_queued_request_it_writes_unrung() {
     assert_eq!(
@@ -445,6 +450,10 @@ fn a_reaping_poll_leaves_a_queued_request_it_writes_unrung() {
     );
 }
 
+/// Behind a reaping poll that returned an error, the ordinary poll rings a command written since. The probe
+/// fails the controller, and a reaping poll at limit 1 of its queue pair returns `-ENXIO`, -6. The probe
+/// resets the controller and submits a command on the same queue pair: the doorbell reads 0, the ordinary
+/// poll rings it to 1, and a reaping poll takes the command's completion and runs its callback, with no error.
 #[test]
 fn an_ordinary_poll_rings_behind_a_reaping_poll_that_returned_an_error() {
     assert_eq!(

@@ -2543,7 +2543,14 @@ fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behi
     );
 }
 
-/// Reaping part of a split read triggers another take even when the current take completes zero reads.
+/// A take whose reaping pick took the ends of parts is busy though it ended no read, so the taking goes on to
+/// the take that ends the reads. The soak runs over the shipped driver of the kind `hdd` on its scripted native
+/// layer. Eight reads of one command each are due, and the driver sent each as four requests. The script
+/// orders the 32 requests by address and lets each completion poll find eight finished, one part of every
+/// read. The ordinary pick of the deadline's poll takes the eight first parts and ends no command, so the
+/// table holds eight commands behind the poll and the bound is nine takes. Two takes reap eight parts each and
+/// end no read, and the third reaps the last parts, which end all eight: one ordinary poll, three reaping
+/// polls, every read credited.
 #[test]
 fn eight_due_reads_that_the_hdd_driver_splits_in_four_parts_are_credited_behind_takes_that_end_no_read()
  {
