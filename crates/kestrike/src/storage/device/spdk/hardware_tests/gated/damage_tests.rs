@@ -38,7 +38,9 @@ use super::instants::Given;
 use super::owner::{TIME_CEILING_NS, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, shape, shard_read, tenured_by};
 use super::status;
-use crate::failover::records::{Ancestry, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks};
+use crate::failover::records::{
+    Ancestry, Layout, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
+};
 use crate::failover::report::{Damage, Metadata, Phase, Retention, VolumeEntry};
 use crate::host::link::Status;
 use crate::storage::{BufferArena, IO_UNIT};
@@ -513,9 +515,10 @@ fn edited(text: &str, edit: impl Fn(&mut Value)) -> Option<String> {
 }
 
 /// P-DM-1. The step changes the four bytes behind the header's bound in one unit, and that unit is the recorded one;
-/// the word `none` changes no byte of the device.
+/// the word `none` changes no byte of the device. Over a volume record whose prefix ends inside the slot the step
+/// refuses, since the slot's later units are payload there.
 ///
-/// Rejects a step that damages nothing and one that writes outside its target.
+/// Rejects a step that damages nothing, one that writes outside its target and one that writes past the prefix.
 #[test]
 fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_changes_no_byte() {
     use Word::{CheckpointUnit, JournalCertified, JournalUncertified};
@@ -569,6 +572,20 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
                 (sum(&pristine), sum(&behind)),
                 "{word:?}"
             );
+        }
+        cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+        let units = layout.prefix_unit(named.slot, 1).unwrap();
+        let short = Stored {
+            shard,
+            layout: Layout { units, ..layout },
+        };
+        for word in Word::ALL {
+            let found = damage::struck(&mut cell.rig, &short, &cell.cycle.acts, word);
+            let Err(Unstruck::Refused(why)) = &found else {
+                panic!("{left:?} {word:?} over a prefix that ends in the slot: {found:?}");
+            };
+            assert!(why.contains("BelowFloor"), "{left:?} {word:?}: {why}");
+            assert!(cell.device() == pristine, "{left:?} {word:?}");
         }
     }
 }

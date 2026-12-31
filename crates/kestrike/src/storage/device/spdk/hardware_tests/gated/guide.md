@@ -3703,7 +3703,8 @@ then reuses the standing binding alone, and its environment starts only behind t
 "The crash exercise's cases" states. It reads no end record, no earlier start and no mark as showing a disable.
 
 **The target.** The step reads the root pair, the slot that the shard record names and each suffix that the next
-load replays, with the cache's own decoders.
+load replays, with the cache's own decoders. It refuses a volume record whose slots or journal end past the metadata
+prefix, so every unit that it reads or writes is one of that prefix and no payload unit.
 
 - `checkpoint-unit`: the lowest data unit, never unit 0, that holds a row of a fill of the pattern while another
   fill of the pattern stands on other units alone. The step finds it by the cache's load of the slot with that

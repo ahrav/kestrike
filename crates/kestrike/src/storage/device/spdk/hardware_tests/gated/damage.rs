@@ -322,16 +322,31 @@ struct Image {
     journals: Vec<Journal>,
 }
 
+impl Stored {
+    /// The device unit of unit 0 of the slot of `checkpoint`. Every unit of that slot and every block of the journal
+    /// is then a unit of the prefix that the volume record states, below the first payload unit.
+    ///
+    /// # Errors
+    ///
+    /// The reason, for a layout whose slots end past its prefix and for a checkpoint that names no slot of it.
+    fn slot(&self, checkpoint: NamedCheckpoint) -> Result<u64, String> {
+        let layout = &self.layout;
+        let floor = layout.check_floor();
+        floor.map_err(|why| format!("the volume record's layout: {why:?}"))?;
+        (layout.prefix_unit(checkpoint.slot, 0))
+            .filter(|_| (1..=layout.slot_units).contains(&checkpoint.units))
+            .ok_or_else(|| format!("the layout holds no slot of {checkpoint:?}"))
+    }
+}
+
 impl Image {
+    /// The slot of `checkpoint`, whose unit 0 is the device's unit `first`, and the suffixes that a load replays.
     fn read<'a, R: CellRig<'a>>(
         medium: &mut Medium<'_, 'a, R>,
         stored: &Stored,
-        checkpoint: NamedCheckpoint,
+        (checkpoint, first): (NamedCheckpoint, u64),
     ) -> Result<Self, String> {
         let layout = &stored.layout;
-        let first = (layout.prefix_unit(checkpoint.slot, 0))
-            .filter(|_| (1..=layout.slot_units).contains(&checkpoint.units))
-            .ok_or_else(|| format!("the layout holds no slot of {checkpoint:?}"))?;
         let slot = medium.read(first * UNIT, u64::from(checkpoint.units) * UNIT)?;
         let (blocks, ancestry) = (delta_blocks(layout), stored.shard.ancestry.as_slice());
         let mut journals = Vec::new();
@@ -680,8 +695,9 @@ impl Reading<'_> {
 ///
 /// # Errors
 ///
-/// [`Unstruck::Refused`] with nothing written: for a shard record with no checkpoint, a root area with no whole root,
-/// a slot that reads damaged already and a device that holds no target of the word. [`Unstruck::Failed`] for a driver
+/// [`Unstruck::Refused`] with nothing written: for a shard record with no checkpoint, a layout whose slots or journal
+/// end past the metadata prefix ([`Stored::slot`]), a root area with no whole root, a slot that reads damaged already
+/// and a device that holds no target of the word. [`Unstruck::Failed`] for a driver
 /// that did not start, a command that failed, a read behind the write that shows another damage than the word's, and a
 /// stop that is not proven.
 pub(super) fn struck<'a, R: CellRig<'a>>(
@@ -713,11 +729,12 @@ fn strike<'a, R: CellRig<'a>>(
     let failed = |why: String| Unstruck::Failed(format!("the device: {why}"));
     let checkpoint =
         (stored.shard.checkpoint).ok_or_else(|| refused("the shard record names no checkpoint"))?;
+    let slot = stored.slot(checkpoint).map_err(Unstruck::Refused)?;
     let area = medium.area(stored.layout.units).map_err(failed)?;
     if medium.roots(&area).map_err(failed)? == 0 {
         return Err(refused("neither root slot holds a whole root"));
     }
-    let mut image = Image::read(medium, stored, checkpoint).map_err(failed)?;
+    let mut image = Image::read(medium, stored, (checkpoint, slot)).map_err(failed)?;
     let reading = Reading {
         stored,
         checkpoint,
@@ -740,7 +757,7 @@ fn strike<'a, R: CellRig<'a>>(
     let bytes: &[u8; IO_UNIT] = bytes.as_slice().try_into().map_err(|_| missing())?;
     medium.write(at, bytes).map_err(failed)?;
     let after = sha256_of(bytes);
-    let shown = Image::read(medium, stored, checkpoint).map_err(failed)?;
+    let shown = Image::read(medium, stored, (checkpoint, slot)).map_err(failed)?;
     // `image` holds the damaged target beside every other byte of the first read.
     if shown != image {
         return Err(failed(
