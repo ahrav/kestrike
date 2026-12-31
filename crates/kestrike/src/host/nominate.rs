@@ -93,7 +93,9 @@
 //!   commits. It is returned only behind the mark, whose step refuses a record whose target moved
 //!   (`Reconciler::deposition`), so the record at it named the owner the fence is written for. The
 //!   second stands once the standby's child serves, and is kept only where the record names
-//!   the standby's host owner. The takeover's compare-and-swap is the one commit that changes the owner,
+//!   the standby's host owner over this host's volume: a record that holds another active volume at
+//!   that read ends the nomination by name, as at each read of the target. The takeover's
+//!   compare-and-swap is the one commit that changes the owner,
 //!   so it lies above the first version and at or below the second: the store's counter orders the end
 //!   ahead of the takeover with no clock of either host. Both are versions of reads and no commit's own
 //!   version, and a nomination that found the mark standing wrote no end and keeps no first read.
@@ -512,11 +514,16 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     }
     let candidate = candidate(&holder);
     let (mut last, mut ended) = (None, None);
-    // STORE-ORDERS: the read once the standby's child serves.
+    // STORE-ORDERS: the read once the standby's child serves, held to this host's volume as each read
+    // of the target is.
     let owned = |reconciler: &mut Reconciler<S, L>| {
         let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
         let record = record.map_err(Unnominated::Records)?;
-        Ok((record.value().owner == host).then_some(record.version()))
+        let (named, active) = (record.value().owner, record.value().active);
+        if active != volume {
+            return Err(Unnominated::Volume(active));
+        }
+        Ok((named == host).then_some(record.version()))
     };
     loop {
         let read = target(reconciler)?;

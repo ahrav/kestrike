@@ -1710,6 +1710,36 @@ fn a_nomination_keeps_the_shard_s_version_behind_its_end_and_the_one_that_names_
     let (again, _) = nominated_whole(&quiet, quiet.clone(), None, |_| {}, (0, 0), None);
     let again = again.expect("the second nomination ran");
     assert_eq!((again.ended, again.owned), (None, None));
+    // The read at the service holds the record to this host's volume, as each read of the target
+    // does: a record that names this host owner over another active volume ends the nomination by
+    // name, where a read that held the owner alone gives it an `owned=`.
+    let moved = served();
+    let elsewhere = |record: &ShardRecord| ShardRecord {
+        active: crate::failover::records::VolumeId::new("vol-0c").expect("a volume"),
+        ..taken(record, d_host())
+    };
+    let ended = served_with(&moved, moved.clone(), &elsewhere);
+    assert!(
+        matches!(&ended, Err(Unnominated::Volume(active)) if active.as_str() == "vol-0c"),
+        "{ended:?}"
+    );
+}
+
+/// A nomination over `over` with `write` made of the shard's record in the wait between the two looks
+/// for the service.
+fn served_with<S: Store>(
+    store: &Shared,
+    over: S,
+    write: &dyn Fn(&ShardRecord) -> ShardRecord,
+) -> Result<Nominated, Unnominated> {
+    let waits = Cell::new(0_usize);
+    let take = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 600 + 1 {
+            crate::failover::takeover::tests::rewrite(store, |record| write(&record));
+        }
+    };
+    nominated_whole(store, over, None, take, (0, 0), None).0
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report
