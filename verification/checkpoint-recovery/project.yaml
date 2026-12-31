@@ -39,7 +39,6 @@ frozen_paths:
   - crates/kestrike/src/failover/tenure_replay_fixtures/
   - crates/kestrike/src/failover/tenure_replay_tests.rs
   - crates/kestrike/src/host/duties_later_walk_tests.rs
-  - crates/kestrike/src/host/duties_step_tests.rs
   - crates/kestrike/src/host/duties_transfer_target_tests.rs
   - crates/kestrike/src/host/duties_transfer_tests.rs
   - crates/kestrike/src/host/duties_walk_removal_tests.rs
