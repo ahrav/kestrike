@@ -80,7 +80,6 @@ use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::oracle::guard_tests::tokens;
 use crate::sim::chaos_guard_tests::{enclosing, functions};
-use crate::soak::store::HOST;
 use crate::storage::{BootClock, ServingClock};
 use crate::storage::{MetadataOutcome, Slot};
 
@@ -111,9 +110,10 @@ fn behind_the_refusal(said: &str) -> Result<&str, String> {
     }
 }
 
-/// The host number the cases' supervisions name, which the cases hold a report's writer to.
+/// The host number the cases' supervisions name, which the cases hold a report's writer to: another number
+/// than the file store's one host, so a shell or a sealer that sealed that constant fails them.
 pub(super) fn host() -> Host {
-    Host::new(HOST).unwrap()
+    Host::new(7).unwrap()
 }
 
 /// The instance the cases' supervisions name for their attachment: the one a keyed stage's assignment names.
@@ -3909,7 +3909,7 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
                 read.into_inner().expect("the report the script read");
             let first = run_of(&stage.starts()[0]);
             assert_eq!(report.entries, [carried(&setup_fault(&stage, first))]);
-            assert_eq!(report.writer.host, Host::new(HOST).unwrap());
+            assert_eq!(report.writer.host, host());
             let (first_us, (ahead_us, ahead)) =
                 ahead.take().expect("the readings ahead of the first start");
             let first_us = first_us.expect("the first seal's report ahead of the first start");
@@ -4475,7 +4475,7 @@ fn held_restart(stage: &Stage, incarnation: Incarnation, count: u32) -> Status {
     use crate::storage::store::StoreError;
     let holder = Holder {
         volume: stage.volume(),
-        host: Host::new(HOST).unwrap(),
+        host: host(),
         instance: instance(),
     };
     let target = Target {
@@ -4802,7 +4802,7 @@ fn held_load(stage: &Stage, incarnation: Incarnation, count: u32) -> Status {
     use crate::failover::retire::Target;
     let holder = Holder {
         volume: stage.volume(),
-        host: Host::new(HOST).unwrap(),
+        host: host(),
         instance: instance(),
     };
     let target = Target {
@@ -5293,7 +5293,7 @@ fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() 
 fn holder(stage: &Stage) -> Holder {
     Holder {
         volume: stage.volume(),
-        host: Host::new(HOST).unwrap(),
+        host: host(),
         instance: instance(),
     }
 }
