@@ -63,11 +63,20 @@
 //! was started from the same file and the file was not replaced since, which the word does not show.
 //! The last four words are the module `exercise`, the commands of the exercise on a lab host pair. `start`
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
-//! status 0, and ends once the supervisor's record shows its newest child serving and that child's process
-//! runs. `kill` sends `SIGKILL`
+//! status 0, and ends at 0 once the supervisor's record shows its newest child serving, with no end and no
+//! custody line of it, and that child's process runs; it ends at status 1, behind one line that names the
+//! child, where that child has no end, keeps its custody and its process runs, a process held to the
+//! process ID, the start tick and the command line of its `start` line: over a parked child whose `start`
+//! line holds no start tick it waits on. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
-//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four starts an owner.
+//! kill; it ends at status 1 over the record's newest child, whatever its volume, where that child has no
+//! end and keeps its custody while its process runs, in two cases: where no kill file names a child of
+//! the record, as `start` ends over such a child, and where the record shows the killed child's end by
+//! signal 9 and no child of the killed one's volume served behind it. In the second case
+//! that end is one look's reading, as the module states (WAITS-HAVE-NO-BOUND). `stop` asks the unit to
+//! stop and ends once it reads
+//! inactive. None of the four starts an owner.
 //! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
 //! gives, which acts on what its own words name, and no word checks that those name the configuration's
 //! volume or state directory; the child that `kill` ends holds its device.
