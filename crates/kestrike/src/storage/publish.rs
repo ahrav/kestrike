@@ -979,7 +979,7 @@ pub(super) fn prepare<P: Platform>(
             (found.place, None, Some(found.id), None)
         }
         Walked::End(walk) => {
-            let summary = walk.summary | summary_bits(route.tag());
+            let summary = walk.summary | route.summary_bits();
             if let Some(claimed) = claimed {
                 // The reservation's pending pair is the place.
                 let place = Place {

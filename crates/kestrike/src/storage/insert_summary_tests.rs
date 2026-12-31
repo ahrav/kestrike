@@ -4,8 +4,8 @@
 //!
 //! The test builds one shard of two base buckets and routes every key with a seam that takes the key's second
 //! byte as its tag. It publishes keys of tags 8, 16 and 24 into base bucket zero, removes the key of tag 8,
-//! publishes a key of tag 32 and replaces the key of tag 16. The four tags select four different summary bits
-//! beside the one they share. After each step it reads bucket zero's summary word and looks every key of the
+//! publishes a key of tag 32 and replaces the key of tag 16. Each of the four tags selects a summary bit that
+//! none of the others selects. After each step it reads bucket zero's summary word and looks every key of the
 //! test up through a registration. Each step is observed into a value and the tests assert on the values after
 //! the storage is gone.
 //!
@@ -110,19 +110,13 @@ fn lookups(present: &[u8]) -> Vec<(u8, Option<LookupError>)> {
 
 #[test]
 fn the_scenarios_tags_select_different_summary_bits() {
-    for (at, tag) in TAGS.iter().enumerate() {
-        let own = summary_bits(u16::from(*tag)) & !1;
-        assert_eq!(
-            own.count_ones(),
-            1,
-            "tag {tag} selects one bit beside bit 0"
+    for tag in TAGS {
+        let others: Vec<u8> = TAGS.iter().copied().filter(|other| *other != tag).collect();
+        assert_eq!(others.len(), TAGS.len() - 1, "the tags are distinct");
+        assert!(
+            excludes(union(&others), u16::from(tag)),
+            "the bits of the other tags together exclude tag {tag}"
         );
-        for other in &TAGS[..at] {
-            assert!(
-                excludes(summary_bits(u16::from(*other)), u16::from(*tag)),
-                "the bits of tag {other} alone exclude tag {tag}"
-            );
-        }
     }
 }
 

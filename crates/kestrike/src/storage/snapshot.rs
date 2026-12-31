@@ -59,7 +59,7 @@ use super::register::Protected;
 use super::shards::{ShardControl, Tables};
 use super::tables::RetainCounters;
 use crate::index::{
-    Corrupt, HASH_CHARGE, Identity, Key, KeyRoute, PAIRS, RouteError, ScanWork, Unstable, excludes,
+    Corrupt, HASH_CHARGE, Identity, Key, KeyRoute, PAIRS, RouteError, ScanWork, Unstable, lacks,
     read_stable, scan_chain, still,
 };
 
@@ -138,6 +138,8 @@ pub(super) struct Observation<'p> {
     /// The route's base bucket.
     bucket: usize,
     tag: u16,
+    /// The bits the tag selects in the chain summary.
+    summary_bits: u64,
     /// The key's fingerprint, which a candidate's record must carry.
     fingerprint: u64,
     /// The source of the credit an acquisition under this observation
@@ -221,6 +223,7 @@ impl<'p> Observation<'p> {
             scratch,
             bucket: route.bucket(),
             tag: route.tag(),
+            summary_bits: route.summary_bits(),
             fingerprint: route.fingerprint(),
             credit,
             retains: &reader.record().retains,
@@ -300,7 +303,7 @@ impl<'p> Observation<'p> {
         // vouches for it as it does for a copy.
         probe::note(Primitive::Load);
         let summary = self.tables.summaries[self.bucket].load(Ordering::SeqCst);
-        if excludes(summary, self.tag) {
+        if lacks(summary, self.summary_bits) {
             bound.debit(budget);
             probe::note(Primitive::Load);
             return Ok(still(&self.control.sequence, sequence).then_some(Stable {

@@ -80,6 +80,7 @@ use std::hash::{BuildHasher, RandomState};
 use super::bucket::Bucket;
 use super::geometry::{ShardIndex, ValidatedIndex};
 use super::lanes::{LANES, Lanes};
+use super::summary::summary_bits;
 use crate::storage::prefetch::{hint, hint_read};
 use crate::storage::{BudgetExhausted, WorkBudget, WorkKind};
 
@@ -216,6 +217,7 @@ pub struct KeyRoute {
     bucket: usize,
     fingerprint: u64,
     tag: u16,
+    summary_bits: u64,
 }
 
 impl KeyRoute {
@@ -244,6 +246,13 @@ impl KeyRoute {
     /// candidate; the slot's incarnation and the fingerprint decide.
     pub fn tag(&self) -> u16 {
         self.tag
+    }
+
+    /// The bits the tag selects in its chain's summary, cut once with the
+    /// route so that every stage of one lookup tests a summary word against
+    /// the same value: a word lacking one of them excludes the key.
+    pub(crate) fn summary_bits(&self) -> u64 {
+        self.summary_bits
     }
 }
 
@@ -539,14 +548,16 @@ fn cut(word: u64, index: &ValidatedIndex, prefetch: Prefetch<'_>) -> KeyRoute {
     let Some(selected) = enabled.get(position) else {
         no_enabled_shard()
     };
+    // Geometry sizes `B` as a power of two, so the trailing ones of
+    // `B - 1` equal log2(B), the hash bits the bucket index consumes.
+    let tag = (word >> selected.bucket_mask.trailing_ones()) as u16;
     KeyRoute {
         shard: selected.shard,
         position,
         bucket: (word as usize) & selected.bucket_mask,
         fingerprint: word,
-        // Geometry sizes `B` as a power of two, so the trailing ones of
-        // `B - 1` equal log2(B), the hash bits the bucket index consumes.
-        tag: (word >> selected.bucket_mask.trailing_ones()) as u16,
+        tag,
+        summary_bits: summary_bits(tag),
     }
 }
 
@@ -685,12 +696,14 @@ pub(super) mod tests {
         let low = word & ((1 << ROUTE_BITS) - 1);
         let position = ((u128::from(low) * enabled.len() as u128) >> ROUTE_BITS) as usize;
         let selected = enabled[position];
+        let tag = (word >> (selected.bucket_mask + 1).trailing_zeros()) as u16;
         KeyRoute {
             shard: selected.shard,
             position,
             bucket: word as usize & selected.bucket_mask,
             fingerprint: word,
-            tag: (word >> (selected.bucket_mask + 1).trailing_zeros()) as u16,
+            tag,
+            summary_bits: summary_bits(tag),
         }
     }
 

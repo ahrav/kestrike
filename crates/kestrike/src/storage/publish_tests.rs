@@ -347,13 +347,15 @@ fn the_chain_summary_is_exact_after_an_insert_and_a_superset_after_a_removal() {
         k
     };
     assert_eq!(summary(&storage), 0);
-    // Three tags whose summary bits are pairwise disjoint: bits 3..9 of the
-    // tag select the first bit, so tags 8, 16 and 24 select bits 1, 2 and 3
-    // beside the shared bit 0 from the empty bits 9..15.
+    // Three tags whose summary bits are pairwise disjoint: with the lane's
+    // three bits set the tags 8, 16 and 24 are 15, 23 and 31, whose products
+    // with the summary's multiplier 0x9E37_79B9_7F4A_7C15 open with
+    // 0x4540, 0x36FB and 0x28B7: the three six-bit fields 17, 20 and 0, then
+    // 13, 47 and 47, then 10, 11 and 30.
     let (first, second, third) = (tagged(8), tagged(16), tagged(24));
-    assert_eq!(summary_bits(8), 0b0011);
-    assert_eq!(summary_bits(16), 0b0101);
-    assert_eq!(summary_bits(24), 0b1001);
+    assert_eq!(summary_bits(8), 1 << 17 | 1 << 20 | 1);
+    assert_eq!(summary_bits(16), 1 << 13 | 1 << 47);
+    assert_eq!(summary_bits(24), 1 << 10 | 1 << 11 | 1 << 30);
     completed(&storage, first)
         .publish(TRIES, &mut budget())
         .unwrap();

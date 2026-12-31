@@ -198,7 +198,7 @@ impl BucketView for ModelBucket {
 const BASE: usize = 2;
 const DEPTH: usize = 1;
 /// Two tags whose control lanes differ (low three bits `010` and `011`) and
-/// whose chain summaries differ (`A` sets bits 0 and 1, `B` bits 0 and 3).
+/// whose chain summaries differ (`A` sets bits 0, 17 and 20, `B` bits 10, 11 and 30).
 const KEY_A: u16 = 0xA;
 const KEY_B: u16 = 0x1B;
 const _: () = assert!(summary_bits(KEY_A) != summary_bits(KEY_B));

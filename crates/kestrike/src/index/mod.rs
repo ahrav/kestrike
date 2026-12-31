@@ -33,7 +33,7 @@
 //!   `14 (1 + D)` lanes and copies at most `14 (1 + D)` identities; nothing
 //!   is rehashed, moved or swept.
 //! - Each base bucket has a 64-bit chain summary in a dense array beside
-//!   the buckets, holding two tag-selected bits for every occupied pair of
+//!   the buckets, holding three tag-selected bits for every occupied pair of
 //!   its chain: an insert stores the exact union inside its bracket, with
 //!   the same `Relaxed` store behind the bracket's fence as a pair, and a
 //!   removal leaves a superset, so a tag the summary excludes is absent from
@@ -90,7 +90,9 @@ pub(crate) use lanes::LANES;
 
 pub(crate) use sequence::TERMINAL;
 pub use summary::SUMMARY_BITS;
-pub(crate) use summary::{excludes, summary_bits};
+#[cfg(test)]
+pub(crate) use summary::excludes;
+pub(crate) use summary::{lacks, summary_bits};
 
 #[cfg(test)]
 pub(crate) use bucket::is_pending;

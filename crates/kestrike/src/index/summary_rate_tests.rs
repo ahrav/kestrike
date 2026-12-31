@@ -1,10 +1,10 @@
-//! "With two six-bit selectors over 64 bits, a chain of `n` distinct tags admits an absent tag with
-//! probability about `(1 - (1 - 2/64)^n)^2`, under 0.09 for a chain of eleven tags."
+//! "With three six-bit selectors over 64 bits, a chain of `n` distinct tags admits an absent tag with
+//! probability about `(1 - (1 - 1/64)^(3 n))^3`, under 0.07 for a chain of eleven tags."
 //!
 //! The first test draws chains of eleven distinct tags from a seeded generator, builds each chain's summary word
 //! as an insert does, the union of `summary_bits` over the chain's tags, and asks `excludes` about tags that
 //! are not among the eleven. The rate at which `excludes` fails to exclude such a tag is the probability the
-//! property bounds. Every absent tag counts, one whose two bits equal a member's included: a reader holding
+//! property bounds. Every absent tag counts, one whose bits equal a member's included: a reader holding
 //! such a tag scans the chain like any other admitted one.
 //!
 //! The chains' distinctness and the probes' absence are premises, checked where the inputs are drawn. The
@@ -26,7 +26,7 @@ const PROBES: usize = 64;
 /// The generator's seed: every run draws the same chains and probes.
 const SEED: u64 = 0x1307;
 /// The bound the property states for a chain of eleven tags.
-const BOUND: f64 = 0.09;
+const BOUND: f64 = 0.07;
 
 /// One chain of [`CHAIN`] distinct tags and the union of their summary bits.
 fn chain(rng: &mut SplitMix64) -> ([u16; CHAIN], u64) {
@@ -100,18 +100,18 @@ fn measure() -> &'static Measured {
     MEASURED.get_or_init(sample)
 }
 
-/// The summary of a chain of eleven distinct tags admits a tag that is not among them at a rate under 0.09,
+/// The summary of a chain of eleven distinct tags admits a tag that is not among them at a rate under 0.07,
 /// and within 0.005 of the value the property's formula gives for eleven tags. The sample's standard error
-/// is under 0.0003: the binomial part is at most `sqrt(0.09 * 0.91 / 3_200_000)`, about 0.00016, and the
+/// is under 0.0003: the binomial part is at most `sqrt(0.07 * 0.93 / 3_200_000)`, about 0.00015, and the
 /// spread between chains, about 0.015 a chain, adds 0.00007 over 50,000 chains.
 #[test]
-fn an_absent_tag_is_admitted_by_a_chain_of_eleven_at_a_rate_under_0_09() {
+fn an_absent_tag_is_admitted_by_a_chain_of_eleven_at_a_rate_under_0_07() {
     let measured = measure();
     let rate = measured.rate();
-    let disclosed = (1.0 - (1.0 - 2.0 / f64::from(SUMMARY_BITS)).powi(CHAIN as i32)).powi(2);
+    let disclosed = (1.0 - (1.0 - 1.0 / f64::from(SUMMARY_BITS)).powi(3 * CHAIN as i32)).powi(3);
     assert!(
-        (0.0868..0.0870).contains(&disclosed),
-        "premise: the formula's value for eleven tags over 64 bits is 0.0869, computed {disclosed}"
+        (0.0664..0.0667).contains(&disclosed),
+        "premise: the formula's value for eleven tags over 64 bits is 0.0666, computed {disclosed}"
     );
     assert!(
         rate < BOUND,
@@ -138,8 +138,8 @@ fn every_member_tag_is_admitted_by_its_own_chains_word() {
     );
 }
 
-/// The two selectors reach all 64 bits of the word: the union of the bits of every tag is the full word, and
-/// each tag sets one or two of them. A selector confined to part of the word would crowd eleven tags into
+/// The three selectors reach all 64 bits of the word: the union of the bits of every tag is the full word, and
+/// each tag sets one to three of them. A selector confined to part of the word would crowd eleven tags into
 /// fewer bits and raise the admission rate past the bound.
 #[test]
 fn the_selectors_reach_every_bit_of_the_word() {
@@ -147,7 +147,7 @@ fn the_selectors_reach_every_bit_of_the_word() {
     for tag in 0..=u16::MAX {
         let bits = summary_bits(tag);
         assert!(
-            (1..=2).contains(&bits.count_ones()),
+            (1..=3).contains(&bits.count_ones()),
             "tag {tag:#x} selects {} bits",
             bits.count_ones()
         );

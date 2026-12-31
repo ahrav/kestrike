@@ -84,7 +84,7 @@ use super::os::Platform;
 use super::owner::{IndexOwner, Pool, Storage};
 use super::prefetch::hint_read;
 use super::register::Registration;
-use crate::index::{Bucket, HASH_CHARGE, Key, KeyRoute, LANES, Prefetch, excludes};
+use crate::index::{Bucket, HASH_CHARGE, Key, KeyRoute, LANES, Prefetch, lacks};
 
 /// The least a lookup must have left to reach its hash charge: its guard
 /// bundle, then the pass. A caller derives routes ahead only while its
@@ -466,7 +466,10 @@ fn resolve<'s>(
 /// again under its own bracket.
 #[inline(always)]
 fn stage(pool: Option<&Pool>, next: &Entry<'_>) {
-    if excludes(next.summary.load(Ordering::Relaxed), next.route.tag()) {
+    if lacks(
+        next.summary.load(Ordering::Relaxed),
+        next.route.summary_bits(),
+    ) {
         return;
     }
     hint_search(pool, next);
@@ -486,7 +489,10 @@ fn stage(pool: Option<&Pool>, next: &Entry<'_>) {
 #[inline(always)]
 fn peek(pool: &Pool, next: &Entry<'_>) {
     let tag = next.route.tag();
-    if excludes(next.summary.load(Ordering::Relaxed), tag) {
+    if lacks(
+        next.summary.load(Ordering::Relaxed),
+        next.route.summary_bits(),
+    ) {
         return;
     }
     if let Some(slot) = next.start.peek_slot(tag)
