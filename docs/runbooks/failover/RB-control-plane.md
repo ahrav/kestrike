@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 115 |
+| Revision | 116 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1390,8 +1390,8 @@
         than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
         field `host_roles_max`), and is none of the five of the key case below, no error of `disks`, whose
-        case follows this one, and neither the line on a host's `state` nor the line on the empty list
-        `shards`, which stand under the last case. Repair it under
+        case follows this one, and none of the lines on a host's `state`, on a disk's `reach` and on the empty
+        list `shards`, which stand under the last case. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write the new file, and check and install it as
         those rules state; the previous content at a higher version undoes it. The rules' target proof needs a running
@@ -1406,7 +1406,8 @@
         every host but the one that the error names keeps its row and its keys, and `version` lies above the
         file's. A refusal there names the host, and a change that belongs to another host than the error names
         has no repair in this step: keep the unit stopped and escalate to `{escalation_owner}`.
-      - An error of `disks` or of one of its entries, `host 0` where that entry is one of them included, takes the
+      - An error of `disks` or of one of its entries, `host 0` where that entry is one of them included and the
+        line on a disk's `reach` excepted, takes the
         same repair by the same rules, and the change is a removal alone: take out each entry that the line's
         condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
         which host holds the disk. Under the line for a file of format 2, take the whole list out and leave
@@ -1478,6 +1479,8 @@
         that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
         error, a value of the wrong type, an unknown field or, of an earlier build, an unknown variant), a host's
         `state` outside its three words (`the state of host N: ...`), whose right word the file does not show,
+        a disk's `reach` outside its two words (`the reach of a disk of host N: ...`), which the listing of the
+        case of `disks` would print though the loader withheld it,
         a file that lists no shard under a `{config}` with no `population_cap` (the line on the empty list
         `shards`), `refused: TooMany` and
         `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may
