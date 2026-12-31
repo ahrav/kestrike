@@ -972,16 +972,23 @@ states: another start created the record. A `start` draws its own ordinal behind
 start record that stands, so the start it holds the header to is an earlier one, and it compares no ordinal.
 The owner is handed its ordinal and holds the header to it: it exits 2 beside a `cell-writes` that states its
 own start or a later one, whatever records stand. Both also exit 2, `start` ahead of its bind and the owner
-ahead of its lock and every custody step, under a state of `KESTRIKE_CELL_INSTANT` and under a point of
-`KESTRIKE_CELL_POINT` alike, beside a `cell-writes` whose second line states `armed` and is no whole arming
-line, which leaves open which variable armed the hold: a line that holds a member beside `armed`, a line that
-is not the one text of its value, as one with a space behind a member's name or with its instant stated twice,
-or a line whose `armed` is not an object of `instant`, `delta` and `payload`, with or without the fourth member
-`"behind":"publication"`, in which the `instant` is a word of a state or a point, the `delta` and the `payload`
-are each the first byte of a unit, the `delta` lies at or past unit 9 and the `payload` at or past the `delta`;
-a record with no second line, with a torn one or with a line there that states no `armed` states no arming and
-passes this test. A creation that fails leaves the open refused with the code
-`writes`.
+ahead of its lock and every custody step, beside a `cell-writes` whose second line states `armed` and is no
+whole arming line, which leaves open which variable armed the hold. The test is made under a state of
+`KESTRIKE_CELL_INSTANT`, which counts under the event arm alone, an unset arm being the event arm, and
+under a point of `KESTRIKE_CELL_POINT`, which counts under either arm. It reads the first 4,096 bytes of the
+file, the header's line among them, and takes as the second line one whose line feed lies inside those bytes.
+A whole arming line holds the one member `armed`. It is the one text of its value: the compact JSON that the
+wrapper writes, with each object's members in the order of their names, as
+`{"armed":{"delta":40960,"instant":"header-write","payload":65536}}`, so a line with a space behind a
+member's name, with its instant stated twice or with its members in another order is no whole one. Its
+`armed` is an object of `delta`, `instant` and `payload`, with or without the member
+`"behind":"publication"` ahead of them, in which
+the `instant` is a word of a state or a point, the `delta` and the `payload` are each the first byte of a
+unit, the `delta` lies at or past unit 9 and the `payload` at or past the `delta`. A record with no second
+line, with a torn one, with one whose line feed lies past those bytes, or with a line there that is no JSON
+text or states no `armed`, states no arming and passes this test, also beside a confirmed trip record of the
+record's tenure; the replay still holds the record to its rules. A creation that fails leaves the open
+refused with the code `writes`.
 
 Each line is one JSON object, appended and synced at the point its row states:
 
@@ -1075,11 +1082,12 @@ A reader takes the record by these rules.
   sizes them again from a later start's words. An `armed` line at another place, one that names another
   instant than the header, one whose `delta` or `payload` is no first byte of a unit and one whose
   `payload` lies below its `delta` refuse the
-  record. A later `start` and its owner under a state or a point do not come to this replay beside a record
-  whose second line states `armed` and is no whole arming line, by its text, its members, its `delta` or its
-  `payload`: both exit 2 at their admission, as stated above for the record's refused inputs, while an `armed`
-  line at another place than the second and one that names another instant than the header are not refused
-  there and meet this rule in the reading.
+  record. At their admission a later `start` and its owner, under a state or a point as stated above for the
+  record's refused inputs, read the second line alone, inside the first 4,096 bytes of the file. Where that
+  line states `armed` and is no whole arming line, by its text, its members, its `delta` or its `payload`,
+  both exit 2 and do not come to this replay; where it is whole, they hold its mode to the command's variable
+  and exit 2 where the two differ. The admission compares neither the line's place nor its instant with the
+  header: this replay holds an `armed` line to both.
   A record whose last line is a `held` line and that states no `armed` line does not replay.
 - A hold's write is the first its state names, and a record whose lines state otherwise does not replay:
   the held write lies elsewhere than its state names its write under the regions of the `armed` line,
