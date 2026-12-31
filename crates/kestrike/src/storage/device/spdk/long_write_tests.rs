@@ -506,33 +506,102 @@ fn an_hdd_whose_queue_is_short_of_the_table_s_parts_cuts_reads_and_fills_and_a_l
     assert_eq!(sectors, [512; 4], "four parts of one transfer");
 }
 
-/// Sends `commands` in order over a queue of `entries`: `r` a read and `w` a fill's write of one transfer, `s` a
-/// fill's write of 4,096 bytes, `m` a journal's write of one transfer, `j` a journal's and `b` a read-back of four.
+/// `laid` returns each command's part sizes or refusal reason in submission order.
 fn laid(name: &str, entries: u32, commands: &str) -> Vec<Result<Vec<u32>, RefusalReason>> {
     let mut bytes = backing();
     let mut disk = hdd_over(name, limits(48, entries), &mut bytes);
-    let mut take = |(raw, command)| {
-        let len = match command {
-            'j' | 'b' => 4 * TRANSFER,
-            's' => 4096,
-            _ => TRANSFER,
-        };
-        let (device, memory) = range(0, len, &mut bytes);
-        let token = CommandToken::from_raw(raw);
-        let before = SCRIPT.with_borrow(|script| script.submits.len());
-        disk.write_lane(matches!(command, 'w' | 's').then_some((raw as u32, 0)));
-        // SAFETY: `memory` lies in `bytes`, which outlives `disk`, and the scripted native layer records only the
-        // address of `memory`.
-        let taken = unsafe {
-            match command {
-                'r' | 'b' => disk.submit_read(token, device, memory),
-                _ => disk.submit_write(token, device, memory),
-            }
-        };
-        disk.write_lane(None);
-        reason(taken).map(|()| sent(before).iter().map(|part| part.2).collect())
+    let first = lay(&mut disk, commands, &mut bytes);
+    all_end(&mut disk, &first, 1);
+    let second = lay(&mut disk, commands, &mut bytes);
+    assert_eq!(second, first, "{name}: every place came back");
+    last_parts_behind(&second);
+    all_end(&mut disk, &second, 48);
+    first
+}
+
+/// `all_end` polls up to `burst` ends at a time and requires one successful end for each accepted command of `taken`.
+fn all_end(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    taken: &[Result<Vec<u32>, RefusalReason>],
+    burst: usize,
+) {
+    let mut left = taken.iter().flatten().map(Vec::len).sum::<usize>();
+    assert_eq!(disk.staging().accepted(), left, "premise: they are out");
+    let mut ends = Vec::new();
+    while left > 0 {
+        let next = (left - 1) % burst + 1;
+        ends.extend(pick(disk, next));
+        left -= next;
+    }
+    ends.sort_by_key(|end| end.token.raw());
+    let mut ended = ends.into_iter();
+    for (raw, parts) in (0..).zip(taken) {
+        let Ok(parts) = parts else { continue };
+        let end = ended.next().expect("an end for each accepted command");
+        assert_eq!(end.token.raw(), raw, "one end for each accepted command");
+        let whole = end.status.classify(parts.iter().sum::<u32>() * 512);
+        assert_eq!(whole, Classification::Success, "command {raw}");
+    }
+    assert_eq!(ended.next(), None, "a refused command has no end");
+    assert_eq!(disk.staging().accepted(), 0, "every place is free");
+}
+
+fn last_parts_behind(taken: &[Result<Vec<u32>, RefusalReason>]) {
+    let left = (taken.iter().flatten()).flat_map(|parts| (0..parts.len()).rev());
+    SCRIPT.with_borrow_mut(|script| {
+        let (last, ahead): (Vec<_>, Vec<_>) =
+            (script.queued.drain(..).zip(left)).partition(|&(_, left)| left == 0);
+        let queued = ahead.into_iter().chain(last);
+        script.queued = queued.map(|(submit, _)| submit).collect();
+    });
+}
+
+fn lay(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    commands: &str,
+    bytes: &mut [u8],
+) -> Vec<Result<Vec<u32>, RefusalReason>> {
+    (0..)
+        .zip(commands.chars())
+        .map(|(raw, command)| one(disk, raw, command, bytes))
+        .collect()
+}
+
+fn one(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    raw: u64,
+    command: char,
+    bytes: &mut [u8],
+) -> Result<Vec<u32>, RefusalReason> {
+    enum Sends {
+        Read,
+        Fill,
+        Journal,
+    }
+    let (sends, len) = match command {
+        'r' => (Sends::Read, TRANSFER),
+        't' => (Sends::Read, PART + 4096),
+        'p' => (Sends::Read, 4096),
+        'b' => (Sends::Read, 4 * TRANSFER),
+        'w' => (Sends::Fill, TRANSFER),
+        's' => (Sends::Fill, 4096),
+        'm' => (Sends::Journal, TRANSFER),
+        'j' => (Sends::Journal, 4 * TRANSFER),
+        other => panic!("no command is named {other}"),
     };
-    (0..).zip(commands.chars()).map(&mut take).collect()
+    let (device, memory) = range(0, len, bytes);
+    let token = CommandToken::from_raw(raw);
+    let before = SCRIPT.with_borrow(|script| script.submits.len());
+    disk.write_lane(matches!(sends, Sends::Fill).then_some((raw as u32, 0)));
+    // SAFETY: The caller's allocation outlives the driver, and the scripted native layer records only an address.
+    let taken = unsafe {
+        match sends {
+            Sends::Read => disk.submit_read(token, device, memory),
+            Sends::Fill | Sends::Journal => disk.submit_write(token, device, memory),
+        }
+    };
+    disk.write_lane(None);
+    reason(taken).map(|()| sent(before).iter().map(|part| part.2).collect())
 }
 
 fn parts(sectors: &[u32]) -> Result<Vec<u32>, RefusalReason> {
