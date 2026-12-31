@@ -511,6 +511,25 @@ Pull requests and pushes to `main` run, in dependency order:
    that starts from an empty target directory gains nothing from it. With
    it off Cargo's dev profile would take 16 codegen units, so the lane
    sets the 256 that it takes with it on.
+   `CARGO_PROFILE_DEV_OPT_LEVEL=1` also keeps the links of the kernel
+   crate's test targets short on aarch64. A branch there reaches 128 MiB,
+   and in an executable with more code than that GNU `ld` lays stubs for
+   the calls that reach farther. `ld` 2.41 then walks its table of stubs
+   again and again, also in a link by hand without the
+   `--fix-cortex-a53-843419` that `rustc` passes for this target, and the
+   seconds of the link grow about as the stubs times the sections of code.
+   Two trees of 2026-12-30, the library's test target on Cargo's plain dev
+   profile, on one host at the same time:
+
+   | Code | Sections of code | Stubs | Link by GNU `ld`, one CPU | Link by the toolchain's `rust-lld` |
+   |---|---|---|---|---|
+   | 177 MiB | 785,486 | 27,904 | 423 s | 2 s |
+   | 191 MiB | 832,946 | 54,950 | 963 s | 3 s |
+
+   At level 1 the second tree's library test target holds 104 MiB of code
+   and its `cell_unit` 99 MiB, each with no stub. A build of a test target
+   that begins to take minutes longer is read by its code first:
+   `size -A EXECUTABLE` prints `.text` in bytes, against 134,217,728.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
    kernel crate's six whole-tree targets at once, and the two checks
    together passed the 12,288 MiB that a runner's service then had: 12,443
@@ -2283,7 +2302,12 @@ when the step's test selection or the nightly pin changes.
   leak detection is off and earns no credit, and the sanitizer's allocator
   returns null for a size it refuses, as the system allocator does, so a
   test of a reservation that must be refused sees the refusal where the
-  sanitizer would otherwise end the process.
+  sanitizer would otherwise end the process. It also sets
+  `RUST_MIN_STACK=16777216`, the stack of each thread that states none, the
+  test threads among them: the sanitizer lays guard bytes around the locals
+  of a frame, and a case of `cell_unit` that keeps to a test thread's 2 MiB
+  elsewhere passes them in this lane, where the overflow ends the whole
+  program.
   The five build steps run on two Cargo jobs, the lane's own count
   (`ASAN_BUILD_JOBS`), which each step names on its command line, where
   Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
@@ -2626,6 +2650,12 @@ when the step's test selection or the nightly pin changes.
   process that rewrites the cache behind a comparison is outside it; the
   identity step digests the trees once more ahead of the models, and the judge
   holds that record to the declaration.
+  The lane then compares the `tlc` lane's cached JDK and TLA+ tools jar with
+  `verification/tlc/expected.json`, as that lane does, and gives the jar to the
+  runner as `TLA_TOOLS_JAR`, which starts each case with a temporal property
+  under it ([quint/README.md](../../quint/README.md)). Where that cache entry is
+  absent or differs, its install takes `GH_TOKEN`. The step's output is the
+  evidence's `tlctools.txt`, and the identity record does not name the jar.
   `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. The launcher builds the runner within the lane's deadline.
   The tool `judge-quint` judges recorded runs and joined shards against the
@@ -2661,16 +2691,17 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,717 cases comes to 39,729 case-seconds in shard 0, with
-  1,855 cases, and to 35,853 in shard 1, with 1,862, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,728 of the cases ran there, and
-  two cases and the longer `siblings-safety` in a run of their own. The other
-  987 are reckoned, at 12,858 seconds in all, by the medians of 6.8 seconds a
-  case and 32.6 seconds a million distinct states. The 3,053 cases of
-  `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
-  of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 553 and 498 minutes on it. The longer one ends at 92
-  percent of the deadline. No shard of this registry has run on that host.
+  The registry of 3,870 cases at `a856559db33e` ran whole on 30 December 2026,
+  both shards beside each other on one host of 64 cores with one thread each
+  (AMD EPYC 9R45), on two such hosts. Shard 0, with 1,934 cases, took 447 and
+  440 minutes, 26,700 case-seconds on the first host. Shard 1, with 1,936,
+  took 412 and 410 minutes, 24,452 case-seconds. The longer one ends at 75
+  percent of the deadline. The 16-core host took 360 minutes for 270 of the
+  64-core host at `b047608e677d`, and by that ratio the longer shard comes to
+  about 595 minutes there, 99 percent of the deadline. That figure is reckoned:
+  it takes the minutes of a host that two shards share for those of a host of
+  its own, and no shard of this registry has run on 16 cores. A registry with
+  more cases passes the deadline on that host by the same reckoning.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2858,6 +2889,9 @@ when the step's test selection or the nightly pin changes.
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
   `payload-beside-safety` 520 for 10,684,597,
+  the 17 cases of `quint/tails.qnt`, which took 313 case-seconds at eight workers,
+  three cases at a time beside other runs, on that host, `tails-safety` 181 seconds
+  for 4,801,111 distinct states,
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
@@ -3060,9 +3094,18 @@ x86-64, so they show the inputs and are no run of the lane.
    cd /root
    /usr/lib/kestrike/kestrike-tests --ignored --exact "$KESTRIKE_GUEST_TEST_ID" --test-threads=1 --nocapture
    echo "guest-binder: exit $?"
+   stty -echo <&1; sleep 1
    echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; sleep 30
    END
    ```
+
+   The line ahead of the power-off holds the exit line whole on the console:
+   `stty` sets the console's mode once its output has gone out, and the second
+   covers a console that refuses the call. Without that line the kernel's
+   power-off message fell into the exit line in two of three runs on one
+   x86-64 host, and the lane ended red on a guest case that passed. With it
+   the lane ended at 0 in three of three runs there, at `a856559db33e`. The
+   runs of 28 December above were of an init without it.
 
 3. Make the kernel image and the initrd. The initrd holds the packages, the
    modules, the kernel's configuration under `/boot` and the write-combining
@@ -3596,7 +3639,13 @@ authority and coverage through the restart path on the SPDK driver and that
 kill runs under the lane's kill custody; the case
 `recovery_packages::packages::tests::the_committed_packages_validate_and_list_what_keeps_them_uncredited`
 of the tools crate's library holds the two `pending` on the row
-`x86_64-nitro-ebs` of the committed manifest. A profile credits only on a row where
+`x86_64-nitro-ebs` of the committed manifest. `owner-supervised` and
+`owner-supervised-sigkill` are `pending` on every row as well: each has one
+owner-side case, which drives a lab build of the owner program by its words and
+binds and releases its volume itself, and the second sends its kill inside the
+case, outside the lane's kill custody. The lane credits neither until the
+platform owner has ruled the rows and, with them, the custody of a device
+holder outside the case's process group. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. `judge`
@@ -5962,7 +6011,9 @@ checker job that a record of the catalog names or that the workflow credits
 by profiles (the job's declaration under `verification/`, and for `kani`
 the Verus lane's declaration and trust inventory as well): the judged
 commit holds each such file as a regular file, and an untracked copy at
-its path, where the commit lacks the file, is exit 2. A judged commit that lists a link whose target is
+its path, where the commit lacks the file, is exit 2.
+A model under `quint/` that the admission's listing of the Quint cases reads is not held so: where the judged commit lacks one, a copy that Git does not track feeds that listing for a row of another lane.
+A judged commit that lists a link whose target is
 absolute, passes above the top or names no regular file or directory of
 that commit is exit 2 as well: a copy holds a link by its text and not by
 what it leads to. An exact test is held to an `ok`
@@ -6120,6 +6171,8 @@ is a control whose declared outcome is no violation of an invariant or
 of an action property. Exit 1 names that control
 with its declared outcome, where the row's expected text ends that line
 and holds the outcome whole; with another expected text it is exit 2.
+
+For the `quint` lane the command judges a record from a stored lane run alone, with no `EVIDENCE` at exit 2, and a stored run that holds no `results.json`, or whose results state another revision than `HEAD`, is exit 2. A join of shards is judged only where `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, or `QUINT_HOST_RUN` with neither of them, name the run that produced it, and a join with a shard whose results state another run or attempt than the join's is exit 2. `--mutant` reruns nothing there: exit 1 names the one control of the record whose case declares the row's replacement in the model file at the mutant's path, where the row's expected text ends that control's line and holds its declared outcome whole; no such control, or two, is exit 2. The image that runs the command lists the cases, so it is built from a commit whose Quint lane sources are the judged commit's.
 
 ## Source pushes
 
@@ -7506,8 +7559,14 @@ ref the base is the reported remote commit; a new ref uses its merge base
 with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
 the comparison keeps the ledger path, row, rule and full detail. Both judges'
 Cargo commands use the workspace lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
-`CARGO_PROFILE_DEV_DEBUG=line-tables-only` for the nested-input cases. The
-comparison keeps every case's name and outcome from a completed libtest
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`. The package settings in
+`Cargo.toml` keep `kestrike-tools` at optimization level 2. Changing the
+defaults can still rebuild dependencies and the test executable. The other
+Cargo tests at a tip that selects the judges use the same defaults so
+they can reuse that executable in the same target directory.
+Only the judges override the output settings. A tip that
+selects no judges keeps the pusher's profile for its other Cargo tests.
+The comparison keeps every case's name and outcome from a completed libtest
 report: its header's count equals the outcome lines of its block, each under
 a name of its own, and its one summary's counts match them. A notice that a
 case still runs is read past where that case's outcome follows; a case start
@@ -8357,6 +8416,12 @@ write `#[test]`. The root macros of the `kestrike` crate write
 `#[::core::prelude::v1::test]` ahead of `$($test)*`, the case they are given
 with its own attributes. The scan reads a function at its `fn` and name, and
 that line holds none, so a root macro that loses the attribute is no finding.
+The case
+`rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
+of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses such a root, and
+one whose arm is emptied to `{}`. It runs in the tools' suite, in the
+`workspace` lane and in the full suite of a landing, and not in the pre-push
+hook, so such a change is refused ahead of a landing and not at the push.
 A case that changes to another attribute, such as `#[tokio::test]` or the
 attribute's full path, is reported although it may still run, and a reason
 clears it. A case that a target with its own harness lists in a table, and a
@@ -8802,6 +8867,7 @@ pull request that cites a mutation report, follow
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
   `CARGO_UNSTABLE_BUILD_STD=std`, `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  `RUST_MIN_STACK=16777216`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
   `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
@@ -8898,6 +8964,103 @@ pull request that cites a mutation report, follow
   lane starts no run for that row, and is no verdict of a run. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
+- A `workspace` record of the catalog cites tests of the kernel crate and tests
+  that a `required` list of another crate's entry of
+  `scripts/test-inventory.json` names. A test of the second kind belongs to the
+  crate and target that list it, and the kernel crate's library stays the one
+  holder of the `workspace` job. The rule serves that job alone: the holder of
+  another job takes each test its records cite, a record of another job is
+  judged by the holders of the declaration that no other crate's list changes,
+  and a record of the `miri` or `sweep` lane, which run the kernel's library,
+  from that library's file, as that lane's build under Miri compiles it; an
+  entry of the inventory that names another crate for such a lane is refused.
+  The declared inventory keeps the test out of the library's list, and the
+  workspace lane's listing judgment requires it in the listing of its own
+  target. `verify-receipts admit` attributes it to the one pair of crate and
+  target whose list holds it, resolves it there and reads its control's
+  violation text there, from the one root of that target by the crate's
+  manifest, read as TOML from the target's own table: `tests/<target>.rs` and
+  the modules below it for an integration target that the manifest builds at
+  that file (a `[[test]]` table of its name with that path or with none, or
+  automatic discovery left on, and that file standing with no
+  `tests/<target>/main.rs` beside it), `src/lib.rs` for its library, where that
+  file stands and the manifest names and roots the library by Cargo's default,
+  and for a target whose table names that file, `src/main.rs` for a target at
+  that file and for the library's name of a package that Cargo builds as one
+  binary from `src/main.rs` alone (no `src/lib.rs`, no `[lib]` or `[[bin]]`
+  table, binary discovery on), and the file itself for a target whose table
+  names another file directly in `src`. A target is rooted where exactly one
+  candidate under its name, with `_` for each `-`, is eligible and unclaimed.
+  An `[[example]]` or a `[[bench]]` table of that name that sets `test = true`
+  is a candidate for a command that names no kind, and no reader takes a root
+  from it. A test listed for a target that the manifest does not build, roots
+  at any other path (`tests/<target>/main.rs` among them) or declares in a form
+  the reader takes no root from is refused as `nonexistent-test` with that
+  reason, also for a holder's target; no other root is resolved. `admit` reads
+  each cited test of a Rust target, the kernel library's among them, by a
+  strict lookup, and no walk over a package's roots and no search among the
+  crates decides an admission. A strict lookup reads one target through one
+  selected root. It holds a closed list of forms that it reads as the build
+  reads them, and it refuses a form outside the list: a file or a module on the
+  way that it cannot read ends the admission with a fault that names the file,
+  and a declaration it cannot read refuses the cited name. It takes no
+  neighbouring file, no other spelling and no other declaration in its place.
+  Each segment of the id is a Rust identifier in libtest's spelling, a module
+  and a function count at their module's outer depth and not inside a macro's
+  definition or a function's body, a function owns one whole run of direct
+  attributes, and the test with every module on its way is one that a single
+  build of the lane's tables compiles, on x86-64 or on aarch64: a condition
+  those tables give no answer for is refused and never taken as true. A record
+  of a lane whose command compiles one build (`miri`, `sweep`, `loom`, `kani`,
+  `asan`, `qemu`, a qualified lane) is read for that build alone: the lane's
+  mode on the architecture of its job's runner or, for a qualified lane whose
+  entry names an `arch`, on that one. A source that holds a carriage return
+  with no line feed behind it ends the admission with a fault. So does a
+  sibling file that a root includes, at a scope the build compiles, and that
+  the reader cannot read, or that ends in a line comment with no line feed
+  behind it. `admit` refuses, as `nonexistent-test`, a cited name with no
+  `#[test]` function in that target and a name that no required list holds, and
+  as `missing-violation` a control whose violation text that function's
+  attributes and body do not hold, read with each comment blank; a function
+  whose body holds a statement under a `cfg` gives a control no text. A cited
+  id that such a target lists beside a second required target, of any crate, is
+  refused by the declaration, so by `select-tests check` and by `admit`, and so
+  is a test that two required targets outside the kernel crate both list, cited
+  or not. The attribution takes an explicit list alone: no prefix of a name and
+  no search of the crates places a test, so an id that another crate's list
+  names is that crate's test also where the kernel crate holds a test of the
+  same id. A cited test that the registry ignores is refused as
+  `ignored-required-test`, as a test of the kernel crate is, and the `unbuilt`
+  modules of its own target tell the architectures it runs on. A cited test
+  that a required target of the kernel crate lists and no holder answers for,
+  for a record of any job outside those two lanes, is asked of that target's
+  own root in the same strict way: `net_unit`, `failover_unit`, `storage_unit`
+  and `cell_unit` at their files directly in `src`, `soak_cli` at
+  `tests/soak_cli.rs`. A cited id of a required target that runs its own
+  harness, `sim_worker`, is no path of a function: `admit` asks the table of
+  cases in that target's root for an entry of that string and refuses an id the
+  table does not hold; the table counts where the lane's build compiles it and
+  the target's `main` passes it, as a whole argument, to a function that the
+  target's root declares and the build compiles, in a body that binds no name
+  of that call, and a control on such a case is refused, since no reader binds
+  a case to the function that runs it. A record of a lane with an entry of its
+  own is read in the place that entry gives, ahead of every holder and
+  committed list and for that lane's build: the crate and target of a qualified
+  lane, the target whose `asan` list holds the test, the library of the crate
+  that declares a `loom` module's target, and the kernel's library for `qemu`.
+  The target is rooted among the targets of the kind the lane's command builds,
+  `--lib` or `--test`. Where the entry gives no place, or names another crate
+  or target than its command runs, the citation is refused. A cited name of a
+  checker's job that nothing places is a case of the checker's declaration. For
+  the tools crate, a unit test of its library `kestrike_tools` and a case of
+  its test executable `tools` are such tests once a list names them; the
+  readers of sources find a tool's module and a case by the build script's
+  rule, which [Rules held twice](tools.md#rules-held-twice) states. The
+  inventory's entry of the tools crate holds a `required` list for each of its
+  two targets, and a change that adds a record over a check of that crate adds
+  the test's name to its target's list with the record and its control. The
+  entry of 2026-12-15 under "Judges and receipts" of `docs/DECISIONS.md`
+  states the rule with its reason.
 - The selection judge asks a host of either architecture for the same rows:
   x86-64, the architecture of the workflow's runners, and aarch64, which
   the production build targets. A control the ordinary cfg requires, one that
@@ -8948,7 +9111,14 @@ pull request that cites a mutation report, follow
   custom-harness target such as `sim_worker`, an ignored test of a target
   that declares no witnesses, such as `campaign_supervisor`, a `cfg` a
   macro applies, or a test a macro declares, as `include!` does; for those
-  the lane's listing judgment on each host is the check. The values it
+  the lane's listing judgment on each host is the check. It does read the two
+  module lists that the tools crate's build script generates and
+  `src/tools/mod.rs` and `tests/tools.rs` of that crate include, by the
+  script's own rule, and the case
+  `each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target`
+  of `crates/kestrike-tools/src/verify_receipts/lane_listings_tests.rs` holds a
+  required list on each of the tools crate's two targets, built in the case, to
+  the checkout's sources. The values it
   holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
   each architecture are compared with those `rustc --print cfg` prints for
   that architecture's Linux target by
@@ -9657,7 +9827,7 @@ directory, `failover_unit` alone read 16,411 MiB, 997 MiB under the bound of
 17,408 MiB, and the cgroup's own peak was 17,348 MiB with no kill. The least
 room under that new bound was that target's, 3,045 MiB.
 On 2026-12-30 the frame grew to the service of 24 GiB and the bound of
-23,552 MiB. On the tree of the commit `1fdefa8d66`, on that host, each in such
+23,552 MiB. On the tree of the commit `d21c37882a`, on that host, each in such
 a cgroup of 20 GiB from an empty target directory and four of them beside each
 other, the compilers read 17,736 MiB for `failover_unit`, 16,940 for the
 library's test target, 16,734 for `net_unit` and 16,062 for `cell_unit`. The
@@ -9711,7 +9881,7 @@ day. At that growth its 2,485 MiB of room under the bound of 17,408 MiB last
 three days. It then read 16,411 MiB at `6c26223fb7`, one day behind
 `aee053b037` by their commit times, 1,476 MiB in that day. At that growth its
 3,045 MiB of room under the bound of 19,456 MiB last two days. It read
-17,736 MiB at `1fdefa8d66`, 17 hours behind `6c26223fb7` by their commit times,
+17,736 MiB at `d21c37882a`, 17 hours behind `6c26223fb7` by their commit times,
 1,862 MiB a day. At that growth its 5,816 MiB of room under the bound of
 23,552 MiB last three days.
 

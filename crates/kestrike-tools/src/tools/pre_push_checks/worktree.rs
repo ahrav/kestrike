@@ -610,6 +610,7 @@ fn checks_in(
     let tree = &added.tree.path;
     let mut failures = Vec::new();
     let mut pending: Option<String> = None;
+    let with_judges = checks.contains(&Check::Judges);
     for check in checks {
         cancel::check().map_err(Ended::Cancelled)?;
         if let Some(line) = pending.take() {
@@ -660,6 +661,8 @@ fn checks_in(
             }
             if *check == Check::Judges {
                 judge_profile(started);
+            } else if with_judges && row.tools_target {
+                workspace_profile(started);
             }
             if row.image {
                 started.arg(tree);
@@ -852,13 +855,18 @@ fn private_build(top: &Path, tree: &Path, revision: &Text) -> Result<Result<(), 
     Ok(Ok(()))
 }
 
-/// The deeply nested chaos inputs fit the test threads' stacks in the workspace lane profile.
-/// `CARGO_TERM_QUIET=false` overrides Cargo's configured quiet setting, and `judge_profile`
-/// restores libtest's default output capture.
-fn judge_profile(cargo: &mut Command) {
+/// Match the workspace lane so Cargo can reuse the library test build across commands.
+/// These defaults apply to dependencies without their own package settings.
+fn workspace_profile(cargo: &mut Command) {
     cargo
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "1")
-        .env("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")
+        .env("CARGO_PROFILE_DEV_DEBUG", "line-tables-only");
+}
+
+/// The comparison needs one captured outcome per case even when the pusher requests quiet output.
+fn judge_profile(cargo: &mut Command) {
+    workspace_profile(cargo);
+    cargo
         .env("CARGO_TERM_QUIET", "false")
         .env_remove("RUST_TEST_NOCAPTURE");
 }

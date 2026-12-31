@@ -226,6 +226,7 @@ use kestrike::failover::report::BuildIdentity;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{LabStop, lab_provision};
 use kestrike::host::link::StatusCell;
+use kestrike::host::several::volumes;
 use kestrike::host::time_namespace::{Source, check};
 use kestrike::native::Handoff;
 use kestrike::storage::{BootClock, ServingClock};
@@ -391,15 +392,24 @@ impl Supervise<'_> {
     pub(crate) fn run(self, path: &Path, config: &Config) -> u8 {
         let Self { program, stop, err } = self;
         let volume = match Mappings::ruled_at(&config.state) {
-            Ok(mappings) => mappings.nvme.and_then(|nvme| VolumeId::new(&nvme.volume)),
+            Ok(mappings) => (mappings.nvme)
+                .and_then(|nvme| VolumeId::new(&nvme.volume).map(|volume| (volume, nvme))),
             Err(error) => {
                 said(err, format_args!("supervise: the mappings: {error:?}"));
                 return FAILED;
             }
         };
-        let Some(volume) = volume else {
+        let Some((volume, mapped)) = volume else {
             said(err, "supervise: the mappings record no volume");
             return FAILED;
+        };
+        let ranges = match volumes(config, &mapped) {
+            Ok(ranges) => ranges,
+            Err(refused) => {
+                let line = format_args!("supervise: the configuration is refused: {refused}");
+                said(err, line);
+                return REFUSED;
+            }
         };
         let words = |incarnation, ended, unsettled, status| {
             let words = Words {
@@ -424,6 +434,7 @@ impl Supervise<'_> {
             policy: POLICY,
             time: &time,
             cell: &cell,
+            ranges: &ranges,
             stop,
             err: &mut *err,
         });
