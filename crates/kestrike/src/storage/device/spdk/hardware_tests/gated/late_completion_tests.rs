@@ -8287,10 +8287,38 @@ fn reused_by(
     cycle: &Cycle,
     owner: &Holding<'_>,
     form: Option<Form>,
-    (twists, ended): Twists<'_>,
+    twists: Twists<'_>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Left {
-    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let (exit, out, took) = passed_by(cycle, owner, form, twists, clock);
+    let (ordinal, _) = owner.start;
+    let ask = state::read(dir, &record_name("ask", ordinal)).unwrap();
+    let asked = ask.map_or(0, |ask| {
+        let ask: Value = serde_json::from_str(ask.trim_end()).unwrap();
+        ask["ask"].as_u64().expect("an ask's number")
+    });
+    Left {
+        exit,
+        out,
+        took,
+        asked,
+        record: Record::read(dir, base, ordinal).unwrap(),
+        settled: Settled::read(dir, base, ordinal).unwrap(),
+        tally: recorded(dir, "reuse", ordinal, base).unwrap(),
+    }
+}
+
+/// `passed_by` is the run of [`reused_by`] with none of the records read behind it: the command's exit, its
+/// lines and the calls that its round took.
+fn passed_by(
+    cycle: &Cycle,
+    owner: &Holding<'_>,
+    form: Option<Form>,
+    (twists, ended): Twists<'_>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> (i32, String, Vec<Took>) {
+    let exercise = &cycle.exercise;
     let (lines, took) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let connect = |_: &Exercise, _: &Acts, _: &Opening| -> Result<Round<'_>, String> {
         Ok(Round {
@@ -8304,21 +8332,8 @@ fn reused_by(
     };
     let stream = (form, &mut Lines(&lines));
     let exit = reusing_with(exercise, own_euid(), connect, clock, stream);
-    let (ordinal, _) = owner.start;
-    let ask = state::read(dir, &record_name("ask", ordinal)).unwrap();
-    let asked = ask.map_or(0, |ask| {
-        let ask: Value = serde_json::from_str(ask.trim_end()).unwrap();
-        ask["ask"].as_u64().expect("an ask's number")
-    });
-    Left {
-        exit,
-        out: String::from_utf8(lines.into_inner()).unwrap(),
-        took: took.into_inner(),
-        asked,
-        record: Record::read(dir, base, ordinal).unwrap(),
-        settled: Settled::read(dir, base, ordinal).unwrap(),
-        tally: recorded(dir, "reuse", ordinal, base).unwrap(),
-    }
+    let out = String::from_utf8(lines.into_inner()).unwrap();
+    (exit, out, took.into_inner())
 }
 
 /// Whether the judge's rule on a reuse record's counts and lists admits `record`, the record of a first
@@ -8495,6 +8510,51 @@ fn a_pass_that_the_kill_cut_states_the_form_killed_over_the_taken_ask_and_leaves
             "{what}: the settle record names the owner's last record"
         );
     }
+}
+
+/// A cut pass whose reuse record cannot be published. The pass takes the record of its first ask, a directory
+/// takes the reuse record's name inside that refill, and the channel ends at the refill of the fourth key, so
+/// the publication of the reuse record is refused at the pass's end. The pass exits 1 and leaves no settle
+/// record: `check` reads only the reuse records that stand, and a settle record that states the form `killed`
+/// beside none would let it pass the cycle without what the first pass read.
+#[test]
+fn a_cut_pass_whose_reuse_record_cannot_be_published_exits_1_and_leaves_no_settle_record() {
+    let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let reuse = dir.join(record_name("reuse", 1));
+    let taken_name = |_: &mut Record| {
+        let made = std::fs::create_dir(&reuse).map_err(|error| error.kind());
+        assert!(
+            matches!(made, Ok(()) | Err(std::io::ErrorKind::AlreadyExists)),
+            "premise: a directory takes the reuse record's name: {made:?}"
+        );
+    };
+    let owner = Holding {
+        changed: &taken_name,
+        ..first_owner(&cycle, &[(1, 0, 1)])
+    };
+    let cut = [((Op::Fill, 3), Answer::Ends("the channel ended"))];
+    let form = Some(Form::Killed);
+    let (exit, out, took) = passed_by(&cycle, &owner, form, (&cut, None), &mut clock_us);
+    let taken = held_record((1, SESSION), 1, (1, 0, 1));
+    assert_eq!(
+        (
+            out.as_str(),
+            took.len(),
+            Record::read(dir, base, 1).unwrap()
+        ),
+        (two_lines(&taken).as_str(), 8, Some(taken)),
+        "premise: the pass took the record of its first ask and the channel's end cut it at its eighth call"
+    );
+    assert!(
+        reuse.is_dir(),
+        "premise: the reuse record's name holds the directory that took it"
+    );
+    assert_eq!(
+        (exit, Settled::read(dir, base, 1).unwrap()),
+        (1, None),
+        "a cut pass with no reuse record exits 1 and states no form"
+    );
 }
 
 /// No cut. The pass takes the record of its first ask, prints its two lines and then ends with the

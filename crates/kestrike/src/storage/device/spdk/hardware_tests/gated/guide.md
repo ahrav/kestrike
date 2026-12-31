@@ -2162,11 +2162,11 @@ tenure's `reuse` runs the same pass and asks for the owner's record inside it:
   that owner behind the taken ask, so the printed record stays the owner's last one, which `check` reads.
 - A record that names neither is passed over, and the next refill asks again.
 
-The settle record is written at the pass's end, and only behind a cut:
+The settle record is written at the pass's end, only behind a cut and only behind the reuse record:
 
 | How the pass ended | What `reuse` does |
 | --- | --- |
-| a call ended with the channel's report of a channel that ended or broke, which is what the kill leaves, behind the two lines | publishes `cell-settle.<ordinal>` with the form `killed`, the number of the taken ask and the SHA-256 of the taken record, then its reuse record, whose list ends at the key of the cut call, and exits 0 |
+| a call ended with the channel's report of a channel that ended or broke, which is what the kill leaves, behind the two lines | publishes its reuse record, whose list ends at the key of the cut call, then `cell-settle.<ordinal>` with the form `killed`, the number of the taken ask and the SHA-256 of the taken record, and exits 0. Where the reuse record cannot be published it publishes no settle record and exits 1 |
 | whole, at a call's limit or on another error, behind the two lines | publishes its reuse record and no settle record, says why on the error stream and exits 1: the kill cut nothing, and `check` reads the cycle as no result, since no settle record states its form |
 | with no record taken | prints no line, publishes its reuse record and exits 1 |
 | at a hit with other bytes | as every `reuse`: it names the key under `other`, writes no settle record and exits 0, and `check` fails the cycle with `check:1` |
@@ -2174,6 +2174,10 @@ The settle record is written at the pass's end, and only behind a cut:
 It exits 1 as well, behind its reuse record and with no settle record, where an ask cannot be published,
 where no record answers one inside its limit or one answers under another session, and where the record it
 would take holds no counts of `late` or names a range.
+
+The settle record of this form states that a write was outstanding at the taken ask and that the channel's
+end cut the pass behind it; it does not show that this write was outstanding at the signal, nor that the
+kill was what ended the channel.
 
 `quiet` is started behind the second tenure's `reuse`, ahead of `check`. It reads the delay's record, returns
 once the wall clock reads at or past the delay's end plus its latency, and prints `QUIET` with the record's

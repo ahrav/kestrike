@@ -1717,8 +1717,8 @@ pub(crate) fn reusing<C: Call>(
 /// settle record names. At the pass's end:
 ///
 /// - Where a call of the pass ended with the channel's report of a channel that ended or broke, which is what
-///   the kill leaves of a call, and a record was taken, `reusing_with` publishes the settle record through
-///   [`late_completion::stated`], with the form `killed` over the taken record, then its reuse record, and
+///   the kill leaves of a call, and a record was taken, `reusing_with` publishes its reuse record and then the
+///   settle record through [`late_completion::stated`], with the form `killed` over the taken record, and
 ///   exits 0. The reuse record of that pass lists the cut key last and names it in no list.
 /// - Where the pass ended whole behind a taken record, on another error, a call that ended at its limit among
 ///   them, or with no record taken, it publishes its reuse record and no settle record and exits 1: the kill
@@ -1728,6 +1728,9 @@ pub(crate) fn reusing<C: Call>(
 ///   there: `check` fails the cycle on the record's hit, ahead of its rule on the settle record.
 ///
 /// It exits 1 as well where the settle record cannot be published, behind the publication of its reuse record.
+/// Where the reuse record cannot be published it exits 1 and publishes no settle record: `check` reads only
+/// the reuse records that stand, so a settle record beside none would state the form over a pass whose
+/// observations no record holds.
 pub(super) fn reusing_with<C: Call>(
     exercise: &Exercise,
     state: impl Into<StateDir>,
@@ -1897,15 +1900,17 @@ pub(super) fn reusing_with<C: Call>(
     // The kill ends the channel, so the call that it cut ends with the channel's report of a channel that ended
     // or broke. A call that ended at its limit ended beside an owner that still held the channel.
     let cut = |why: &str| why == "the channel ended" || why.starts_with("the channel: ");
-    // The settle record stands only over a taken record and behind a cut, and ahead of the reuse record.
-    let form_stated = match (&took, &passed) {
-        (Some(record), Err(why)) if cut(why) => {
+    let name = record_name("reuse", last);
+    let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
+    // The settle record stands only over a taken record, behind a cut and behind the reuse record. A fault
+    // between the two publications then leaves a reuse record with no settle record, which `check` reads as
+    // no result, and never a settle record that states the form `killed` beside no reuse record.
+    let form_stated = match (&published, &took, &passed) {
+        (Ok(()), Some(record), Err(why)) if cut(why) => {
             late_completion::stated((dir, base, last), late_completion::Form::Killed, record)
         }
         _ => Ok(()),
     };
-    let name = record_name("reuse", last);
-    let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
     drop(hold);
     if let Err(error) = published {
         return failed(&format!("{name}: {:?}", error.kind()));
