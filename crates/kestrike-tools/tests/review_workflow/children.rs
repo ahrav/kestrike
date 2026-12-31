@@ -37,10 +37,10 @@ pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 /// The `gh` stand-in first appends one line to `$GH_CALLS`: the count of its arguments, a space and the
 /// arguments joined with spaces. It answers a call of four arguments, `api <endpoint> --jq <filter>`,
 /// by its endpoint and its filter, each whole: `BASE_TIP` for the reference of the branch `BASE_REF` by
-/// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and
-/// `HEAD_SHA`, and for that of `BASE_TIP` and `MERGE_BASE`, a head that the tip holds, with the filter
-/// `.merge_base_commit.sha`. For any other arguments it names them on
-/// standard error and exits 1, and it exits 1 where the write of its answer fails. Where `$GH_FAILS`
+/// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and the
+/// head that the run's own `$HEAD_SHA` names with the filter `.merge_base_commit.sha`. For any other
+/// arguments it names them on standard error and exits 1, and it exits 1 where the write of its answer
+/// fails. Where `$GH_FAILS`
 /// is set and not empty, it counts the lines of `$GH_CALLS` and exits 1 where that count fails;
 /// where `$GH_FAILS` is the count, the call has printed its answer and exits 1, so a body that
 /// passes over that status goes on with a usable id.
@@ -53,7 +53,7 @@ fn gh() -> String {
          case \"$2\" in\n\
          'repos/{REPO}/git/ref/heads/{BASE_REF}')\n\
          [ \"$4\" = .object.sha ] || refused \"$@\"; printf '%s\\n' {BASE_TIP} || exit 1 ;;\n\
-         'repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA}' | 'repos/{REPO}/compare/{BASE_TIP}...{MERGE_BASE}')\n\
+         \"repos/{REPO}/compare/{BASE_TIP}...$HEAD_SHA\")\n\
          [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"; printf '%s\\n' {MERGE_BASE} || exit 1 ;;\n\
          *) refused \"$@\" ;;\n\
          esac\n\

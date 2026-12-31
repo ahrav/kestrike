@@ -685,7 +685,8 @@ fn an_entry_on_a_comment_line_beside_a_live_one_of_another_value_is_refused() {
 }
 
 /// `conditions` returns each `if` among the keys of the steps that `lines` hold, the whole line of the
-/// key, behind the first line of its step. GitHub reads a quoted key as the name it spells.
+/// key, behind the first line of its step. It reads the key in each spelling that this workflow uses or
+/// that the control below plants, a quoted one among them, which GitHub reads as the name it spells.
 fn conditions(lines: &[String]) -> Vec<(&str, &str)> {
     let condition = compiled(r#"\A(?:      - |        )["']?if["']? *:"#);
     let mut first = "";
@@ -733,7 +734,7 @@ fn the_jobs_steps_hold_the_four_committed_conditions_and_no_other() {
 /// behind the step's first line, a quoted key and a step that opens with its `if` each count; a comment
 /// line, a key of another name and a line of a body do not.
 #[test]
-fn a_steps_condition_is_read_in_each_spelling_of_its_key_and_nowhere_else() {
+fn a_steps_condition_is_read_in_each_planted_spelling_of_its_key() {
     let lines = workflow::lines(
         "      - name: One\n        if: always()\n        run: |\n          if: x\n      \
          - name: Two\n        # if: always()\n        \"if\": always()\n        ifs: x\n      \
@@ -1038,8 +1039,24 @@ fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
     assert_eq!(shell_text(blank), "", "a block of blank lines alone");
 }
 
+/// The job's last step ends where the file does. A text of the workflow that ends with a line feed gives
+/// that step's body one, and a text without it gives the body none.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_last_steps_body_ends_with_a_line_feed_where_the_file_does() {
+    let text = Workflow::read().text;
+    let cut = text.strip_suffix('\n');
+    let cut = cut.expect("the committed workflow ends with a line feed");
+    let ended = [&text, cut].map(|text| {
+        let workflow = Workflow::of(text.to_owned());
+        shell_text(&workflow.step_source("Post review summary")).ends_with('\n')
+    });
+    assert_eq!(ended, [true, false]);
+}
+
 /// A block that holds no nonblank line has no depth, so its refusal of a tab names the line and what it
-/// holds and no count of spaces that the line lacks.
+/// holds and no count of spaces that the line lacks. The tab is refused by this suite's rule on tabs:
+/// YAML would take the spaces ahead of it as the block's indentation and the tab as content.
 #[cfg(target_os = "linux")]
 #[test]
 #[should_panic(
@@ -1364,13 +1381,14 @@ fn panic_of<T>(run: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<Strin
 }
 
 /// Each body changes a file of the stand-ins' records behind the calls that it makes, and the harness
-/// refuses the run by what it reads there. A marker of starts that is cut or removed behind a call
-/// leaves a record of a call beside no start. A marker or a record behind a link is refused where the
-/// link has a target, which a read that follows it would take, and where it has none: such a link at the
-/// record of `gh` is no run without a request, and one at the marker is no run without a start.
+/// refuses the run by what it reads there. A marker of starts that is cut or removed is found by the
+/// record of the call, which survives beside it; a body that takes both leaves nothing that tells. A
+/// marker or a record behind a link is refused where the link has a target, which a read that follows it
+/// would take, and where it has none: such a link at the record of `gh` is no run without a request, and
+/// one at the marker is no run without a start.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_record_that_a_body_cut_removed_or_put_behind_a_link_is_refused() {
+fn a_marker_lost_beside_its_record_or_a_record_behind_a_link_is_refused() {
     let behind = |name: &str| format!("mv -- \"{name}\" kept\nln -s kept \"{name}\"");
     let (asked, marks) = ("$GH_CALLS", "$GIT_CALLS.started");
     let unanswered = "gh api none 2> /dev/null || :\n";
@@ -1729,7 +1747,9 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 /// command of a command string, the reader's parent is the test process and the line is missing.
 /// `printenv` prints the value of each of its two operands that it finds, in their order, and exits 1
 /// where it misses one, so the case holds the parent's line and the two values and prints no other
-/// variable. Neither name is `main`, the diff step's `BASE_REF`, so each printed value tells its
+/// value. Ahead of that `sh` asks its own environment for each of the diff step's three names and prints
+/// the name of one that stands there: a step's `env` reaches that step alone. Neither name is `main`,
+/// the diff step's `BASE_REF`, so each printed value tells its
 /// variable. The base branch's name holds a `$`, as a branch's name may, and the child reads it whole:
 /// the environment hands a name over as data. In the text of a body the same name would keep its `$`
 /// in single quotes or behind a backslash alone; bare or in double quotes the shell would expand it.
@@ -1738,6 +1758,8 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 fn a_child_process_of_the_first_steps_body_reads_both_names() {
     let body = concat!(
         r#"sh -c '[ "$PPID" = "$1" ] && echo "a child of the shell that runs the body"; "#,
+        r#"for name in GH_TOKEN BASE_REF HEAD_SHA; do "#,
+        r#"printenv "$name" > /dev/null && echo "the child holds $name"; done; "#,
         r#"exec printenv BASE_BRANCH DEFAULT_BRANCH' sh "$$""#,
     );
     let read = End {
@@ -1837,13 +1859,14 @@ fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
 }
 
 /// A body that both of the suite's launches of a later step run: [`children::fetch`] and the cases on
-/// real git. It prints the script's path below `RUNNER_TEMP` and the letters `c` and `e` of `$-`, and
-/// goes on only where `$0` names a regular file that is the body's source. It sets no option, so a
+/// real git. It prints the script's path below `RUNNER_TEMP` and the letters `c`, `e` and `u` of `$-`,
+/// and goes on only where `$0` names a regular file that is the body's source. It sets no option, so a
 /// failure left of a pipeline's last command passes, and the next one ends the body at 1 with
 /// [`LAUNCHED`] on standard output. A body that is the operand of `-c` ends ahead of `piped`, and so
-/// does one under a startup `pipefail`; one with no `-e` prints `late` as well.
+/// does one under a startup `pipefail`; one with no `-e` prints `late` as well, and one under a startup
+/// `nounset` prints a `u`.
 #[cfg(target_os = "linux")]
-const LAUNCH: &str = r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "${-//[^ce]/}"
+const LAUNCH: &str = r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "${-//[^ceu]/}"
 [ -f "$0" ]
 [ "${BASH_SOURCE[0]}" = "$0" ]
 false | true
@@ -2182,25 +2205,29 @@ fn a_relative_entry_of_the_callers_path_keeps_the_directory_it_names() {
     assert_eq!(entries, held);
 }
 
-/// The render's working directory holds programs named `bash` and `planted`, and the caller's `PATH`
+/// The render's working directory holds programs named `bash` and [`PLANTED`], and the caller's `PATH`
 /// opens with an empty entry. A child that looked that entry up itself would be the planted `bash`, or
-/// would find `planted`.
+/// would find [`PLANTED`], a name that no host's own `PATH` holds.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_finds_no_program_in_its_scratch_directory_by_an_entry_of_the_callers_path() {
     use children::{Claim, render_from, tree};
     let scratch = tree(Claim::Plain);
-    for name in ["bash", "planted"] {
+    for name in ["bash", PLANTED] {
         let program = "#!/bin/sh\necho planted\n";
         crate::restart::executable(&scratch.path().join(name), program);
     }
     let own = std::env::var_os("PATH").expect("the test process has a PATH");
     let mut caller = std::ffi::OsString::from(":");
     caller.push(own);
-    let script = "command -v planted || echo none";
-    let done = render_from(&scratch, script, false, &caller);
+    let script = format!("command -v {PLANTED} || echo none");
+    let done = render_from(&scratch, &script, false, &caller);
     assert_eq!((done.code, done.stdout.as_str()), (Some(0), "none\n"));
 }
+
+/// The program that the case above plants in a scratch directory.
+#[cfg(target_os = "linux")]
+const PLANTED: &str = "planted-by-the-review-workflow-suite";
 
 /// `outside_utf8` makes under `own` a directory of mode 0700 whose name holds a byte outside UTF-8 and
 /// a link `tmp` to it, and returns the link, which resolves to a path that is no text.

@@ -44,10 +44,13 @@ case \"$2\" in\n\
   *) refused \"$@\" ;;\n\
 esac\n";
 
-/// The `rustup` stand-in prints the count of its arguments and each of them on a line of its own, so the
-/// file that the format step writes from its output holds what the step handed to rustfmt, and an
-/// argument that holds a line feed counts as one.
-const RUSTUP: &str = "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\"\n";
+/// The `rustup` stand-in first leaves the file `rustup.started` beside itself, which [`Review::checked`]
+/// reads. It then prints the count of its arguments and each of them on a line of its own, so the file
+/// that the format step writes from its output holds what the step handed to rustfmt, and an argument
+/// that holds a line feed counts as one.
+const RUSTUP: &str = "#!/bin/sh\n\
+: > \"$0.started\" || exit 1\n\
+printf '%s\\n' \"$#\" \"$@\"\n";
 
 /// The first line of the diff step.
 const DIFF_STEP: &str = "      - name: Diff of the reviewed commits";
@@ -239,6 +242,11 @@ impl Review {
         self.0.path().join("checkout")
     }
 
+    /// Whether the [`RUSTUP`] stand-in was started.
+    fn checked(&self) -> bool {
+        self.0.path().join("bin/rustup.started").exists()
+    }
+
     /// `files` returns the paths that the stat names and the paths that the patch names, each in the
     /// diff's order.
     fn files(&self) -> [Vec<String>; 2] {
@@ -366,11 +374,12 @@ fn stepped(root: &Path, history: &History, head: &str) -> (Review, Output) {
     (Review(scratch), run)
 }
 
-/// `formatted` checks the head of the format step's case out with [`checked_out`], fetches the
-/// case's merge base one commit deep and writes `merge_base` to the review directory's `merge-base`, as
-/// the diff step does ahead of the format step. It then runs the committed body of the format step
-/// through [`shell`] with `head` as the reviewed head and `rustup` as the program of that name first on
-/// `PATH`, and returns the review directory with what the child left.
+/// `formatted` checks the Rust head of the history out with [`checked_out`], fetches one commit deep
+/// each other commit that a case of the format step names, and writes `merge_base` to the review
+/// directory's `merge-base`, as the diff step does ahead of the format step. It then runs the committed
+/// body of the format step through [`shell`] with `head` as the reviewed head and `rustup` as the
+/// program of that name first on `PATH`, and returns the review directory with what the child left. The
+/// body compares the two commits by their ids and reads no file of the checkout.
 ///
 /// # Panics
 ///
@@ -384,7 +393,8 @@ fn formatted(
 ) -> (Review, Output) {
     let repository = &history.repository;
     let (scratch, path) = checked_out(root, repository, &history.rust_head, "rustup", rustup);
-    let fetch = ["fetch", "-q", "--depth=1", "origin", &history.rust_base];
+    let mut fetch = vec!["fetch", "-q", "--depth=1", "origin"];
+    fetch.extend([&*history.rust_base, &*history.event_base, &*history.landed]);
     repository.run(&scratch.path().join("checkout"), &fetch, &[]);
     let review = scratch.path().join("review");
     directory(&review);
@@ -698,20 +708,22 @@ fn the_format_steps_list_holds_the_regular_rust_files_of_the_head_alone() {
         handed,
         "the arguments the step handed to the pinned toolchain's rustfmt, and the status line"
     );
+    assert!(review.checked(), "the stand-in leaves its mark");
 }
 
-/// A head that is the merge base changes no Rust file. The step ends at status 0 with an empty list and
-/// starts no rustfmt, so no `rustfmt.txt` tells the review of a check. A body that asks whether the
-/// list exists, and not whether it holds a name, starts rustfmt with no file.
+/// The head adds one file to the merge base, and that file is no Rust file. The step ends at status 0
+/// with an empty list and starts no rustfmt: the stand-in leaves no mark, and no `rustfmt.txt` tells the
+/// review of a check. A body that asks whether the list exists, and not whether it holds a name, starts
+/// rustfmt with no file.
 #[test]
 fn a_head_with_no_changed_rust_file_leaves_an_empty_list_and_no_check() {
     let root = scratch_root();
     let history = history(root);
-    let head = history.rust_head.as_str();
-    let (review, run) = formatted(root, &history, head, head, RUSTUP);
+    let (review, run) = formatted(root, &history, &history.event_base, &history.landed, RUSTUP);
     let failure = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(0), "{failure}");
     assert_eq!(review.held("changed-rust-files"), "");
+    assert!(!review.checked(), "the step starts no rustfmt");
     assert_eq!(
         super::names(&review.directory()),
         ["changed-rust-files", "merge-base"]
@@ -736,14 +748,16 @@ fn a_failed_format_check_leaves_its_status_on_the_last_line() {
 
 /// The list's `git diff` stands left of a pipe, so under `errexit` alone its failure passes, the list is
 /// empty and the step ends at 0 as if the head changed no Rust file. The body sets `pipefail` itself.
-/// The head's id here names no object.
+/// The head's id here names no object, for which git ends at 128, and the step ends with that status and
+/// starts no rustfmt.
 #[test]
 fn a_failed_diff_ends_the_format_step_with_no_check() {
     let root = scratch_root();
     let history = history(root);
     let absent = "3333333333333333333333333333333333333333";
     let (review, run) = formatted(root, &history, &history.rust_base, absent, RUSTUP);
-    assert_ne!(run.status.code(), Some(0), "{run:?}");
+    assert_eq!(run.status.code(), Some(128), "{run:?}");
+    assert!(!review.checked(), "the step starts no rustfmt");
     let made = super::names(&review.directory());
     assert!(!made.iter().any(|name| name == "rustfmt.txt"), "{made:?}");
 }
