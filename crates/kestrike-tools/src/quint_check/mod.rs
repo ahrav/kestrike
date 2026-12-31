@@ -10,6 +10,8 @@ mod case;
 mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
+#[cfg(target_os = "linux")]
+pub mod compiled;
 pub(crate) mod coverage;
 pub(crate) mod creation;
 mod custody;
