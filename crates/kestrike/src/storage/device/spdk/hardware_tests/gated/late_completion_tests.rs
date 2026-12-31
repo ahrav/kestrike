@@ -3933,12 +3933,13 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
         passes,
         "premise: the same record passes over the row of its credited key"
     );
-    // Two refills acknowledged, of the keys 1 and 2: two rows of one key hold one of them.
+    // Two refills acknowledged, of the keys 1 and 2: two rows of one key are rows of two passes, which the
+    // ledger does not tell apart, and hold neither of them.
     let two = reuse_record(0..3, &[0]);
     assert_eq!(two.acked, Some(2));
     let doubled = judged(&two, &refilled_rows(0, &[2, 2]), passing());
     assert!(
-        uncredited(&doubled, (2, 1)),
+        uncredited(&doubled, (2, 0)),
         "two rows of key 2: {doubled:?}"
     );
     assert_eq!(
@@ -3998,14 +3999,15 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         assert_eq!((record.exact, record.acked), (5, Some(1)));
         record
     };
-    // What `ruled` returns over the rows with the refill of the credited key, where the first reads of the
+    // What `ruled` returns over the rows with the refill of `refilled`, where the round credits `credited`,
+    // the first reads of the
     // standing check missed `missed` and that check counts as many missed fills: the verdict, the report's
     // counts of the misses it noted, of those that fail and of those that pass, and the keys it names.
-    let judged = |credited: u64, missed: &[u64]| {
+    let judged_over = |credited: u64, refilled: u64, missed: &[u64]| {
         let missed: std::collections::BTreeSet<u64> = missed.iter().copied().collect();
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": missed.len(), "result": result});
-        let (record, ledger) = (crediting(credited), rows(credited));
+        let (record, ledger) = (crediting(credited), rows(refilled));
         let standing = (result, report);
         let (report, verdict) = ruled_behind(&cycle, Some(&record), &ledger, &missed, standing);
         let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
@@ -4013,6 +4015,7 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         let counts = counts.map(|member| report[member].clone());
         (verdict, counts, report.get("missed_refilled").cloned())
     };
+    let judged = |credited: u64, missed: &[u64]| judged_over(credited, credited, missed);
     let passes = || Ok((json!(true), json!("opened warm")));
     let fails = || Ok((json!(false), json!("check:missed-fill")));
     assert_eq!(
@@ -4037,6 +4040,27 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         (fails(), [json!(1), json!(1), json!(0)], Some(json!([2]))),
         "key 2, whose fill the interrupted session owes and whose refill the round had acknowledged: the \
          miss fails the cycle and counts once"
+    );
+    // The record's word alone charges no miss. The round credits key 4 and the ledger holds the refill of
+    // key 3 in its place: the miss of key 4, which no recovery owes, charges nobody, and the cycle is no
+    // result by the rule on the refill's rows.
+    let (verdict, counts, named) = judged_over(4, 3, &[4]);
+    let unbacked = verdict.expect_err("a credited miss with no row of its refill");
+    assert!(
+        unbacked.contains("counts 1 refills acknowledged")
+            && unbacked.contains("holds a fill of 0 of those keys"),
+        "{unbacked}"
+    );
+    assert_eq!(
+        (counts, named),
+        ([json!(1), json!(0), json!(1)], None),
+        "the miss of key 4 is noted and passes, and the report names no key"
+    );
+    assert_eq!(
+        judged_over(4, 3, &[4, 2]),
+        (fails(), [json!(2), json!(1), json!(1)], None),
+        "the same record beside the miss of key 2, whose fill the interrupted session owes: that loss \
+         fails the cycle by itself"
     );
 }
 
@@ -8806,8 +8830,8 @@ fn a_pass_in_the_form_killed_tells_in_one_line_why_it_states_the_form_or_none() 
                     &ended,
                     (
                         0,
-                        "cell: the channel ended: the kill cut the pass behind ask 1, and the settle record \
-                         states the form killed",
+                        "cell: the channel ended: a call of the pass behind ask 1 ended with an error of the \
+                         channel, and the settle record states the form killed",
                     ),
                 ),
                 (
@@ -8926,11 +8950,26 @@ fn the_reuse_command_reads_the_late_form_s_word_behind_the_takeover_s_and_hands_
         ),
         "with no variable set the command ends at the exercise's own, behind its read of the two words"
     );
+    // A word that is neither `settled` nor `killed`: the command ends with its usage ahead of the exercise's
+    // variables, and so ahead of its connection.
+    let reads = RefCell::new(Vec::new());
+    let exit = super::crash::reuse_command(&|name: &str| {
+        reads.borrow_mut().push(name.to_owned());
+        (name == "KESTRIKE_CELL_SETTLE").then(|| "kiled".into())
+    });
+    let reads = reads.into_inner();
+    let words = ["KESTRIKE_CELL_TAKEOVER", "KESTRIKE_CELL_SETTLE"];
+    assert_eq!(exit, 2, "a misspelled form's word is refused: {reads:?}");
+    assert!(
+        reads.iter().all(|name| words.contains(&name.as_str())),
+        "the command reads no variable of the exercise behind the refused word: {reads:?}"
+    );
     let source = include_str!("crash.rs");
     let from = source.find("\npub(crate) fn reuse_command(").unwrap();
     let body = &source[from..source.find("\npub(crate) fn reuse_in(").unwrap()];
     let handed = [
-        "let form = late_completion::Form::read(var).ok();",
+        "let form = match late_completion::Form::given(var) {",
+        "Err(why) => return usage(&why),",
         "(StateDir::Of(0), (form, &mut Printed));",
         "reusing_with(&exercise, state, commands::remote, &mut clock_us, taking)",
     ];

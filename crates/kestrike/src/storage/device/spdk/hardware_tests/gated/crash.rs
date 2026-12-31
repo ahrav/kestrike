@@ -5,7 +5,8 @@
 //! with `late` the same commands run the exercise of a completion that arrives after its timeout, with the two
 //! commands of `late` between them. In the form `killed` of that exercise the first tenure's `reuse` asks for
 //! the owner's record with a refill in flight, prints the instant at the record that names a write outstanding,
-//! goes on refilling until the kill cuts its pass, and states the cycle's form only behind that cut.
+//! goes on refilling until a call of its pass ends with an error of the channel, which the kill leaves, and
+//! states the cycle's form only behind such an end.
 //!
 //! Invariants:
 //!
@@ -28,7 +29,8 @@
 //!   `check` takes the ledger's lock over from the standing check and holds it from that check's read of the
 //!   ledger to the publication, on every way out that publishes: no two `check` commands of a state directory
 //!   publish at one time, and the crash's rules judge the ledger that the standing check read, with that
-//!   check's own refills, and open it no second time.
+//!   check's own refills, and open it no second time. The rules of [`ruled`] read that ledger as it stood
+//!   ahead of the rows of those refills, so that no row of the standing check backs a refill of a pass.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - INSTANT-IN-FLIGHT: the watcher of `fill` prints the instant only where it took [`Noted::word`]. It takes the
@@ -97,8 +99,8 @@
 //!   a check report stands at that start's own ordinal, so the acknowledgment beyond the rows can be a refill
 //!   whose row was lost; where the record of the start that wrote the pattern's rows, a hold's or an answer
 //!   to an ask, counts one acknowledged act more than its session has rows and the pattern's first act with
-//!   no ledger row is an invalidation that the record does not name as in flight, so the owner acknowledged
-//!   an invalidation that left no row; where an interrupted
+//!   no ledger row is an invalidation that no hold's record of that start names as in flight, so the owner
+//!   acknowledged an invalidation that left no row, and no miss fails; where an interrupted
 //!   start opened under the session of another accepted open of the cycle, a clean start's and the judged
 //!   start's among them; where a ledger row stands under a session that no accepted open of the cycle up to the
 //!   judged start names; where an interrupted session holds rows and left no record, or its rows
@@ -468,17 +470,21 @@ impl<C: Call> Call for Relay<'_, C> {
     }
 }
 
-/// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit. The texts
-/// are those of `cell/channel.rs`: of `Remote::sent` and `Remote::unchecked` for a channel that ended, of `broken`
-/// for one that broke, and of `left` for a passed limit. `unanswered` takes no other error of a call as such a
+/// Whether `error` is the cell's channel's report of a channel that ended or broke, which is what a kill of
+/// the owner leaves of a call and what another end of the owner leaves as well. The texts are those of
+/// `cell/channel.rs`: of `Remote::sent` and `Remote::unchecked` for a channel that ended, and of `broken` for
+/// one that broke.
+fn channel_ended(error: &str) -> bool {
+    error == "the channel ended" || error.starts_with("the channel: ")
+}
+
+/// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit: a
+/// channel that ended or broke, as [`channel_ended`] reads it, and the text of `left` in `cell/channel.rs`
+/// for a passed limit. `unanswered` takes no other error of a call as such a
 /// report: one that names a reply or a clock, among others, or a failure of the channel ahead of the call, whose
 /// cause the call's error does not state.
 fn unanswered(error: &str) -> bool {
-    let texts = [
-        "the channel ended",
-        "the owner did not answer inside the limit",
-    ];
-    texts.contains(&error) || error.starts_with("the channel: ")
+    channel_ended(error) || error == "the owner did not answer inside the limit"
 }
 
 /// `Ended` ends the watcher of a fill at its drop, also where the fill's scope unwinds: it closes the fill's word
@@ -1625,9 +1631,13 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
     if let Err(why) = Form::read(var) {
         return usage(&why);
     }
-    // The late form's word, where it is set. `killed` alone changes a `reuse`, and that of a first tenure
-    // alone, so an unset variable and every other text run the pass of every other `reuse`.
-    let form = late_completion::Form::read(var).ok();
+    // The late form's word, where it is set. An unset variable means no form. A text that is neither of the
+    // two words ends the command with its usage, ahead of its connection. `killed` alone changes a `reuse`,
+    // and that of a first tenure alone.
+    let form = match late_completion::Form::given(var) {
+        Ok(form) => form,
+        Err(why) => return usage(&why),
+    };
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
         Ok(exercise) => {
@@ -1892,7 +1902,7 @@ pub(super) fn reusing_with<C: Call>(
     });
     // The kill ends the channel, so the call that it cut ends with the channel's report of a channel that ended
     // or broke. A call that ended at its limit ended beside an owner that still held the channel.
-    let cut = |why: &str| why == "the channel ended" || why.starts_with("the channel: ");
+    let cut = channel_ended;
     let name = record_name("reuse", last);
     let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
     // The settle record stands only over a taken record, behind a cut and behind the reuse record. A fault
@@ -1917,7 +1927,8 @@ pub(super) fn reusing_with<C: Call>(
     match (passed, tally.other.first()) {
         (Err(why), _) if took.is_some() && cut(&why) => {
             told(format_args!(
-                "{why}: the kill cut the pass behind ask {number}, and the settle record states the form killed"
+                "{why}: a call of the pass behind ask {number} ended with an error of the channel, and the \
+                 settle record states the form killed"
             ));
             0
         }
@@ -2142,24 +2153,45 @@ fn exact(reused: &Reused, count: u64) -> BTreeSet<u64> {
     credited.take(count).copied().collect()
 }
 
-/// The count of the keys of `credited` of which `ledger` holds a fill under the session of the record's own
-/// start: the session that `opens`, the accepted opens of the cycle, names for the start of `reused`.
-/// [`refill`] appends a fill's row under the session of its start's open behind each acknowledgment, ahead of
-/// the tally's count of it, so the ledger holds such a row for each refill that a pass had acknowledged. A
-/// fill under another session, the interrupted start's among them, is no row of a refill of this pass, and a
-/// fill of another key stands in for no credited key's row: under the same session it is the standing check's
-/// own refill of that key. The count is a lower bound of what the pass refilled: the standing check's refill
-/// of a credited key appends its row under the same session. [`unfilled`] and [`earned`] read it.
-fn backed(reused: &Reused, credited: &BTreeSet<u64>, ledger: &Ledger, opens: &[(u64, u64)]) -> u64 {
+/// The keys of `credited` whose refill by the pass of `reused` the ledger holds: a fill of the
+/// key at its version, under the session of the record's own start, the session that `opens`, the accepted
+/// opens of the cycle, names for the start of `reused`. [`refill`] appends a fill's row under the session of
+/// its start's open behind each acknowledgment, ahead of the tally's count of it, at the version of the key's
+/// last fill row, so the ledger holds such a row for each refill that a pass had acknowledged. A row counts
+/// only where the key's row ahead of it is a fill at the same version: a fill at another version, and a
+/// key's first fill, is no refill of a pass. A fill under another session, the interrupted start's among
+/// them, is no row of a refill of this pass, and a fill of another key stands in for no credited key's row.
+///
+/// One pass refills a key once. Where a credited key holds two such rows under that session, two passes of
+/// the session wrote them, a second `reuse` behind the one start or another command that refills, and the
+/// ledger does not tell which rows are the record's pass's: no key counts, so a cycle with a second `reuse`
+/// in one session gets no credit from it. The standing check appends such a row too, for a key that its
+/// first read missed: [`judged`] hands [`ruled`] the ledger as it stood ahead of those rows, so none of them
+/// is read here. [`unfilled`] and [`earned`] read the count of these keys, and [`ruled`] charges the miss of
+/// a credited key only where the key is one of them.
+fn backed(
+    reused: &Reused,
+    credited: &BTreeSet<u64>,
+    ledger: &Ledger,
+    opens: &[(u64, u64)],
+) -> BTreeSet<u64> {
     let start = reused.ordinal;
     let session =
         (opens.iter()).find_map(|&(ordinal, session)| (ordinal == start).then_some(session));
-    let rows =
-        (ledger.lines.iter()).filter(|line| line.op == Op::Fill && Some(line.session) == session);
-    let held: BTreeSet<u64> = (rows.map(|line| line.key))
-        .filter(|key| credited.contains(key))
-        .collect();
-    held.len() as u64
+    let mut last: BTreeMap<u64, (Op, u64)> = BTreeMap::new();
+    let mut held: BTreeMap<u64, u64> = BTreeMap::new();
+    for line in &ledger.lines {
+        let refill = last.get(&line.key) == Some(&(Op::Fill, line.version));
+        let own = line.op == Op::Fill && Some(line.session) == session;
+        if refill && own && credited.contains(&line.key) {
+            *held.entry(line.key).or_default() += 1;
+        }
+        last.insert(line.key, (line.op, line.version));
+    }
+    match held.values().any(|rows| *rows > 1) {
+        true => BTreeSet::new(),
+        false => held.into_keys().collect(),
+    }
 }
 
 /// The count of ranges that `reused` states covered, where the ledger holds the refills that earned it, and 0
@@ -2174,7 +2206,7 @@ fn backed(reused: &Reused, credited: &BTreeSet<u64>, ledger: &Ledger, opens: &[(
 /// that counts none, of a start that was not armed with `late`, each of its exact hits. A key that the record
 /// names under `unacked` needs no row and takes no credit: its refill left none, so the count of rows asked
 /// and the count of refills credited are one number. The rule is a lower
-/// bound, as [`backed`] states: it does not show that a refill covered the extent of a recorded range.
+/// bound: the rows name no extent, so it does not show that a refill covered the extent of a recorded range.
 fn earned(reused: &Reused, ledger: &Ledger, opens: &[(u64, u64)]) -> u64 {
     if reused.covered == 0 {
         return 0;
@@ -2184,7 +2216,7 @@ fn earned(reused: &Reused, ledger: &Ledger, opens: &[(u64, u64)]) -> u64 {
         true => (credited.len() as u64).max(1),
         false => 1,
     };
-    match backed(reused, &credited, ledger, opens) >= needed {
+    match backed(reused, &credited, ledger, opens).len() as u64 >= needed {
         true => reused.covered,
         false => 0,
     }
@@ -2203,7 +2235,7 @@ fn earned(reused: &Reused, ledger: &Ledger, opens: &[(u64, u64)]) -> u64 {
 /// from the record under the session that `opens` names for the record's start, the judged one. Where fewer
 /// of the credited keys hold a fill under that session than the
 /// record counts refills acknowledged, the count is one that no `reuse` wrote beside that ledger, and the
-/// cycle is no result. The bound is a lower one here too, as [`backed`] states it.
+/// cycle is no result. The bound is a lower one here too: the rows name no extent.
 fn unfilled(reused: Option<&Reused>, ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
     let Some(reused) = reused else {
         return Some("no reuse ran behind the cycle's last start".to_owned());
@@ -2220,7 +2252,7 @@ fn unfilled(reused: Option<&Reused>, ledger: &Ledger, opens: &[(u64, u64)]) -> O
         }
     };
     let start = reused.ordinal;
-    let held = backed(reused, &credited(reused), ledger, opens);
+    let held = backed(reused, &credited(reused), ledger, opens).len() as u64;
     (held < acked).then(|| {
         format!(
             "the cycle's last reuse counts {acked} refills acknowledged, and the ledger holds a fill of {held} \
@@ -2974,10 +3006,11 @@ fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
 /// ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
 ///
-/// That count above the rows is read here for no cycle that `check` judges: the callers stand [`unplaced`]
-/// ahead of this reading. Where a reuse record or a check report stands at that start's own ordinal the
-/// acknowledgment beyond the rows can be a refill's, and where neither stands it is the invalidation's, which
-/// the owner acknowledged and which left no row: the cycle is no result on both.
+/// That count above the rows excuses a miss of the invalidation's key, and the callers stand [`unplaced`]
+/// beside this reading. Where a reuse record or a check report stands at that start's own ordinal the
+/// acknowledgment beyond the rows can be a refill's, and the cycle is no result ahead of this reading. Where
+/// neither stands it is the invalidation's, which the owner acknowledged and which left no row: a miss of an
+/// owed fill still fails the cycle, and a cycle in which nothing fails is no result.
 ///
 /// Limit: an idle record does not show that the owner took no invalidation behind its last acknowledgment. An
 /// invalidation that the wire took and ended with no acknowledgment, late or refused, leaves the same three
@@ -3251,7 +3284,10 @@ pub(super) fn read_start(
 /// keys of the cycle's ledger as a pass behind the record's own start could read them, where `held` finds that
 /// ledger's name: the keys of the rows up to the session of the accepted open of that start, as [`domain_at`]
 /// reads them, behind an interrupted start and behind none. A key that a later start filled first admits no
-/// record of an earlier start, and the record of `last` is held to every row up to its own session. Where
+/// record of an earlier start, and the record of `last` is held to every row up to its own session. A record
+/// that those rows refuse and the whole ledger admits lists such a key: no pass behind its start read the
+/// key, and the ledger does not show that the record names nothing, so its evidence is unread and the cycle
+/// is no result, with no pass and no `check:1`. Where
 /// `held` finds no name, the record is held to its own list: a hit with other bytes then stands ahead of the
 /// refusal of a ledger that has left its name. Whatever the
 /// ledger, it holds each key of the list below the exercise's count of keys, which no pass reads past.
@@ -3332,6 +3368,15 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             true => Err(format!("{name}: {why}")),
             false => Ok(Carried::Misses(0)),
         };
+        // A record that the whole ledger admits and the rows up to its own start's session refuse lists a key
+        // that a later start filled first. No pass behind its start read that key, and the ledger does not
+        // show that the record names nothing either: its evidence is unread, and the cycle is no result.
+        let ahead_of_its_fill = |why: String| {
+            format!(
+                "{name}: {why}, and the whole ledger admits the record: a later start than start \
+                 {recovery} first filled a key that it lists, so what it names is not read"
+            )
+        };
         // No pass reads a key at or above the exercise's count of keys, whatever the ledger holds. The rule
         // stands behind the lookup of the start that the record stands behind, so a lookup that fails leaves
         // the record unread.
@@ -3357,14 +3402,20 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             // A hit is held to the ledger's filled keys where the ledger stands under its name. No rule judges
             // a miss of this record, so a record that names none but misses asks no lookup of that name: it is
             // held to the ledger where an earlier record of this call found the name, and else to its own list.
-            let filled = match hit {
+            let ledger = match hit {
                 true => held.ledger().ok(),
                 false => held.named.get().and_then(|_| held.ledger().ok()),
             };
-            let filled = filled.map(|ledger| domain_at(ledger, session));
+            let filled = ledger.map(|ledger| domain_at(ledger, session));
             return match written(&reused, filled.as_ref()) {
                 Ok(()) if hit => Ok(Carried::Hit),
                 Ok(()) => Ok(Carried::Misses(0)),
+                Err(why)
+                    if ledger
+                        .is_some_and(|whole| written(&reused, Some(&domain(whole))).is_ok()) =>
+                {
+                    Err(ahead_of_its_fill(why))
+                }
                 Err(why) => refused(why),
             };
         };
@@ -3372,13 +3423,21 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
         if let Some(beyond) = beyond {
             return refused(beyond);
         }
-        let filled = (held.ledger().ok()).map(|ledger| domain_at(ledger, session));
+        let ledger = held.ledger().ok();
+        let filled = ledger.map(|ledger| domain_at(ledger, session));
         match admitted(&interrupted, Some(&reused), filled.as_ref()) {
             Ok(_) if hit => Ok(Carried::Hit),
             Ok(_) => {
                 let read = (&reused, filled.as_ref());
                 let unserved = unserved(held, pattern, (recovery, &opens), read);
                 (unserved.map(Carried::Misses)).map_err(|why| format!("{name}: {why}"))
+            }
+            Err(why)
+                if ledger.is_some_and(|whole| {
+                    admitted(&interrupted, Some(&reused), Some(&domain(whole))).is_ok()
+                }) =>
+            {
+                Err(ahead_of_its_fill(why))
             }
             Err(why) => refused(why),
         }
@@ -3546,7 +3605,7 @@ fn unserved(
     // The record is admitted against the interruptions that its misses are judged by, and not against an
     // earlier read of them alone, over the keys that the first admission held it to.
     admitted(latest, Some(reused), filled)?;
-    unplaced(dir, pattern, ledger, &interrupted)?;
+    let unrowed = unplaced(dir, pattern, ledger, &interrupted)?;
     let read = (ledger, stream_of(pattern, ledger));
     // Behind `late` the rules on the records cut in the late order of `ruled`, and no rule of the event is
     // asked: at the recovery's own `check` those cut only a cycle in which nothing fails.
@@ -3562,7 +3621,14 @@ fn unserved(
     let flight = in_flight(pattern, ledger, &interrupted)?;
     let missed = reused.missed.iter().copied().collect();
     let (failing, _) = misses(ledger, &binding(&interrupted, opens), &missed, flight);
-    Ok(failing)
+    // An acknowledged invalidation that left no row cuts only where no miss fails: a miss of an owed fill
+    // that fails with the invalidation's key excused is a loss that the recovery read, and it stands.
+    match unrowed.filter(|_| failing == 0) {
+        Some(why) => Err(format!(
+            "the reuse of start {recovery} recorded a miss that its own check could not judge: {why}"
+        )),
+        None => Ok(failing),
+    }
 }
 
 /// `unended` names the refusal of a command that refills in the tenure of a fill that did not end whole, where
@@ -3615,37 +3681,46 @@ fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
 /// that count `check` neither excuses a miss of the invalidation's key nor charges a miss of the fill's. In a
 /// tenure that left neither record the count places the pattern's next act, and the second refusal reads it.
 ///
-/// `unplaced` refuses as well a cycle in which an acknowledged invalidation left no row. It returns an error
+/// `unplaced` names as well the refusal of a cycle in which an acknowledged invalidation left no row, and
+/// returns it as `Ok(Some(_))` for its caller to apply behind its judgment. It names it
 /// where three things hold together of an interrupted start. Its session wrote the pattern's last ledger row,
 /// or the ledger holds no row of the pattern and none of that session. Its record counts one acknowledged act
 /// more than its session has rows, a hold's record and an answer to an ask alike, as a kill's cycle leaves
 /// the answer of a fill that armed no instant. The first act of the pattern that the ledger lacks is an
-/// invalidation, and the record does not name that invalidation as in flight, by its word, its key and its
-/// version. The act beyond the rows is then that invalidation, which the owner acknowledged and whose row the
+/// invalidation, and the record is no hold's record that names that invalidation as in flight, by its word,
+/// its key and its version. The act beyond the rows is then that invalidation, which the owner acknowledged
+/// and whose row the
 /// kill cost the ledger. An acknowledged invalidation binds a recovery wherever it lies, and it left the
 /// ledger no row, so the standing rule on a hit reads nothing of it, and an act in flight only excuses a miss
-/// of its key: a recovery that serves the version it covers would pass. So the cycle is no result, whatever
-/// the recovery answered. A session one row short whose lacking act is a fill is admitted, and [`owing`]
-/// charges the miss of its key; a record that names the invalidation in flight is left to [`in_flight`],
-/// which excuses the miss beside as many acknowledged acts as rows and refuses every other count.
+/// of its key: a recovery that serves the version it covers would pass. So a cycle in which nothing fails is
+/// no result. A failure that the cycle read stands ahead of that refusal: [`judged`] cuts with it only a
+/// verdict that holds, and [`unserved`] only where no miss fails, so a miss of an owed fill still fails the
+/// cycle with the invalidation's key excused. A session one row short whose lacking act is a fill is
+/// admitted, and [`owing`]
+/// charges the miss of its key. A hold's record that names the invalidation in flight is left to
+/// [`in_flight`],
+/// which excuses the miss beside as many acknowledged acts as rows and refuses every other count. An answer
+/// to an ask that names it in flight and counts it as acknowledged too is refused here, since [`in_flight`]
+/// holds that count for a hold alone; beside as many acknowledged acts as rows such an answer is admitted.
 ///
 /// # Errors
 ///
-/// `unplaced` returns an error that names the hold's start, its two counts and the record that stands, and
-/// for the second refusal an error that names the start, its record's count, its session's rows and the
-/// invalidation's key.
+/// `unplaced` returns an error that names the hold's start, its two counts and the record that stands. The
+/// second refusal is no error of it: the text names the start, its record's count, its session's rows and
+/// the invalidation's key.
 pub(super) fn unplaced(
     dir: &Path,
     pattern: &Pattern,
     ledger: &Ledger,
     interrupted: &[Interrupted],
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let lacking = unwritten(pattern, ledger);
     let rows = lacking.and_then(|act| pattern.steps().position(|step| step == act));
     let last = rows.and_then(|rows| ledger.lines.get(rows.checked_sub(1)?));
     let writer = last.map(|line| line.session);
     // The second refusal: a session one row below its record's acknowledged acts, where the act that the
-    // ledger lacks is an invalidation that the record does not name as in flight.
+    // ledger lacks is an invalidation. A hold's record that names that invalidation in flight is left to
+    // `in_flight`, which refuses it; an answer that names it in flight and counts it too is refused here.
     let unrowed = || {
         let gone = lacking.filter(|act| act.op == Op::Invalidate)?;
         interrupted.iter().find_map(|start| {
@@ -3660,11 +3735,16 @@ pub(super) fn unplaced(
                 flight.op == Op::Invalidate.word()
                     && (flight.key, flight.version) == (gone.key, gone.version)
             });
-            (wrote && record.acked == written + 1 && !flown).then(|| {
+            let held = flown && record.ask.is_none();
+            let named = match flown {
+                true => "which that record names as in flight and counts as acknowledged too",
+                false => "which that record does not name as in flight",
+            };
+            (wrote && record.acked == written + 1 && !held).then(|| {
                 format!(
                     "the record of start {} counts {} acknowledged acts beside the {written} rows of its \
                      session, and the first act of the pattern that the ledger lacks is the invalidation \
-                     of key {}, which that record does not name as in flight: the owner acknowledged an \
+                     of key {}, {named}: the owner acknowledged an \
                      invalidation that left no row, so no rule reads a hit of the version it covers",
                     start.ordinal, record.acked, gone.key
                 )
@@ -3672,7 +3752,7 @@ pub(super) fn unplaced(
         })
     };
     let Some(writer) = writer else {
-        return unrowed().map_or(Ok(()), Err);
+        return Ok(unrowed());
     };
     for start in interrupted {
         let hold = (start.record.as_ref()).filter(|record| record.ask.is_none());
@@ -3698,7 +3778,7 @@ pub(super) fn unplaced(
             ));
         }
     }
-    unrowed().map_or(Ok(()), Err)
+    Ok(unrowed())
 }
 
 /// The shape of the cycle's stream as `ledger` holds the pattern's acts.
@@ -3830,8 +3910,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// names another act in flight than the pattern's first act with no ledger row, with the error of [`unplaced`]
 /// ahead of it: a hold's record that counts more acknowledged acts than its session's rows, with no act in
 /// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
-/// pattern, and a record that counts one acknowledged act more than its session's rows where the act that the
-/// ledger lacks is an invalidation that it does not name as in flight. Behind no interrupted start a
+/// pattern. Behind those rules a verdict that holds is no result where a record counts one acknowledged act
+/// more than its session's rows and the act that the ledger lacks is an invalidation, as [`unplaced`] names
+/// it: the report then states that refusal under `no_result`. Behind no interrupted start a
 /// carried miss that fails a verdict that holds stands ahead of those refusals too. A refusal of a record that
 /// [`behind_late`] reads behind a refused open is no error of `judged` by itself: the history's own read of
 /// that record returns it, behind the two standing failures and a carried hit.
@@ -3980,12 +4061,25 @@ pub(super) fn judged(
             false => None,
         };
         let ledger = held.ledger()?;
-        unplaced(dir, &pattern, ledger, &interrupted)?;
+        let unrowed = unplaced(dir, &pattern, ledger, &interrupted)?;
         let flight = in_flight(&pattern, ledger, &interrupted)?;
         let lacking = flight
             .map(|(rows, key)| Lacking::Flight(rows, key))
             .or_else(|| owing(&pattern, ledger, &interrupted).map(Lacking::Owed));
-        let read = (ledger, stream_of(&pattern, ledger), lacking);
+        // `checking` hands the ledger with one row behind each refill that the standing check's owner
+        // acknowledged, as its last rows. `ruled` reads the ledger as it stood ahead of them, so that no row
+        // of that check backs a refill of a pass: behind an accepted open they stand under the judged
+        // start's session, whose rows no other rule of `ruled` reads. Behind a refused open no reuse record
+        // of the judged start is read, and the ledger stays whole.
+        let own = match accepted {
+            true => reads.refilled.len(),
+            false => 0,
+        };
+        let mut passed = ledger.clone();
+        passed
+            .lines
+            .truncate(ledger.lines.len().saturating_sub(own));
+        let read = (&passed, stream_of(&pattern, ledger), lacking);
         let opens = accepted_opens(dir, base, last)?;
         let (report, verdict) = ruled(
             (&interrupted, &opens),
@@ -3994,6 +4088,16 @@ pub(super) fn judged(
             missed,
             (result, report),
         );
+        // An acknowledged invalidation that left no row cuts a cycle in which nothing fails. A failure that
+        // the cycle read stands ahead of it: a miss of an owed fill fails with the invalidation's key excused.
+        let (report, verdict) = match (unrowed, verdict) {
+            (Some(why), Ok(result)) if result["ok"].as_bool() == Some(true) => {
+                let mut report = report;
+                (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
+                (report, Err(why))
+            }
+            (_, verdict) => (report, verdict),
+        };
         let pointed =
             (interrupted.last()).and_then(|latest| Some((latest, latest.instant()?.point()?)));
         let (report, verdict) = match pointed {
@@ -4340,8 +4444,11 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// record prints its failing `RESULT`: an owed fill that missed, as [`misses`] counts it over the ledger, the
 /// sessions and the flight, a credited key that missed, and a standing verdict that fails another rule than
 /// rule 1 or rule 2. A credited key that missed is a key that the admitted reuse record of the judged start
-/// credits, as [`credited`] reads the record, and that the standing check's first read missed: the owner
-/// acknowledged the key's refill in the judged tenure, and the scan of that tenure did not find it. Its miss
+/// credits, as [`credited`] reads the record, whose refill's row the ledger holds, as [`backed`] reads it,
+/// and that the standing check's first read missed: the owner
+/// acknowledged the key's refill in the judged tenure, and the scan of that tenure did not find it. The
+/// record's word alone charges no miss: a credited key with no such row charges nobody, and the rule on the
+/// refill's rows then cuts the cycle where nothing else fails. Its miss
 /// fails the cycle with `check:missed-fill`, as a missed fill that a recovery owes does, also where no row of
 /// an interrupted session binds the key, and the report names the keys in a member `missed_refilled`, which
 /// no other report states. Such a key counts once in `missed_failing` and none in `missed_passing`, and
@@ -4403,8 +4510,14 @@ pub(super) fn ruled(
     // missed: the owner acknowledged the key's refill in the judged tenure, and the scan of that tenure did
     // not find it. Its miss fails, also where no row of an interrupted session binds it. `misses` counts each
     // such key once, so one that an owed fill binds fails once, and the count held to `missed_fills` stays.
+    // The record's word alone charges no miss: the key is charged only where the ledger holds the row of its
+    // refill, as `backed` reads it. A credited key with no such row charges nobody, and `unfilled` then cuts
+    // the cycle where nothing else fails.
     let gone: BTreeSet<u64> = match reused.filter(|_| late) {
-        Some(reused) => credited(reused).intersection(missed).copied().collect(),
+        Some(reused) => {
+            let refilled = backed(reused, &credited(reused), ledger, opens);
+            refilled.intersection(missed).copied().collect()
+        }
         None => BTreeSet::new(),
     };
     let (_, unowed) = misses(ledger, &sessions, &gone, flight);

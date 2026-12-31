@@ -172,7 +172,8 @@ pub(crate) fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// `stated` builds the settle record of the start that `at` names and publishes it as `cell-settle.<ordinal>`:
 /// the form `form`, the number of the ask that `record` answers and [`digest`] of `record`, the owner's record
 /// that the command took. `settle` calls it behind the record it took, and the `reuse` of a first tenure in
-/// the form `killed` at the end of a pass that the kill cut, with the record it took inside that pass.
+/// the form `killed` at the end of a pass of which a call ended with an error of the channel, with the record
+/// it took inside that pass.
 ///
 /// # Errors
 ///
