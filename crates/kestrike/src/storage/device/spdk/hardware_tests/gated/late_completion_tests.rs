@@ -7982,7 +7982,7 @@ fn round_record(
     serde_json::from_value(record).unwrap()
 }
 
-/// Case 7: the judge over the records of a cycle in the form `killed` whose first tenure's `reuse` took the
+/// The judge over the records of a cycle in the form `killed` whose first tenure's `reuse` took the
 /// owner's record inside its pass, as rows of `ruled`. The pattern is four fills, of the keys 0 to 3, which
 /// the owner's record counts as acknowledged and owed at its ask. The pass took that record at its first
 /// refill, had three refills acknowledged behind it and was cut at the fourth, so the ledger holds three rows
@@ -8072,7 +8072,7 @@ fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_a
     );
 }
 
-/// Case 7, the row of a pass that ended at a hit with other bytes, through `judged` over the records of such a
+/// The row of a pass that ended at a hit with other bytes, through `judged` over the records of such a
 /// cycle. The first tenure's pass took the owner's record at its first refill, had two refills acknowledged
 /// and ended at the hit of its third key, key 1, with other bytes: it left its reuse record with the key under
 /// `other` and no settle record, since no kill cut it. The second start opened and its pass refilled each of
@@ -8346,7 +8346,7 @@ fn first_owner<'h>(cycle: &'h Cycle, script: Triples<'_>) -> Holding<'h> {
     Holding::of(cycle.dir(), (1, SESSION), script)
 }
 
-/// The form `killed` of a first tenure's `reuse`, case 1: the take. The pass takes the first record that names
+/// The form `killed` of a first tenure's `reuse`: the take. The pass takes the first record that names
 /// a payload write or a metadata command outstanding and prints its two lines behind the refill whose ask that
 /// record answers. A round of five keys sends ten calls, a read and a refill for each key.
 #[test]
@@ -8386,7 +8386,7 @@ fn a_first_tenure_s_reuse_in_the_form_killed_takes_the_first_record_that_names_a
     }
 }
 
-/// Case 2: one ask is taken and none stands behind it. The take comes at the second refill of five, so three
+/// One ask is taken and none stands behind it. The take comes at the second refill of five, so three
 /// refills follow it.
 #[test]
 fn the_pass_asks_no_more_behind_the_ask_it_took_so_the_owner_s_last_record_is_the_taken_one() {
@@ -8411,7 +8411,7 @@ fn the_pass_asks_no_more_behind_the_ask_it_took_so_the_owner_s_last_record_is_th
     assert_eq!(left.out, two_lines(&taken));
 }
 
-/// Case 3: the cut. The pass takes the record of its first ask, and the channel then ends as a kill ends it: at
+/// The cut. The pass takes the record of its first ask, and the channel then ends as a kill ends it: at
 /// a refill, at a read, between two calls, and with a reset in the place of an end. Each pass states the form
 /// `killed` over the taken ask at its end and at no call ahead of it, and leaves a reuse record that lists the
 /// cut key last and names it in no list.
@@ -8497,7 +8497,7 @@ fn a_pass_that_the_kill_cut_states_the_form_killed_over_the_taken_ask_and_leaves
     }
 }
 
-/// Case 4: no cut. The pass takes the record of its first ask, prints its two lines and then ends with the
+/// No cut. The pass takes the record of its first ask, prints its two lines and then ends with the
 /// channel standing: whole, on a reply under another session, behind a refill that the owner refused, which a
 /// pass behind `late` goes on past, and at a call that ended at its limit. Each states no form and exits 1.
 #[test]
@@ -8554,7 +8554,7 @@ fn a_pass_that_ends_with_its_channel_standing_states_no_form_and_exits_1_behind_
     }
 }
 
-/// Case 5: no take. A pass whose every answer names commands of the table alone, one that the channel's end
+/// No take. A pass whose every answer names commands of the table alone, one that the channel's end
 /// cuts with no record taken, and one whose ask no record answers inside its limit each print no line, state
 /// no form and exit 1.
 #[test]
@@ -8739,7 +8739,7 @@ fn a_pass_in_the_form_killed_tells_in_one_line_why_it_states_the_form_or_none() 
     );
 }
 
-/// Case 6: the mode's guard. The word `killed` changes the `reuse` of a first tenure whose start was armed with
+/// The mode's guard. The word `killed` changes the `reuse` of a first tenure whose start was armed with
 /// `late`, and no other. With the word unset, with the word `settled`, behind a start that was armed with no
 /// instant and in the second tenure behind the interrupted start, the pass publishes no ask, prints no line,
 /// writes no settle record, leaves the reuse record of every `reuse` there and exits 0. The owner of each row
