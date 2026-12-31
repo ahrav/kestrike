@@ -50,7 +50,6 @@ impl Locked<'_> {
     ///
     /// # Errors
     ///
-    /// - `receipt: the owner lock: <error>` when duplicating the owner lock's descriptor fails.
     /// - `receipt: <path>: another run holds this receipt` when another open of the regular file holds its lock.
     /// - `KESTRIKE_SOAK_RECEIPT names a block device` when `path` or the opened entry is a block device.
     /// - `KESTRIKE_SOAK_RECEIPT names a file of a hugepage pool` when the opened entry stands on hugetlbfs.
@@ -94,7 +93,7 @@ impl Locked<'_> {
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
-        let share = (self.share()).map_err(|error| format!("receipt: the owner lock: {error}"))?;
+        let share = self.share();
         let (file, partial) = opened(path, self, self.store())?;
         Ok(Receipt::new(
             file,

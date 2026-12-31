@@ -259,12 +259,18 @@ impl Sleeper {
     /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
     /// fails.
     pub(super) fn forked() -> Option<Self> {
+        Self::forked_behind(|| ())
+    }
+
+    /// [`forked`](Self::forked) with a copy that runs `act` ahead of the byte it writes. The case runs alone in
+    /// its process, whose other thread waits for the case and holds no lock that `act` takes.
+    pub(super) fn forked_behind(act: impl FnOnce()) -> Option<Self> {
         crate::exact_child::child_only();
         let parent = libc::pid_t::try_from(std::process::id()).ok()?;
         let (mut ready, set) = io::pipe().ok()?;
         let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
-        // SAFETY: the child stays on the syscall path through `_exit`, so it cannot acquire a test-harness
-        // lock held across `fork`.
+        // SAFETY: but for `act`, the child stays on the syscall path through `_exit`, so it cannot acquire a
+        // test-harness lock held across `fork`.
         let copy = unsafe { libc::fork() };
         if copy == 0 {
             // SAFETY: `prctl` reads its signal argument as an `unsigned long`, which the cast supplies.
@@ -272,6 +278,7 @@ impl Sleeper {
             // before the harness's exit handlers run.
             unsafe {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) == 0 {
+                    act();
                     libc::write(set.as_raw_fd(), [1_u8].as_ptr().cast(), 1);
                     if libc::getppid() == parent {
                         libc::sleep(SLEEP_SECONDS);
@@ -635,35 +642,73 @@ fn a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open() {
     );
 }
 
+/// LOCK-END: a share keeps the lock file's lock behind its owner lock's drop, and behind the share's drop a
+/// forked copy of the process, which holds the lock file open, keeps no lock of the file and none of the
+/// directory: one acquisition takes the directory beside the copy. Rejects an owner lock that unlocks at its
+/// own drop beside a share, one whose lock of the file ends at the last close of that open file, and one whose
+/// lock of the directory does.
 #[test]
-fn a_forked_copy_keeps_the_lock_file_s_lock_and_no_lock_of_the_directory_behind_its_parent_s_drops()
+fn a_forked_copy_keeps_no_lock_of_the_lock_file_or_of_the_directory_behind_its_parent_s_last_drop()
 {
     exact_child::run(
-        "bind::lock_state_path_tests::a_forked_copy_keeps_the_lock_file_s_lock_and_no_lock_of_the_directory_behind_its_parent_s_drops",
+        "bind::lock_state_path_tests::a_forked_copy_keeps_no_lock_of_the_lock_file_or_of_the_directory_behind_its_parent_s_last_drop",
         CHILD_DEADLINE,
         || {
             let scene = Scene::new("forked-share");
             let lock = OwnerLock::acquire(&scene.state).unwrap();
-            let share = lock.share().unwrap();
+            let share = lock.share();
             let copy = Sleeper::forked();
             drop(lock);
+            let shared = probed(&scene.state);
             drop(share);
             let file = probed(&scene.state);
-            let removed = fs::remove_file(scene.state.join("bind.lock")).is_ok();
+            let lock_file = scene.state.join("bind.lock");
+            let holds = copy.as_ref().is_some_and(|copy| copy.holds(&lock_file));
             let beside = OwnerLock::acquire(&scene.state)
                 .map(drop)
                 .map_err(|error| error.kind());
-            let forked = copy.is_some();
             let killed = copy.is_some_and(Sleeper::killed);
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (shared, file, holds, beside, killed),
+                (Entry::Locked, Entry::Free, true, Ok(()), true),
+                "(the lock file beside the share, the lock file behind the share's drop, the copy has the lock \
+                 file open, one acquire beside the copy, the kill ended the copy)"
+            );
+        },
+    );
+}
+
+/// LOCK-END: a forked copy of the process that drops its own image of the guard closes its descriptors and
+/// unlocks nothing, so the lock stays with the parent, whose guard lives: a probe and a second acquisition
+/// find it held, and it is free behind the parent's drop. Rejects a hold that unlocks at its drop in whatever
+/// process runs it.
+#[test]
+fn a_forked_copy_that_drops_its_image_of_the_guard_leaves_the_lock_file_s_lock_to_its_parent() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_forked_copy_that_drops_its_image_of_the_guard_leaves_the_lock_file_s_lock_to_its_parent",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked-drop");
+            let lock = OwnerLock::acquire(&scene.state).unwrap();
+            // SAFETY: the read runs in the copy alone, on the copy's image of `lock`, which the copy uses in no
+            // other way: it drops the value read and ends through `_exit`.
+            let copy = Sleeper::forked_behind(|| drop(unsafe { std::ptr::read(&raw const lock) }));
+            let file = probed(&scene.state);
+            let beside = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            let killed = copy.is_some_and(Sleeper::killed);
+            drop(lock);
             let behind = OwnerLock::acquire(&scene.state)
                 .map(drop)
                 .map_err(|error| error.kind());
             fs::remove_dir_all(&scene.dir).unwrap();
             assert_eq!(
-                (forked, file, removed, beside, killed, behind),
-                (true, Entry::Locked, true, Ok(()), true, Ok(())),
-                "(a copy was forked, the lock file behind the parent's drops, the lock file removed, an acquire \
-                 beside the copy, the kill ended the copy, an acquire behind the copy's end)"
+                (file, beside, killed, behind),
+                (Entry::Locked, Err(io::ErrorKind::WouldBlock), true, Ok(())),
+                "(the lock file behind the copy's drop, an acquire beside the parent's guard, the kill ended the \
+                 copy, an acquire behind the parent's drop)"
             );
         },
     );

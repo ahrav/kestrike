@@ -106,15 +106,13 @@ fn a_share_refuses_a_second_acquisition_behind_its_owner_lock_s_drop_and_its_loc
     drop(holder);
     let removed = fs::remove_file(dir.join("bind.lock")).is_ok();
     let second = kind(OwnerLock::acquire(&dir));
-    let shared = share.is_ok();
     drop(share);
     let later = kind(OwnerLock::acquire(&dir));
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(
-        (shared, removed, second, later),
-        (true, true, Err(io::ErrorKind::WouldBlock), Ok(())),
-        "(a share was taken, the lock file removed, a second acquire beside the share, an acquire behind the \
-         share's drop)"
+        (removed, second, later),
+        (true, Err(io::ErrorKind::WouldBlock), Ok(())),
+        "(the lock file removed, a second acquire beside the share, an acquire behind the share's drop)"
     );
 }
 
@@ -123,7 +121,7 @@ fn a_take_asked_once_free_gets_the_lock_a_share_kept_behind_its_owner_lock_s_dro
     let dir = scratch("once-free");
     let _live = Live::enter();
     let holder = OwnerLock::acquire(&dir).unwrap();
-    let share = Cell::new(holder.share().ok());
+    let share = Cell::new(Some(holder.share()));
     drop(holder);
     let asks = Cell::new(0u32);
     let asked = |at: &Path| {
@@ -173,6 +171,29 @@ fn a_duplicate_of_the_directory_s_descriptor_refuses_no_acquisition_behind_the_o
         (true, Ok(())),
         "(a duplicate of the directory's descriptor was taken, an acquire behind the holder's drop while the \
          duplicate stays open)"
+    );
+}
+
+/// LOCK-END: the duplicate shares the open file of the descriptor that carries the lock of `bind.lock`, as a
+/// descriptor inherited across `fork` does, and the acquisition behind the holder's drop is asked once. Rejects
+/// an owner lock whose lock of the file ends at the last close of that open file.
+#[test]
+fn a_duplicate_of_the_lock_file_s_descriptor_refuses_no_acquisition_behind_the_owner_lock_s_drop() {
+    let dir = scratch("file-duplicate");
+    let _live = Live::enter();
+    let holder = OwnerLock::acquire(&dir).unwrap();
+    let copy = holder.file_copy();
+    let beside = kind(OwnerLock::acquire(&dir));
+    drop(holder);
+    let later = kind(OwnerLock::acquire(&dir));
+    let copied = copy.is_ok();
+    drop(copy);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (copied, beside, later),
+        (true, Err(io::ErrorKind::WouldBlock), Ok(())),
+        "(a duplicate of the lock file's descriptor was taken, an acquire beside the holder, one acquire behind \
+         the holder's drop while the duplicate stays open)"
     );
 }
 
