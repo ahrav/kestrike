@@ -2249,6 +2249,36 @@ fn the_snapshot_found_ahead_is_refused_where_a_later_reading_judges_it_from_the_
     );
 }
 
+/// The reader keeps the pair that a reading last found ahead of the clock, whatever the dates of the pairs. One reader finds generation 4, dated four seconds behind construction, ahead of the clock, and then generation 6, dated one second behind construction, ahead as well: generation 6 is the later find and the earlier date. Two seconds behind construction generation 6 stands unchanged, one second past its `as_of`, and reads as no writer update.
+#[test]
+fn the_pair_last_found_ahead_is_the_one_the_reader_keeps() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let now = Rc::new(Cell::new(CONSTRUCTED));
+    let host = Fake {
+        recorded: None,
+        ..ticking(update(4, CONSTRUCTED + 4 * SECOND), &now)
+    };
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::Malformed),
+        "premise: generation 4, dated four seconds ahead of the reading's monotonic sample"
+    );
+    reader.host_mut().current = Some(image(update(6, CONSTRUCTED + SECOND)));
+    now.set(CONSTRUCTED + 500 * MS);
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::Malformed),
+        "premise: generation 6, dated 500 ms ahead of the reading's monotonic sample"
+    );
+    now.set(CONSTRUCTED + 2 * SECOND);
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "generation 6 unchanged, one second past its `as_of`"
+    );
+}
+
 #[test]
 fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     let newer = Fields {
