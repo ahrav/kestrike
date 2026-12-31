@@ -9481,8 +9481,9 @@ fn a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report() {
 /// incarnation, which takes no row: its latch stands at its volume's row. The report holds every shard but 5 in the
 /// rows' order, with the hold's final entry for shard 7 between the entries of shards 6 and 8. A seal that puts the
 /// refusal's latch at its row's place holds shard 5 and leaves the last row out, a seal that chains every latch
-/// behind the rows of its pass holds shard 5's latch and no entry of shard 7, and a seal that puts the hold's latch
-/// behind the rows and ahead of the refusal's seals shard 7's entry last.
+/// behind the rows of its pass in the order in which the latches were set holds shard 5's latch and no entry of
+/// shard 7, and a seal that puts the hold's latch behind the rows and ahead of the refusal's seals shard 7's entry
+/// last.
 #[test]
 fn a_refusal_s_latch_stands_behind_its_pass_and_a_collided_load_s_at_its_row_in_a_full_report() {
     let cut = MAX_ENTRIES as u32 + 1;
