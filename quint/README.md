@@ -18188,12 +18188,15 @@ record.
 
 LIMITS: a finite instance of a model written by hand, and of no code. A thread
 has one write set and one block at a time. A write set has one place, and the
-place comes back with the set, so the model says nothing of a place that is given
-to another set while an order for it stands at the device. The model
-has no clock: a window can end at any step. A hit's read, a checkpoint unit, the
-return of a stored object's place, a warm hand-over and more than one takeover
-are absent. Behind a failure the search ends, so the rules are not shown for the
-end of the owner's process with work open, nor for what a later start finds
-behind one. Two orderings belong to no step: the bytes of a buffer reach the
-writer ahead of its submit, and an end reaches the thread ahead of its
-publication. The ring's release and acquire give both.
+place comes back with the set, so the model says nothing of a place that is
+given to another set while an order for it stands at the device. The fill
+threads and the writer begin and end a tenure together, and a thread that ends
+alone fails the owner. The model says nothing of an owner that stops or opens
+again beside one that serves on the same host. It has no clock: a window can end
+at any step. A hit's read, a checkpoint unit, the return of a stored object's
+place, a warm hand-over and more than one takeover are absent. Behind a failure
+the search ends, so the rules are not shown for the end of the owner's process
+with work open, nor for what a later start finds behind one. Two orderings
+belong to no step: the bytes of a buffer reach the writer ahead of its submit,
+and an end reaches the thread ahead of its publication. The ring's release and
+acquire give both.
