@@ -1,19 +1,26 @@
 //! `Walk` runs one `Agent` for each of the six hosts beside the zone loop of a `Cell`.
 //! `Walk::published` emits one `Starting` status for `self.owner.host` when `now` equals the start time returned by
-//! `started(since, now)`.
+//! `started(since, now)`. Where `first_serves` is true, the first owner publishes a `Serving` status each second until
+//! the first move. `Walk::hand_off` writes the record of a planned transfer, which counts as a move of the walk.
 //! `Walk::attempt` requires the standby to nominate `record.active` with a matching witness shard and target while
 //! `self.now < witness.until_us`. The owner's mark in the volume record gates `take_over` for that nomination.
 
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
+use crate::failover::detect::beat;
 use crate::failover::detect::host::{Revalidated, WatchBounds};
+use crate::failover::detect::tests::key;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::ZonePart;
-use crate::failover::report::{Health, Phase, Reader, VolumeEntry};
+use crate::failover::report::{Health, Members, Phase, Reader, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
-use crate::failover::zone_loop::directory::{Directory, HostProjection};
+use crate::failover::standbys::room;
+use crate::failover::zone_loop::actuate::Outcome;
+use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostProjection};
+use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::plan::Survey;
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, UNCOUNTED};
 use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::host::HostGate;
@@ -23,10 +30,12 @@ use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
 use crate::host::time_namespace::Source;
 
-use super::actuate::{Cell, take_over};
-use super::moves::{BOUND, Row, enrolls, row, zone};
+use super::actuate::{Cell, advanced, take_over};
+use super::moves::{BOUND, Row, change_owner, enrolls, row, zone, zone_beside};
 use super::observe::S;
+use super::over_ticks::view_of;
 use super::takeover_fence::{detach_calls, marked, nominating};
+use super::units::slot_host;
 
 const HOSTS: u64 = 6;
 const TURN: u64 = S / 2;
@@ -115,6 +124,7 @@ struct Walk {
     pids: Vec<u32>,
     owner: Looping,
     load_us: u64,
+    first_serves: bool,
     serves: bool,
     progresses: bool,
     lost: Option<Host>,
@@ -123,6 +133,8 @@ struct Walk {
     refused: Option<(Host, u64)>,
     fell: Vec<Option<u64>>,
     nominated: Vec<(u64, Host, bool)>,
+    /// Each heartbeat of the owner to the standby its record names: the time it left, and its health bit.
+    beats: Vec<(u64, bool)>,
     named: Vec<Host>,
     moves: Vec<Move>,
     reads: Vec<Read>,
@@ -141,7 +153,10 @@ fn next_pid(pids: &mut [u32], host: Host) -> u32 {
 
 impl Walk {
     fn new(load_us: u64) -> Self {
-        let (cell, owner) = zone(1);
+        Self::over(zone(1), load_us)
+    }
+
+    fn over((cell, owner): (Cell, Host), load_us: u64) -> Self {
         let hosts: Vec<Host> = (1..=HOSTS).map(host).collect();
         let agent = |own: &Host| {
             let identity = (*own, boot_of(*own), 500);
@@ -168,6 +183,7 @@ impl Walk {
                 first_pid,
             },
             load_us,
+            first_serves: false,
             serves: false,
             progresses: false,
             lost: None,
@@ -176,6 +192,7 @@ impl Walk {
             refused: None,
             fell: vec![None; HOSTS as usize],
             nominated: Vec::new(),
+            beats: Vec::new(),
             named: Vec::new(),
             moves: Vec::new(),
             reads: Vec::new(),
@@ -196,7 +213,11 @@ impl Walk {
             first_pid,
         } = self.owner;
         let (number, start) = started(since, now);
-        if self.serves && !self.moves.is_empty() {
+        let serves = match self.moves.is_empty() {
+            true => self.first_serves,
+            false => self.serves,
+        };
+        if serves {
             if now >= since && now.is_multiple_of(S) {
                 let entry = super::deposed::serving(&record);
                 statuses[index(owner)].push(Status {
@@ -282,6 +303,10 @@ impl Walk {
                 self.sealed[at].clone_from(&read.entries);
             }
             for (to, bytes) in out.heartbeats {
+                if (own, Some(to)) == (records[0].owner, records[0].standby) {
+                    let (header, _) = beat::decode(&bytes, to, key).unwrap();
+                    self.beats.push((now, header.healthy));
+                }
                 next[index(to)].beats.push(bytes);
                 next[index(to)].senders.push(own);
             }
@@ -319,9 +344,19 @@ impl Walk {
             return;
         }
         let to = take_over(&self.cell, 1);
+        self.moved(record.owner, to);
+    }
+
+    fn hand_off(&mut self, to: Host) {
+        let from = self.cell.shard(1).owner;
+        change_owner(&self.cell, to);
+        self.moved(from, to);
+    }
+
+    fn moved(&mut self, from: Host, to: Host) {
         self.moves.push(Move {
             at: self.now,
-            from: record.owner,
+            from,
             to,
         });
         self.owner = Looping {
@@ -332,7 +367,7 @@ impl Walk {
         (self.refused, self.waits) = (None, None);
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self) -> (Survey, Vec<Outcome>) {
         let (at, now) = (self.cell.now_us, self.now);
         assert_eq!(at, now, "the loop's clock and the agents' clock");
         let record = self.cell.shard(1);
@@ -355,7 +390,7 @@ impl Walk {
         }
         let directory = Ok(self.cell.fixture.directory());
         let tick = (self.cell.zone).tick(directory, &mut self.cell.fixture.world, at);
-        self.cell.actuate(&tick.survey);
+        let outcomes = self.cell.actuate(&tick.survey);
         self.cell.after_actuate();
         let after = self.cell.shard(1);
         let (row, moved) = row(&tick.survey);
@@ -374,6 +409,7 @@ impl Walk {
         for _ in 0..TICK / TURN {
             self.turn();
         }
+        (tick.survey, outcomes)
     }
 }
 
@@ -665,4 +701,125 @@ fn a_shard_whose_successor_serves_moves_once_and_gets_its_standby_with_no_alarm(
     assert_eq!(one.from, first);
     assert_eq!(walk.fell[index(second)], None);
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 0);
+}
+
+const HELD: u64 = 600 * S;
+
+/// The shard's first owner serves it, hands it to `second` by a planned transfer and takes it back at a nomination of
+/// its own. That takeover stops behind its write: each later start ends short of service.
+///
+/// Phase one: the loop has read both changes of owner, so MOVE-BOUND (`zone_loop::slot`) withholds a new standby need.
+/// It withholds neither a standby that the record already names nor the fresh need of a lost owner. Ahead of each
+/// reading of the hold the case reads that nothing else keeps `third` out: the warm-up is over, every report advanced
+/// on this tick, the census and the host have room, and the host is listed active and reads live and healthy.
+///
+/// Phase two: a new loop holds no count of the moves and names `third`. The agent of the first owner lives on and
+/// holds the mark of its takeover, so its heartbeats read healthy (HOST-HEALTH in `host::agent`) and `third` sends no
+/// nomination up to the hour's end. With that mark unread, `third` nominates inside one tick of the loop.
+///
+/// Three readings rest on the run alone: which of the two hosts of equal rank the new loop names, one heartbeat a
+/// window, and one tick as enough for the last nomination.
+#[test]
+fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_names_sends_no_nomination()
+ {
+    let [third, second] = [1, 3].map(host);
+    let others = [third, host(4), host(5), host(6)];
+    let mut walk = Walk {
+        first_serves: true,
+        ..Walk::over(zone_beside(1, &others), 0)
+    };
+    let first = walk.owner.host;
+    assert_eq!(walk.cell.shard(1).standby, Some(second));
+    let shows = |survey: &Survey, of: Host, phase: Phase| {
+        let report = view_of(survey, of).report.as_ref().unwrap();
+        report
+            .entries
+            .iter()
+            .any(|entry| entry.phase == Some(phase))
+    };
+    let serves = |survey: &Survey| (1..=HOSTS).any(|of| shows(survey, host(of), Phase::Serving));
+    walk.tick();
+    let (survey, _) = walk.tick();
+    assert!(shows(&survey, first, Phase::Serving), "a served tenure");
+
+    walk.hand_off(second);
+    while walk.moves.len() < 2 {
+        let handed = walk.moves[0].at;
+        assert!(walk.now < handed + MOVE_WINDOW_US, "no return in an hour");
+        walk.tick();
+    }
+    let road: Vec<(Host, Host)> = walk.moves.iter().map(|one| (one.from, one.to)).collect();
+    assert_eq!(road, [(first, second), (second, first)]);
+    for other in others {
+        walk.cell.list(other, DirectoryState::Active);
+    }
+
+    let last_us = walk.now;
+    let count = MOVES_MAX;
+    let moved = Some(Moved { count, last_us });
+    while walk.now < last_us + HELD {
+        let at = walk.now;
+        let (survey, _) = walk.tick();
+        let (part, candidate) = (walk.parts.last().unwrap(), view_of(&survey, third));
+        let headroom = candidate.report.as_ref().unwrap().host.headroom;
+        let census = matches!(part.census, Members::Known { used, limit } if used < limit);
+        let host_room = room(headroom.attachments, 0) && room(headroom.recovery, 0);
+        let published = |of| view_of(&survey, host(of)).advanced_us == Some(at);
+        let reports = (1..=HOSTS).all(published);
+        let loop_reads = (part.flags.warm_up, reports, census, host_room);
+        assert_eq!(loop_reads, (false, true, true, true), "at {at}");
+        let reads = (
+            candidate.entry.state,
+            candidate.verdict,
+            candidate.unhealthy,
+        );
+        let admissible = (DirectoryState::Active, HostEvidence::Live, 0);
+        assert_eq!(reads, admissible, "at {at}");
+        let stopped = (shows(&survey, first, Phase::Starting), serves(&survey));
+        assert_eq!(stopped, (true, false), "at {at}");
+        let read = walk.reads.last().unwrap();
+        let held = (read.row, read.moved, read.enrolls);
+        assert_eq!(held, (BOUND, moved, false), "at {at}");
+        let named = (read.owner, read.standby, slot_host(&walk.cell, 1));
+        assert_eq!(named, (first, None, None), "at {at}");
+    }
+
+    walk.cell.restart();
+    let mut acts = Vec::new();
+    while walk.cell.shard(1).standby.is_none() {
+        let inside = walk.now < last_us + MOVE_WINDOW_US;
+        assert!(inside, "the new loop names nobody in the hour");
+        let (_, outcomes) = walk.tick();
+        let warming = walk.parts.last().unwrap().flags.warm_up;
+        acts.extend(advanced(&outcomes).into_iter().map(|act| (warming, act)));
+    }
+    let named_us = walk.now - TICK;
+    let enrollment = ["reserve", "record", "attach", "designate"];
+    assert_eq!(acts, enrollment.map(|act| (false, act)));
+    let named = (slot_host(&walk.cell, 1), walk.cell.shard(1).standby);
+    assert_eq!(named, (Some(third), Some(third)));
+
+    while walk.now < last_us + MOVE_WINDOW_US {
+        let at = walk.now;
+        let (survey, _) = walk.tick();
+        let read = walk.reads.last().unwrap();
+        let named = (read.row, read.owner, read.standby);
+        let protected = (ShardState::Protected, None);
+        assert_eq!(named, (protected, first, Some(third)), "at {at}");
+        let waits = (shows(&survey, third, Phase::Standby), serves(&survey));
+        assert_eq!(waits, (true, false), "at {at}");
+    }
+    let waited_us = walk.now - named_us;
+    assert!(waited_us > TICK, "waited {waited_us}");
+    let by_third = |walk: &Walk| {
+        let sent = walk.nominated.iter().filter(|&&(_, by, _)| by == third);
+        sent.count()
+    };
+    assert_eq!(by_third(&walk), 0);
+    let beats = walk.beats.iter().filter(|&&(at, _)| at >= named_us);
+    let healthy: Vec<bool> = beats.map(|&(_, healthy)| healthy).collect();
+    assert_eq!(healthy, vec![true; (waited_us / WINDOW) as usize]);
+
+    planted("unmarked", || walk.tick());
+    assert_ne!(by_third(&walk), 0, "with the takeover's mark unread");
 }

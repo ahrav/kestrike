@@ -54,7 +54,7 @@ fn spaced<T>(cell: &mut Cell, spacing_us: u64, run: impl FnOnce(&mut Cell) -> T)
     round(cell, (spacing_us, 0), run)
 }
 
-fn view_of(survey: &Survey, host: Host) -> &HostView {
+pub(super) fn view_of(survey: &Survey, host: Host) -> &HostView {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);
     view.unwrap()
