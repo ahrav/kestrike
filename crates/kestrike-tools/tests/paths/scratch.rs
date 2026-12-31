@@ -17,8 +17,13 @@
 //! them, from the root down to the parent: it reads a directory only behind every directory above
 //! it, and refuses at the first one its rule does not pass, before it reads anything below. The
 //! rule refuses a member that another user owns, or that group or others can write by its mode
-//! bits with no sticky bit. What the check shows holds while the owners it trusts rename no member
-//! of the lineage, relax no mode and give no member to another owner. It reads nothing else of a
+//! bits with no sticky bit. Directly below a sticky member that group or others can write it also
+//! refuses a member whose mount id differs from that member's or where the kernel reports no id
+//! for one of the two, as off Linux: other accounts can make entries there, and a mount shows the
+//! check its own root in place of the entry it covers. It reads a mount id at such a member
+//! alone. What the check shows holds while the owners it trusts rename no member
+//! of the lineage, relax no mode and give no member to another owner, and while no mount is made or
+//! moved on the lineage. It reads nothing else of a
 //! member: it reads no uid map, and it reads no access list, which can give another account the
 //! right to add and delete entries in a directory whose owner and mode pass the rule. It trusts
 //! three owner ids: this user's, the one [`root_id`] returns, and 0, which in a user namespace is
@@ -118,7 +123,7 @@ pub(super) fn one_user(real: u32, effective: u32) -> u32 {
 /// [`kernel_owner`] of the kernel's overflow file beneath `/proc`, which that root owns, so 0
 /// where the kernel serves no such file.
 /// In a user namespace that maps this user alone, the directories of root read as the overflow id,
-/// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
+/// and directories owned by other unmapped accounts report the same ID. `exposed_by` trusts that owner
 /// ID but still flags group- or other-writable members that lack the sticky bit.
 pub(super) fn root_id() -> u32 {
     kernel_owner(Path::new("/proc"), &["sys", "kernel", "overflowuid"])
@@ -187,16 +192,44 @@ pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
     ![uid, root, 0].contains(&status.uid()) || open
 }
 
-/// `exposed` returns the first member of `parent`'s lineage, from the root down to `parent`, that
-/// [`exposes`] holds for with `uid` and `root`. It takes an absolute path, resolved, and builds
-/// its members from the path's components, root first: it pushes one component at a time and
-/// resolves nothing, so each lookup names the member it judges, and a trailing `/` or `/.` of the
+/// `mount_of` returns the id of the mount that the entry `path` itself stands on, following no link,
+/// and `None` where the kernel reports none.
+#[cfg(target_os = "linux")]
+pub(crate) fn mount_of(path: &Path) -> Option<u64> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    let flags = AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_DONT_SYNC;
+    let found = statx(CWD, path, flags, StatxFlags::MNT_ID).ok()?;
+    (found.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(found.stx_mnt_id)
+}
+
+/// A host that is not Linux reports no mount id this text knows.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn mount_of(_: &Path) -> Option<u64> {
+    None
+}
+
+/// The clause by which a refusal names a member that [`exposes`] holds for.
+pub(super) const OPEN: &str = "which another account owns or which group or others can write \
+                               without the sticky bit";
+
+/// The clause by which a refusal names a member that a mount can have put in another's place.
+pub(super) const CROSSED: &str = "which does not read the mount id of the sticky directory above \
+                                  it that group or others can write";
+
+/// `exposed_by` returns the first member of `parent`'s lineage, from the root down to `parent`,
+/// that the rule refuses, with the clause that says why: [`OPEN`] for a member that [`exposes`]
+/// holds for with `uid` and `root`, and [`CROSSED`] for one directly below a member that group or
+/// others can write, where `mount` reads two ids that differ or none for one of the two. It calls
+/// `mount` for no other member. It takes an absolute path, resolved, and builds its members from
+/// the path's components, root first: it pushes one component at a time and resolves nothing, so
+/// each lookup names the member it judges, and a trailing `/` or `/.` of the
 /// spelling names no member of its own, through which a lookup would follow a last member that is
 /// a link. It reads each member's own status, following no link and passing over no member: it
 /// reads a member only behind every member above it, and it reads nothing below the member it
-/// returns or panics at. What it returns is a reading of each member's reported owner id and mode
-/// bits. It holds while the owners that [`exposes`] passes rename no member of the lineage,
-/// relax no mode and give no member to another owner, and it reads no access list on a member;
+/// returns or panics at. What it returns is a reading of each member's reported owner id, mode
+/// bits and, where the rule asks for it, mount id. It holds while the owners that [`exposes`]
+/// passes rename no member of the lineage, relax no mode and give no member to another owner, and
+/// while no mount is made or moved on it, and it reads no access list on a member;
 /// the walk shows no more. A member above
 /// `parent` that is absent or no directory stands in a resolved path only where the lineage
 /// changed behind the resolution, and the account that changed it can put a directory of its own
@@ -204,10 +237,15 @@ pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
 ///
 /// # Panics
 ///
-/// `exposed` panics, naming the member, at the first member from the root whose status does not
+/// `exposed_by` panics, naming the member, at the first member from the root whose status does not
 /// read or that is no directory, and, before any read, if `parent` is relative: built from its
 /// components, a relative path names no member from the root, and an empty one names none at all.
-pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
+pub(super) fn exposed_by(
+    parent: &Path,
+    uid: u32,
+    root: u32,
+    mount: impl Fn(&Path) -> Option<u64>,
+) -> Option<(PathBuf, &'static str)> {
     assert!(
         parent.is_absolute(),
         "the scratch parent {} is relative; the lineage is read from the root down",
@@ -215,6 +253,7 @@ pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
     );
     let mut parts = parent.components().peekable();
     let mut member = PathBuf::new();
+    let mut shared = false;
     while let Some(part) = parts.next() {
         member.push(part);
         let status = fs::symlink_metadata(&member)
@@ -230,8 +269,15 @@ pub(super) fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
             member.display()
         );
         if exposes(&status, uid, root) {
-            return Some(member);
+            return Some((member, OPEN));
         }
+        if shared {
+            let above = member.parent().and_then(&mount);
+            if above.is_none() || above != mount(&member) {
+                return Some((member, CROSSED));
+            }
+        }
+        shared = status.mode() & SHARED != 0;
     }
     None
 }
@@ -256,11 +302,11 @@ impl Scratch {
     ///
     /// # Panics
     ///
-    /// `within` panics where [`exposed`] returns a member of the resolved parent's lineage: an
+    /// `within` panics where [`exposed_by`] returns a member of the resolved parent's lineage: an
     /// account that renames the scratch directory's entry, or one above it, chooses what a case then
     /// writes and reads by name. `within` panics if the resolved path contains `:`, which splits a
     /// `PATH` entry, or is no UTF-8 text, which reads as another path where a case writes it into
-    /// a `PATH` value or other text, if `parent` does not resolve, and where [`exposed`] panics.
+    /// a `PATH` value or other text, if `parent` does not resolve, and where [`exposed_by`] panics.
     /// It panics, ahead
     /// of any `mkdir`, for a process whose effective user id differs from its real one, by the
     /// sentence of [`one_user`]. Behind those checks it panics as [`Scratch::unchecked`] does,
@@ -278,11 +324,10 @@ impl Scratch {
             .canonicalize()
             .unwrap_or_else(|error| panic!("{named} {}: {error}", parent.display()));
         let uid = real_uid();
-        if let Some(member) = exposed(&parent, uid, root_id()) {
+        if let Some((member, clause)) = exposed_by(&parent, uid, root_id(), mount_of) {
             panic!(
-                "{named} {} lies in {}, which another account owns or which group or others can \
-                 write without the sticky bit; {advice} a private directory, one that you own and \
-                 only you can write",
+                "{named} {} lies in {}, {clause}; {advice} a private directory, one that you own \
+                 and only you can write",
                 parent.display(),
                 member.display()
             );

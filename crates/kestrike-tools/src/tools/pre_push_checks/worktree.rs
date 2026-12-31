@@ -27,7 +27,10 @@
 //! up only `..` is exempt from the mode test: `..` resolves to the directory's parent, and moving the
 //! directory takes write access to that parent, which is judged. [`make_tree`] reads those statuses
 //! again before each directory it makes. A sticky directory passes, since only an entry's owner, the
-//! directory's owner and root can rename the entry there, so `/tmp` passes. Any user can make a link in
+//! directory's owner and root can rename the entry there, so `/tmp` passes. Any user can make an entry in
+//! a sticky directory that its group or every user can write, and a mount over that entry shows the walk
+//! the mount's root in its place. So [`scratch`] refuses a directory that the path looks up in such a
+//! directory where the two read different mount ids or either reads none. Any user can make a link in
 //! such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes through
 //! a link that a user other than the real user and root owns in a directory its group or every user can
 //! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
@@ -1594,6 +1597,10 @@ pub(super) enum Exposure {
     Linked,
     /// A directory on the way that [`barred`] holds for.
     Planted,
+    /// The directory that holds the entry is one its group or every user can write, and the two read
+    /// different mount ids, or the kernel reports none for one of them. The holder is sticky:
+    /// [`writable`] refuses any other such holder first.
+    Crossed,
     /// The kernel may resolve a procfs link along the path to a target that differs from the path in
     /// the link text.
     Procfs,
@@ -2237,9 +2244,9 @@ pub(super) enum Walk {
     },
     /// The path names no directory, for the entry and the [`Gap`] given.
     Missing(PathBuf, Gap),
-    /// The first link that [`planted`] holds for, the first directory that [`barred`] holds for, or
-    /// the first directory in which the walk looks up a name other than `..` while [`writable`]
-    /// holds for its mode.
+    /// The first link that [`planted`] holds for, the first directory that [`barred`] holds for or
+    /// that [`Exposure::Crossed`] describes, or the first directory in which the walk looks up a
+    /// name other than `..` while [`writable`] holds for its mode.
     Foreign(PathBuf, Exposure),
 }
 
@@ -2489,6 +2496,8 @@ pub(super) fn walked<E: Entries>(
 /// `finish_walk` judges each link with [`planted`] and each directory, `/` and the last one included,
 /// with [`barred`]. Before it looks up a name other than `..` in a directory, it judges that
 /// directory's mode with [`writable`]. It tests each link's two filesystems with [`linked`].
+/// In a directory that its group or every user can write, `finish_walk` takes a directory it looks up
+/// by name only where both read one mount id, and refuses it as [`Exposure::Crossed`] otherwise.
 /// A status that a fresh `..` reads counts for the held directory above: its group and other write
 /// bits join the mode that [`planted`] and [`barred`] read for that directory, and its
 /// [`writable`] result refuses the next lookup of a name other than `..` there and the
@@ -2811,6 +2820,11 @@ impl<E: Entries> Walker<'_, E> {
                         };
                         return Err(Ok(Walk::Foreign(at, exposure)));
                     }
+                    let above = self.holds[here].mount;
+                    let crossed = above.is_none() || above != self.holds[entry].mount;
+                    if judged && holder & SHARED != 0 && crossed {
+                        return Err(Ok(Walk::Foreign(at, Exposure::Crossed)));
+                    }
                     chain.push(entry);
                 }
                 Kind::Other => return Err(Ok(Walk::Missing(at, Gap::Other))),
@@ -2961,6 +2975,11 @@ impl Unusable {
                 exposure,
             } => {
                 let (parent, entry) = (shown(parent), shown(at));
+                let open = match exposure {
+                    Exposure::Crossed => at.parent().unwrap_or(at),
+                    _ => at,
+                };
+                let holder = shown(open);
                 let named = match exposure {
                     Exposure::Linked => format!(
                         "the scratch directory {parent} is reached through the link {entry}, which \
@@ -2989,12 +3008,18 @@ impl Unusable {
                     ),
                     Exposure::Owned(_)
                     | Exposure::Writable
+                    | Exposure::Crossed
                     | Exposure::Mapped
                     | Exposure::Unlisted
                     | Exposure::Served { .. }
                     | Exposure::Unplaced { .. }
                     | Exposure::Unmapped { .. } => {
                         let cause = match exposure {
+                            Exposure::Crossed => format!(
+                                "does not read the mount id of {holder}, the sticky directory \
+                                 above it that its group or other users can write; a mount there \
+                                 can cover an entry that another account owns"
+                            ),
                             Exposure::Served { mount, maker } => {
                                 let made = maker.map_or_else(
                                     || "whose line there names no user id that made it".to_owned(),
@@ -3063,12 +3088,16 @@ impl Unusable {
                          host or a user namespace whose root directory you or the initial \
                          namespace's root owns"
                     ),
-                    Exposure::Writable if at == Path::new("/") => format!(
+                    Exposure::Writable | Exposure::Crossed if open == Path::new("/") => format!(
                         "every path passes through /, so clear its group and other write bits, \
                          or {act} from a host or a user namespace where only its owner can write /"
                     ),
                     Exposure::Planted => format!(
                         "set TMPDIR to a directory outside {entry} that you own and only you can \
+                         write"
+                    ),
+                    Exposure::Crossed => format!(
+                        "set TMPDIR to a directory outside {holder} that you own and only you can \
                          write"
                     ),
                     Exposure::Procfs | Exposure::Unprobed => {

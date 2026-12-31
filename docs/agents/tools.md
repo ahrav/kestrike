@@ -372,12 +372,14 @@ row to [Rules held twice](#rules-held-twice).
    `src/paths_tests.rs` and the case directory `tests/paths/` declares it, so both test builds name
    it `crate::paths::tests::Scratch`. It refuses a parent whose lineage holds a directory owned by
    an account other than the three it trusts (this user's real id, 0 and the id that its `root_id`
-   returns), or one that group or others can write without the sticky bit. It also refuses a
+   returns), or one that group or others can write without the sticky bit. Directly below a sticky
+   directory that group or others can write it also refuses one whose mount id differs from that
+   directory's, or where the kernel reports no id for one of the two. It also refuses a
    parent whose resolved path holds `:` or is no UTF-8 text, and a label that holds `/`; for a root
    whose resolved path is no UTF-8 text, `Tree::under` of `crates/kestrike-tools/tests/review_workflow/mod.rs` checks
    the root and takes `fresh`, the exception that the entry of 2026-12-19 under "Tests" in
-   `docs/DECISIONS.md` states. It reads the owner and the mode
-   bits of each directory as the process sees them.
+   `docs/DECISIONS.md` states. It reads the owner, the mode
+   bits and, for that mount rule, the mount id of each directory as the process sees them.
    The helper's value tries to remove its directory when it drops, so a case keeps the value for
    as long as the directory is used; a type that removes the directory itself takes the path
    through `released()` at the making, and a copy of the value's `.0` hands nothing over.
@@ -7199,7 +7201,9 @@ and `/tmp` otherwise. The rule is the one `pre-push-checks` holds for the parent
 `scratch_refusal` of `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs`, whose module
 text states it whole: the real user or root owns the directory and each directory in which its
 path looks a name up, from `/` down and through the links on the way, and none of them gives its
-group or others write access without the sticky bit. In such a directory no other account can
+group or others write access without the sticky bit. Directly below a sticky directory that gives
+its group or others write access, the rule takes only a directory that reads the same mount id as
+that one. In a directory the rule passes no other account can
 rename or replace the directory `mktemp -d` makes, which the scripts open again by name. The
 word, the command `row` of the receipt verifier, which holds the one temporary directory of
 a run to the rule ahead of the admission's census, and the tool `start-form-overlays`, which holds

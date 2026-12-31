@@ -10,6 +10,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
+use crate::paths::tests::mount_of;
+
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract_command};
 use super::push::{
     Fixture, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable, finished,
@@ -452,7 +454,8 @@ fn host_tmp_takes_a_worktree() -> Result<(), String> {
 /// path. A link is taken only where its own text, read from the resolved directory that holds the
 /// link, is that resolved path, so no second link stands on the way; every other linked `tmp` is an
 /// `Err`, which the case prints as a skip. A directory on the way passes with a group or other write
-/// bit where it has the sticky bit, as the tool passes it.
+/// bit where it has the sticky bit, as the tool passes it, and one directly below such a directory
+/// passes only where the kernel reports one mount id for the two.
 fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -480,6 +483,7 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
     }
     let mut route: Vec<&Path> = resolved.ancestors().collect();
     route.reverse();
+    let mut sticky = None;
     for at in &route {
         let found =
             fs::symlink_metadata(at).map_err(|error| format!("{}: {error}", at.display()))?;
@@ -491,6 +495,16 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
                 at.display()
             ));
         }
+        if let Some(above) = sticky {
+            let id = mount_of(above);
+            if id.is_none() || id != mount_of(at) {
+                return Err(format!(
+                    "{} does not read the mount id of the sticky directory above it",
+                    at.display()
+                ));
+            }
+        }
+        sticky = (found.mode() & 0o022 != 0).then_some(*at);
     }
     let probe = resolved.join(format!("kestrike-probe-{}", std::process::id()));
     DirBuilder::new()

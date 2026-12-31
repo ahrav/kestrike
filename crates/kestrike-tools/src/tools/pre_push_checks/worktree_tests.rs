@@ -2991,6 +2991,29 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             2
         )
     );
+    assert_eq!(
+        line(exposed("/tmp/build", Exposure::Crossed)),
+        (
+            "pre-push: the scratch directory /tmp/build/tmp is reached through /tmp/build, which \
+             does not read the mount id of /tmp, the sticky directory above it that its group or \
+             other users can write; a mount there can cover an entry that another account owns; \
+             set TMPDIR to a directory outside /tmp that you own and only you can write"
+                .to_owned(),
+            2
+        )
+    );
+    assert_eq!(
+        line(exposed("/tmp", Exposure::Crossed)),
+        (
+            "pre-push: the scratch directory /tmp/build/tmp is reached through /tmp, which does \
+             not read the mount id of /, the sticky directory above it that its group or other \
+             users can write; a mount there can cover an entry that another account owns; every \
+             path passes through /, so clear its group and other write bits, or push from a host \
+             or a user namespace where only its owner can write /"
+                .to_owned(),
+            2
+        )
+    );
     let private = "set TMPDIR to a private directory, one that you own and only you can write";
     let owned = |id: u32| {
         format!(
@@ -5085,6 +5108,102 @@ fn a_directory_read_as_writable_at_a_parent_step_refuses_a_name_and_opens_a_pare
             mode: above.mode | 0o022,
         })
     );
+}
+
+/// The stand-in plants the mount ids of `sticky`, which every user can write, and of `private` in it;
+/// each other entry reads the id 7. The walk refuses `private` where the two ids differ and where
+/// either is unread, both unread included, as the path's last directory and as one on the way.
+#[test]
+fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is_unread() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("sticky-mount");
+    let sticky = scratch.0.join("sticky");
+    let private = sticky.join("private");
+    let inner = private.join("inner");
+    std::fs::create_dir_all(&inner).expect("the directories are made");
+    for (path, mode) in [(&inner, 0o700), (&private, 0o700), (&sticky, 0o1777)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    let me = crate::ownership::real_uid();
+    let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
+    for (above, below) in [
+        (Some(7), Some(8)),
+        (None, Some(8)),
+        (Some(7), None),
+        (None, None),
+    ] {
+        let entries = Stubbed {
+            mount: &|held| {
+                Some(Ok(if holds(held, &sticky) {
+                    above
+                } else if holds(held, &private) {
+                    below
+                } else {
+                    Some(7)
+                }))
+            },
+            probe: &|_| None,
+            owner: &|found| found.owner,
+        };
+        for path in [&private, &inner] {
+            let listing = || Some(mounts.clone().into_bytes());
+            assert_eq!(
+                walked(
+                    Some(&scratch.0),
+                    path,
+                    me,
+                    Mapping::Whole,
+                    &entries,
+                    listing
+                ),
+                Ok(Walk::Foreign(private.clone(), Exposure::Crossed)),
+                "{above:?} {below:?} {}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// The holder reads mode 0700 at its own open and gets mode 1777 at the open of `inner`, so the `..`
+/// step alone reads the write bits. The walk then refuses `other`, whose planted mount id differs
+/// from the holder's.
+#[test]
+fn a_holder_s_write_bits_read_at_a_parent_step_reach_the_mount_test_of_a_directory_in_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("parent-mount-test");
+    let holder = scratch.0.join("holder");
+    let (inner, other) = (holder.join("inner"), holder.join("other"));
+    let set = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    };
+    for path in [&holder, &inner, &other] {
+        std::fs::create_dir(path).expect("the directory is made");
+        set(path, 0o700);
+    }
+    let entries = Stubbed {
+        mount: &|held| {
+            if holds(held, &inner) {
+                set(&holder, 0o1777);
+            }
+            Some(Ok(Some(if holds(held, &other) { 8 } else { 7 })))
+        },
+        probe: &|_| None,
+        owner: &|found| found.owner,
+    };
+    let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
+    let walk = walked(
+        Some(&scratch.0),
+        &inner.join("../other"),
+        crate::ownership::real_uid(),
+        Mapping::Whole,
+        &entries,
+        || Some(mounts.into_bytes()),
+    );
+    assert_eq!(walk, Ok(Walk::Foreign(other.clone(), Exposure::Crossed)));
 }
 
 /// The holder reads mode 0700 at its own open. A `..` step reads it again ahead of the lookup of

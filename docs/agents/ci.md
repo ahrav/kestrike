@@ -6496,7 +6496,16 @@ it between any two steps: on a mount that reports the owners its filesystem
 stores, `/tmp/build/tmp` is refused where another user made
 `/tmp/build`, and `/home/alice/tmp` is refused for every pusher but Alice,
 root included. The remedy for a refused directory is a `TMPDIR` outside it.
-The sentence names the scratch directory and the entry. The filesystem root
+A sticky directory that its group or every user can write, as `/tmp` is, lets
+any user make an entry there, and a mount over that entry shows the walk the
+mount's root in its place. So a directory that the path looks up in such a
+directory, by a name other than `..`, is refused with exit 2 where the two
+read different mount ids, and where the kernel reports no mount id for one of
+them, as before Linux 5.8 and off Linux. The remedy is a `TMPDIR` outside the
+sticky directory: a private temporary directory that is a mount of its own
+directly below `/tmp` is refused.
+The sentence names the scratch directory and the entry, and for this last
+refusal the sticky directory too. The filesystem root
 is judged as every directory on the way is: a `/` whose reported owner the
 tool classifies as foreign
 is refused, and since every path passes through it, the remedy is a host or
@@ -6580,7 +6589,9 @@ ID-mapped test holds on every kernel that has such mounts. Where `statx`
 reports no mount id for an entry, as on a kernel before 5.8 and where the
 kernel or a sandbox's filter answers the call with `ENOSYS`, the walk makes
 neither mount test for that entry, the ID-mapped one or the FUSE one below,
-and goes on by the reported owner: a missing mount id is no evidence that
+and goes on by the reported owner, except directly below a sticky directory
+that others can write, where the directory it reaches is refused if its own id
+or the sticky directory's is missing: a missing mount id is no evidence that
 the entry stands on no FUSE mount. Two
 mounts stay outside the test: an overlay whose lower layers are ID-mapped
 shows translated owners and its own line carries no such option, and a

@@ -49,8 +49,15 @@ mod scratch;
 
 pub(crate) use scratch::{Scratch, private_dir};
 use scratch::{
-    exposed, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, root_id,
+    exposed_by, exposes, foreign, kernel_owner, made_private, mount_of, on_procfs, one_user,
+    root_id,
 };
+
+/// `exposed` returns the member that [`exposed_by`] refuses in `parent`'s lineage, by the mount ids
+/// the kernel reports.
+fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
+    exposed_by(parent, uid, root, mount_of).map(|(member, _)| member)
+}
 
 impl Scratch {
     /// `made` makes the directory in `parent` as `new` and `within` do behind their checks, and
@@ -99,22 +106,21 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// `tried` returns an error if `parent` does not resolve, if [`exposed`] returns a member of
+    /// `tried` returns an error if `parent` does not resolve, if [`exposed_by`] returns a member of
     /// the resolved parent's lineage, or if the directory cannot be made.
     ///
     /// # Panics
     ///
     /// After `parent` resolves, `tried` panics if the real and effective user IDs differ. `tried`
-    /// also propagates panics from [`exposed`] and [`Self::unchecked`].
+    /// also propagates panics from [`exposed_by`] and [`Self::unchecked`].
     pub(crate) fn tried(parent: &Path, label: &str) -> io::Result<Self> {
         let resolved = parent.canonicalize().map_err(|error| {
             io::Error::new(error.kind(), format!("{}: {error}", parent.display()))
         })?;
         let uid = real_uid();
-        if let Some(member) = exposed(&resolved, uid, root_id()) {
+        if let Some((member, clause)) = exposed_by(&resolved, uid, root_id(), mount_of) {
             let said = format!(
-                "{} lies in {}, which another account owns or which group or others can write \
-                 without the sticky bit",
+                "{} lies in {}, {clause}",
                 resolved.display(),
                 member.display()
             );
@@ -2084,6 +2090,46 @@ fn a_sticky_directory_of_another_account_is_refused() {
     assert_eq!(exposed(&subject, uid, root), None);
     assert_eq!(first(other, other), uid != 0);
     assert!(!first(other, uid));
+}
+
+/// A mount over an entry of a directory that others can write shows the walk its own root in the
+/// entry's place. The reader here plants the mount ids of the sticky directory and of the private
+/// one in it, and the id 7 for each other member. Where the two ids differ, and where either is
+/// unread, both unread included, the walk names the private directory, as the parent itself and
+/// as a member above it, with the clause on the mount.
+#[test]
+fn a_member_below_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is_unread() {
+    let scratch = Scratch::new("paths-mount");
+    let sticky = scratch.0.join("sticky");
+    let subject = sticky.join("subject");
+    let inner = subject.join("inner");
+    for path in [&sticky, &subject, &inner] {
+        private(path);
+    }
+    fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let (uid, root) = (real_uid(), root_id());
+    let clause = "which does not read the mount id of the sticky directory above it that group or \
+                  others can write";
+    for (above, below) in [
+        (Some(7), Some(8)),
+        (None, Some(8)),
+        (Some(7), None),
+        (None, None),
+    ] {
+        let planted = |path: &Path| match path {
+            _ if path == sticky => above,
+            _ if path == subject => below,
+            _ => Some(7),
+        };
+        for parent in [&subject, &inner] {
+            assert_eq!(
+                exposed_by(parent, uid, root, planted),
+                Some((subject.clone(), clause)),
+                "{above:?} {below:?} {}",
+                parent.display()
+            );
+        }
+    }
 }
 
 #[test]
