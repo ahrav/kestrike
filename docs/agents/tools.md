@@ -7285,7 +7285,8 @@ left on one does not reach an assignment or a read: `measure` under `declare -u 
 of the build inputs. It stops with
 `install.sh: the name NAME does not unset, so the script cannot hold it as a plain variable` at a name that
 does not unset, as a read-only one. The header of the script states, as one table, what it accepts of a
-start-up file's leavings, of the entries of the patch directory and of the module's two means, and what it
+start-up file's leavings, of the entries of the patch directory, of the module's two means and of the
+development files the host holds for DPDK's lookups, and what it
 does with every other form; a function, an alias, a trap, another option or another variable that such a
 file leaves is checked by nothing, as [Who the controlled build trusts](#who-the-controlled-build-trusts)
 states for each process of the build's user. `record` and `normalize` join and part a target line under an
