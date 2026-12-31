@@ -6178,6 +6178,28 @@ fn the_recursive_removal_takes_nothing_where_no_question_passed() {
     assert!(planted.is_file(), "the removal took a file");
 }
 
+/// A look at the worktree's name that fails behind a removal that Git refused shows no removal: it is
+/// the second removal's error, which the hook tells, and the directory stands. The way to the name is
+/// a link to itself here, which no user passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_look_that_fails_behind_git_s_failed_removal_is_told() {
+    let scratch = crate::paths::tests::Scratch::new("pre-push-unseen");
+    let [way, aside] = ["way", "aside"].map(|name| scratch.0.join(name));
+    std::fs::create_dir_all(way.join("tree")).expect("the directory is made");
+    let made = super::super::devices::Made::at(way.join("tree")).expect("its status");
+    let added = super::Worktree::new(made);
+    let environ = crate::measurement_frame::tracked_tree::environ();
+    let tip = crate::text::Text::from("0123456789abcdef");
+    let (remove, clear) = removals(&environ, &added, &tip);
+    assert!(remove().1.is_some(), "the directory is no worktree of Git");
+    std::fs::rename(&way, &aside).expect("the way moves");
+    std::os::unix::fs::symlink(&way, &way).expect("a link takes its place");
+    let looped = clear().map_err(|error| error.raw_os_error());
+    assert_eq!(looped, Err(Some(libc::ELOOP)));
+    assert!(aside.join("tree").is_dir());
+}
+
 /// [`VALIDATOR`] names the root of the tool the contract row starts: the checkout this binary was
 /// built from holds a file there, and the file's stem is the tool's name with `_` for each `-`.
 #[test]

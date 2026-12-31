@@ -1607,7 +1607,8 @@ fn reason(stray: &Stray) -> String {
 /// by [`remove`], and the recursive one of the directory behind it. Neither asks what it takes, so the
 /// first asks [`strayed`] ahead of both. The second runs only behind a first whose question passed
 /// and whose Git failed, and only on the directory that was made: a worktree that Git has removed
-/// leaves its name to the next one that is made. Where a directory of another device stands in the
+/// leaves its name to the next one that is made. A look at that name that fails is the second's
+/// error, since it shows no removal. Where a directory of another device stands in the
 /// worktree, as one of a file system that a
 /// check mounted there does, or in the directory that Git keeps for it, where another entry stands at
 /// the name of either than the directory that
@@ -1635,9 +1636,12 @@ pub(super) fn removals<'a>(
         };
         (true, Some(stays_line(tree, tip, &reason(&stray))))
     };
-    let second = move || match failed.get() && matches!(added.tree.found(), Ok(Some(true))) {
-        true => fs::remove_dir_all(tree),
-        false => Ok(()),
+    let second = move || {
+        let look = || added.tree.found().map_err(|unread| unread.into_error());
+        match failed.get() && look()? == Some(true) {
+            true => fs::remove_dir_all(tree),
+            false => Ok(()),
+        }
     };
     (first, second)
 }

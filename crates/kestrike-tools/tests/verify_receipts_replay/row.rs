@@ -653,12 +653,15 @@ esac
 /// With `ROW_STANDIN=interrupt-opening` it sends the SIGTERM where the command reads the commit
 /// that `HEAD` names, ahead of every read of the checkout's files in a run, and
 /// `ROW_STANDIN=cut-opening` sends it there to the command and then to the stand-in itself.
+/// `ROW_STANDIN=cut-comparison` does the same where the command compares the `HEAD` of a scratch
+/// copy with the judged commit.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 [ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
 case "${ROW_STANDIN-}: $* " in
   interrupt-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID" ;;
-  cut-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID"; kill -TERM "$$" ;;
+  cut-opening:*" rev-parse --verify HEAD^{commit} "* | cut-comparison:*" rev-parse HEAD "*"^{commit} "*)
+    kill -TERM "$PPID"; kill -TERM "$$" ;;
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
   interrupt-removal:*" worktree remove "*) kill -TERM "$PPID" ;;
   interrupt-second-copy:*" worktree add "* | interrupt-second-removal:*" worktree remove "*)
@@ -2144,8 +2147,8 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
     let unkept = judged && matches!(case.exit, 2 | 3);
     let placed = detail.split_whitespace().any(|word| word.starts_with('/'));
     let outcome = OUTCOMES[usize::from(case.exit)];
-    let planning =
-        case.standin == "interrupt-copy" && case.said.contains(" stopped the reading of ");
+    let planning = case.standin == "cut-comparison"
+        || case.standin == "interrupt-copy" && case.said.contains(" stopped the reading of ");
     let evidence = match case.stored {
         _ if planning => "none",
         true => "stored",
@@ -2184,6 +2187,7 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
             " stopped the lane's run",
             " ended the lane's step ",
             " stopped the reading of ",
+            " stopped the comparison of ",
         ];
         let stopped = stopped.iter().any(|stopped| case.said.contains(stopped));
         let digit = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
@@ -2975,6 +2979,10 @@ const SCRATCH: &[Case] = &[
         shows: "the receipt names the lane run that was judged: a signal in the plan of a row on a stored lane run ends the run ahead of that lane run's judgment, so the receipt of the incomplete run, and its report, say that none was judged; exit 3",
         row: UNITS, standin: "interrupt-copy", exit: 3,
         said: "replay lib: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal that ends the command and Git in the comparison of the plan's copy",
+        shows: "a signal of a terminal reaches the comparison's Git too: the run ends as interrupted, with the comparison's failure behind the signal, and not as a Git that failed; exit 3",
+        row: UNITS, standin: "cut-comparison", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 stopped the comparison of the plan's copy with the judged commit: git rev-parse HEAD failed", leaves: "incomplete", ..GOOD },
     Case { name: "a mutant the row's own check rejects, by a record",
         shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; the home directory of that reading, which the command moves aside in the copy ahead of the rerun, is gone with the copy, and the temporary directory holds no entry behind the run; exit 1",
         said: REJECTION, ..REJECTED },

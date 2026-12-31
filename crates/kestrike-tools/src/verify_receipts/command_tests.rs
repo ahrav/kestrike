@@ -323,10 +323,10 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
 }
 
-/// An imported receipt is read through one open, which takes no link: no look at the entry stands
-/// ahead of it, behind which a link could be put at the receipt's name. A link is refused in its own
-/// words with the bytes of the file that it leads to unread, a name with no entry is the crash of an
-/// unreadable receipt, and the control is that file under its own name.
+/// The open of an imported receipt takes no link: a link is refused in its own words with the bytes of
+/// the file that it leads to unread, a name with no entry is the crash of an unreadable receipt, and
+/// the control is that file under its own name. A look at the entry ahead of the open would give the
+/// same words here, so the case does not show that none stands there.
 #[test]
 fn the_open_of_an_imported_receipt_takes_no_link() {
     let scratch = Scratch::new("verify-receipts-import-link");

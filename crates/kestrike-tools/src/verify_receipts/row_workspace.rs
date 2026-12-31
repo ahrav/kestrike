@@ -985,7 +985,9 @@ pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value,
 /// `surveyed` is [`listing`] in a scratch copy of its own, of which a plan reads where a target
 /// stands. The copy is dropped behind the reading, so it is held to the judged commit first, by
 /// [`Scratch::unchanged`]: a target that another commit, or a file that a child changed, places
-/// elsewhere is none of the commit that the plan is of.
+/// elsewhere is none of the commit that the plan is of. A signal recorded by the time that the
+/// comparison fails is the inner `Err`, with the failure behind it: a terminal's signal reaches the
+/// comparison's Git as well.
 ///
 /// # Errors
 ///
@@ -993,8 +995,17 @@ pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value,
 pub(super) fn surveyed(run: &Run<'_>) -> Result<Result<Value, String>, Fault> {
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let listed = listing(run, copy)?;
-        if listed.is_ok() {
-            copy.unchanged()?;
+        if listed.is_ok()
+            && let Err(fault) = copy.unchanged()
+        {
+            let stopped = "stopped the comparison of the plan's copy with the judged commit";
+            return match INTERRUPT.recorded() {
+                Some(signal) => Ok(Err(format!(
+                    "signal {signal} {stopped}: {}",
+                    fault.reason()
+                ))),
+                None => Err(fault),
+            };
         }
         Ok(listed)
     })

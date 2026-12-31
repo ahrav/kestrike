@@ -223,7 +223,7 @@ fn an_output_that_was_not_read_to_its_end_shows_no_end_of_its_writers() {
         (filled(ceiling), Unread::Ended(late())),
     ] {
         let killed = Scripted {
-            exit: Some(2),
+            exit: Some(0),
             ..Scripted::default()
         };
         let (killed, _) = ended(killed, sent(read), Interrupt::new());
