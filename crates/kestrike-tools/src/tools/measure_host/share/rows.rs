@@ -1,7 +1,7 @@
 use super::super::record::or_null;
 use super::super::unit::{Refusal, listed};
 use super::bound::{Interval, mean};
-use super::pairs::{Judged, summed, unread};
+use super::pairs::{Judged, summed, summed_most, unread};
 use super::series::{Cache, Doc, Load, Metric, Series, Side};
 use crate::measure::tape::quoted;
 use crate::measure::workload::CONCURRENCY_MAX;
@@ -90,6 +90,7 @@ fn part(raw: &Doc, rung: &str, large: u64) -> Result<String, String> {
 
 struct Read {
     ratio: f64,
+    /// Over the slowest drive's latency, or over the sum of the raw queues' own rates or more.
     least: f64,
     cache: f64,
     intended: Option<f64>,
@@ -106,11 +107,12 @@ impl Judged {
         let (raw, cache) = self.sides(at);
         let (raw, cache) = (&raw.record, &cache.side.record);
         let (phase, _) = self.series.phase();
-        let (cache, [raw, slowest], intended) = match figure {
+        let (cache, [raw, other], intended) = match figure {
             Figure::Rate => {
                 let rate = self.series.raw_rate(raw)?;
                 let own = cache.figure(&format!("{phase}.settled.bytes_per_s"))?;
-                (own, [rate; 2], None)
+                let most = summed_most(raw, "payload_bytes_per_s")?;
+                (own, [rate, most], None)
             }
             Figure::Delivered => {
                 let begin = cache.number(&format!("{phase}.begin_us"))?;
@@ -121,10 +123,11 @@ impl Judged {
                     Metric::Hit => cache.figure(&format!("{phase}.latency.hits.count"))?,
                     Metric::Fill | Metric::Mixed => cache.figure("latency.count")?,
                 };
-                let rate = summed(raw, "rungs", "requests_per_s")?;
-                let raw = rate / summed(raw, "rungs", "pacing.offered_per_s")?;
+                let offered = summed(raw, "rungs", "pacing.offered_per_s")?;
+                let rate = summed(raw, "rungs", "requests_per_s")? / offered;
+                let most = summed_most(raw, "requests_per_s")? / offered;
                 let own = done * MICROS / span as f64;
-                (own / self.series.requests_per_s(), [raw; 2], None)
+                (own / self.series.requests_per_s(), [rate, most], None)
             }
             Figure::Latency {
                 split,
@@ -152,7 +155,7 @@ impl Judged {
         };
         Ok(Some(Read {
             ratio: cache / raw,
-            least: cache / slowest,
+            least: cache / other,
             cache,
             intended,
         }))
@@ -276,17 +279,11 @@ impl Judged {
     }
 }
 
-fn state(figure: Figure, [interval, slowest]: [Interval; 2], bar: f64) -> &'static str {
+fn state(figure: Figure, [interval, least]: [Interval; 2], bar: f64) -> &'static str {
     let latency = matches!(figure, Figure::Latency { .. });
     let (met, missed) = match latency {
-        true => (
-            interval.high <= bar + ROUNDING,
-            slowest.low > bar + ROUNDING,
-        ),
-        false => (
-            interval.low >= bar - ROUNDING,
-            interval.high < bar - ROUNDING,
-        ),
+        true => (interval.high <= bar + ROUNDING, least.low > bar + ROUNDING),
+        false => (least.low >= bar - ROUNDING, interval.high < bar - ROUNDING),
     };
     match (met, missed) {
         (true, _) => "met",
@@ -310,7 +307,7 @@ impl Judged {
              drive's alone"
                 .to_owned()
         });
-        let delivered = self.reads(Figure::Delivered)?.1.map(|[held, _]| held.low);
+        let delivered = self.reads(Figure::Delivered)?.1.map(|[_, least]| least.low);
         let short = delivered.filter(|low| *low < SERVED - ROUNDING);
         let short = short.map(|low| {
             format!("load not served: the bound of delivered is {low:.4}, under {SERVED}")
@@ -336,13 +333,13 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
         };
         (*name, quoted(&format!("{}{of}", word(*bar))))
     });
-    let bound = interval.map(|[held, _]| match figure {
+    let bound = interval.map(|[held, least]| match figure {
         Figure::Latency { .. } => ((held.high - ROUNDING) * PRINTED).ceil() / PRINTED,
-        Figure::Rate | Figure::Delivered => ((held.low + ROUNDING) * PRINTED).floor() / PRINTED,
+        Figure::Rate | Figure::Delivered => ((least.low + ROUNDING) * PRINTED).floor() / PRINTED,
     });
     let rates: Vec<f64> = reads.iter().map(|read| read.cache).collect();
     let rated = figure == Figure::Rate && !rates.is_empty();
-    let share = rated.then(|| mean(&rates) / judged.ceiling.payload_per_s);
+    let share = rated.then(|| mean(&rates) / judged.ceiling.most_per_s);
     let intended: Option<Vec<f64>> = reads.iter().map(|read| read.intended).collect();
     let intended = intended.filter(|held| !held.is_empty());
     let series = &judged.series;
@@ -398,7 +395,7 @@ pub(super) fn of(judged: &[Judged]) -> Result<Vec<String>, Refusal> {
         });
         let limit = own.next().map_or(Ok("unknown"), |own| {
             let interval = own.reads(Figure::Rate);
-            let interval = interval.map(|(_, interval)| interval.map(|[held, _]| held));
+            let interval = interval.map(|(_, interval)| interval.map(|[_, least]| least));
             let limit = interval.and_then(|interval| own.limit(interval).map_err(unread));
             limit.map_err(|refusal| refusal.within(&own.series.name))
         })?;

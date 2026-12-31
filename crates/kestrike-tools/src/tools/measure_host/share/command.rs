@@ -31,7 +31,10 @@ of measure-host judge, the record of measure-raw condition ahead of each, three 
 and the owners' BUSY lines, or FILL-BUSY for fills, which the measuring cell prints with made_ns.
 The figure of a pair is the cache's over the raw side's. ratio is the geometric mean over the whole
 pairs. bound is one-sided at 95 percent by Student's t on the logarithms: the lower one of a rate and
-of delivered, the upper one of a latency. A state stands for each bar, 0.90 and 0.95 or 1.10 for a
+of delivered, the upper one of a latency. A raw rung's rate counts over its longest queue and can read low, so
+bound takes a raw side of a rate or of delivered at each rung's rate times its longest queue's time over its
+shortest's, which is no less than the sum of its queues' own rates; share takes the ceiling so too, and ratio
+and missed take the rungs' rates as they stand. A state stands for each bar, 0.90 and 0.95 or 1.10 for a
 latency: met where bound holds the bar, missed where the other side's bound is past it, undecided
 between, and no verdict where unjudged says why. A bar is met, of a trial where the clock is scripted or an
 owner ran a shape that the product did not select. counted_s is the least count of seconds behind a figure.
@@ -72,7 +75,9 @@ side. No verdict stands under ten whole pairs, behind two pairs in which the cac
 as cache says of each void in the record, where a pair holds no request of the figure, and where the raw
 sides' mean is outside 0.97 to 1.05 of the ceiling at saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
-  unread     a file or member that is absent, not read, of another digest or of no known form, or a cache side
+  unread     a file or member that is absent, not read, of another digest or of no known form, a raw rung of the
+             row's load of more than one queue or size that states no shortest_queue_ms or one under nine tenths
+             of its longest, whose sweep or point is to be made again, or a cache side
              whose settled bytes, rate, begin or burst its other members do not give
   unlike     sides, ceiling, series or builds of different settings, two metrics in one call, or a raw side
              of half or ninety that left out a burst of its own, by its settled or its load_ahead_s

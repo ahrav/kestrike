@@ -53,6 +53,16 @@ pub(super) fn summed(doc: &Doc, list: &str, member: &str) -> Result<f64, String>
     items.sum()
 }
 
+/// `summed_most` sums `member` over the rungs of a raw point, each at the sum of its queues' own rates or more.
+pub(super) fn summed_most(doc: &Doc, member: &str) -> Result<f64, String> {
+    let rungs = (0..doc.count("rungs")?).map(|at| format!("rungs.{at}"));
+    let rates = rungs.map(|rung| {
+        let rate = doc.figure(&format!("{rung}.{member}"))?;
+        Ok(rate * settings::apart(doc, &rung)?)
+    });
+    rates.sum()
+}
+
 pub(super) fn cut(side: &Side) -> Result<Option<String>, String> {
     for record in [&side.condition, &side.record] {
         let (exit, stated) = (record.number("exit")?, record.at("refusal")?);

@@ -5065,9 +5065,10 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   rest on one time, the milliseconds of its longest queue. So a rung or a point is refused where a
   drive's shortest queue ran under nine tenths of its longest: its rates would read too low. A rate can
   still read up to a tenth low where its queues ended apart: `shortest_queue_ms` of the rung stands beside
-  the `ran_ms` of its sides. A record from before this rule states no `shortest_queue_ms` and was held to
-  none of it, a point of bytes least of all, so make its sweep or point again where a rung has more than
-  one queue.
+  the `ran_ms` of its sides. A climb compares such rates. A record from before this rule states no
+  `shortest_queue_ms` and was held to none of it, a point of bytes least of all. `measure-host share` and
+  `run` refuse it where a rung ran more than one job, `queues` times the entries of `parts`: make its sweep
+  or point again.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
@@ -5637,8 +5638,14 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - Name the series of two builds in one call to see a change: each row then holds both, the first named ahead.
   The loads of one build also belong in one call, since a paced row takes its `limit` from the saturation's.
 - `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read the states:
-  `met` and `missed` each hold at 95 percent, one side at a time, and `bound` is the figure behind `met` alone. The
-  raw side rounds each object's own bytes up to 4 KiB and leaves its metadata out, so at the sealed sizes of `nvme`
+  `met` and `missed` each hold at 95 percent, one side at a time, and `bound` is the figure behind `met` alone.
+- A raw rung's rate counts over its longest queue, so it can read up to a tenth low, which is kind to the cache. For
+  a rate and for `delivered` the bound therefore takes each raw rung at its rate times its longest queue's time over
+  its shortest's: that is no less than the sum of its queues' own mean rates. `met`, `drive` of `limit` and `load
+  not served` rest on it, and `share` takes its ceiling so. `ratio` and `missed` take the rates as they stand, so a
+  row whose raw queues ended apart reads `undecided` where the two disagree. The load of `half` and `ninety` is of
+  the ceiling as its record states it.
+- The raw side rounds each object's own bytes up to 4 KiB and leaves its metadata out, so at the sealed sizes of `nvme`
   it asks the drive for 68,608 bytes an object where the cache's record takes 69,632: a drive that moves as many
   bytes for both sides reads a `ratio` of 0.985 in a `rate` row of fills.
 - Choose the count of pairs ahead of the first run. Pairs added to a series that read `undecided` give no bound at 95

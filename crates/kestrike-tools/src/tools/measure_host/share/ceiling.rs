@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::super::unit::{Refusal, refusal};
-use super::pairs::{cut, off_time, unread};
+use super::pairs::{cut, off_time, summed_most, unread};
 use super::series::{Doc, Load, Metric, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::workload::Workload;
@@ -13,6 +13,8 @@ pub(super) const OPENED_US: u64 = 10_000_000;
 pub(super) struct Ceiling {
     pub(super) settings: Settings,
     pub(super) payload_per_s: f64,
+    /// The sum of its queues' own rates, or more.
+    pub(super) most_per_s: f64,
     pub(super) one_queue_per_s: Option<u64>,
     pub(super) in_flight: u64,
     pub(super) shapes: String,
@@ -121,6 +123,9 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Re
     if bound != "drive" {
         return Err(refused(format!("its {load} climb reads {bound}")));
     }
+    for at in 0..sweep.count(&format!("{path}.rungs")).map_err(unread)? {
+        settings::apart(sweep, &format!("{path}.rungs.{at}")).map_err(unread)?;
+    }
     let held = sweep.number(&format!("{path}.held_rung"));
     let rung = format!("{path}.rungs.{}", held.map_err(unread)?);
     let rate = |of: &str| sweep.number(&format!("{of}.payload_bytes_per_s"));
@@ -184,6 +189,8 @@ impl Series {
         let mut ceiling = Ceiling {
             settings: least.clone(),
             payload_per_s: climbed.payload_per_s,
+            most_per_s: climbed.payload_per_s
+                * settings::apart(sweep, &climbed.rung).map_err(unread)?,
             one_queue_per_s,
             in_flight,
             shapes: shapes.collect::<Vec<_>>().join(", "),
@@ -256,6 +263,8 @@ impl Series {
         }
         let held = point.record.figure("settled.payload_bytes_per_s");
         ceiling.payload_per_s = held.map_err(unread)?;
+        let most = summed_most(&point.record, "payload_bytes_per_s");
+        ceiling.most_per_s = most.map_err(unread)?;
         ceiling.settings = settings.without(&[settings::OFFERED, "planned length"]);
         Ok(ceiling)
     }

@@ -20,7 +20,8 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
          \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
-         \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \
+         \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \"parts\": [{{}}], \
+         \"read\": null, \"write\": {{\"ran_ms\": 10000}}, \
          \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 50, \"payload_bytes_per_s\": 5}}]}}]}}"
     );
     let read = |text: &str| {
@@ -71,6 +72,16 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
             "sequential-write",
             "random-read",
             "no sequential-write climb",
+        ),
+        (
+            "\"parts\": [{}]",
+            "\"parts\": [{}, {}]",
+            "rungs.0.shortest_queue_ms: its queues' times are unknown",
+        ),
+        (
+            "\"parts\": [{}]",
+            "\"parts\": [{}, {}], \"shortest_queue_ms\": 8999",
+            "one queue counted 8999 ms and another 10000",
         ),
     ] {
         let refused = read(&whole.replace(from, to)).err().expect(to);
@@ -246,7 +257,9 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                     "{{\"load\": \"{load}\", \"size\": \"workload\", \"bound\": \"drive\", \
                      \"held_rung\": 0, \"least_in_flight\": 64, \
                      \"ceiling\": {{\"payload_bytes_per_s\": 6825550000}}, \
-                     \"rungs\": [{{\"road\": \"kernel\", \"depth\": 32, \"queues\": 2, \
+                     \"rungs\": [{{\"road\": \"kernel\", \"shortest_queue_ms\": 10000, \
+                     \"read\": {{\"ran_ms\": 10000}}, \"write\": null, \"parts\": [{{}}], \
+                     \"depth\": 32, \"queues\": 2, \
                      \"payload_bytes_per_s\": 6825550000, \
                      \"load_ahead_s\": 50}}]}}"
                 )

@@ -3089,6 +3089,7 @@ fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_
     let split = format!("\"split\": {{\"workload_sha256\": \"{split}\"}}");
     let rung = format!(
         "\"road\": \"spdk\", \"serial\": \"{FIRST}\", \"depth\": 32, \"queues\": 2, \
+         \"shortest_queue_ms\": 30000, \"read\": null, \"write\": {{\"ran_ms\": 30000}}, \"parts\": [{{}}], \
          \"payload_bytes_per_s\": 419430"
     );
     let sweep = format!(

@@ -221,13 +221,13 @@ impl Host for StandIn {
             let payload = rate.map_or(PER_S, |rate| rate * 136_511 / 2);
             let pacing =
                 rate.map(|rate| format!("{{\"asked_per_s\": {rate}, \"offered_per_s\": {rate}}}"));
-            let side = "{\"p90_ns\": 300000, \"p99_ns\": 700000}";
+            let side = "{\"ran_ms\": 10000, \"p90_ns\": 300000, \"p99_ns\": 700000}";
             let rungs = serials.iter().map(|serial| {
                 format!(
                     "{{\"serial\": \"{serial}\", \"nsid\": 1, \"road\": \"kernel\", \"load\": \"{}\", \
                      \"depth\": {}, \"queues\": {}, \"pacing\": {}, \"requests_per_s\": {requests}, \
                      \"bytes_per_s\": {payload}, \"payload_bytes_per_s\": {payload}, \
-                     \"read\": {side}, \"write\": {side}, \
+                     \"read\": {side}, \"write\": {side}, \"shortest_queue_ms\": 10000, \
                      \"parts\": [{{\"size\": 241664, \"read\": {side}, \"write\": {side}}}]}}",
                     given["--load"][0],
                     given["--depth"][0],
@@ -502,7 +502,8 @@ fn sweep(serial: &str, load: &str, sizes: &[u8], (span, per_s): (u64, u64)) -> S
          \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}, \"held_rung\": 0, \
          \"least_in_flight\": 64, \"rungs\": [{{\"road\": \"kernel\", \"serial\": \"{serial}\", \
          \"load_ahead_s\": 50, \"depth\": 32, \
-         \"queues\": 2, \"payload_bytes_per_s\": {per_s}}}]}}]}}",
+         \"queues\": 2, \"payload_bytes_per_s\": {per_s}, \"shortest_queue_ms\": 10000, \
+         \"read\": {{\"ran_ms\": 10000}}, \"write\": null, \"parts\": [{{}}]}}]}}]}}",
         machine("sweep", &[serial.to_owned()], span),
         sha256::hex(sizes)
     )

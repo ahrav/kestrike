@@ -22,6 +22,11 @@ const NEXT: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const LARGE: f64 = 2.0;
 const WRITES: f64 = 3.0;
 const SPREAD: [f64; 10] = [0.90, 0.92, 0.94, 0.91, 0.95, 0.93, 0.89, 0.96, 0.92, 0.94];
+/// The times and the parts of a rung whose queues ran alike, and those of one from before a rung stated its
+/// shortest queue's time.
+const TIMED: &str =
+    "\"shortest_queue_ms\": 10000, \"read\": {\"ran_ms\": 10000}, \"write\": null, \"parts\": [{}]";
+const UNTIMED: &str = "\"read\": {\"ran_ms\": 10000}, \"write\": null, \"parts\": [{}]";
 
 type Edit = fn(&str, String) -> String;
 
@@ -128,8 +133,9 @@ impl Made {
         );
         let digest = sha256::hex(sizes.as_bytes());
         let rung = |depth: u64, queues: u64, rate: u64| {
+            let timed = if queues > 1 { TIMED } else { UNTIMED };
             format!(
-                "{{\"road\": \"spdk\", \"serial\": \"DRIVE{drive}\", \"load_ahead_s\": 20, \
+                "{{{timed}, \"road\": \"spdk\", \"serial\": \"DRIVE{drive}\", \"load_ahead_s\": 20, \
                  \"depth\": {depth}, \"queues\": {queues}, \
                  \"payload_bytes_per_s\": {rate}}}"
             )
@@ -222,12 +228,13 @@ impl Made {
         let requests = payload / OBJECT;
         let side = |times: f64| {
             let (most, last) = (500_000.0 * times, 1_000_000.0 * times);
-            format!("{{\"p90_ns\": {most:.0}, \"p99_ns\": {last:.0}}}")
+            format!("{{\"ran_ms\": 10000, \"p90_ns\": {most:.0}, \"p99_ns\": {last:.0}}}")
         };
         let [read, large, write] = [1.0, LARGE, WRITES].map(side);
         let rungs = (0..self.drives).map(|at| {
             format!(
-                "{{\"road\": \"spdk\", \"serial\": \"DRIVE{at}\", \"nsid\": 1, \
+                "{{\"shortest_queue_ms\": 10000, \"road\": \"spdk\", \
+                 \"serial\": \"DRIVE{at}\", \"nsid\": 1, \
                  \"load\": \"{}\", \
                  \"depth\": 32, \"queues\": 2, \"pacing\": {pacing}, \
                  \"requests_per_s\": {requests}, \"bytes_per_s\": {payload}, \
@@ -1150,6 +1157,151 @@ fn a_setting_that_a_cache_side_states_in_another_form_is_unread_wherever_its_pai
         on(name, text, [""; 2], own)
     }));
     stated(&record, &[("series.0.bodies", "(word fragments, turn 1)")]);
+}
+
+const SHORTEST: &str = "\"shortest_queue_ms\": 10000";
+
+fn shortest(text: String, ms: &str) -> String {
+    swapped(text, SHORTEST, &format!("\"shortest_queue_ms\": {ms}"))
+}
+
+fn untimed(text: String) -> String {
+    swapped(text, &format!("{SHORTEST}, "), "")
+}
+
+#[test]
+fn a_raw_rung_that_does_not_show_that_its_queues_ran_together_is_unread() {
+    let lacks = ".shortest_queue_ms: its queues' times are unknown, so its run is to be made again";
+    let apart = "one queue counted 8999 ms and another 10000, so no rate is of them together";
+    let behind = "a shortest queue of 10001 ms and a longest of 10000";
+    let point: [(&str, Edit); 9] = [
+        (lacks, |name, text| match name {
+            "raw-3" => untimed(text),
+            _ => text,
+        }),
+        (apart, |name, text| match name {
+            "raw-3" => shortest(text, "8999"),
+            _ => text,
+        }),
+        (behind, |name, text| match name {
+            "raw-3" => shortest(text, "10001"),
+            _ => text,
+        }),
+        (lacks, |name, text| match name {
+            "raw-3" => {
+                let one = swapped(untimed(text), "\"queues\": 2", "\"queues\": 1");
+                swapped(one, "\"parts\": [{", "\"parts\": [{}, {")
+            }
+            _ => text,
+        }),
+        (lacks, |name, text| match name {
+            "ceiling-point" => untimed(text),
+            _ => text,
+        }),
+        (apart, |name, text| match name {
+            "ceiling-point" => shortest(text, "8999"),
+            _ => text,
+        }),
+        (lacks, |name, text| match name {
+            "sweep-0" => untimed(text),
+            _ => text,
+        }),
+        (apart, |name, text| match name {
+            "sweep-0" => shortest(text, "8999"),
+            _ => text,
+        }),
+        (lacks, |name, text| match name {
+            "sweep-0" => {
+                let wider = format!(
+                    "\"payload_bytes_per_s\": 6553600000}}, {{{UNTIMED}, \"queues\": 4, \
+                     \"payload_bytes_per_s\": 6000000000}}]}}]"
+                );
+                swapped(text, "\"payload_bytes_per_s\": 6553600000}]}]", &wider)
+            }
+            _ => text,
+        }),
+    ];
+    for (reason, edit) in point {
+        let series = Made {
+            point_share: Some(1.0),
+            ..edited("hit", "saturation", edit)[0].clone()
+        };
+        refused("unread", &[reason], &[series]);
+    }
+    let one: Edit = |name, text| match name {
+        "raw-3" => swapped(untimed(text), "\"queues\": 2", "\"queues\": 1"),
+        _ => text,
+    };
+    let taken = ["rung: depth 32 on 2 queues", "rung: depth 32 on 1 queues"];
+    refused("unlike", &taken, &edited("hit", "saturation", one));
+}
+
+/// A cache at 0.957 of a raw side whose longest queue ran 1.06 times its shortest: 0.957 of the rate that
+/// the rung states is 0.957 * 0.9434 = 0.9028 of the sum of its queues' own rates.
+#[test]
+fn a_bar_is_met_against_the_raw_queues_own_rates_and_missed_against_the_rung_s() {
+    let read = |load: &'static str, rate: f64, edit: Edit| {
+        let series = Made {
+            rates: vec![rate; 10],
+            edit,
+            ..made("hit", load)
+        };
+        judged(&[series]).1
+    };
+    let raw: Edit = |name, text| match name.starts_with("raw-") && !name.contains("state") {
+        true => shortest(text, "9434"),
+        false => text,
+    };
+    let figure = |record: &Value, name: &str| {
+        let value = said(record, &format!("rows.0.builds.0.{name}"));
+        value[..6].to_owned()
+    };
+    for load in ["saturation", "half"] {
+        let even = read(load, 0.957, same);
+        assert_eq!(states(&even, 0, 0), ["met", "met"], "{load}");
+        let record = read(load, 0.957, raw);
+        assert_eq!(states(&record, 0, 0), ["met", "undecided"], "{load}");
+        assert_eq!(figure(&record, "ratio"), "0.9570", "{load}");
+        assert_eq!(figure(&record, "bound"), "0.9028", "{load}");
+        let record = read(load, 0.94, raw);
+        assert_eq!(states(&record, 0, 0), ["undecided", "missed"], "{load}");
+    }
+    let saturated = [
+        read("saturation", 0.957, same),
+        read("saturation", 0.957, raw),
+    ];
+    let limits = saturated.map(|record| said(&record, "rows.0.builds.0.limit"));
+    assert_eq!(limits, ["drive", "owner-thread"]);
+    let paced = read("half", 0.957, raw);
+    let unserved = "load not served: the bound of delivered is 0.9028, under 0.95";
+    assert_eq!(said(&paced, "rows.1.builds.0.unjudged"), unserved);
+}
+
+#[test]
+fn the_share_of_a_ceiling_is_of_the_sum_of_its_queues_own_rates() {
+    let share = |point_share, edit| {
+        let series = Made {
+            rates: vec![0.957; 10],
+            point_share,
+            edit,
+            ..made("hit", "saturation")
+        };
+        let (_, record) = judged(&[series]);
+        assert_eq!(states(&record, 0, 0), ["met", "met"]);
+        said(&record, "rows.0.builds.0.share")[..6].to_owned()
+    };
+    let sweep: Edit = |name, text| match name {
+        "sweep-0" => shortest(text, "9434"),
+        _ => text,
+    };
+    let point: Edit = |name, text| match name {
+        "ceiling-point" => shortest(text, "9434"),
+        _ => text,
+    };
+    assert_eq!(share(None, same), "0.9570");
+    assert_eq!(share(None, sweep), "0.9028");
+    assert_eq!(share(Some(1.0), sweep), "0.9570");
+    assert_eq!(share(Some(1.0), point), "0.9028");
 }
 
 #[test]
@@ -3216,7 +3368,8 @@ fn a_ceiling_from_a_sweep_alone_stands_behind_the_burst_that_the_pairs_leave_out
             "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2, \
              \"payload_bytes_per_s\": 6553600000}]}]",
             "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 2, \
-             \"payload_bytes_per_s\": 6553600000}, {\"road\": \"spdk\", \
+             \"payload_bytes_per_s\": 6553600000}, {\"shortest_queue_ms\": 10000, \
+             \"read\": {\"ran_ms\": 10000}, \"write\": null, \"parts\": [{}], \"road\": \"spdk\", \
              \"serial\": \"DRIVE0\", \"load_ahead_s\": 20, \"depth\": 16, \"queues\": 2, \
              \"payload_bytes_per_s\": 6553600000}]}]",
         ),
@@ -3338,7 +3491,8 @@ fn a_sweep_s_ceiling_that_its_held_rung_did_not_give_is_unread() {
         swapped(
             text,
             "\"payload_bytes_per_s\": 6553600000}]}]",
-            "\"payload_bytes_per_s\": 6553600000}, {\"road\": \"kernel\", \
+            "\"payload_bytes_per_s\": 6553600000}, {\"shortest_queue_ms\": 10000, \
+             \"read\": {\"ran_ms\": 10000}, \"write\": null, \"parts\": [{}], \"road\": \"kernel\", \
              \"serial\": \"DRIVE0\", \"load_ahead_s\": 40, \"depth\": 64, \"queues\": 2, \
              \"payload_bytes_per_s\": 7000000000}]}]",
         )

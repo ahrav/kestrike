@@ -6,6 +6,7 @@ use crate::measure::reader::Value;
 use crate::measure::samples::PHASES;
 use crate::measure::tape::Tape;
 use crate::measure::workload::Workload;
+use crate::tools::measure_raw::together;
 
 const MACHINE: [&str; 5] = ["instance", "boot", "count of drives", "drives", "span"];
 pub(super) const BURST: &str = "burst left out";
@@ -93,7 +94,6 @@ fn stated(doc: &Doc, path: &str, form: fn(&Value) -> bool) -> Result<String, Str
     }
 }
 
-fn is_text(value: &Value) -> bool {
 fn unstated(value: &Value) -> bool {
     *value == Value::Text(UNSTATED.to_owned())
 }
@@ -111,6 +111,7 @@ fn counts(value: &Value, names: &[&str]) -> bool {
     }
 }
 
+fn is_text(value: &Value) -> bool {
     matches!(value, Value::Text(_))
 }
 
@@ -277,6 +278,33 @@ pub(super) fn left_out(
     }
 }
 
+/// `apart` returns how many times its shortest queue's run the longest one of a rung took. The rung's rate counts over
+/// the longest, so that many times the rate is no less than the sum of its queues' own rates.
+pub(super) fn apart(record: &Doc, rung: &str) -> Result<f64, String> {
+    let shortest = format!("{rung}.shortest_queue_ms");
+    let queues = record.number(&format!("{rung}.queues"))?;
+    if record.at(&shortest).is_err() && queues < 2 && record.count(&format!("{rung}.parts"))? == 1 {
+        return Ok(1.0);
+    }
+    let shortest = record.number(&shortest).map_err(|why| {
+        format!("{why}: its queues' times are unknown, so its run is to be made again")
+    })?;
+    let ran = |side: &str| match record.at(&format!("{rung}.{side}"))? {
+        Value::Null => Ok(0),
+        _ => record.number(&format!("{rung}.{side}.ran_ms")),
+    };
+    let longest = ran("read")?.max(ran("write")?);
+    together("queue", shortest, longest)
+        .map_err(|why| format!("{}: {rung}: {why}", record.name))?;
+    if shortest == 0 || shortest > longest {
+        return Err(format!(
+            "{} states in {rung} a shortest queue of {shortest} ms and a longest of {longest}",
+            record.name
+        ));
+    }
+    Ok(longest as f64 / shortest as f64)
+}
+
 pub(super) fn as_asked(offered: f64, asked: f64) -> bool {
     (offered - asked).abs() <= OFFERED_WITHIN * asked
 }
@@ -301,6 +329,9 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
         return Err(format!("{} holds no one rung for each drive", record.name));
     }
     let rungs = |read: Read<'_>| each(record, "rungs", read);
+    for at in 0..record.count("rungs")? {
+        apart(record, &format!("rungs.{at}"))?;
+    }
     let pacing = |path: &str| match record.at(&format!("{path}.pacing"))? {
         Value::Null => Ok(UNPACED.to_owned()),
         _ => {
