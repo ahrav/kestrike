@@ -1398,11 +1398,13 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 /// the turn of each frame against the turn of the release: the request's
 /// first DATA leaves in no turn ahead of it. An owner that took the
 /// standing read's bytes off its count while the device held the read
-/// would seat the request and send its DATA inside the hold. Each DATA of
-/// the request carries the record the upload published, told by its key and
-/// its two lengths from the older object's record, the scene's only other
-/// one, which the standing read reads: 16,384 bytes of body and none of
-/// metadata under the upload's key, against 24,476 under the older key.
+/// would seat the request and send its DATA inside the hold. The header of
+/// each DATA of the request names the record the upload published: the
+/// request's key, the allocation of the object that a lookup of the key
+/// finds on a registration of the scene's own, and the two lengths of the
+/// object the case uploads, 16,384 bytes of body and none of metadata. The
+/// object the standing read reads holds 24,476 bytes under another
+/// allocation. The case reads headers alone and no DATA's bytes.
 #[test]
 fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
@@ -1505,11 +1507,15 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
                 && sent.iter().all(|(_, sent)| sent.kind != Kind::Error),
             "the request leaves the list behind the standing read's bytes: its first DATA leaves in the turn {first:?}, and the standing read was released in the turn {released}: {sent:?}"
         );
-        let published = (key(NAME), 0, object.len() as u32);
+        let allocation = (super::seats::object(&scene))
+            .expect("premise: a lookup of the key finds the object the upload published")
+            .record_tag();
+        let published = (key(NAME), allocation, 0, object.len() as u32);
         assert!(
-            (data.iter())
-                .all(|(_, sent)| (sent.key, sent.metadata_len, sent.body_len) == published),
-            "each DATA of the request carries the record the upload published, by its key, its metadata's length and its body's: {data:?}"
+            (data.iter()).all(|(_, sent)| {
+                (sent.key, sent.allocation, sent.metadata_len, sent.body_len) == published
+            }),
+            "the header of each DATA of the request names the record the upload published, by the request's key, the allocation a lookup of the key finds and the upload's two lengths: {data:?}"
         );
     });
 }
