@@ -7352,6 +7352,73 @@
       "reference": "the schedules are committed files: each records the digest of quint/endbind.qnt, which the replay compares with the file's bytes, the tool endbind_fixtures writes each schedule from the declaration of crates/kestrike-tools/src/quint_check/endbind.rs, no lane of this tree runs that tool, and the quint job checks the model under the record binding-end-model; the model holds no listing, and the replay hands each end that binds the one directory row of the step's host, under the instance of the step's lookup, and an empty listing, under which the listing's check of the end (BIND-LISTED) refuses nothing, so no schedule reaches RowUnlisted; agreement of the code with the committed schedules alone"
     },
     {
+      "id": "block-member-map-pages",
+      "property": "promise B2, in the mapping alone",
+      "transition": "Tree::replace copies the changed leaves and the directories above them to immutable page IDs in child-first order, and writes no page that it empties. Tree::read follows the selected path.",
+      "invariant": "An unchanged sibling remains readable through both roots. Each followed page has the requested kind and first block and a valid seal. A marked mapping retains its byte address, both marks, birth, view and check word; it is not a hole.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::map::pages_tests::complete_leaf_images_keep_the_place_marks_and_all_view_bits",
+        "block_volume::map::pages_tests::a_replaced_path_inherits_its_sibling_and_checks_each_middle_page",
+        "block_volume::map::pages_tests::a_nonzero_entry_with_no_birth_is_damage_not_a_hole",
+        "block_volume::map::pages_tests::an_unrepresentable_entry_writes_neither_leaf_of_the_span",
+        "block_volume::map::pages_tests::a_page_that_loses_its_last_entry_leaves_the_path_and_an_absent_leaf_reads_as_holes"
+      ],
+      "controls": [],
+      "no_control": "No committed case fails by a planted fault: each fault named here is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64. A read that follows a page of another first block fails a_replaced_path_inherits_its_sibling_and_checks_each_middle_page at the read's assertion, `wrong byte 4 of page N`, with Ok(()) for Err(Corrupt): page 0 where the leaf's first block is not compared, page 1 where the directory's is not, page 7 where the root's is not. An entry encoded without bit 62 of its place fails that case at the assertion on the pair read through each root, and an_unrepresentable_entry_writes_neither_leaf_of_the_span at its last assertion, the edge entry read back. One encoded without bit 63 fails both cases there, and complete_leaf_images_keep_the_place_marks_and_all_view_bits at the comparison of the written page with the fixed image. A replacement that writes a page whose entries are all gone, run with the cases of block_volume::map alone, fails a_page_that_loses_its_last_entry_leaves_the_path_and_an_absent_leaf_reads_as_holes at the assertion on the new root, with Some(PageId(4)) for None, and no other case there.",
+      "reference": "Four fixed 4096-byte images, including a marked entry and the high bits of a view. Thirty-two blocks cross the boundary of two directories: the two leaves and directories precede their common parent. A store that cannot resolve the complete immutable page for an ID must refuse the read; a self-consistent page alone does not establish freshness."
+    },
+    {
+      "id": "block-member-transport-frame",
+      "property": "Member frame extent, fields and fixed-phase slot starts",
+      "transition": "Format::extent and Format::check over a whole frame of each family, every proper prefix of one, a length over the limit, and frames with one field off at a time under a right seal or with one bit off under the old one; Slots::take ahead of, at and late behind a deadline",
+      "invariant": "A frame has the 47 bytes of the hand layout ahead of its body and is whole at its last byte. A failed seal is named before a field refusal on a frame within the configured extent. An ask or answer with a body or serial zero is refused. A late slot start is given once and leaves the phase.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::link::frame_tests::each_family_has_the_bytes_of_the_layout",
+        "block_volume::link::frame_tests::a_frame_is_whole_with_its_last_byte_and_a_length_over_the_limit_with_its_fourth",
+        "block_volume::link::frame_tests::a_frame_that_does_not_fit_is_refused_by_the_field",
+        "block_volume::link::frame_tests::a_frame_that_fits_gives_its_name_and_a_beat_or_an_ask_its_question",
+        "block_volume::slots_tests::a_late_start_keeps_the_phase_and_makes_up_no_slot"
+      ],
+      "controls": [],
+      "no_control": "No other frame or schedule is compiled into the library: each fault named here is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64. A seal that leaves the body out fails each_family_has_the_bytes_of_the_layout at its assertion on the header's bytes, and a_frame_that_does_not_fit_is_refused_by_the_field at the assertion on the named refusal, with Err(Seal) for Err(Family). A check that lets an ask and an answer carry a body fails the second case at the same assertion, on the ask, with Ok for Err(Control). A deadline moved by the lateness fails a_late_start_keeps_the_phase_and_makes_up_no_slot at `lateness does not move the phase`.",
+      "reference": "header bytes laid out by the test with a bitwise CRC-32C of its own; LIMITS: a seal authenticates nobody, and a run in a frame is no evidence of the sender's present life"
+    },
+    {
+      "id": "block-member-transport-queues",
+      "property": "promise S6, in the storage of one peer connection: receive and send storage is fixed at the open",
+      "transition": "Receive::fill with 0, 1, 2 and more places than there are frames, at a cutoff and behind it, and with a limit below the bank's length; Receive::exchange with the front of a frame on one side and a held frame on the other; SendQueue over its end; Control with an ask and an answer under short and blocked writes",
+      "invariant": "A receive bank brings at most its granted number of frames; at the cutoff it withholds a whole frame until a later pass. A read ends at the bank's limit, and neither a read nor a push allocates. The ring keeps order and bytes around its end. A half-written control ends before another; no ask is answered twice. The caller owns admission and the grant shared by banks.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::link::queue_tests::a_read_lets_no_more_frames_come_whole_than_have_a_place",
+        "block_volume::link::queue_tests::a_read_observed_at_the_cutoff_waits_for_a_later_one_and_closes_the_stream_to_reads",
+        "block_volume::link::queue_tests::two_banks_trade_their_bytes_and_the_held_part_goes_with_them",
+        "block_volume::link::queue_tests::a_queue_keeps_its_order_and_its_bytes_around_its_end",
+        "block_volume::link::queue_tests::a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered_twice"
+      ],
+      "controls": [],
+      "no_control": "None of the faults named here is compiled into the library: each is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64. A read given one place more fails a_read_lets_no_more_frames_come_whole_than_have_a_place at the count of bytes in the bank, `0 places`, with 93 for 46; a read past the bank's limit fails that case at the lengths behind the limited read, with (55, 55) for (50, 55). A read handed out behind the cutoff fails a_read_observed_at_the_cutoff_waits_for_a_later_one_and_closes_the_stream_to_reads at the due and held lengths, with (48, 48) for (0, 48), and two_banks_trade_their_bytes_and_the_held_part_goes_with_them at the bytes held and due behind the first exchange. A half-written answer that a later one replaces fails a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered_twice at its last assertion, the bytes on the stream; an ask that starts inside one fails that case at `the answer ends ahead of the ask`, with [true, false] for [false, true]. A push that allocates fails a_queue_keeps_its_order_and_its_bytes_around_its_end at the count of allocations around the push.",
+      "reference": "byte counts worked by hand from the 47 bytes of a header, and the frames that block_volume::link::frame_tests lays out by hand"
+    },
+    {
+      "id": "block-member-words",
+      "property": "metadata and payload check words over their declared inputs",
+      "transition": "CellKey::word over a lineage, an address, a writing index and a block, by the processor's carry-less multiply and by the plain sums; close and sealed over steps of 4 and 8 KiB",
+      "invariant": "close and sealed cover the bytes preceding the seal at both step sizes. The accelerated and plain payload paths agree with the independent sum over lineage, address, write index and block.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::word_tests::a_block_has_the_published_word",
+        "block_volume::word_tests::drawn_blocks_have_the_words_of_the_bitwise_reference",
+        "block_volume::word_tests::the_kernel_is_taken_where_the_cpu_has_it_and_gives_the_plain_sums",
+        "block_volume::format_tests::each_flipped_bit_of_a_step_breaks_its_seal"
+      ],
+      "controls": [],
+      "no_control": "No committed control selects a fault: each one named here is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64, on a processor with the carry-less multiply. A word without the writing index fails a_block_has_the_published_word at its assertion on 0x8f04c11c, and drawn_blocks_have_the_words_of_the_bitwise_reference at the comparison with the bitwise reference; an address cut to 32 bits fails the second case there. An accelerated sum without the pairs behind its last whole group of eight fails both cases at `the kernel and the plain sums differ`. A seal that ends at the first 4 KiB fails each_flipped_bit_of_a_step_breaks_its_seal at `the seal of 8192 bytes`.",
+      "reference": "A fixed payload vector, a bitwise reference and single-bit changes to sealed step images. Limit: a word or a seal that fits is no evidence that the version is the newest one"
+    },
+    {
       "id": "body-check-burst-reaches-the-thread-whole-and-an-end-returns-each-verdict",
       "property": "body-check-burst-reaches-the-thread-whole-and-an-end-returns-each-verdict",
       "transition": "one thread writing a burst of two values into a ring of one slot and publishing once, the full ring cutting the burst, while another pops them; one thread writing two bursts of two values into a ring of two slots while another takes each burst and releases its slots once; a body checker's owner pushing a burst of two jobs and ending the checker with the burst unpublished, racing the checking thread's read of the stop, its takes, its passes and its verdict writes; and an owner pushing a second job into a checker of one slot behind the first job's taken verdict, racing the thread's release of the job's slot and its publish of the verdict",
