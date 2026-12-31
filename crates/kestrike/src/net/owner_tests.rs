@@ -3162,7 +3162,7 @@ fn a_complete_poll_releases_the_wire_slot_after_the_last_device_return() {
     assert_eq!(bytes, object);
 }
 
-/// The client retains a completed hit's final ACK when it cancels a successor on the same wire slot before sending the successor's first frame. Within [`RECEIPT_TURNS`] of the hit's outcome, the owner completes the hit on the retained ACK for a PUT successor or supersedes the hit on a GET successor's CANCEL.
+/// The client retains a completed hit's final ACK when it cancels a successor on the same wire slot before sending the successor's first frame. Within [`RECEIPT_TURNS`] of the hit's outcome, the owner completes the hit on the retained ACK, for a PUT successor and a GET successor alike, since neither sent a frame.
 #[test]
 fn a_successor_that_ends_unsent_leaves_the_finished_hit_its_final_ack() {
     for put in [false, true] {
@@ -3241,7 +3241,7 @@ fn a_successor_that_ends_unsent_leaves_the_finished_hit_its_final_ack() {
                 serve.completed - before.1.completed,
                 serve.superseded - before.1.superseded
             ),
-            if put { (0, 1, 1, 0) } else { (0, 2, 0, 1) },
+            (0, 1, 1, 0),
             "put {put}: the hit's record ended, and the kept ACK reached the owner"
         );
     }
