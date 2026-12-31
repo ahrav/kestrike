@@ -595,19 +595,28 @@ fn negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_
     a_ring_queues_one_live_answer_for_a_request_behind_every_poll();
 }
 
-/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of their bytes. A refund that gave back nothing, or other bytes than its frame's, fails each row whose send left a staged frame.
+/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of their bytes. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over two bodies, each with a last fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second, whose shaped rows stage the short fragment and leave it to the refund.
 #[test]
 fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at_the_refused_one() {
-    const COUNT: u32 = 20;
+    assert_eq!(
+        (charged_rows(20), charged_rows(14) > 0),
+        (0, true),
+        "premise: no shaped row of twenty fragments stages the short last one, and a shaped row of fourteen stages it and its send leaves it"
+    );
+}
+
+/// The rows of the case above over a body of `count` fragments, the last one 100 bytes short. Returns how many shaped rows staged that last fragment and left it to the refund.
+fn charged_rows(count: u32) -> usize {
     let now = Shaper::CONTROL_US;
-    let body = COUNT * FRAGMENT_LEN - 100;
+    let body = count * FRAGMENT_LEN - 100;
     let manifest = Manifest {
         allocation: 7,
         metadata_len: 0,
         body_len: body,
     };
+    let mut short = 0;
     for shaped in [false, true] {
-        for tokens in 1..=u64::from(COUNT) + 1 {
+        for tokens in 1..=u64::from(count) + 1 {
             for sent in [0, 1, 7, 8, 9, 13, usize::MAX] {
                 let config = ServeConfig {
                     burst: tokens,
@@ -641,7 +650,7 @@ fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at
                     staged = frames.count();
                     staged.min(sent)
                 });
-                let admitted = (0..COUNT).take_while(|index| {
+                let admitted = (0..count).take_while(|index| {
                     let admitted = pacer.ready(now) && shaper.take(now, wire(*index));
                     if admitted {
                         pacer.spend();
@@ -649,13 +658,19 @@ fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at
                     admitted
                 });
                 let admitted = admitted.count();
-                let case = format!("shaped {shaped}, {tokens} tokens, {sent} sent");
+                let case =
+                    format!("{count} fragments, shaped {shaped}, {tokens} tokens, {sent} sent");
                 assert_eq!((staged, taken), (admitted, admitted.min(sent)), "{case}");
+                // The fragments whose bytes one full bucket holds, summed from their sizes.
+                let held = (1..=count)
+                    .take_while(|frames| (0..*frames).map(wire).sum::<u64>() <= Shaper::BURST)
+                    .count();
                 assert_eq!(
-                    admitted < COUNT as usize,
-                    shaped || tokens < u64::from(COUNT),
+                    admitted < count as usize,
+                    (shaped && held < count as usize) || tokens < u64::from(count),
                     "{case}"
                 );
+                short += usize::from(shaped && staged == count as usize && taken < staged);
                 let egress: u64 = (0..taken as u32).map(wire).sum();
                 assert_eq!(
                     core.serve.pacers[0].parts(),
@@ -680,10 +695,11 @@ fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at
                 });
                 assert_eq!(
                     next,
-                    (taken < COUNT as usize).then_some(taken as u32),
+                    (taken < count as usize).then_some(taken as u32),
                     "{case}"
                 );
             }
         }
     }
+    short
 }
