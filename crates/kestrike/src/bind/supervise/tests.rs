@@ -5323,10 +5323,11 @@ struct Sealed {
 /// between two looks reaches no reader, and stops the supervision once `done` returns true for the stage
 /// and the reports accepted so far; `done` is called behind each read and may act on the stage, as the
 /// case that ends a child by a signal does. The supervision ends on that stop and the shell says nothing.
-/// The script reads the boot clock ahead of the supervision, ahead of each look and behind the last one.
-/// Where a look adds a report, the reading ahead of the look before it is kept for that report, and for a
-/// report the first look adds, the reading ahead of the supervision; the longest span between two
-/// successive readings is kept as well ([`stalled`], [`skipped`]).
+/// The boot clock is read ahead of the supervision, on the calling thread, which then runs the shell, and
+/// by the script ahead of each look and behind the last one. Where a look adds a report, the reading ahead
+/// of the look before it is kept for that report, and for a report the first look adds, the reading ahead
+/// of the supervision; the longest span between two successive readings is kept as well ([`stalled`],
+/// [`skipped`]).
 fn sealed_run(
     tag: &str,
     acts: &[String],
@@ -5516,12 +5517,13 @@ fn three_reruns(told: &[String]) -> bool {
     reruns.count() == 3
 }
 
-/// The count of attempts in the one entry of `report`, where that entry reads as a refusal, and `None` for
-/// any other report. The supervisor's agent sums the volume's recovery attempts over its boot
-/// (ATTEMPTS-SINCE-BOOT of `agent`) and writes that sum into the entry it seals, whichever status of the
-/// volume the entry is of. So the count tells how many refusals the agent had counted at that seal, 1, 2 or
-/// 3, and does not tell which start's status the report carries: the three refusals' entries are equal but
-/// for this count.
+/// The count of attempts in the one entry of `report`, where that entry reads as a refusal and says a
+/// count, and `None` for any other report: one that carries no entry or several, one whose entry is no
+/// refusal, and one whose refusal says no count. The supervisor's agent sums the volume's recovery attempts
+/// over its boot (ATTEMPTS-SINCE-BOOT of `agent`) and writes that sum into the entry it seals, whichever
+/// status of the volume the entry is of. So the count tells how many refusals the agent had counted at that
+/// seal, 1, 2 or 3, and does not tell which start's status the report carries: the three refusals' entries
+/// are equal but for this count.
 fn refusal_count(report: &HostReport) -> Option<u32> {
     match &*report.entries {
         [entry] if refusal(entry) => entry.recovery.attempts,
@@ -5565,9 +5567,9 @@ fn displaced(sealed: &Sealed, carried: &[u64]) -> bool {
     carried == [2] && (sealed.reports.iter()).any(|report| report.sequence == 3)
 }
 
-/// Why `sealed` decided nothing of what [`displaced`] reads, and `None` for a supervision that decided.
-/// Each of the three is a comparison of readings of the boot clock, which paces the seals: the ordinals
-/// choose the second and the third report, and no ordinal stands in for a reading.
+/// Why `sealed` decided nothing of what [`displaced`] reads, and `None` for a supervision that meets the
+/// three readings below. Each of the three is a comparison of readings of the boot clock, which paces the
+/// seals: the ordinals choose the second and the third report, and no ordinal stands in for a reading.
 ///
 /// - The first child's final status reached the cell ahead of the time the record gives that child's end:
 ///   the shell takes a child's last frames ahead of the wait that returns its end and reads the end's time
@@ -5582,18 +5584,22 @@ fn displaced(sealed: &Sealed, carried: &[u64]) -> bool {
 ///   counted from ahead of the first start: the first child's final status was fresh at the third seal, so
 ///   an entry that the third report lacks did not leave by age.
 ///
-/// A supervision in which one of the three fails is run again ([`decided`]): a status reached the cell too
-/// late for a seal, or as near to one as two looks of the script are apart, or the script read the third
-/// report too late, and the reports then do not tell an agent that keeps a replaced row from one that was
-/// given the status late. The readings do not say who was late, the host or the shell: a shell that is
+/// A supervision in which one of the three fails is run again ([`decided`]): its readings do not show that
+/// the agent held a status at the seal the reading names, or that the first child's entry was fresh at the
+/// third seal, and the reports then do not tell an agent that keeps a replaced row from one that was given
+/// the status late. A failed reading does not show that a status came late. The first is the time of the
+/// child's end, and a status that reached the cell in time can stand ahead of an exit that came late; and
+/// each of the first two also fails for a time that stands ahead of the seal and as near to it as two looks
+/// of the script are apart. Nor do the readings say who was late, the host or the shell: a shell that is
 /// late in each supervision fails the case at the third. One that seals the first child's entry a report
 /// late is such a shell, and fails the second reading, since the script's word, and with it the
 /// successor's status, then follows the third report. The first reading is taken where the script read the
 /// second report, and the other two where it read the third. A reading the supervision could not take
 /// fails nothing by itself: [`displaced`] holds for no supervision whose script read no third report, and
-/// [`skipped`] reads whether the script missed a report by a stall of its own. A supervision that meets
-/// all three is decided, and reports that are not what a case wants then fail that case, as those of an
-/// agent that keeps a row whose status was replaced.
+/// [`skipped`] reads whether the script may have missed a report. A supervision that meets all three
+/// decided this premise alone and is still run again where [`skipped`] says so ([`decided`]). Once neither
+/// stands against it, reports that are not what a case wants fail that case, as those of an agent that
+/// keeps a row whose status was replaced.
 fn stalled(sealed: &Sealed) -> Option<String> {
     let installed = |sequence: u64| {
         let at = (sealed.reports.iter()).position(|report| report.sequence == sequence)?;
@@ -5615,19 +5621,23 @@ fn stalled(sealed: &Sealed) -> Option<String> {
     })
 }
 
-/// Why the reports of `sealed` may lack a report that its script missed and the report's writer sealed,
-/// and `None` where the script read every report or the gap is the writer's. The report file holds the
-/// latest seal alone, so a script that stood still across two seals reads reports that skip a sequence
-/// number, or a first report that is not the boot's first, whose sequence is 1. The missed report and the
-/// one behind it were then both installed between the reads of two successive looks, or between the
-/// reading ahead of the supervision and the first look's read, and two installs stand a report period
-/// apart or more, less the work of the first. Each read stands between the reading ahead of its look and
-/// the next reading, so of the two successive spans around those installs one is half of that distance at
-/// the least, which is more than a third of a period while an install's work stays under a third of one.
-/// With no stall two readings stand a few milliseconds apart. The span kept is the supervision's longest,
-/// wherever it stood. A gap in a supervision whose readings all stood close is the writer's: that
-/// supervision is decided, and fails a case that holds its reports to a run with no gap from the boot's
-/// first.
+/// Why the reports of `sealed` may lack a report that the report's writer sealed and its script missed,
+/// and `None` where the reports have no gap or the readings show that the script missed none. The report
+/// file holds the latest seal alone, so a script that stood still across two seals reads reports that skip
+/// a sequence number, or a first report that is not the boot's first, whose sequence is 1. The missed
+/// report and the one behind it were then both installed between the reads of two successive looks, or
+/// between the reading ahead of the supervision and the first look's read. Two seals read the clock a
+/// report period apart or more, and an install stands behind its seal's reading by the work of its turn up
+/// to there, so the two installs stand a period apart or more, less that work of the first. Each read
+/// stands between the reading ahead of its look and the next reading, so of the two successive spans around
+/// those installs one is half of that distance at the least, which is more than a third of a period while
+/// the work between a seal's reading and its install stays under a third of one. With no stall two
+/// readings stand a few milliseconds apart. The span kept is the supervision's longest, wherever it stood,
+/// so the readings do not say where a gap came from: a supervision whose reports have a gap and whose
+/// longest span passes that third is run again, whether the script stood still at the gap or elsewhere. A
+/// gap in a supervision whose readings all stood close is the writer's, under that bound on a turn's work:
+/// this reading then says nothing of it, and a supervision that is decided with such a gap ([`decided`])
+/// fails a case that holds its reports to a run with no gap from the boot's first.
 fn skipped(sealed: &Sealed) -> Option<String> {
     let skips = |pair: &[HostReport]| pair[1].sequence > pair[0].sequence + 1;
     let begun = (sealed.reports.first()).is_some_and(|report| report.sequence > 1);
@@ -5638,8 +5648,8 @@ fn skipped(sealed: &Sealed) -> Option<String> {
     })
 }
 
-/// The reading of a supervision whose case holds no premise of its own: only a report that its script
-/// missed leaves it undecided ([`decided`]).
+/// The reading of a supervision whose case holds no premise of its own: only a report that its script may
+/// have missed leaves it undecided ([`decided`]).
 fn no_premise(_: &Sealed) -> Option<String> {
     None
 }
@@ -5653,7 +5663,8 @@ fn no_premise(_: &Sealed) -> Option<String> {
 ///
 /// # Panics
 ///
-/// Where the third supervision decided nothing either, with the readings of all three.
+/// Where the third supervision decided nothing either, with the readings of all three. The readings do not
+/// say whether the host or the shell was late, and the panic names neither.
 fn decided(
     tag: &str,
     undecided: fn(&Sealed) -> Option<String>,
@@ -5667,24 +5678,29 @@ fn decided(
             Some(stall) => readings.push(stall),
         }
     }
-    panic!("the host decided nothing in three supervisions: {readings:#?}");
+    panic!("three supervisions decided nothing: {readings:#?}");
 }
 
 /// Why a supervision of refusals at every start decided nothing of a run of reports that each carry a
-/// refusal's entry, and `None` for one that decided. The record gives each child's status line the time
-/// the shell reads right behind giving that status to the cell. The agent takes a status in a turn behind
-/// that reading and reads it fresh while that take is at most `STALE_US` old (`fresh_at` of
+/// refusal's entry, and `None` for one that meets the bound below. The record gives each child's status
+/// line the time the shell reads right behind giving that status to the cell. The agent takes a status in
+/// a turn behind that reading and reads it fresh while that take is at most `STALE_US` old (`fresh_at` of
 /// `host::agent`). So where the lines of two successive children stand no more than that bound apart,
 /// each seal between the agent's take of the earlier refusal and the later status's line reads the
 /// earlier refusal fresh, and where the reading behind the script's last look stands no further behind the
 /// last of the lines, so does each seal the script read behind the take of that last refusal. Where two of
-/// the first three lines stand further apart, a refusal could age out ahead of its successor's status: a
-/// child started too late, whether the host held it or a backoff ran long. Where the last look stands
+/// the first three lines stand further apart, a refusal could age out ahead of its successor's status: the
+/// later line came too late, which does not show that its child was launched late, since a line stands
+/// behind the child's write of its status and the shell's read of it as well. Where the last look stands
 /// further behind the last of them, the script read on to where the last refusal could age out, which
-/// does not show that a child started late. The fourth start stands a backoff of 4 s behind the third end,
-/// which stands behind the third line, so a supervision that meets the bound read no report of a fourth
-/// child, and no count of a fourth refusal stands in for the count of the third. The case's script stops
-/// two reports behind the third end, which holds it inside the bound where nothing stalled.
+/// shows no line that came late. Three refusals' runs that each end inside the restart grace leave the
+/// fourth start a backoff of 4 s behind the third end (`Core::end` of `host::supervise`), which stands
+/// behind the third line, so behind such runs a supervision that meets the bound read no report of a fourth
+/// child, and no count of a fourth refusal stands in for the count of the third. The readings do not hold
+/// the runs to that grace: a first run past it would leave the fourth start a backoff of 2 s behind the
+/// third end, inside the bound. The stub's children exit at once. The case's script stops two reports
+/// behind the third end, which holds it inside the bound where nothing stalled, or sooner, at a report
+/// behind the first refusal's from which [`refusal_count`] reads no count.
 fn lapsed(sealed: &Sealed) -> Option<String> {
     let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
     let record = sealed.stage.record();
@@ -5738,14 +5754,14 @@ fn told_of(end: &str) -> Vec<String> {
 /// `owner-ended-fault` fires once on the reports a supervised host sealed from a setup fault's end: a stub
 /// child writes its `Starting` status and then the final status the setup fault's own builder made for its
 /// run, and exits as a fault; the next child waits for the script's word, writes its `Starting` status and
-/// idles. The script reads each change of the report file through one reader of the report, gives its word
-/// at the first report that carries an entry, and reads on until two reports stand behind the successor's
-/// first status. Those reports are one boot's from its first seal with no gap in their sequence, the entry
-/// they carry is the builder's under the label `fault`, and it stands in the boot's second report alone
-/// ([`displaced`]): the successor's status replaced it in the agent's one row of the volume while it was
-/// fresh. The catalog's test evaluator, given each report's contract view under the catalog's own row,
-/// fires once, on that second report. The seal is a test build's, under the crate-test gate; outside the
-/// tests a lab build alone seals, and no build of a deployment does.
+/// idles. The script gives one reader of the report each change of the report file that its looks find,
+/// gives its word at the first report that carries an entry, and reads on until two reports stand behind
+/// the successor's first status. Those reports are one boot's from its first seal with no gap in their
+/// sequence, the entry they carry is the builder's under the label `fault`, and it stands in the boot's
+/// second report alone ([`displaced`]): the successor's status replaced it in the agent's one row of the
+/// volume while it was fresh. The catalog's test evaluator, given each report's contract view under the
+/// catalog's own row, fires once, on that second report. The seal is a test build's, under the crate-test
+/// gate; outside the tests a lab build alone seals, and no build of a deployment does.
 ///
 /// Under the plant that withholds the end's final status the child writes its `Starting` status alone and
 /// exits as a fault all the same: the record reads the same lines, the reports carry no entry, and the
@@ -5872,10 +5888,12 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// ([`REFUSES_AT_ONCE`]) and exits as a rerun, and the shell starts the next one behind its backoff, 1 s and
 /// then 2 s. So the agent's one row of the volume holds a refusal's entry from the first end on: the first
 /// child's until the second's replaces it, and the second's until the third's does, each while it is fresh.
-/// The script reads each change of the report file through one reader of the report, on past the row's
-/// firing, until it has read two reports behind the third end in the record ([`two_reports_behind`]),
-/// whatever those reports carry, so no count the case asserts ends the supervision. The reports are one
-/// boot's from its first seal with no gap in their sequence, and from the first
+/// The script looks at the report file again and again and gives one reader of the report each change of
+/// its bytes that a look finds, on past the row's firing, until it has read two reports behind the third
+/// end in the record ([`two_reports_behind`]), whatever those reports carry, so no count the case asserts
+/// ends the supervision. It stops sooner at a report behind the first refusal's from which
+/// [`refusal_count`] reads no count, and the judgments fail on such a run. The reports are one boot's from
+/// its first seal with no gap in their sequence, and from the first
 /// that carries an entry on each carries one refusal's entry, the builder's but for its count of attempts.
 /// That count, which the supervisor's agent sums over its boot and writes into whichever entry of the volume
 /// it seals, is read ([`refusal_count`]): over the reports it reads 1, 2 and 3 in that order, so the agent
@@ -5909,7 +5927,9 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
         CHILD_DEADLINE,
         || {
             // The stop: two reports behind the third end in the record, whatever those reports carry; or
-            // a report behind the first refusal that carries none, on which the judgments below fail.
+            // a report behind the first refusal's from which `refusal_count` reads no count: one with no
+            // entry, with several, with an entry that is no refusal or with a refusal that says no count.
+            // The judgments below fail on each.
             let acts = [REFUSES_AT_ONCE.to_owned()];
             let sealed = decided("supervise-row-fresh", lapsed, |tag| {
                 let mut behind = two_reports_behind(three_ends);
