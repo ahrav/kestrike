@@ -80,8 +80,6 @@ use std::io::{self, Write};
 /// the entry there is not the removal's file, or fails. An admission's removal
 /// reads its file a second time behind that read, which is no record step,
 /// and renames the entry back as well where the mark is stale no longer.
-/// The second rename is also made where the first read of the process's name
-/// finds a name that links nothing: it fails where nothing came there since.
 /// Behind a return that succeeds the directory is opened and synced. Where
 /// the first read of the process's name finds the removal's file with no link
 /// left, the removal unlinks nothing and renames nothing back: it reads that
@@ -89,7 +87,13 @@ use std::io::{self, Write};
 /// most. A read there that finds a name that links nothing is followed by
 /// the directory's open and sync. Where one of those reads finds another
 /// file or fails, or the last still finds the removal's file, the removal
-/// ends with no second rename and no directory sync.
+/// ends with no second rename and no directory sync. Where the first read of
+/// the process's name finds a name that links nothing, the removal makes no
+/// second rename and no unlink: it reads the mark's name once more, as a
+/// [`RecordStep::Probe`], and where that read finds its file with no link
+/// left it reads that name again as above. The directory is opened and synced
+/// only where the removal counts as made: neither name links an entry and the
+/// file has no link left.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
