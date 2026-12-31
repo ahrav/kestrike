@@ -6,7 +6,7 @@ and the deployment assumption. A row restates what its cited places say and deci
 promise that the places do not make. Twenty-two rows are the exception, DETACH-RELEASE, DETACHED-STATUS,
 REQUEST-SETTLE, FENCE-EXCLUSION, FENCE-RETENTION, UNWRITTEN-BYTES, ROW-PER-CONTROLLER, ONE-TIME-NAMESPACE, RECORD-FORMAT, ONE-PREFIX, SHARD-ROOM, REGISTRATION-END,
 ONE-SLOT-COUNT, ONE-RECORD-CAP, UNCHANGED-SIZE, COMPLETED-LANDS-NO-LATER, RECEIVED-PACKET-STILL, OPEN-COMMAND-MEMORY,
-FRAME-HELD, ONE-GROUP-HOLDER, LEFT-FUNCTION-STATE and HANDOFF-BUILDS, which the next paragraphs describe, two clauses of STORE-CONTRACT and one of
+FRAME-HELD, ONE-GROUP-HOLDER, LEFT-FUNCTION-STATE and HANDOFF-BUILDS, which the next paragraphs describe, two clauses of STORE-CONTRACT and two of
 STOPPED-ENDS-LANDING, which the paragraphs behind them describe. The cited places were read at commit
 `f2e0699fad4eaf858fb21fc251db2f452c008bb5`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
