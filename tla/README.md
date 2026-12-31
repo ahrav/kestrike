@@ -864,12 +864,15 @@ seconds each, far inside the lane's allowance.
 
 ### Replay against the storage's recovery
 
-Three directed behaviors of this mode, 25 steps, replay in the job `workspace`
+Five directed behaviors of this mode, 47 steps, replay in the job `workspace`
 against the storage's recovery: two heap storages, one for each tenure, over one
-simulated medium. The module
+simulated medium and one store in memory that holds the shard's coverage pages.
+The module
 [`recovery_replay_tests.rs`](../crates/kestrike/src/storage/recovery_replay_tests.rs)
-holds the step map and what each compared value is read from, and the record
-`recovery-trace-correspondence` holds the claim with its bounds. The replay
+holds the step map and what each compared value is read from. Two records hold
+the claims with their bounds: `recovery-trace-correspondence` for the first three
+behaviors, and `recovery-exclusion-and-redelivery-correspondence` for
+`excludeAck` and `invalidateRedeliver`. The replay
 refuses a behavior pinned to another text of `Recovery.tla`, so a changed model
 fails it. Make the behaviors again before you move that digest: the replay
 compares the digest alone, no lane checks that they were made, and a change of
@@ -880,22 +883,23 @@ the constants in `Recovery.cfg` goes unseen.
 | `recoverReuse` | `Fill(1,1)`, `Land`, `Publish`, `Crash`, `Replay`, `Recover`, `Reuse(2)` |
 | `oldLand` | `Fill(1,1)`, `Land`, `Publish`, `Fill(2,2)`, `Crash`, `OldLand` of the second write, `Recover`, `Reuse(2)` |
 | `oldDropRefill` | `Fill(1,1)`, `Fill(2,2)`, `Land` and `Publish` of the first, `Crash`, `OldDrop` of the second, `Replay`, `Recover`, `Fill(2,2)`, `Land` |
+| `excludeAck` | `Fill(1,1)`, `Land`, `Publish`, `Fill(2,2)`, `Land`, `Publish`, then `RequestExclude`, `Exclude` and `Ack` of the second record, `Crash`, `Recover` |
+| `invalidateRedeliver` | `Fill(1,1)`, `Land`, `Publish`, `Fill(2,2)`, `Land`, `Publish`, `LiveInvalidate(2)`, `FreshAck(1)`, `Crash`, `Replay`, `Recover` |
 
-They take nine of the envelope's twenty actions. Eleven are left out: `Exhaust`,
+They take fourteen of the envelope's twenty actions. Six are left out: `Exhaust`,
 which ends the owner's filling once every generation is issued; `PersistFence`, whose constant is off;
-`RequestExclude`, `Exclude`, `Ack`, `Observe`, `Lose` and `Unprotect`, since the
-storage keeps no observation, and an exclusion reaches the warm load through
-the store's coverage page; `LiveInvalidate`, whose redelivery during a replay no
-behavior drives; `FreshAck`, since no production item holds the floor; and
-`Finished`, which is no step.
+`Observe`, `Lose` and `Unprotect`, since the storage keeps no observation by a
+client, and the extents that the model protects are not compared; and `Finished`.
+Of the fourteen, `RequestExclude` and `FreshAck` make no call: a
+request is the driver's mark, and no production item holds the floor.
 
-The code and the model part at two places that the replay reads as follows, and at the hold on reservations behind a warm load, which the driver ends by hand.
+The code and the model part at two places that the replay reads as follows, at the hold on reservations behind a warm load, which the driver ends by hand where a behavior reserves behind its recovery, and at the suffix log that a redelivery needs, which the driver opens by hand.
 
 `Publish(r)` makes `r` a durable root in one step; `install` records a
 publication in the suffix only once the tenure's suffix is required, and before
 that a root is durable at the checkpoint that holds it. The driver's `Publish` is
 therefore the publication together with its checkpoint, and no behavior dies
-between the two. A death there binds the label in the model and nothing in the
+between the two. A death there binds the label in the model and not in the
 code, which no property of the model covers; that `install` records nothing before the suffix is required, the row `Publish` of
 `verification/models/links.json` states.
 
@@ -910,6 +914,13 @@ granted lease. In the record `warm-activation-commits-allocation-before-fills`,
 a lookup of the restored key gives `Contended` before `Live`, and a read serves
 its exact bytes at `Live`.
 
+A warm load requires the tenure's suffix log, and until that log is open an
+invalidation cannot remove a restored binding. A host opens the log only once
+readiness reads `Live`, and it completes a replay with no event delivered. The
+driver of `invalidateRedeliver` opens the log ahead of the redelivery, so that
+behavior shows the storage's part under an open log and nothing of a host's
+replay.
+
 No lane makes the behaviors again. Each fixture under
 `crates/kestrike/src/storage/recovery_replay_fixtures/` holds what a TLC built
 from tlaplus commit `94d0c50`, which is older than the pinned jar's, printed in
@@ -918,7 +929,7 @@ of `Recovery.cfg`:
 
 ```tla
 ---------------------------- MODULE RecoveryRuns ----------------------------
-(* Three directed behaviors of the recovery model. `at` counts the steps    *)
+(* Five directed behaviors of the recovery model. `at` counts the steps     *)
 (* taken, and the n-th step of a specification is the n-th action of its    *)
 (* recipe alone, so each specification has one path. The invariant of a     *)
 (* specification fails at the last state of that path, and TLC's            *)
@@ -941,6 +952,11 @@ TakeOldDrop(n, l, g, u) == Step(n) /\ OldDrop(Queued(l, g, u))
 TakeReplay(n) == Step(n) /\ Replay
 TakeRecover(n) == Step(n) /\ Recover
 TakeReuse(n, u) == Step(n) /\ Reuse(u)
+TakeRequestExclude(n, l, g) == Step(n) /\ RequestExclude(Record(l, g))
+TakeExclude(n, l, g) == Step(n) /\ Exclude(Record(l, g))
+TakeAck(n, l, g) == Step(n) /\ Ack(Record(l, g))
+TakeLiveInvalidate(n, l) == Step(n) /\ LiveInvalidate(l)
+TakeFreshAck(n, c) == Step(n) /\ FreshAck(c)
 
 RecoverReuse ==
     \/ TakeFill(1, 1, 1) \/ TakeLand(2, 1, 1, 1) \/ TakePublish(3, 1, 1)
@@ -962,6 +978,22 @@ OldDropRefill ==
     \/ TakeLand(10, 2, 3, 2)
 OldDropRefillSpec == Begin /\ [][OldDropRefill]_<<vars, at>>
 OldDropRefillEnds == at < 10
+
+ExcludeAck ==
+    \/ TakeFill(1, 1, 1) \/ TakeLand(2, 1, 1, 1) \/ TakePublish(3, 1, 1)
+    \/ TakeFill(4, 2, 2) \/ TakeLand(5, 2, 2, 2) \/ TakePublish(6, 2, 2)
+    \/ TakeRequestExclude(7, 2, 2) \/ TakeExclude(8, 2, 2) \/ TakeAck(9, 2, 2)
+    \/ TakeCrash(10) \/ TakeRecover(11)
+ExcludeAckSpec == Begin /\ [][ExcludeAck]_<<vars, at>>
+ExcludeAckEnds == at < 11
+
+InvalidateRedeliver ==
+    \/ TakeFill(1, 1, 1) \/ TakeLand(2, 1, 1, 1) \/ TakePublish(3, 1, 1)
+    \/ TakeFill(4, 2, 2) \/ TakeLand(5, 2, 2, 2) \/ TakePublish(6, 2, 2)
+    \/ TakeLiveInvalidate(7, 2) \/ TakeFreshAck(8, 1)
+    \/ TakeCrash(9) \/ TakeReplay(10) \/ TakeRecover(11)
+InvalidateRedeliverSpec == Begin /\ [][InvalidateRedeliver]_<<vars, at>>
+InvalidateRedeliverEnds == at < 11
 =============================================================================
 ```
 
