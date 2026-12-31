@@ -1,16 +1,17 @@
 use super::*;
 use crate::failover::planned::machine::{
-    Certified, Deadline, Input, Planned, Position, Published, State as Stage, Step as Effect, Then,
-    Transferred, Writes, tests,
+    Certified, Deadline, Input, Limits, Planned, Position, Published, State as Stage,
+    Step as Effect, Then, Transferred, Writes, tests,
 };
 use crate::failover::planned::request::Kind as Request;
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::records::{Host, ShardRecord, StatedLimits};
 use crate::failover::report::Resume;
 use crate::storage::checkpoint::tests::{
     open_suffix_under_refused_bounds, suffix_step_under_refused_bounds,
 };
 use crate::storage::checkpoint::{self, SuffixBounds, WriteRefused};
+use crate::storage::device::BlockWrite;
 use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_from};
 use crate::storage::recovery::checkpoint::SlotLoad;
 use crate::storage::recovery::delta::BlockHole;
@@ -411,6 +412,17 @@ impl Drain {
             Deadline::new(2 * u64::from(DEADLINE)).unwrap(),
         )
         .map_err(|error| format!("request: {error:?}"))?;
+        let own = manifest.storage.stated_limits(BlockWrite::Atomic);
+        let own = StatedLimits {
+            admitted: true,
+            ..own.ok_or("no live storage")?
+        };
+        let limits = Limits {
+            own,
+            host: target,
+            stated: own,
+        };
+        expect(plan.step(Input::Limits(Some(limits))), Effect::Wait)?;
         expect(
             plan.step(Input::Record(*manifest.read.value())),
             Effect::StopFills,

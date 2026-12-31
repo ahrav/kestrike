@@ -789,8 +789,6 @@ impl Planned {
     /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
     /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a transfer's record whose
     /// standby is not the target (W5).
-    /// After the store and standby checks pass, a limits reading that names another host or cannot hold the owner's
-    /// set resumes a transfer for [`Resume::Target`]. With no reading the transfer goes on.
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -805,12 +803,10 @@ impl Planned {
         if !standby {
             return Some(Resume::Standby);
         }
-        let holds = match (self.kind, self.limits) {
-            (ExitKind::Transfer { target }, Some(limits)) => {
-                limits.host == target && limits.stated.holds(&limits.own)
-            }
-            (ExitKind::Transfer { .. }, None) => true,
-            (ExitKind::Restart | ExitKind::Roll { .. }, _) => true,
+        let holds = match self.kind {
+            ExitKind::Transfer { target } => (self.limits)
+                .is_some_and(|limits| limits.host == target && limits.stated.holds(&limits.own)),
+            ExitKind::Restart | ExitKind::Roll { .. } => true,
         };
         (!holds).then_some(Resume::Target)
     }

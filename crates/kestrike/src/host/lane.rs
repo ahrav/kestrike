@@ -556,7 +556,7 @@ pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
         return Err(refused);
     }
     let stated = own.zip(volume.value().stated(target));
-    if stated.is_some_and(|(own, stated)| !stated.holds(own)) {
+    if !stated.is_some_and(|(own, stated)| stated.holds(own)) {
         return Err(refused);
     }
     if record.spare.is_none() {

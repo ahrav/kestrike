@@ -510,12 +510,13 @@ fn fits(limits: &Limits, target: Host) -> bool {
 }
 
 #[test]
-fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_goes_on_with_no_reading() {
+fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_for_an_absent_reading() {
     use crate::storage::device::BlockWrite;
     let c = columns();
     let stating = |stated: StatedLimits| Some(Limits { stated, ..fit() });
     let own = fit().own;
     let refusing = [
+        ("no reading", None),
         (
             "another host's pair",
             Some(Limits {
@@ -579,7 +580,6 @@ fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_goes_on_with_no
         }
     }
     let passing = [
-        ("no reading", None),
         ("the owner's limits", stating(own)),
         ("one payload unit more", stating(limits_of(64, 66, 4))),
         ("one reserve unit fewer", stating(limits_of(64, 65, 3))),
@@ -771,7 +771,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                 let named = record.standby == Some(target);
                 (
                     2,
-                    named && limits.is_none_or(|limits| fits(&limits, target)),
+                    named && limits.is_some_and(|limits| fits(&limits, target)),
                 )
             }
             ExitKind::Restart | ExitKind::Roll { .. } => (1, true),
@@ -1036,7 +1036,7 @@ fn walks(kind: ExitKind) -> Walked {
     let scripts = [progress(kind), moved_progress(kind), pending_progress(kind)];
     let template = machine(kind);
     let (mut broken, mut withdrew, mut again, mut blessed) = (Vec::new(), 0, 0, 0);
-    for walk in 0..10_000 {
+    for walk in 0..11_000 {
         let script = &scripts[walk % scripts.len()];
         let mut planned = template.clone();
         let mut trace = Vec::with_capacity(32);
@@ -1309,6 +1309,10 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
                 (
                     "a target of fewer payload units at the acknowledgment",
                     at(&[wait(Input::Limits(Some(short())))], ack),
+                ),
+                (
+                    "a target that states no limits at the acknowledgment",
+                    at(&[wait(Input::Limits(None))], ack),
                 ),
                 ("a second exit", after(&[exit, exit])),
                 (

@@ -1416,6 +1416,7 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
     use crate::storage::Session;
     use crate::storage::store::Outgoing;
     let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+    state_c(&shared, limits_of(40));
     let mut owner = client(&shared);
     let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
@@ -1428,7 +1429,7 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
             read: read.clone(),
             outgoing: Outgoing::of(&session),
             target: c_host(),
-            own: None,
+            own: Some(limits_of(40)),
         })
         .unwrap();
         let Some(Done::Transfer {
@@ -1486,7 +1487,9 @@ fn transfer_with(
     Vec<(bool, Key)>,
     Locked,
 ) {
-    transfer_stating(shared, arms, None)
+    let own = limits_of(40);
+    state_c(shared, own);
+    transfer_stating(shared, arms, Some(own))
 }
 
 fn transfer_stating(
@@ -1633,7 +1636,9 @@ fn state_c(shared: &Shared, limits: crate::failover::records::StatedLimits) {
     use crate::failover::takeover::tests::{c_host, rewrite_volume};
     rewrite_volume(shared, |volume| {
         let own = |pair: &&mut crate::failover::records::RecordedPair| pair.host == c_host();
-        volume.pairs.iter_mut().find(own).unwrap().limits = Some(limits);
+        if let Some(pair) = volume.pairs.iter_mut().find(own) {
+            pair.limits = Some(limits);
+        }
     });
 }
 
@@ -1645,11 +1650,11 @@ fn a_transfer_judges_the_limits_its_volume_read_returns_and_none_stated_behind_t
     let (own, large, small) = (limits_of(40), limits_of(62), limits_of(17));
     let stale = Some(StoreError::Stale(Stale::Target));
     let rows = [
-        (None, Some(own), None),
         (Some(large), Some(own), None),
         (Some(own), Some(own), None),
-        (Some(small), None, None),
         (Some(small), Some(own), stale),
+        (None, Some(own), stale),
+        (Some(own), None, stale),
     ];
     for (stated, own, refused) in rows {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());

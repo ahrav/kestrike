@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-exit-machine-orders-the-drain-and-resumes-only-before-the-withdrawal-an-absent-statement-resumes-target",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of planned-exit-machine-orders-the-drain-and-resumes-only-before-the-withdrawal, and the clause behind it. A transfer whose record passes W5 now resumes target unless the latest limits reading fed to the machine names the target and holds: no reading resumes it too, where a reading of no limits let it go on (Planned::refusal). The clause on the readings that stop fills and withdraw names the reading that holds alone. The clause that a restart and a roll read no limits stands. The record's reference follows: its walks number 11,000 for each kind, the oracle admits a transfer's record only under a reading that names its target and holds, and one forged trace more puts a reading of no limits ahead of the acknowledgment. Its test a_transfer_resumes_target_for_each_limit_that_fails_alone_and_goes_on_with_no_reading takes the name a_transfer_resumes_target_for_each_limit_that_fails_alone_and_for_an_absent_reading. One record leaves the catalog with its case, planned-handoff-to-a-target-whose-pair-states-no-limits-hands-the-shard-over, which stated that a transfer goes on toward a target whose pair states no limits. Its history now resumes ahead of the withdrawal, and the record planned-handoff-to-a-target-whose-pair-states-no-limits-resumes-ahead-of-the-withdrawal states that under the new case name.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-exit-machine-orders-the-drain-and-resumes-only-before-the-withdrawal",
+    "reason": "The record's invariant states the change in the clause that begins \"no reading, a reading that names another host\", and its tests assert it. failover::planned::machine::tests::a_transfer_resumes_target_for_each_limit_that_fails_alone_and_for_an_absent_reading feeds no reading beside the nine readings that do not hold: each resumes target on the first record and on the acknowledged certify, while a record that names no standby resumes standby and a record of another tenure resumes store. failover::planned::machine::tests::control_each_break_of_the_cut_fails_the_walk_oracle holds the forged trace of a reading of no limits to a refusal."
+  }
+}

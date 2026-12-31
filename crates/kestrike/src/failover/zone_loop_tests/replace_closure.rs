@@ -40,7 +40,7 @@ use super::super::super::super::takeover_fence::{
 use super::super::super::super::takeover_set::attach;
 use super::super::super::super::world::{DetachFault, Event, ListingHook, Standing, World};
 use super::super::super::{Lost, flipped, lost_zone, named, open_with, peer, receipt, record_of};
-use super::super::{bumped, count_reads, same_volume_takeover};
+use super::super::{bumped, count_reads, same_volume_takeover, smaller};
 use super::{
     Marking, Released, SETTLE_US, TICK_US, before_nth_read, flip_tick, latch_hold, mark_due,
     nominated_survey, parked_mark, parked_peer_flip, relisted_step_reads, takeover_marks, turn,
@@ -1175,6 +1175,10 @@ impl Transfer {
     fn of(cell: &Cell, to: Host) -> Self {
         let checkpoint = crate::failover::takeover::tests::shard_record().checkpoint;
         plant_shard(cell, |record| record.checkpoint = checkpoint);
+        plant_record(cell, cell.shard(1).active, |held| {
+            let own = held.pairs.iter_mut().find(|pair| pair.host == to);
+            own.expect("the target's pair").limits = Some(smaller());
+        });
         let mut client = super::super::super::super::actuate::owner(cell.store());
         let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
         let session = Session::activate(client.bump(&read).unwrap()).unwrap();
@@ -1188,7 +1192,8 @@ impl Transfer {
     fn reads(&mut self) -> Option<Read<ShardRecord>> {
         let read = (self.client).read::<ShardRecord>(Key::Shard(shard(1)));
         let read = read.unwrap();
-        let admitted = admits_transfer(&mut self.client, read.value(), self.to, None);
+        let own = smaller();
+        let admitted = admits_transfer(&mut self.client, read.value(), self.to, Some(&own));
         admitted.is_ok().then_some(read)
     }
 

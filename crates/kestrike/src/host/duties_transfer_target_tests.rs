@@ -569,7 +569,7 @@ fn a_handoff_to_a_target_of_the_owner_s_other_limits_and_a_smaller_largest_objec
 }
 
 #[test]
-fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
+fn a_handoff_to_a_target_whose_pair_states_no_limits_resumes_ahead_of_the_withdrawal() {
     let held = warm_objects();
     inline(|| {
         let volume = warm();
@@ -579,6 +579,10 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
         let unstated =
             (enrolled.pairs.iter()).any(|pair| pair.host == c_host() && pair.limits.is_none());
         assert!(unstated, "premise: the standby's pair states no limits");
+        assert_eq!(left.record.owner, before.owner);
+        assert_resumed(&left, &asked_on, &held);
+        let (left, before, asked_on) =
+            requested_toward(warm(), (|| storage(1), OWNER), at_open, &held);
         assert_eq!(
             resumed(&left, &asked_on),
             Err("the owner's exit did not resume for the target's limits")
@@ -617,7 +621,7 @@ fn refused_at_the_target(
 }
 
 #[test]
-fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger_lands_and_starts_the_target_cold()
+fn a_handoff_to_a_target_that_starts_with_a_larger_reserve_than_its_pair_states_lands_and_starts_the_target_cold()
  {
     let raised = Limits {
         reserve_units: PAYLOAD_UNITS - UNITS_NAMED + 1,
@@ -626,13 +630,8 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger
     let make: Make = || reserving(PAYLOAD_UNITS - UNITS_NAMED + 1);
     let held = warm_objects();
     inline(|| {
-        let volume = warm();
-        let before = record_of(&volume.0);
-        let (left, before, asked_on) = requested_stating(volume, None, at_open, (before, &held));
-        let enrolled = crate::failover::takeover::tests::volume_now(&left.volume.0);
-        let unstated =
-            (enrolled.pairs.iter()).any(|pair| pair.host == c_host() && pair.limits.is_none());
-        assert!(unstated, "premise: the standby's pair states no limits");
+        let (left, before, asked_on) =
+            requested_toward(warm(), (|| storage(1), OWNER), at_open, &held);
         assert_eq!(resumed(&left, &asked_on), Err(UNRESUMED));
         assert!(transferred(&left, before.attempts), "{:?}", left.record);
         drained(&left, before.checkpoint, &held);
