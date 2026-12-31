@@ -3622,14 +3622,16 @@ fn a_turn_returns_the_next_time_it_has_work() {
         scene.round();
         assert_eq!(scene.round(), None, "an idle driver");
         scene.silent = true;
+        let get = scene.submit(key(1), Request::Get, &[], 40_000);
+        // The turn behind the submit admits the get and the next hands its GET to the link, so the get's CANCEL is owed.
+        scene.round();
+        scene.round();
+        assert_eq!(scene.net.borrow().pending(1), 1, "premise: the GET left");
         let blocked = super::link::Faults {
             would_block: 100,
             ..Default::default()
         };
         scene.net.borrow_mut().set_faults(1, blocked);
-        let get = scene.submit(key(1), Request::Get, &[], 40_000);
-        scene.round();
-        scene.round();
         assert!(scene.cancel(get));
         scene.round();
         let Taken::Done(cancelled) = scene.take(get) else {
@@ -3689,6 +3691,9 @@ fn the_driver_tells_an_operation_s_admission_and_its_retirement() {
         let admitted_us = scene.now();
         scene.round();
         assert_eq!(scene.driver.admitted_us(get), Some(admitted_us));
+        // The next turn hands the get's GET to the link, so its CANCEL is owed.
+        scene.round();
+        assert_eq!(scene.net.borrow().pending(1), 1, "premise: the GET left");
         let blocked = super::link::Faults {
             would_block: 100,
             ..Default::default()

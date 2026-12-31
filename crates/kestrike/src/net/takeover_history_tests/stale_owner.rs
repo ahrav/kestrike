@@ -1523,16 +1523,27 @@ fn control_a_reply_received_before_the_observation_fails_the_no_byte_check() {
     }
 }
 
-/// A zero deadline makes the client send only the CANCEL. C's receive count increases, but [`reached`] returns
-/// false: C counted the CANCEL, while [`reached`] checks delivery of the GET.
+/// A GET that the path loses leaves its CANCEL as the one datagram of the request that C receives: the planted
+/// get waits two rounds, its GET leaves in the first and is taken off the link, and the poll of the second ends
+/// the get and sends the CANCEL. C's receive count increases, but [`reached`] returns false: C counted the CANCEL,
+/// while [`reached`] checks delivery of the GET.
 #[test]
 fn control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise() {
     for planted in [false, true] {
         let mut world = World::new(OBJECTS, false);
         serve_taken(&mut world, super::c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), usize::from(OBJECTS));
-            let wait = if planted { 0 } else { GET_WAIT };
+            let wait = if planted {
+                2 * super::ROUND_US
+            } else {
+                GET_WAIT
+            };
             let offered = c.send_within(object_key(4), wait);
+            if planted {
+                assert_eq!(c.poll_client().sent, 1, "premise: the GET left");
+                c.net.borrow_mut().clear(1);
+                c.step_without_client();
+            }
             let mut offered = super::GetRecord::new(offered, (4, &[super::first(4)]), c);
             let received = c.owner.report().received;
             let reached = reached(c, offered.id);

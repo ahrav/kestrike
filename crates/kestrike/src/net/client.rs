@@ -1001,7 +1001,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.holds_next(&self.requests, id)
     }
 
-    /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
+    /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL where a GET frame of it stands with the transport; a GET that reached no owner sends none. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
     pub fn cancel(&mut self, id: RequestId) {
         self.fetch.cancel(&mut self.requests, id);
         self.upload.cancel(&mut self.requests, id);

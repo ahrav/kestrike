@@ -2520,6 +2520,10 @@ fn close_sends_every_cancel_beyond_one_batch() {
     for _ in 0..3 {
         client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
     }
+    // A CANCEL is owed only for a request of which a GET left: under a batch of one, three polls hand the three GETs to the link.
+    for _ in 0..3 {
+        assert_eq!(client.poll(now).sent, 1, "a GET left");
+    }
     let before = net.borrow().pending(1);
     let (closed, _transport) = client.close(now);
     assert_eq!(
@@ -2591,7 +2595,7 @@ fn a_pool_of_short_buffers_is_refused() {
     assert_eq!(budget.used(), 0);
 }
 
-/// `close` after a poll the transport refused still sends every CANCEL: the earlier refusal does not stand in for a refusal during the close.
+/// `close` after a poll the transport refused still sends every CANCEL: the earlier refusal does not stand in for a refusal during the close. The GETs of two requests left ahead of that poll, which refuses a third request's GET, so the close owes two CANCELs and none for the third, which reached no owner.
 #[test]
 fn close_after_a_blocked_poll_sends_the_cancels() {
     let pool = receive_pool();
@@ -2614,8 +2618,10 @@ fn close_after_a_blocked_poll_sends_the_cancels() {
     for _ in 0..2 {
         client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
     }
+    assert_eq!(client.poll(now).sent, 1, "the two GETs left, packed");
+    client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
     limits.allowance.set(Some(0));
-    assert!(client.poll(now).blocked, "the GETs were refused");
+    assert!(client.poll(now).blocked, "the third GET was refused");
     limits.allowance.set(None);
     let before = net.borrow().pending(1);
     let (closed, _transport) = client.close(now);

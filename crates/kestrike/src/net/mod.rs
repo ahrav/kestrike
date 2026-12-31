@@ -557,6 +557,8 @@ test_module! { mod unknown_late_reply_tests; }
 mod unknown_version_tests;
 #[cfg(test)]
 test_module! { mod unpublished_upload_tests; }
+#[cfg(test)]
+test_module! { mod unreached_get_tests; }
 mod upload;
 #[cfg(test)]
 mod upload_ahead_tests;

@@ -3134,7 +3134,11 @@ fn timers_survive_closing_a_request_between_others() {
             Some(Outcome::Failed(Status::TimedOut))
         )
     );
-    assert_eq!(client.poll(10_000, 4, |_| true), 3, "three CANCELs");
+    assert_eq!(
+        client.poll(10_000, 4, |_| true),
+        2,
+        "a CANCEL of each request whose GET left, and none of the one that took the slot and reached no owner"
+    );
     assert!(client.close(reused) && client.close(ids[0]) && client.close(ids[2]));
     assert_eq!(client.requests().census().active, 0);
 }
@@ -5793,6 +5797,18 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
             .fetch(SESSION, [key; 32], 0, 1 << 20, 2 * GAP_WAIT_US, 1_000_000)
             .unwrap();
     }
+    // A CANCEL is owed only for a request of which a GET stands with the transport. The poll hands the three GETs over and its send refuses the ACK selected behind them, which leaves that ACK due and the cursor at slot 1. The first and the third GET are then put back, so the second request alone has a GET out when it is cancelled.
+    let mut gets = Vec::new();
+    client.poll(2 * GAP_WAIT_US, 4, |ask| {
+        let get = ask.header.kind == Kind::Get;
+        if get {
+            gets.push(Asked::from(&ask));
+        }
+        get
+    });
+    assert_eq!(gets.len(), 3, "premise: the three GETs were handed over");
+    client.unsend(gets[0]);
+    client.unsend(gets[2]);
     client.cancel(ids[2]);
     assert_eq!(ids.map(|id| id.slot()), [0, 1, 2, 3]);
     let wires = ids.map(|id| client.wire(id).unwrap());

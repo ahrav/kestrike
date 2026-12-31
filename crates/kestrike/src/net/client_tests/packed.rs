@@ -804,7 +804,11 @@ fn gets_per_datagram_and_first_sends_count_taken_datagrams() {
     assert!(client.poll(7_950).blocked);
     client.cancel(ended);
     limits.allowance.set(None);
-    assert_eq!(client.poll(7_950).sent, 1, "its CANCEL");
+    assert_eq!(
+        client.poll(7_950).sent,
+        0,
+        "no CANCEL of a GET that reached no owner"
+    );
     assert!(client.retire(ended));
     assert_eq!(
         counters(&client),
@@ -1248,8 +1252,9 @@ fn a_failed_call_is_followed_by_a_call_for_the_datagrams_after_its_first() {
 /// GETs, packed, in hand-out order, each under the sequence it took when staged, and allocates nothing: the 24 frames
 /// fill the batch, and the hold scratch holds every CANCEL. The hand-out starts at the cursor, slot 23, where the
 /// first new GET sits, wraps to the cancelled requests at slots 0 to 21, and ends at the second new GET at slot 22.
-/// With the second new GET cancelled as well, the hand-out is one GET and 23 CANCELs, the most frames a batch of 24
-/// holds behind a GET, and the poll sends the lone GET and then the 23 CANCELs in order, again allocating nothing.
+/// With the second new GET sent in a poll of its own and then cancelled as well, the hand-out is one GET and 23
+/// CANCELs, the most frames a batch of 24 holds behind a GET, and the poll sends the lone GET and then the 23
+/// CANCELs in order, again allocating nothing.
 #[test]
 fn a_poll_holds_every_frame_handed_out_between_its_gets_in_order() {
     for lone in [false, true] {
@@ -1265,20 +1270,26 @@ fn a_poll_holds_every_frame_handed_out_between_its_gets_in_order() {
         assert!(client.retire(ids[22]));
         take_toward(&net, 1);
         let y = client.get([1; 32], 0, 1 << 20, now, 1_000_000).unwrap();
+        if lone {
+            // A CANCEL is owed only for a request of which a GET left: the GET of slot 22 leaves alone, under sequence 25, and the cursor stands at slot 23 again.
+            assert_eq!(client.poll(now).sent, 1, "the GET of slot 22");
+            take_toward(&net, 1);
+        }
         let x = client.get([1; 32], 0, 1 << 20, now, 1_000_000).unwrap();
         assert_eq!(
             (x.slot(), y.slot()),
             (23, 22),
             "premise: from the cursor at slot 23 the hand-out is x, slots 0 to 21, y"
         );
-        let mut block = vec![(Kind::Get, client.get_wire(x).unwrap(), 25)];
+        let first = 25 + u64::from(lone);
+        let mut block = vec![(Kind::Get, client.get_wire(x).unwrap(), first)];
         let mut cancelled = ids[..22].to_vec();
         if lone {
             cancelled.push(y);
         } else {
-            block.push((Kind::Get, client.get_wire(y).unwrap(), 26));
+            block.push((Kind::Get, client.get_wire(y).unwrap(), first + 1));
         }
-        let held = 25 + block.len() as u64;
+        let held = first + block.len() as u64;
         let mut expected = vec![(block.len() * HEADER_LEN, block)];
         for (id, sequence) in cancelled.iter().zip(held..) {
             expected.push((

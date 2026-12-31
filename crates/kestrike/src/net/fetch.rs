@@ -778,10 +778,11 @@ enum FirstGet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decider {
     Owner,
-    /// The client's wait passed or its attempts ran out; the client sends CANCEL `TimedOut`.
+    /// The client's wait passed or its attempts ran out; the client sends CANCEL `TimedOut` where a GET of the
+    /// request stands with the transport.
     Wait,
     /// The application cancelled, or the manifest exceeded the request's caps; the client sends CANCEL
-    /// `Cancelled`.
+    /// `Cancelled` where a GET of the request stands with the transport.
     Cancel,
     /// The request's session ended, or the client's shard route stopped admitting the session's tenure; the client
     /// sends no CANCEL.
@@ -1344,16 +1345,19 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// The application ends request `id`; the owner is told with a CANCEL. The outcome takes the time of the
-    /// client's latest turn or admission.
+    /// The application ends request `id`; the owner is told with a CANCEL where a GET of the request stands with
+    /// the transport. The outcome takes the time of the client's latest turn or admission.
     pub fn cancel(&mut self, requests: &mut ClientRequests<'p>, id: RequestId) {
         self.check_pair(requests);
         self.finish(requests, id, Status::Cancelled, Decider::Cancel);
     }
 
-    /// Ends request `id` with the outcome `status` and its exposure decide, as `by` decided it, queueing the
-    /// CANCEL `by` sends (`TimedOut` for `Wait`, `Cancelled` for `Cancel`), and returns its untaken fragments
-    /// to their pool at once.
+    /// Ends request `id` with the outcome `status` and its exposure decide, as `by` decided it, and returns its
+    /// untaken fragments to their pool at once. Where a GET of the request stands with the transport, handed to
+    /// a send and not put back, it queues the CANCEL `by` sends (`TimedOut` for `Wait`, `Cancelled` for
+    /// `Cancel`) and leaves the request's wire identity with its wire slot. A request with no GET there reached
+    /// no owner: no CANCEL is owed for it, nothing is queued, its wire slot keeps the record of the request
+    /// ahead of it, and [`close`](Self::close) retires it at once.
     fn finish(
         &mut self,
         requests: &mut ClientRequests<'p>,
@@ -1368,6 +1372,7 @@ impl<'p> FetchCore<'p> {
             fetch.decide(outcome, by, self.now_us);
             self.count(id.slot(), outcome, by);
             let cancel = match by {
+                Decider::Wait | Decider::Cancel if fetch.gets == 0 => None,
                 Decider::Wait => Some(Status::TimedOut),
                 Decider::Cancel => Some(Status::Cancelled),
                 Decider::Owner | Decider::Session => None,
@@ -1522,8 +1527,9 @@ impl<'p> FetchCore<'p> {
         self.timers.set(usize::from(slot), timer);
     }
 
-    /// Starts a turn at `now_us` and ends every undecided request whose deadline has come with `TimedOut`, queuing its
-    /// CANCEL `TimedOut`; retries and gap ACKs wait for [`tick`](Self::tick). [`Client::poll`](super::Client::poll)
+    /// Starts a turn at `now_us` and ends every undecided request whose deadline has come with `TimedOut`, queuing the
+    /// CANCEL `TimedOut` of each of which a GET stands with the transport; retries and gap ACKs wait for
+    /// [`tick`](Self::tick). [`Client::poll`](super::Client::poll)
     /// runs it before its receive batch, so a frame received in that turn finds an expired request decided.
     #[inline]
     pub fn expire(&mut self, requests: &mut ClientRequests<'p>, now_us: u64) {
@@ -1534,7 +1540,7 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// Advances timers at `now_us`: a deadline ends the request and queues CANCEL `TimedOut` for the next `poll`; a silent request resends its GET before manifest binding or its ACK after binding, at most `attempts` times, then ends. A request whose first GET is still due has no retry: it stays as it is until `poll` hands that GET over or its deadline comes.
+    /// Advances timers at `now_us`: a deadline ends the request and, where a GET of it stands with the transport, queues CANCEL `TimedOut` for the next `poll`; a silent request resends its GET before manifest binding or its ACK after binding, at most `attempts` times, then ends. A request whose first GET is still due has no retry: it stays as it is until `poll` hands that GET over or its deadline comes.
     #[inline]
     pub fn tick(&mut self, requests: &mut ClientRequests<'p>, now_us: u64) {
         self.check_pair(requests);
@@ -1678,7 +1684,7 @@ impl<'p> FetchCore<'p> {
         requests.forget_left();
     }
 
-    /// Ends every undecided request with `Cancelled` and queues its CANCEL `Cancelled`; a decided request keeps its outcome and any CANCEL it queued.
+    /// Ends every undecided request with `Cancelled` and queues the CANCEL `Cancelled` of each of which a GET stands with the transport; a decided request keeps its outcome and any CANCEL it queued.
     pub fn cancel_all(&mut self, requests: &mut ClientRequests<'p>) {
         self.check_pair(requests);
         for slot in 0..requests.table().high_water() {
