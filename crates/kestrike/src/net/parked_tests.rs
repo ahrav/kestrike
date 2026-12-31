@@ -295,6 +295,9 @@ fn errors_in(scene: &mut Scene<'_, '_>, request: u64, turns: u64) -> Vec<(u64, u
 /// first frame names 3 ms, thirty turns, so the request's one ERROR leaves
 /// in the thirtieth turn behind the one that took that frame, and none
 /// leaves ahead of it; the scene's pacer holds a token for it throughout.
+/// The ended request's follower detaches within five turns of the ERROR's
+/// turn: the case reads the parked count there, ahead of the rest of its
+/// window.
 #[test]
 fn a_duplicate_only_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
@@ -318,7 +321,16 @@ fn a_duplicate_only_tightens_the_parked_deadline() {
                 "the deadline held"
             );
         }
-        errors.extend(errors_in(&mut scene, at, 60));
+        let to_detach = due + 6 - scene.turn;
+        errors.extend(errors_in(&mut scene, at, to_detach));
+        if !errors.is_empty() {
+            assert_eq!(
+                parked(&scene),
+                0,
+                "the ended request's follower detached within five turns of the ERROR's turn"
+            );
+        }
+        errors.extend(errors_in(&mut scene, at, 60 - to_detach));
         assert!(
             !errors.is_empty(),
             "the duplicate left the first deadline in place"
@@ -337,7 +349,9 @@ fn a_duplicate_only_tightens_the_parked_deadline() {
 /// earlier: the request ends `TimedOut` at the duplicate's deadline. The
 /// duplicate names 3 ms, thirty turns, so the request's one ERROR leaves in
 /// the thirtieth turn behind the one that took the duplicate, and none
-/// leaves ahead of it.
+/// leaves ahead of it. The ended request's follower detaches within five
+/// turns of the ERROR's turn: the case reads the parked count there, ahead
+/// of the rest of its window.
 #[test]
 fn a_shorter_duplicate_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
@@ -352,7 +366,13 @@ fn a_shorter_duplicate_tightens_the_parked_deadline() {
         short.remaining_ms = 3;
         scene.inject(1, &short);
         let due = scene.turn + 30;
-        errors.extend(errors_in(&mut scene, at, 60));
+        errors.extend(errors_in(&mut scene, at, 36));
+        assert_eq!(
+            (errors.as_slice(), parked(&scene)),
+            (&[(due, Status::TimedOut as u16)][..], 0),
+            "the request's ERROR left in the turn of the duplicate's deadline, and its follower detached within five turns of that turn"
+        );
+        errors.extend(errors_in(&mut scene, at, 24));
         assert_eq!(
             errors,
             [(due, Status::TimedOut as u16)],
