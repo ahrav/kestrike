@@ -1909,6 +1909,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         port_recoveries: Some(WIDE + 34),
         link: Link::Lost,
         poll_turns: WIDE + 36,
+        poll_longest_us: Some(WIDE + 39),
         key_epoch: (1 << 16) + 37,
         rekeys_decided: WIDE + 38,
     };

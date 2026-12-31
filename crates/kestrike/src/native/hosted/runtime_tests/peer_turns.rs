@@ -1,4 +1,4 @@
-//! The count of the polling thread's turns, in the hosted client's counters.
+//! The count of the polling thread's turns, in the hosted client's counters, and the longest of those turns, which a snapshot states for the span that a snapshot opened.
 //!
 //! The case runs a polling thread over the simulated link and holds it at the gate between two turns, so it reads the handle behind a turn the fixture counted. What it expects is the fixture's own: the passes the polling thread made at the gate say how many turns ended. The endpoint's row, read behind each step, says behind which turn the client holds an active session: the session and not a READY's frame, since a frame that answers an opening the session policy abandoned activates none. It submits no request.
 
@@ -7,8 +7,10 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Custody, Gate, PROMPT, link_config, link_start, one_row};
-use crate::net::driver::Outcome;
+use super::{
+    Custody, FAR_US, Gate, KEY, PROMPT, link_config, link_start, one_row, settled, stop_returned,
+};
+use crate::net::driver::{Outcome, Refusal};
 
 /// The count of turns is the polling thread's own: at each stalled pass it equals the passes the fixture counted at the gate, one behind each turn that ended. With no request submitted it stands above zero; a second read, through a clone and behind a pause, with no turn between, gives the same number; and each step adds exactly one, the step whose turn activates the session and the step behind it among them. Behind the stop and the thread's join a kept handle reads the fixture's last count, which holds every turn that reported and not the pass that found admission closed, and reads it again.
 ///
@@ -63,4 +65,65 @@ fn the_count_of_turns_adds_one_a_turn_through_an_activation_and_stands_behind_th
         "behind the join: every turn that reported, and no pass beside them"
     );
     assert_eq!(kept.counters().poll_turns, ended, "and it stands");
+}
+
+/// A TURN'S LENGTH ENDS AT ITS RETURN, over the serving loop, and ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE. The gate stands behind a turn's return, where the loop makes the port's owed reclaim, its look at the port and the cases' hook, and the thread's wait stands behind the gate. With the session up, no request and an idle sleep of 100 milliseconds, the turn at the gate asks a wait of at least 50 milliseconds, which the case reads there as its premise.
+///
+/// The case opens a span with the thread held at the gate, where the snapshot states no longest turn: no span stood open, and none of this span's turns is counted. It then holds each of three turns 40 milliseconds at the gate, behind that turn's return, and lets the thread wait and turn again. The snapshot behind them counts three turns more and states their longest turn, which reads under 20 milliseconds: neither the time behind a turn's return nor the wait ahead of the next turn is a part of a turn's length. A length that ended where the thread enters its wait reads the 40 milliseconds, and one that ran to the next turn's time the wait as well.
+///
+/// A pass that finds admission closed is neither counted nor timed: the stop closes admission while the thread stands at the gate, the thread's next pass ends its loop, and the snapshot behind the stop states the count and the longest turn that the last snapshot ahead of it stated.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_s_length_ends_at_its_return_and_holds_no_time_at_the_gate_and_no_wait() {
+    const HELD: Duration = Duration::from_millis(40);
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = settled(100_000, &gate);
+    let handle = runtime.handle();
+    let _shut = gate.stall();
+    let (now_us, until_us) = gate.asked();
+    assert!(
+        until_us >= now_us + 50_000,
+        "the premise: the turn at {now_us} asks to wait to {until_us}"
+    );
+    let opening = handle.counters_opening();
+    assert_eq!(opening.poll_longest_us, None, "no span stood open");
+    assert_eq!(
+        handle.counters().poll_longest_us,
+        None,
+        "no turn is counted in the span"
+    );
+    for _ in 0..3 {
+        thread::sleep(HELD);
+        gate.step();
+    }
+    let held = handle.counters();
+    assert_eq!(held.poll_turns, opening.poll_turns + 3);
+    let longest_us = held.poll_longest_us;
+    let longest_us = longest_us.expect("the span's turns returned ahead of the gate");
+    assert!(
+        longest_us < 20_000,
+        "time behind a turn's return stands in a turn's length: {longest_us}"
+    );
+
+    let stopper = thread::spawn(move || runtime.stop());
+    let closed = || {
+        let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
+        matches!(refused, Err(refused) if refused.cause == Refusal::Stopped)
+    };
+    let began = Instant::now();
+    while !closed() {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::sleep(Duration::from_micros(200));
+    }
+    gate.open();
+    assert_eq!(stop_returned(&gate, stopper).outcome, Outcome::Stopped);
+    let ended = handle.counters();
+    assert_eq!(
+        (ended.poll_turns, ended.poll_longest_us),
+        (held.poll_turns, held.poll_longest_us),
+        "the pass that found admission closed is neither counted nor timed"
+    );
 }

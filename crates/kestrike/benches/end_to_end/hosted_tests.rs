@@ -49,6 +49,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         port_recoveries: None,
         link: Link::Up,
         poll_turns: 7,
+        poll_longest_us: None,
         key_epoch: 8,
         rekeys_decided: 9,
     };

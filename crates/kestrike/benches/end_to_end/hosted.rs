@@ -181,6 +181,7 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         port_recoveries,
         link: _,
         poll_turns,
+        poll_longest_us: _,
         key_epoch: _,
         rekeys_decided,
     } = *counters;

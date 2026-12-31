@@ -413,6 +413,8 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         link: _,
         // The count of the polling thread's turns: the record does not map it and has no member for it.
         poll_turns: _,
+        // The longest turn of the span a snapshot opened: the record does not map it and has no member for it, so the record's layout and the boundary's symbols stand.
+        poll_longest_us: _,
         key_epoch,
         rekeys_decided,
     } = *counters;

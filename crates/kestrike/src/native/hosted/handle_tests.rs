@@ -1268,3 +1268,67 @@ fn a_second_containment_leaves_the_first_notice_standing_with_its_stages() {
     let told = Some(Err(StartError::Contained { held }));
     assert_eq!(shell.tell.told(), told);
 }
+
+/// One made turn of `us` microseconds on `shell`: its report, which counts it, and behind it its return, which folds its length from two readings `us` apart.
+fn timed_turn(shell: &Shell, us: u64) {
+    reported(shell);
+    shell.turned(1_000, 1_000 + us);
+}
+
+/// A report of a turn that changed no counter and no row.
+fn reported(shell: &Shell) {
+    let engine = driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals::default(),
+        entries_in_use: 0,
+        late_results: 0,
+        failed_polls: 0,
+        last_failure: None,
+        strangers: 0,
+        received: 0,
+        stale: 0,
+    };
+    shell.report(engine, None, 0);
+}
+
+/// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and return, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
+///
+/// The longest turn reads absent, and never zero, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not returned: its report counts it, and its length is no part of the maximum until its return. A turn that the opening snapshot counts and that returns behind it belongs to the range ahead of the span, whatever its length. A turn of no whole microsecond is a turn, and reads `Some(0)`.
+#[test]
+fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let read = || {
+        let counters = handle.counters();
+        (counters.poll_turns, counters.poll_longest_us)
+    };
+    timed_turn(&shell, 50);
+    assert_eq!(
+        read(),
+        (1, None),
+        "no span is open, and a life's turn is no reading"
+    );
+    // The opening snapshot counts a turn that has reported and not returned: that turn stands ahead of the span.
+    reported(&shell);
+    let opening = handle.counters_opening();
+    assert_eq!((opening.poll_turns, opening.poll_longest_us), (2, None));
+    shell.turned(1_000, 1_700);
+    assert_eq!(read(), (2, None), "no turn is counted in the span");
+    for us in [3, 9] {
+        timed_turn(&shell, us);
+    }
+    reported(&shell);
+    assert_eq!(read(), (5, None), "the last counted turn has not returned");
+    shell.turned(1_000, 1_004);
+    assert_eq!(read(), (5, Some(9)));
+    assert_eq!(read(), (5, Some(9)), "a snapshot empties nothing");
+    let opening = handle.clone().counters_opening();
+    assert_eq!((opening.poll_turns, opening.poll_longest_us), (5, Some(9)));
+    for us in [5, 2] {
+        timed_turn(&shell, us);
+    }
+    assert_eq!(read(), (7, Some(5)));
+    let _ = handle.counters_opening();
+    timed_turn(&shell, 0);
+    assert_eq!(read(), (8, Some(0)), "a turn of no whole microsecond");
+}
