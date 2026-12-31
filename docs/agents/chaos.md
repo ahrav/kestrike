@@ -687,7 +687,8 @@ by the command below the next paragraph.
 `chaos/loop/final-report.md` records the SHA-256 of the text the render of the rehearsal
 of record read, and `chaos/loop/first-pass-final-report.md` that of the first pass. The
 tracked file hashes to neither digest from the import of the repository on, which
-rewrote its identifiers; a later change put a name of the work where one tracker number
+rewrote its identifiers; later changes put a name of the work where one tracker number
+stood, and a description of the directory of the probe script where one host's path
 stood. So the checkout alone reproduces neither set of prompts, and a render of either
 rehearsal needs the tool text that hashes to its report's digest. The recorded digests
 stay as the reports give them. The file names the
