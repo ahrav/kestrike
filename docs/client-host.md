@@ -199,7 +199,7 @@ to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds
 the port's receive ring and a batch, and the port asks for a ring of the
 largest power of two that is at most half the pool's count: 512 below 2,048
 buffers, 1,024 from there to 4,095 and 2,048 from 4,096 to 8,191, within the
-device's maximum. A pool of 4,096 buffers or more therefore takes a
+device's maximum. A pool of 4,096 to 8,191 buffers therefore takes a
 `--reserve` of 2056 under `--batch 8` and one of 2,048 to 4,095
 takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is
 refused at the driver's stage as well.
