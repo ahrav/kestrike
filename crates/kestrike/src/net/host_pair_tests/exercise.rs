@@ -549,8 +549,13 @@
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
-//! The first case waits its serve time behind one reading of readiness and reads no service in between:
-//! an owner that ended behind its readiness line still gives a `stop` at status 0 and the case's last
+//! The first case waits its serve time behind one reading of readiness and reads no service in between.
+//! Ahead of its stop and its release it reads the supervisor's record once: `start` gives the newest
+//! child that serves, whichever it is, and the supervisor follows each end but two with a next start,
+//! so where the record does not read, or holds another child than the readiness line's or more than
+//! one, the case prints `release skipped:` with what it read, stops nothing, releases nothing and
+//! fails. An owner that ended behind its readiness line with no start behind it still gives a `stop`
+//! at status 0 and the case's last
 //! witness. The second reads a service once more, through `supervised-restart`, which ends at 0 only
 //! where a child behind the killed one reached `Serving`. From the minute of its signal on, each
 //! reading that does not show the cycle asks the unit's stop and ends behind it: the status of `kill`,
@@ -4505,6 +4510,62 @@ fn restart_followed(
     }
 }
 
+/// The child that `serving` names, a readiness line `start volume=V incarnation=N ...`: its volume
+/// and its incarnation. `None` for a line that lacks one of the two or whose incarnation is no number.
+fn line_child(serving: &str) -> Option<(&str, u64)> {
+    let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
+    named("volume=").zip(named("incarnation=").and_then(|number| number.parse().ok()))
+}
+
+/// Holds `runs`, the children of the supervisor's record, to one child, the one of `child`, a
+/// readiness line's volume and incarnation.
+///
+/// # Errors
+///
+/// The words of a record that holds another child than that one, or more than one, with the count.
+fn sole_recorded(
+    runs: &[crate::bind::supervise::Run],
+    (volume, incarnation): (&str, u64),
+) -> Result<(), String> {
+    match runs {
+        [only]
+            if (only.start.volume.as_str(), only.start.incarnation.get())
+                == (volume, incarnation) =>
+        {
+            Ok(())
+        }
+        runs => Err(format!(
+            "the supervisor's record holds another child than the one of the readiness line, or more \
+             than one ({})",
+            runs.len()
+        )),
+    }
+}
+
+/// The look of the form with no signal ahead of its stop and its release: `runs`, the supervisor's
+/// record as it read, holds one child, and that child is the one of `serving`, the readiness line,
+/// as a kill form's look holds it ahead of its kill ([`Retained::shown`]). `start` gives the newest
+/// child that serves, whichever it is, and the supervisor follows each end but two with a next
+/// start, so a record of more than one child is a run whose first child ended, one that was turned
+/// down at its attach among them: no release follows such a run as the release of the plain one.
+///
+/// # Errors
+///
+/// The line `release skipped: ...` with what the look found: a record that did not read, with the
+/// read's error; a readiness line that names no child; and a record that holds another child than
+/// the line's, or more than one.
+fn release_ahead(
+    runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
+    serving: &str,
+) -> Result<(), String> {
+    let skipped = |why: String| format!("release skipped: {why}");
+    let runs =
+        runs.map_err(|unread| skipped(format!("the supervisor's record does not read: {unread}")))?;
+    let child = line_child(serving);
+    let child = child.ok_or_else(|| skipped("the readiness line names no child".to_owned()))?;
+    sole_recorded(&runs, child).map_err(skipped)
+}
+
 /// Holds the supervisor's record, as it reads ahead of a case's own stop, to the child that the
 /// follower named: the record's newest child is the child of the incarnation `served` and serves now
 /// ([`serves_now`]), `running` being the read of whether a child's process runs. A child that passes
@@ -5312,6 +5373,14 @@ fn supervised(beside: Beside) {
         serve.saturating_sub(since.elapsed())
     };
     std::thread::sleep(rest);
+    if !kill {
+        // The form with no signal stops and releases only behind a record that holds the readiness
+        // line's child alone.
+        if let Err(line) = release_ahead(recorded_whole(directory), serving) {
+            eprintln!("{line}");
+            panic!("{line}");
+        }
+    }
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
     if kill && status != Some(0) {
         // Behind a kill, a stop that failed ends the cycle with its rows and no second stop.
@@ -6232,27 +6301,13 @@ impl Retained<'_> {
                 "the state the kill could alter is not shown to be this cycle's alone: {unread}"
             )
         };
-        let named = |key: &str| {
-            let mut words = self.serving.split_whitespace();
-            words.find_map(|word| word.strip_prefix(key))
-        };
-        let child = named("volume=").zip(named("incarnation=").and_then(|n| n.parse().ok()));
         let (volume, incarnation): (&str, u64) =
-            child.ok_or_else(|| unshown("the readiness line names no child"))?;
+            line_child(self.serving).ok_or_else(|| unshown("the readiness line names no child"))?;
         let own = |named: &str, number: u64| (named, number) == (volume, incarnation);
         let runs = self
             .runs
             .ok_or_else(|| unshown("the supervisor's record does not read"))?;
-        match runs {
-            [only] if own(only.start.volume.as_str(), only.start.incarnation.get()) => {}
-            runs => {
-                let children = runs.len();
-                return Err(altered(format!(
-                    "the supervisor's record holds another child than the one of the readiness \
-                     line, or more than one ({children})"
-                )));
-            }
-        }
+        sole_recorded(runs, (volume, incarnation)).map_err(altered)?;
         // That child serves now: one that left its service, ended or runs no more is no owner that a
         // kill of an owner is sent to.
         if let Err(other) = killed_child(runs, self.serving, false, self.running) {
@@ -7887,6 +7942,47 @@ fn the_owner_s_hold_is_a_whole_number_refused_by_its_word_s_name() {
     let unread = std::ffi::OsStr::from_bytes(b"4\xff5").to_string_lossy();
     let refused = held(Some(&unread)).expect_err("a value that is no text");
     assert!(refused.starts_with("KESTRIKE_HOLD_SECONDS=4"), "{refused}");
+}
+
+/// The form with no signal stops and releases only behind a record of the supervisor that holds one
+/// child, the readiness line's ([`release_ahead`]). A record whose one child is of another
+/// incarnation than the line's, and one that holds two children, as a supervisor leaves it that
+/// followed its first child's end with a next start, each turn the release down with their line,
+/// and so do a record with no child, a record that did
+/// not read and a readiness line that names no child. A look that passed every record that reads
+/// releases behind a run whose first child was turned down at its attach.
+#[test]
+fn a_release_with_no_signal_follows_only_a_record_of_the_readiness_line_s_one_child() {
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let start = |n: u64| {
+        format!(
+            "start volume=vol-0a incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n"
+        )
+    };
+    let look = |record: &str, serving: &str| {
+        release_ahead(Ok(crate::bind::supervise::runs(record.as_bytes())), serving)
+    };
+    assert_eq!(look(&start(2), serving), Ok(()));
+    let other = |children: usize| {
+        Err(format!(
+            "release skipped: the supervisor's record holds another child than the one of the \
+             readiness line, or more than one ({children})"
+        ))
+    };
+    assert_eq!(look(&start(3), serving), other(1));
+    let end = "end volume=vol-0a incarnation=1 at_us=120 exit=10 label=none\n";
+    let two = format!("{}{end}{}", start(1), start(2));
+    assert_eq!(look(&two, serving), other(2));
+    assert_eq!(look("", serving), other(0));
+    let unread = std::io::Error::other("the record is longer than its reader's bound");
+    let dark = "release skipped: the supervisor's record does not read: the record is longer than \
+                its reader's bound";
+    assert_eq!(release_ahead(Err(unread), serving), Err(dark.to_owned()));
+    let unnamed = "release skipped: the readiness line names no child";
+    assert_eq!(
+        look(&start(2), "start volume=vol-0a serving_us=1150"),
+        Err(unnamed.to_owned())
+    );
 }
 
 /// The owner's case of a takeover prints its readiness line only where the supervisor's record holds the
