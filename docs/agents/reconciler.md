@@ -902,12 +902,36 @@ host counts the debt. The plan leaves the debt out for one retry: behind
 a second write that can commit, planned while the first debt charged, the
 volume's debt counts for its
 own placement as well, until the debt's evidence or its bound ends it. A
-write of a second reconciler that lands between two reads of one tick is
-charged at the next tick, with one exception: the restart read sends the
-reads of its due volumes ahead of its other reads, so a receipt and an
-attach that land behind those reads and ahead of the pass's read of an
-omitted shard whose records name the volume are charged at that same
-tick. While the read is owed in that time, the plan
+write of a second reconciler starts a charge at one of three points. A
+survey that reads its record as the loop admits it for a debt, at `fresh`
+with that one attach event, starts the debt for a shard of shared reach
+where the loop holds no entry of the volume for that host: a survey
+starts none for a shard of single reach, and an entry that names the host
+stays as it stands, past its bound as well. The restart read starts the
+debt in one of two ways, each from a due volume whose record reads as
+the loop admits it for a debt and names a shard. Where the directory
+omits that shard, the pass reads the shard's records, and for a shard of
+shared reach that read starts the debt of the volume that its pending
+receipt names as created, where that volume's record reads so, whether
+or not that volume was due. Where the shard's records count as unread
+for the due volume, that volume's own record starts its debt: for a
+listed shard of shared reach where the pass's reread of the receipt
+names the volume as created or fails, which can be in the tick the write
+landed in, and for a shard, listed or omitted, whose records failed to
+read. The loop's own attach record write starts the debt
+where it returns `Ok` with no write, over the identical event of the
+second reconciler. A write
+that reaches none of these three, as where the record is rejected or
+takes a further event ahead of each of them, is charged at no tick. A
+debt that one of them has set stays until its evidence, a read of the
+shard's records with no pending receipt that names the volume, or its
+bound ends it, whatever the record
+reads later. Inside the loop's first `debt_max_us`, a tick's read of the
+shard's records ends no debt of a volume for which that tick's pass
+counts those records as unread, as where its reread of a listed shard's
+receipt names the volume as created or fails: that debt stands on the
+tick unless its evidence ends it, and its bound ends it as it ends every
+debt. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,
 and so does a standby start, at every attachment gauge: one that needs a
 new attachment slot, and one whose attach the volume record already holds.
@@ -919,7 +943,8 @@ held no tenure (`reconcile::unused`), and names a shard whose records are
 unread, the loop starts that volume's debt: the host of that attach event
 owes one attachment slot until the debt's evidence or its bound ends it,
 or until a later read of the shard's records shows no pending receipt that
-names the volume. A tick that takes longer
+names the volume. The read of a tick whose pass counts those records as
+unread for the volume again ends no debt of it. A tick that takes longer
 than `tick_us` is named on standard
 error with its duration, unless the run ends in that tick ahead of the
 line, at a withdrawn store client, a failed publish or a failed clock
