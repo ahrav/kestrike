@@ -20,7 +20,7 @@ use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, bind_eni, bind_volume, new_binder, rebooted, request,
 };
 use super::expected_identity_tests::recorded_on_vfio;
-use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, data_opened};
 use super::identity::ControllerIdentity;
 use super::names;
 
@@ -483,29 +483,59 @@ fn a_release_whose_interface_left_restores_its_controller_beside_names_files_the
     }
 }
 
+/// Whether a watch on the directory the fixture plants as `/etc/iproute2` reads an open while `act` runs, and
+/// the control: whether a second watch on that directory reads one while the check runs on the fixture's
+/// host. A watch on a directory reads the open of each entry of it, so the check's open of a planted file
+/// tells.
+fn opened_under_the_planted_directory(fixture: &Fixture, act: impl FnOnce()) -> (bool, bool) {
+    let planted = fixture.root.join("etc/iproute2");
+    let opened = data_opened(&planted, act);
+    let control = data_opened(&planted, || drop(names::check(&fixture.host)));
+    (opened, control)
+}
+
 /// A record that holds no interface hands `ip` no word, so its release reads no names file: it restores the
-/// controller beside a table named `all`. The record is written through the mappings' writer, and no bind of
-/// the volume runs.
+/// controller beside a table named `all`, and no entry of the planted directory is opened while it runs. The
+/// record is written through the mappings' writer, and no bind of the volume runs.
 #[test]
 fn a_release_of_a_record_with_no_interface_reads_no_names_file() {
     let fixture = Fixture::new(4096);
     fixture.file("etc/iproute2/rt_tables", "7\tall\n");
     recorded_on_vfio(&fixture, ControllerIdentity::EBS).expect("premise: the record");
     let binder = new_binder(&fixture);
-    binder
-        .release(&[])
+    let mut released = None;
+    let opened =
+        opened_under_the_planted_directory(&fixture, || released = Some(binder.release(&[])));
+    assert_eq!(
+        opened,
+        (false, true),
+        "(an open under the planted directory by the release, by the check)"
+    );
+    released
+        .expect("the act ran")
         .expect("a release of a record with no interface");
     assert!(!mappings_path(&fixture.state_dir()).exists());
 }
 
 /// A bind that names no interface hands `ip` no word, so it reads no names file: it binds the volume beside a
-/// table named `all`.
+/// table named `all`, and no entry of the planted directory is opened while it runs.
 #[test]
 fn a_bind_that_names_no_interface_reads_no_names_file() {
     let fixture = Fixture::new(4096);
     fixture.file("etc/iproute2/rt_tables", "7\tall\n");
     let binder = new_binder(&fixture);
-    bind_volume(&binder, VOLUME, ALLOWLISTED).expect("a bind of a volume alone");
+    let mut bound = None;
+    let opened = opened_under_the_planted_directory(&fixture, || {
+        bound = Some(bind_volume(&binder, VOLUME, ALLOWLISTED));
+    });
+    assert_eq!(
+        opened,
+        (false, true),
+        "(an open under the planted directory by the bind, by the check)"
+    );
+    bound
+        .expect("the act ran")
+        .expect("a bind of a volume alone");
 }
 
 /// A capture records a type of service as `ip` lists it, under a name or as `0x` and hexadecimal digits, and
