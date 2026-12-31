@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 131 |
+| Revision | 132 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -461,13 +461,15 @@ ms of its stated operations, and at least the 16 of an owner with no stated rate
 that ends fewer ([Under a stated rate](../../sizing.md#under-a-stated-rate)).
 
 A killed owner and a crash make no disable at their own end, and neither does a panic that ends the process; a
-panic of the owner's turn that the serving loop contains goes through the teardown and its disable. A kill whose
-writes are still open at the next start's connect still makes such a disable: that connect disables the
-controller with the dead owner's commands open. So a kill doubles the wait as well, by the start behind it. A
-restart behind a kill rests on that disable. The kill runs that show such a restart safe behind it, 331 kills,
-had one host attached to the volume each, and a restart beside a second attached host is read by other trials. A
-kill is no better end for all that: on a host with no IOMMU the device goes on with the commands it holds, and
-the owner's device memory stands until the host boots ([below](#what-an-ended-owner-leaves-in-the-pool)).
+panic of the owner's turn that the serving loop contains goes through the teardown and its disable. A later
+start can disable the controller in its proof under a mark of the running boot or at connect. In either case
+it must find the controller enabled to issue that disable. If the dead owner's writes are still open at the
+disable, the kill can double the wait. A restart behind a kill rests on the first such disable behind that
+kill, and not on a fresh disable at every connect. The kill runs that show such a restart safe behind it, 331
+kills, had one host attached to the volume each, and a restart beside a second attached host is read by other
+trials. A kill is no better end for all that: on a host with no IOMMU the device goes on with the commands it
+holds, and the owner's device memory stands until the host boots
+([below](#what-an-ended-owner-leaves-in-the-pool)).
 
 What the stops showed. In the stops' device case, which stops a volume as a served owner's stop does and serves
 no client, on one `io2` volume of 16,000 operations a second, twenty stops each with 8, 32, 46 and 172 commands
