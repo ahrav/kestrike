@@ -5348,7 +5348,8 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
 /// program, and SIGXFSZ ends a process by default. The case starts the entry with each signal at
 /// its default action and unblocked, and the first once no copy of the pipe's read end stands: an
 /// entry that does not ignore SIGPIPE then ends by it, whatever the test runner blocks or ignores
-/// and whatever another thread of this process starts meanwhile.
+/// and whatever another thread of this process starts meanwhile. It waits for each entry no longer
+/// than [`LIMIT`].
 #[test]
 fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
     let case = Case::new();
@@ -5368,7 +5369,8 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
         // SAFETY: `setup` is `default_sigpipe` or `limit_file_size` of this file, each of which
         // makes async-signal-safe system calls alone and touches no memory the parent shares.
         unsafe { command.pre_exec(setup) };
-        command.status().expect("the entry starts")
+        let mut entry = Tool(command.spawn().expect("the entry starts"));
+        finished(&mut entry, "the entry did not end")
     };
     let (read_end, write_end) = pipe();
     drop(read_end);

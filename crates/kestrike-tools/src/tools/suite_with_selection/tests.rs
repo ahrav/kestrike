@@ -31,7 +31,7 @@ use super::linux::{End, Markers, ended, parent_by, pieces, read_of, run_tool, se
 use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
-use crate::process_support::{POLL, answering, value};
+use crate::process_support::{POLL, answering, call_answered, value};
 use crate::selector;
 use crate::tla_check::second_open;
 use crate::verify_receipts::{on_procfs, open_at};
@@ -367,9 +367,10 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
 }
 
 /// Whether this process is a second start of the test executable for the case `name` alone. In the
-/// first start it makes that second one and waits for its pass. A case of a refused setting runs in
-/// a process of its own: the settings that the kernel takes hold for the whole process, and the
-/// filter that refuses the other stays on the thread.
+/// first start it makes that second one and waits for its pass, no longer than the restart support's
+/// bound. A case of a refused setting runs in a process of its own: the settings that the kernel takes
+/// hold for the whole process, and the filter that refuses the other stays on the thread. So does a
+/// case of a wait that can have no end: the thread that waits ends with that process.
 fn alone(name: &str) -> bool {
     const ROLE: &str = "KESTRIKE_SUITE_REFUSED_SETTING";
     let second = crate::restart::started_again(ROLE).is_some();
@@ -867,6 +868,50 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
     assert_eq!(status.signal(), Some(libc::SIGKILL));
 }
 
+/// The longest that a case waits for the tool's wait on commands of the case. Such a wait returns some
+/// hundredths of a second behind its commands' ends; the bound ends a wait that has no end.
+const ENDS: Duration = Duration::from_secs(60);
+
+/// Runs `work` on a thread of its own, and gives what it returns to the receiver.
+fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+    let (done, returned) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    returned
+}
+
+/// What the work behind `returned`, which `what` names, returns. The case fails where it has not
+/// returned in [`ENDS`], and where it panicked.
+fn returned<T>(returned: &mpsc::Receiver<T>, what: &str) -> T {
+    returned
+        .recv_timeout(ENDS)
+        .unwrap_or_else(|error| panic!("{what} did not return in {ENDS:?}: {error}"))
+}
+
+/// Whether the kernel refuses the request of a command that a case starts to be traced by the thread
+/// that starts it, behind a line that says so. A case that needs such a command then judges nothing.
+fn untraced() -> bool {
+    let refusal = crate::restart::untraceable();
+    if let Some(refusal) = &refusal {
+        println!("skipped: this host refuses a command's request to be traced ({refusal})");
+    }
+    refusal.is_some()
+}
+
+/// A start whose trace request the kernel refuses is told from a start that fails for another cause,
+/// and a case of a traced command ends there with its line. Here a filter answers the request with
+/// `EPERM`. A case that hands such a command to [`ended`] reads the fault of a command that cannot be
+/// started, and fails for the host's refusal.
+#[test]
+fn a_refused_trace_request_leaves_a_case_of_a_traced_command_unjudged() {
+    if !alone("a_refused_trace_request_leaves_a_case_of_a_traced_command_unjudged") {
+        return;
+    }
+    call_answered(libc::SYS_ptrace, libc::EPERM);
+    assert!(untraced(), "the refused request reads as taken");
+}
+
 /// A command that stops under a trace is a fault of the wait, and the tool leaves no such command
 /// behind. The case's command asks, ahead of its `execve`, to be traced by its parent, so it stops
 /// at that `execve` and the kernel reports the stop to the parent's wait: a status that is neither
@@ -899,8 +944,25 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 /// the start, as a test runner that was started with the signal blocked hands it to each
 /// command, and sets its own mask back behind `ended`. A hook that asks for the trace and
 /// unblocks nothing fails the case at the fault it reads.
+///
+/// The case runs in a process of its own and waits for `ended` no longer than [`ENDS`]: a tool that
+/// leaves the command stopped waits for an end that nothing brings.
 #[test]
 fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
+    if untraced()
+        || !alone("a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped")
+    {
+        return;
+    }
+    returned(
+        &aside(a_traced_command_is_ended),
+        "the wait for a command that stops under a trace",
+    );
+}
+
+/// The steps of [`a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped`], on the
+/// thread that starts the command.
+fn a_traced_command_is_ended() {
     sole_waiter();
     // The id of a child of this thread that has ended and stands unreaped, 0 where a child of the
     // thread stands and none has ended, or the error of the question, `ECHILD` for no child.
