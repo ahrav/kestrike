@@ -64,12 +64,7 @@ names no option.
   must be printable ASCII without `:`, `;` or `$`, since it becomes the
   worker's library search path. The process umask
   must keep every owner bit (`umask & 0700 == 0`), or the store is refused.
-  `campaign configure` makes the state directory and its missing parents;
-  a `sweep` makes its root, and a `sim` command its `--artifacts`
-  directory, the same way.
-  `sim archive` makes the archive's directory and none above it: where the
-  directory that is to hold the archive is absent, the command exits 2
-  ahead of its build with a line that names that parent directory.
+  `campaign configure` makes the state directory and its missing parents.
   `corpus add`, `corpus remove`, `triage`, `admit`, `calibrate` and
   `dispatch` make neither: where the ancestor check passes and the
   `--state` path names no directory, an absent entry and a regular file
@@ -80,6 +75,11 @@ names no option.
   refused directory names its failed condition, as in
   `the state directory is refused: its permission bits are 0755, and the
   store takes 0700`.
+  A `sweep` makes its root with the root's missing parents, and a `sim`
+  command its `--artifacts` directory with that directory's.
+  `sim archive` makes the archive's directory and none above it: where the
+  directory that is to hold the archive is absent, the command exits 2
+  ahead of its build with a line that names that parent directory.
 - **Delegated cgroup.** A user-owned cgroup-v2 directory whose
   `cgroup.controllers` lists `cpu`, `memory` and `pids`. Pass it as
   `--cgroup-root` or set `CAMPAIGN_CGROUP_ROOT`. Each command moves itself
