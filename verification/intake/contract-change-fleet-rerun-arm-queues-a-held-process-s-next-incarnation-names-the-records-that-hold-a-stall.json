@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-fleet-rerun-arm-queues-a-held-process-s-next-incarnation-names-the-records-that-hold-a-stall",
-  "kind": "contract-change",
-  "changed": "One sentence among the limits of the invariant of fleet-rerun-arm-queues-a-held-process-s-next-incarnation in verification/obligations.json; no code, test or model changes with it. The record said that no case of it plays a volume stall under the rerun arm and that no case asserts whether a shard on a stalled volume stays in place after the arm reruns its held owner. The first half stands. The second was untrue: two cases that other records hold play such a stall and assert one owner change of the stalled shard inside it. The sentence now names those two records, fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once and stall-on-a-host-with-other-shards-exempts-them-and-moves-each-shard-once, and what each of them holds.",
-  "property_action": {
-    "action": "none",
-    "reason": "The property of the record stands as it stood. The cases are net::takeover_history_tests::fleet::volume_tests::under_the_rerun_arm_a_stalled_shard_moves_once_and_its_held_successor_keeps_it_under_the_page and net::takeover_history_tests::fleet::volume_tests::under_the_rerun_arm_a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_alone_once, which the two named records list."
-  }
-}
