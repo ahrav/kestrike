@@ -2879,6 +2879,12 @@ fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open()
 /// build named. No table is opened, none of the three premise lines is written, nothing is reported and
 /// no entry of either directory changes. A word that stated that it opens no device, or that asked behind
 /// the table's open, opens the table here.
+///
+/// The second row asks the running host, which shows that reader its instance where it is a cloud
+/// instance. This case's build names no instance, or another where its environment named one, and the
+/// word's one line ends with the instance the host shows, with no table opened and no entry changed. A
+/// word that wrote the first row's line for every refusal fails it. The row holds nothing on a host
+/// that shows no instance, and nothing where the build's environment named the running host.
 #[test]
 fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_table_s_open() {
     let _locks = locking();
@@ -2918,6 +2924,31 @@ fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_tabl
     assert!(said.ends_with(act) && said.lines().count() == 1, "{said}");
     assert_eq!(table.opens(), opens, "no table is opened");
     assert_eq!(snapshot([&files, &state]), before);
+    let system = Host::system();
+    if let (Some(shown), true) = (system.shown_instance(), BuiltHere::ask(&system).is_err()) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = Nominate {
+            store: &opened,
+            identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            built: &|| BuiltHere::ask(&system),
+            running: &|_| false,
+            pause: &|_| panic!("a nomination that is refused waits for nothing"),
+            out: &mut out,
+            err: &mut err,
+        }
+        .invoked(&words);
+        let said = String::from_utf8(err).expect("the line is text");
+        assert_eq!((status, out.as_slice()), (Some(FAILED), &[][..]), "{said}");
+        let opening = "kestrike-owner: nominate: this lab build names ";
+        let act =
+            format!("and the running host shows {shown}: build it on the host that runs it\n");
+        assert!(
+            said.starts_with(opening) && said.ends_with(&act) && said.lines().count() == 1,
+            "{said}"
+        );
+        assert_eq!(table.opens(), opens, "no table is opened");
+        assert_eq!(snapshot([&files, &state]), before);
+    }
     std::fs::remove_dir_all(trees).expect("the host's trees");
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
