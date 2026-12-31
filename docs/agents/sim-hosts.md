@@ -203,7 +203,8 @@ directory.
    enable and start it with `systemctl enable --now sim-host-publish.service`.
 
 The publisher fetches [the verified branch](ci.md#the-verified-branch)
-into `refs/remotes/origin/verified` every `--interval` seconds. If the
+into `refs/remotes/origin/verified` at the start of each pass. It waits
+`--interval` seconds between passes. If the
 branch is missing or the fetch or lookup fails, the pass fails before
 building or changing `current.json`. The next pass fetches again. For a head
 with no `commits/<sha>.json` it checks the head out detached, builds
@@ -393,9 +394,10 @@ Before merging a build that adds a report verdict to `main`, verify that
 `sim-host-watch.service` is running the updated reader and that every
 standalone report site has installed it. If either check is incomplete, run
 `systemctl stop sim-host-publish.service` on the publisher before the merge.
-Restart publication only after both checks pass. The publisher can promote
-the new head within one `--interval`. The [report](#report) section explains
-how each reader reports the root and the host.
+Restart publication only after both checks pass. The publisher can
+promote the build on the first pass that fetches its commit from
+`verified`. That branch can lag `main`. The [report](#report) section
+explains how each reader reports the root and the host.
 
 Stopping `sim-host.service` waits for the sweep to end its current runs. The new runner
 resumes the same root when the instance id, the state directory and

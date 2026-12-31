@@ -1,8 +1,10 @@
 # Build simulations from the last verified batch
 
-From 31 December 2026, build simulations from `verified`. A batch
-on `main` may still be waiting for the full suite.
+From 31 December 2026, build simulations from `verified`. The build
+lead checks the full gate record before advancing this branch. The
+publisher can follow that decision even when `main` has moved ahead.
 The publisher fetches the remote branch into an explicit tracking ref
 and resolves that commit before it reads or stores a build. A failed
-fetch leaves the current build in place. Each running publisher needs
-the new binary before a batch can land on the short gate alone.
+fetch leaves the current build in place. Install the new binary on
+the publisher to change the branch it follows. The rules for landing
+on `main` stay in [Landing](../DECISIONS.md#landing).

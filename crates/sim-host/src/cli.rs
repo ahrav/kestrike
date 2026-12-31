@@ -33,7 +33,7 @@ HOST OPTIONS:
   --system-memory BYTES   memory check and run leave to the system, the
                           runner and the controllers (default 4294967296,
                           4 GiB)
-  --interval SECONDS      seconds publish waits after each fetch of main,
+  --interval SECONDS      seconds publish waits after each pass,
                           and watch after each cycle, 1 to 4294967295
                           (default 60 for publish, 300 for watch)
   --cache-reserve BYTES   free bytes on the watch's state filesystem below
