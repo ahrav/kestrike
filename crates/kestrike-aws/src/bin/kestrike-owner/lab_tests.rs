@@ -2537,7 +2537,8 @@ fn reset_fresh_on_a_host_with_an_owner_host_numbered_below_it_is_refused_by_name
 /// the word opened ahead of the lock, is sent no request. A seed word that held the list alone would
 /// remove the local record and seed a first attach entry whose key no start of this host accepts. An
 /// assignment that stands and does not verify, here the signed one with its last byte changed, is
-/// refused the same way by its own line: a seed word that read every failed read of the assignment as
+/// refused the same way by its own line, with the table opened a second time and sent no request: a
+/// seed word that read every failed read of the assignment as
 /// an absent name would remove the local record and seed under an assignment that a start refuses. A
 /// plain `reset` runs over that assignment as over any other.
 #[test]
@@ -2578,6 +2579,11 @@ fn reset_fresh_over_an_assignment_of_another_incarnation_is_refused_by_name_with
                       behind a seed refuses it\n";
     let fresh = invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
     assert_eq!(fresh, (Some(FAILED), String::new(), unverified.to_owned()));
+    assert_eq!(
+        (table.opens(), table.calls(), table.keys().len()),
+        (2, (0, 0), 0),
+        "the table is opened a second time and sent no request"
+    );
     assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
     let (status, out, _) = invoked(&["reset", "--config", config], Some(INSTANCE));
     assert_eq!(
