@@ -686,16 +686,18 @@ impl Script {
         self.instant(row);
     }
 
-    /// `tenure`'s warm load of `cut` committed. The row names no key.
+    /// `tenure`'s warm load of `cut` committed and left `left_out` entries out by its own rules. The row names no key.
     pub(crate) fn load_ended(
         &mut self,
         evidence: impl Into<Evidence>,
         (tenure, cut): (Tenure, CutId),
+        left_out: impl Into<Option<u64>>,
     ) {
         let mut row = self.evidence(ActionKind::Loaded, evidence, KeyId(0), None);
         row.subject = None;
         row.tenure = Some(tenure);
         row.cut = Some(cut);
+        row.left_out = left_out.into();
         self.instant(row);
     }
 

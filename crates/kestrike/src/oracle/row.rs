@@ -104,6 +104,10 @@ pub(crate) struct Row {
     pub(crate) damaged_unit: Option<u32>,
     /// The load cause a `Dropped` row names.
     pub(crate) load_cause: Option<LoadCause>,
+    /// The entries that the load of a `Loaded` row left out by its own rules,
+    /// as its report counts them. A row that states none accounts for no
+    /// omission.
+    pub(crate) left_out: Option<u64>,
     /// The script's witness that the provider it gave the publishing tenure
     /// read untrusted at this publication.
     pub(crate) provider: Option<UntrustedReading>,
@@ -300,6 +304,9 @@ impl Row {
         if self.kind == ActionKind::Loaded && self.subject.is_some() {
             return Some(Field::Subject);
         }
+        if self.left_out.is_some() && self.kind != ActionKind::Loaded {
+            return Some(Field::LeftOut);
+        }
         if self.client.is_some() && self.outcome.is_some_and(Outcome::is_answer) {
             if self.tenure.is_none() {
                 return Some(Field::Tenure);
@@ -371,6 +378,7 @@ impl Row {
             captured_units: None,
             damaged_unit: None,
             load_cause: None,
+            left_out: None,
             provider: None,
         }
     }
@@ -509,6 +517,7 @@ impl Row {
             Field::CapturedUnits => self.captured_units.is_some(),
             Field::DamagedUnit => self.damaged_unit.is_some(),
             Field::LoadCause => self.load_cause.is_some(),
+            Field::LeftOut => self.left_out.is_some(),
             Field::Provider => self.provider.is_some(),
             Field::Evidence | Field::Open => true,
         }
@@ -555,6 +564,8 @@ pub(crate) enum Field {
     CapturedUnits,
     DamagedUnit,
     LoadCause,
+    /// The entries a committed load left out.
+    LeftOut,
     /// The provider witness a publication carries.
     Provider,
 }

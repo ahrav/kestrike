@@ -94,7 +94,9 @@
 //! it counts as a member, and the account lists it apart from the excused
 //! ones. A member that the load restored is no omission: answered only by
 //! misses, it fails unless recorded damage excuses it, as it does with no such
-//! page. A planned handoff whose account lists an omitted member is not exact.
+//! page. A row of the load's commit states how many entries the load left out,
+//! and where more members than that would be omitted, none is. A planned handoff
+//! whose account lists an omitted member is not exact.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only
@@ -121,7 +123,7 @@ use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::{
-    captured_in, damaged_before, damages, dropped_count, excluded_by_unknown, omitted,
+    among, captured_in, damaged_before, damages, dropped_count, excluded_by_unknown, omitted,
     publications, refusals, retained_set, segments,
 };
 use super::row::Row;
@@ -233,35 +235,37 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             dropped: dropped_count(&rows, &log, activation),
         };
         let refused = refusals(&rows, &log, activation);
+        let named = |entry: &Row| {
+            let named = entry.key().zip(entry.label);
+            named.expect("a member of a retained set names its key and label")
+        };
+        let mut missing = Vec::new();
         for entry in members {
             account.members += 1;
-            let named = entry.key().zip(entry.label);
-            let named = named.expect("a member of a retained set names its key and label");
             if let Some(delivery) = served_by(&rows, &log, activation, entry) {
                 account.served += 1;
                 account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
             } else if excused_by_damage(&rows, &log, activation, &refused, entry) {
-                account.excused.push(named);
-            } else if omitted(&rows, &log, activation, entry) {
-                account.omitted.push(named);
+                account.excused.push(named(entry));
             } else {
-                return Err(Verdict::Violation(Violation {
-                    obligation: Obligation::Restart,
-                    op: entry.op,
-                    rule: rule!(NEVER_SERVED),
-                }));
+                missing.push(entry);
             }
         }
+        let omitted = omitted(&rows, &log, activation, &missing);
+        if let Some(entry) = missing.iter().find(|entry| !among(&omitted, entry)) {
+            return Err(Verdict::Violation(Violation {
+                obligation: Obligation::Restart,
+                op: entry.op,
+                rule: rule!(NEVER_SERVED),
+            }));
+        }
+        account.omitted = omitted.into_iter().map(named).collect();
         judged.push(account);
     }
     match unknown {
         Some(op) => Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })),
         None => Ok(judged),
     }
-}
-
-fn among(set: &[&Row], row: &Row) -> bool {
-    set.iter().any(|of| std::ptr::eq(*of, row))
 }
 
 /// When the last `fact` row of captured `entry`'s key and label ahead of

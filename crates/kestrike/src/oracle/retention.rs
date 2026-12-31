@@ -209,6 +209,8 @@
 //! member that the tenure restored, read or ended is judged as it is with no row.
 //! The `Loaded` row is the one witness of the commit: a load that ended short of it restores nothing and may leave
 //! no row of its own, as a load that omitted every member does, so where the row is missing the members are lost.
+//! The row states how many entries the load left out by its own rules, and where more members than that would count,
+//! none does: the load can lose an entry ahead of the rule that leaves it out, while the page's row stands.
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
@@ -782,8 +784,10 @@ fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Ro
         && (rows.iter().copied().filter(activated)).any(|of| of.evidence == row.evidence)
 }
 
-/// Whether `activation`'s load omitted captured `entry` for its saturated
-/// coverage page. Each row it reads of the page and of the load stands under
+/// The entries of `missing` that `activation`'s load omitted for their
+/// saturated coverage pages, where `missing` holds each member of the cut
+/// that no restore, no hit and no recorded damage accounts for. Each row it
+/// reads of the page and of the load stands under
 /// the hypothesis of the row that activated the tenure
 /// ([`under_activation`]). A `PageSaturated` row of the entry's key stands
 /// ahead of the activation, and so names an earlier tenure. A `Loaded` row of
@@ -792,20 +796,20 @@ fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Ro
 /// up, by a refusal or a drop. And no live row of the tenure shows the entry
 /// resident: a restore of it from the cut, a hit or an expired lookup of it,
 /// or an end of it, as an eviction is.
-pub(super) fn omitted(
+///
+/// The `Loaded` row states how many entries the load left out by its own
+/// rules, whatever the rule. Where more entries than that would count, the
+/// load lost one of them for another cause and the rows do not tell which, so
+/// none counts. An entry counts once by its key and label, however many
+/// capture rows of the cut name it. A row that states no figure counts for
+/// none.
+pub(super) fn omitted<'r>(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
-    entry: &Row,
-) -> bool {
+    missing: &[&'r Row],
+) -> Vec<&'r Row> {
     let scoped = |row: &Row| under_activation(rows, log, activation.tenure, row);
-    let saturated = rows.iter().any(|row| {
-        row.kind == ActionKind::PageSaturated
-            && row.records_event()
-            && row.key() == entry.key()
-            && row.responded < Some(activation.at)
-            && scoped(row)
-    });
     let of_the_load = |row: &Row| {
         row.records_event()
             && row.tenure == Some(activation.tenure)
@@ -813,25 +817,53 @@ pub(super) fn omitted(
             && in_span(row, log, activation)
             && scoped(row)
     };
-    let converted = (rows.iter()).any(|row| row.kind == ActionKind::Loaded && of_the_load(row));
+    let ends = (rows.iter()).filter(|row| row.kind == ActionKind::Loaded && of_the_load(row));
+    let left_out = ends.map(|row| row.left_out).min().flatten();
     let given_up = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped) && of_the_load(row)
     });
-    let resident = rows.iter().any(|row| {
-        let shown = match row.kind {
-            ActionKind::Restore => row.cut == activation.cut,
-            ActionKind::Lookup => matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)),
-            ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded => true,
-            _ => false,
-        };
-        shown
-            && !row.evidence.is_recovery()
-            && row.records_event()
-            && row.acquired_key() == entry.key()
-            && row.label == entry.label
-            && log.tag(row) == activation.tenure
-    });
-    holds(Rule::SaturatedPage) && saturated && converted && !given_up && !resident
+    let Some(left_out) = left_out.filter(|_| holds(Rule::SaturatedPage) && !given_up) else {
+        return Vec::new();
+    };
+    let saturated = |entry: &Row| {
+        rows.iter().any(|row| {
+            row.kind == ActionKind::PageSaturated
+                && row.records_event()
+                && row.key() == entry.key()
+                && row.responded < Some(activation.at)
+                && scoped(row)
+        })
+    };
+    let resident = |entry: &Row| {
+        rows.iter().any(|row| {
+            let shown = match row.kind {
+                ActionKind::Restore => row.cut == activation.cut,
+                ActionKind::Lookup => matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)),
+                ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded => true,
+                _ => false,
+            };
+            shown
+                && !row.evidence.is_recovery()
+                && row.records_event()
+                && row.acquired_key() == entry.key()
+                && row.label == entry.label
+                && log.tag(row) == activation.tenure
+        })
+    };
+    let mut omitted = missing.to_vec();
+    omitted.retain(|entry| saturated(entry) && !resident(entry));
+    let entries: std::collections::HashSet<_> = (omitted.iter())
+        .map(|entry| (entry.key(), entry.label))
+        .collect();
+    if entries.len() as u64 > left_out {
+        omitted.clear();
+    }
+    omitted
+}
+
+/// Whether `set` holds `row` itself, and no other row of the same fields.
+pub(super) fn among(set: &[&Row], row: &Row) -> bool {
+    set.iter().any(|of| std::ptr::eq(*of, row))
 }
 
 /// The operation of the first informative refusal or drop of a cut by a
@@ -2306,28 +2338,38 @@ fn judge_cut(
         .collect();
     let first_restore = restores.iter().filter_map(|row| row.responded).min();
     let refused = refusals(rows, log, activation);
+    let mut missing = Vec::new();
     for entry in retained {
-        let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
-        let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row| {
+        let restored = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
+        let damaged = |row: &Row| {
             row.damaged_unit.is_none() || damages(rows, log, activation, &refused, row, entry)
-        });
-        if !restores.iter().any(named) && !damaged && !omitted(rows, log, activation, entry) {
-            let stale = in_tenure(ActionKind::Evict)
-                .chain(in_tenure(ActionKind::VisibilityEnded))
-                .any(|row| {
-                    row.is_logical_eviction()
-                        && named(&row)
-                        && first_restore.is_none_or(|first| row.responded < Some(first))
-                });
-            return Err(fail(
-                entry.op,
-                if stale {
-                    rule!("a recovery-time stale refusal stood in for a recorded eviction")
-                } else {
-                    rule!("a retained entry outside every damage set was lost on host loss")
-                },
-            ));
+        };
+        if !restores.iter().any(restored)
+            && !damaged_before_serving(rows, log, activation, entry.responded, damaged)
+        {
+            missing.push(*entry);
         }
+    }
+    let omitted = omitted(rows, log, activation, &missing);
+    if let Some(entry) = missing.iter().find(|entry| !among(&omitted, entry)) {
+        let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
+        let stale = in_tenure(ActionKind::Evict)
+            .chain(in_tenure(ActionKind::VisibilityEnded))
+            .any(|row| {
+                row.is_logical_eviction()
+                    && named(&row)
+                    && first_restore.is_none_or(|first| row.responded < Some(first))
+            });
+        return Err(fail(
+            entry.op,
+            if stale {
+                rule!("a recovery-time stale refusal stood in for a recorded eviction")
+            } else {
+                rule!("a retained entry outside every damage set was lost on host loss")
+            },
+        ));
+    }
+    for _ in retained {
         activations.activate(Obligation::Restart);
     }
     if let Some(restore) = restores.iter().find(|restore| {

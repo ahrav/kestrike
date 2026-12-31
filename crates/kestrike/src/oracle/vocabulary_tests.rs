@@ -95,6 +95,7 @@ fn fill_field(row: &mut Row, field: Field, history: &mut History) {
         Field::CapturedUnits => row.captured_units = Some((0, 1)),
         Field::DamagedUnit => row.damaged_unit = Some(0),
         Field::LoadCause => row.load_cause = Some(LoadCause::Saved),
+        Field::LeftOut => row.left_out = Some(1),
         Field::Provider => row.provider = Some(UntrustedReading),
     }
 }
@@ -135,6 +136,7 @@ fn clear_field(row: &mut Row, field: Field) {
         Field::CapturedUnits => row.captured_units = None,
         Field::DamagedUnit => row.damaged_unit = None,
         Field::LoadCause => row.load_cause = None,
+        Field::LeftOut => row.left_out = None,
         Field::Provider => row.provider = None,
     }
 }
@@ -1942,7 +1944,7 @@ fn tenure_order_fields_admit_only_where_they_carry_meaning() {
         row
     };
     type Edit = fn(&mut Row);
-    let cases: [(Edit, Field); 8] = [
+    let cases: [(Edit, Field); 9] = [
         (|row| row.tenure = None, Field::Tenure),
         (|row| row.acceptance = None, Field::Acceptance),
         (|row| row.version = Some(1), Field::Version),
@@ -1954,6 +1956,7 @@ fn tenure_order_fields_admit_only_where_they_carry_meaning() {
             |row| row.load_cause = Some(LoadCause::Saved),
             Field::LoadCause,
         ),
+        (|row| row.left_out = Some(1), Field::LeftOut),
     ];
     for (edit, field) in cases {
         assert_eq!(lookup(edit).malformed_field(), Some(field), "{field:?}");

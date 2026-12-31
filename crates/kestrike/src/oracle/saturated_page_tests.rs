@@ -42,10 +42,11 @@ fn saturated(s: &mut Script, key: KeyId) {
     s.page_saturated(RECOVERED, Tenure::INITIAL, key);
 }
 
-/// `tenure` activates `CUT`, and its load commits and restores the entries of `restored`.
+/// `tenure` activates `CUT`, and its load commits, restores the entries of `restored` and leaves out the rest of the
+/// two that `CUT` holds.
 fn loaded(s: &mut Script, tenure: Tenure, restored: &[(KeyId, Label)]) {
     s.activate(RECOVERED, Some(tenure), Some(CUT));
-    s.load_ended(RECOVERED, (tenure, CUT));
+    s.load_ended(RECOVERED, (tenure, CUT), 2 - restored.len() as u64);
     for &(key, label) in restored {
         s.restore(key, label, CUT);
     }
@@ -271,7 +272,7 @@ fn a_member_that_its_tenure_shows_resident_is_no_omission() {
                 saturated(&mut s, K);
             }
             s.activate(RECOVERED, Some(T1), Some(CUT));
-            s.load_ended(RECOVERED, (T1, CUT));
+            s.load_ended(RECOVERED, (T1, CUT), 2);
             rows(&mut s);
             assert_lost(&s.finish(), rule, first, &format!("{what}, {on_page}"));
         }
@@ -320,7 +321,7 @@ fn a_saturated_page_row_counts_under_the_hypothesis_of_its_activation_alone() {
         let [first, _] = captured(&mut s);
         s.page_saturated(row, Tenure::INITIAL, K);
         s.activate(load, Some(T1), Some(CUT));
-        s.load_ended(load, (T1, CUT));
+        s.load_ended(load, (T1, CUT), 1);
         s.restore(J, C, CUT);
         s.lookup(K, MISSING, None);
         hit(&mut s, J, C);
@@ -342,7 +343,7 @@ fn a_saturated_page_row_takes_no_hypothesis_of_a_restart_that_activated_nothing(
     s.without_information_next();
     let unread = s.activate(RECOVERED, Some(T1), Some(CUT));
     let restart = s.activate(B_OR_MISS, Some(T1), Some(CUT));
-    s.load_ended(B_OR_MISS, (T1, CUT));
+    s.load_ended(B_OR_MISS, (T1, CUT), 1);
     s.restore(J, C, CUT);
     s.lookup(K, MISSING, None);
     hit(&mut s, J, C);
@@ -397,9 +398,60 @@ fn a_load_that_restored_nothing_omitted_its_members_only_where_the_history_holds
     let mut ended = s.clone();
     assert_lost(&s.finish(), lost, first, "no row of the load's end");
 
-    ended.load_ended(RECOVERED, (T1, CUT));
+    ended.load_ended(RECOVERED, (T1, CUT), 2);
     let both = vec![(K, A), (J, C)];
     assert_eq!(accounts(&ended.finish()), [(T1, 2, 0, both)]);
+}
+
+/// The row of the load's end states how many entries the load left out, and it credits no more than that. A load can
+/// lose an entry ahead of the rule that leaves it out, while the row of the entry's page stands: every other row is
+/// that of a load that left it out. Where the figure is below the members with a page row, the rows do not tell which
+/// one was lost, so none counts; and a row with no figure credits none.
+#[test]
+fn a_load_omitted_no_more_members_than_it_left_out() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let cases: [(&str, Option<u64>, bool); 5] = [
+        ("one lost beside one restored", Some(0), true),
+        ("one left out beside one restored", Some(1), true),
+        ("one left out and one lost", Some(1), false),
+        ("both left out", Some(2), false),
+        ("no figure", None, false),
+    ];
+    for (what, left_out, restored) in cases {
+        let mut s = Script::new();
+        let first = activated_on_saturated_pages(&mut s);
+        s.load_ended(RECOVERED, (T1, CUT), left_out);
+        if restored {
+            s.restore(J, C, CUT);
+            hit(&mut s, J, C);
+        }
+        let history = s.finish();
+        let expected = match (left_out, restored) {
+            (Some(1), true) => vec![(K, A)],
+            (Some(2), false) => vec![(K, A), (J, C)],
+            _ => {
+                assert_lost(&history, lost, first, what);
+                continue;
+            }
+        };
+        let served = u32::from(restored);
+        assert_eq!(accounts(&history), [(T1, 2, served, expected)], "{what}");
+    }
+}
+
+/// The figure counts entries. An entry that the cut captured twice stands twice among the members and among the
+/// omitted ones, and it is one entry that the load left out.
+#[test]
+fn an_entry_with_two_capture_rows_is_one_that_the_load_left_out() {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, PAYLOAD));
+    s.captured(RECOVERED, (K, A), CUT, (2, PAYLOAD + 2));
+    saturated(&mut s, K);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.load_ended(RECOVERED, (T1, CUT), 1);
+    let twice = vec![(K, A), (K, A)];
+    assert_eq!(accounts(&s.finish()), [(T1, 2, 0, twice)]);
 }
 
 /// A takeover history holds the drop of a cut as a row with no information where its tenure answered a lookup, so the
@@ -425,21 +477,21 @@ fn a_row_of_a_loads_end_counts_for_its_own_activation_alone() {
     type Rows = fn(&mut Script);
     let cases: [(&str, Rows); 5] = [
         ("another tenure", |s| {
-            s.load_ended(RECOVERED, (Tenure::INITIAL, CUT));
+            s.load_ended(RECOVERED, (Tenure::INITIAL, CUT), 2);
         }),
         ("no information", |s| {
             s.without_information_next();
-            s.load_ended(RECOVERED, (T1, CUT));
+            s.load_ended(RECOVERED, (T1, CUT), 2);
         }),
         ("behind the next activation", |s| {
             loaded(s, T2, &[]);
-            s.load_ended(RECOVERED, (T1, CUT));
+            s.load_ended(RECOVERED, (T1, CUT), 2);
         }),
         ("another cut", |s| {
-            s.load_ended(RECOVERED, (T1, CutId(CUT.0 + 1)));
+            s.load_ended(RECOVERED, (T1, CutId(CUT.0 + 1)), 2);
         }),
         ("another hypothesis", |s| {
-            s.load_ended(B_OR_MISS, (T1, CUT));
+            s.load_ended(B_OR_MISS, (T1, CUT), 2);
         }),
     ];
     for (what, rows) in cases {
@@ -465,7 +517,7 @@ fn a_drop_or_a_refusal_of_another_hypothesis_tells_nothing_of_the_load() {
 
     let mut s = Script::new();
     activated_on_saturated_pages(&mut s);
-    s.load_ended(RECOVERED, (T1, CUT));
+    s.load_ended(RECOVERED, (T1, CUT), 2);
     s.load_refused(B_OR_MISS, (T1, CUT), 20);
     let both = vec![(K, A), (J, C)];
     assert_eq!(accounts(&s.finish()), [(T1, 2, 0, both)]);
@@ -494,7 +546,7 @@ fn a_history_of_a_load_that_committed_and_gave_its_cut_up_is_refused() {
     for (kind, rows) in cases {
         let mut s = Script::new();
         activated_on_saturated_pages(&mut s);
-        s.load_ended(RECOVERED, (T1, CUT));
+        s.load_ended(RECOVERED, (T1, CUT), 2);
         rows(&mut s);
         let history = s.finish();
         let expected = refused(&history, kind, Field::Cut);
@@ -509,7 +561,7 @@ fn a_history_of_a_load_that_committed_and_gave_its_cut_up_is_refused() {
 fn a_row_of_a_loads_end_that_names_a_key_is_refused() {
     let mut s = Script::new();
     activated_on_saturated_pages(&mut s);
-    s.load_ended(RECOVERED, (T1, CUT));
+    s.load_ended(RECOVERED, (T1, CUT), 2);
     let history = edited(&s.finish(), |rows| {
         let row = rows.iter_mut().find(|row| row.kind == ActionKind::Loaded);
         row.expect("the row of the load's end").subject = Some(Subject::Key(K));

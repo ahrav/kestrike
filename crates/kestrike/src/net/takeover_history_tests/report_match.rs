@@ -390,6 +390,13 @@ impl Load {
         }
     }
 
+    /// The entries that the load's conversion left out for an absent pair or for their coverage, by its report. The
+    /// report counts a tail member that found no place among them and apart, and this takes those off.
+    pub(super) fn left_out(&self) -> u64 {
+        let warm = &self.report.warm;
+        warm.omitted.saturating_sub(warm.omitted_places)
+    }
+
     /// For a refused load, `unread_on` returns the needed units the device failed when the report counts exactly those
     /// units.
     pub(super) fn unread_on(&self, outcome: MetadataOutcome) -> Option<Vec<u32>> {

@@ -2082,9 +2082,14 @@ fn a_window_keeps_the_pages_that_an_earlier_tenure_stored_saturated() {
     let (cut, before) = (CUT, world.events.len());
     let [earlier, later] = [10, 12].map(|a| Tenure { g: 3, a });
     for tenure in [earlier, later] {
-        let named = Some(cut);
+        let (named, left_out) = (Some(cut), 2);
         world.events.push(Event::Activate { tenure, cut: named });
-        world.events.push(Event::Loaded { tenure, cut });
+        let ended = Event::Loaded {
+            tenure,
+            cut,
+            left_out,
+        };
+        world.events.push(ended);
         if tenure == earlier {
             (world.events).extend([1, 2].map(|n| Event::PageSaturated { n, tenure }));
         }

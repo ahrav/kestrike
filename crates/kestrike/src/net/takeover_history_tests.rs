@@ -240,8 +240,12 @@ enum Event {
     PageSaturated { n: u8, tenure: Tenure },
     /// `tenure`'s warm load of cut `cut` committed, so each entry of the cut that it did not restore it left out by its
     /// own rules. A load that refused its cut never commits, whatever row tells of the refusal, and gets none
-    /// ([`activate`]).
-    Loaded { tenure: Tenure, cut: CutId },
+    /// ([`activate`]). `left_out` is the count of those entries by the load's report ([`report_match::Load::left_out`]).
+    Loaded {
+        tenure: Tenure,
+        cut: CutId,
+        left_out: u64,
+    },
     /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
     /// and the media hold of it for the object's `label`; `None` records no evidence.
     Unanswered {
@@ -588,7 +592,11 @@ impl Event {
             Self::LoadRefused { tenure, cut, unit } => {
                 script.load_refused(EVIDENCE, (*tenure, *cut), *unit);
             }
-            Self::Loaded { tenure, cut } => script.load_ended(EVIDENCE, (*tenure, *cut)),
+            Self::Loaded {
+                tenure,
+                cut,
+                left_out,
+            } => script.load_ended(EVIDENCE, (*tenure, *cut), *left_out),
             Self::Unread { .. } => {}
             Self::Restore {
                 n,
@@ -4213,7 +4221,8 @@ impl<'w> Serving<'w> {
 /// ([`World::unused`]).
 ///
 /// Behind them, and ahead of the restores, stands one [`Event::Loaded`] where the activation names a cut and the owner
-/// says that its warm load committed (`Owner::warm_committed`). It stands for no other load, so a load that refused
+/// says that its warm load committed (`Owner::warm_committed`), with the count of the entries that the load left out.
+/// It stands for no other load, so a load that refused
 /// its cut ahead of the conversion leaves a history with no such row, also where no row tells of the refusal.
 ///
 /// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
@@ -4320,7 +4329,13 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
             "an open activation of tenure {tenure:?} names a cut whose warm load the owner did not decide"
         );
         if serving.owner.warm_committed() {
-            world.events.push(Event::Loaded { tenure, cut });
+            let left_out = note.left_out();
+            let ended = Event::Loaded {
+                tenure,
+                cut,
+                left_out,
+            };
+            world.events.push(ended);
         }
     }
     world.loads.push(note);
