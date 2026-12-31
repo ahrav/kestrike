@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::super::super::statistics::StatisticsHandle;
 use super::cap::Capped;
-use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
+use super::counted::sealed::{Lived, readied};
+use super::counted::{asked, form_of, late_ns, logged, played, said, seated, stand, unattended};
 use super::inputs_tests::{admitted, given, refusal};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::loads_tape::{Road, restarted};
@@ -20,7 +21,7 @@ use super::phases::Ran;
 use super::record::{Attached, Provenance, cell_ended};
 use super::shipped::{
     Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, STORE_MS,
-    Seats, Sign, Sizes, counts, life,
+    Seats, Sign, Sizes, counts, life, near,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -159,12 +160,12 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
     }
 }
 
-struct Ground {
+pub(super) struct Ground {
     setup: Setup,
     mapped: NvmeBinding,
-    plan: Plan,
-    store: Behind,
-    marks: Marks,
+    pub(super) plan: Plan,
+    pub(super) store: Behind,
+    pub(super) marks: Marks,
     media: Option<Media>,
     turns: Vec<u64>,
 }
@@ -173,7 +174,7 @@ fn monotonic_ns() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
-fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
+pub(super) fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
     let mapped = entry(kind);
     let setup = bound(&mapped);
     let instance = owner_records(&setup).binding.instance.clone();
@@ -209,6 +210,17 @@ fn lived(
     load: &mut Load,
     (asks, kill): (&[Ask<'_>], bool),
 ) -> Tenure<Report> {
+    lived_keeping(ground, incarnation, load, (asks, kill), false).tenure
+}
+
+pub(super) fn lived_keeping(
+    ground: &mut Ground,
+    incarnation: u64,
+    load: &mut Load,
+    (asks, kill): (&[Ask<'_>], bool),
+    keeps: bool,
+) -> Lived {
+    let ahead = monotonic_ns().expect("a reading");
     let storage = ground
         .plan
         .storage(TestPlatform::heap(4096))
@@ -236,9 +248,10 @@ fn lived(
     let (card, far, wires) = Card::laid(&ground.plan);
     let control = Control::default();
     control.kill.store(kill, Ordering::Relaxed);
+    readied(load, &control, asks).expect("the load plans the life");
     let moved = || card.moved();
     let mut clocks = || Ok(ScriptedClock::trusted());
-    let tenure = beside(
+    let tenure = played(
         &control,
         (far, wires),
         (load, asks, unattended()),
@@ -266,15 +279,21 @@ fn lived(
             Card::close(lived.transport)?;
             Ok(lived.report)
         },
+        keeps,
     );
-    let tenure = tenure.expect("the load's thread returns");
+    let (tenure, rounds) = tenure.expect("the load's thread returns");
     assert_eq!(device.borrow().connects, 1, "{:?}", tenure.report);
     ground.turns = device.into_inner().turns;
-    tenure
+    Lived {
+        tenure,
+        rounds,
+        ahead,
+        command: super::loads::Flags::command(&control),
+    }
 }
 
 const KEYS: u64 = 8;
-const CLASSES: [Class; 2] = [
+pub(super) const CLASSES: [Class; 2] = [
     Class {
         metadata: 64,
         body: 4_096,
@@ -384,6 +403,12 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.dropped_by,
         ];
         assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
+        for (seconds, commands) in report.drive_seconds.iter().zip(&report.commands) {
+            let listed = seconds.as_array().expect("a list of seconds").iter();
+            let sizes = listed.flat_map(|second| (4..8).map(|at| second[at].as_u64()));
+            let written = sizes.sum::<Option<u64>>();
+            assert_eq!(written, commands["writes"]["count"].as_u64(), "{start}: {seconds}");
+        }
         for phase in &report.phase_work {
             let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
             let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
@@ -462,12 +487,12 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
     }
 }
 
-/// The plan holds 1,024 keys, so the owner evicts at least 140 of the 1,164 that the first life fills. The owner behind the
+/// The owner behind the
 /// stop answers each key that the first one answered, but for as many as were evicted.
 #[test]
 fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_answered() {
     let _memory = crate::host::plan::tests::holding_mib(330);
-    const LAID: u64 = 1_100;
+    const LAID: u64 = 1_092;
     const FILLS: u64 = 64;
     for kind in [DeviceKind::Hdd, DeviceKind::Nvme] {
         let _supplied = crate::storage::device::assume_supplies(kind);
@@ -494,7 +519,7 @@ fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_
                 assert_eq!((counts.0, counts.1), ("held", LAID + FILLS), "{kind:?}");
                 assert_eq!(counts.2 + counts.3, LAID + FILLS, "{kind:?}");
                 assert!(
-                    counts.2 <= SIZES.keys_max && evicted >= 140,
+                    counts.2 <= SIZES.keys_max && evicted >= 132,
                     "{kind:?} {counts:?}"
                 );
                 answered = counts.2;
@@ -815,6 +840,9 @@ fn each_wrong_word_of_the_shipped_owner_is_refused_by_its_name_ahead_of_any_file
         ("BESIDE_RELEASE", "{", "a JSON value"),
         ("COMPARE", "half", "whole or edges"),
         ("LISTING_MS", "1001", "0 to 1000"),
+        ("TTL_S", "0", "1 to 4294967"),
+        ("TTL_S", "4294968", "1 to 4294967"),
+        ("TTL_S", "6h", digits),
     ];
     for (name, word, rule) in words {
         let refused = format!("KESTRIKE_CELL_{name}: {word}: {rule}");
@@ -1159,7 +1187,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 42] = [
+const REACHES: [(&str, &str, &str); 43] = [
     (
         "shipped.rs",
         "owner.volume_disk",
@@ -1280,13 +1308,22 @@ const REACHES: [(&str, &str, &str); 42] = [
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),
     ("shipped.rs", "owner.report", "reads counters"),
+    (
+        "shipped.rs",
+        "owner.recovery_report",
+        "reads the count of a warm load once a life",
+    ),
     ("shipped.rs", "owner.serve_report", "reads counters"),
     (
         "shipped.rs",
         "owner.serving_window",
         "reads the window's start",
     ),
-    ("shipped.rs", "owner.storage", "reads the journal's log"),
+    (
+        "shipped.rs",
+        "owner.storage",
+        "reads the journal's log, and the pool's count once a life",
+    ),
     ("shipped.rs", "owner.volume_report", "reads counters"),
     (
         "shipped.rs",
@@ -1348,6 +1385,7 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "loads_tape.rs",
         "memory.rs",
         "peer.rs",
+        "counted/sealed.rs",
         "shipped.rs",
     ];
     let found: Vec<(String, String)> = (files.iter())
@@ -1442,4 +1480,40 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "// owner.poll(now)\nconst NOTE: &str = \"owner.poll(now)\"; seats.owner.is_some();";
     assert_eq!(reaches(quiet), std::collections::BTreeSet::new());
 }
+
+/// The value rules count a restart and a refill from the instant the start begins, and the arena's registration is a step of the start. A registration needs a device's host, so the case reads the order of the steps in the source.
+#[test]
+fn the_start_s_instant_is_read_once_the_arena_stands_and_ahead_of_its_registration() {
+    let source = crate::oracle::guard_tests::tokens(include_str!("shipped.rs")).concat();
+    let (_, start) = source.split_once("fndriven(").expect("the counted life");
+    let steps = [
+        "=plan.arena(",
+        "control.commanded();",
+        "ArenaRegistration::register(",
+        "life(Parts{",
+    ];
+    let places = steps.map(|step| {
+        let places: Vec<_> = start.match_indices(step).map(|(at, _)| at).collect();
+        assert_eq!(places.len(), 1, "{step}");
+        places[0]
+    });
+    assert!(places.is_sorted(), "{places:?}");
+}
+}
+
+/// Checks on the other node would read each body across the link between the two, so a set that spans both keeps them on
+/// the owner's. No set is refused for its nodes: one with nothing on the owner's keeps the product's choice.
+#[test]
+fn the_checks_stand_on_the_owner_s_node_where_its_set_spans_two() {
+    let node_of = |cpu: usize| Some(u32::from(cpu >= 96));
+    let checks = |picked: &[usize], set: &[usize], node: Option<u32>| {
+        near(picked, CpuSet::from_cpus(set).unwrap(), node, node_of)
+    };
+    let (far, both) = ([97, 98, 99], [4, 5, 6, 7, 97, 98, 99]);
+    assert_eq!(checks(&far, &both, Some(0)), [5, 6, 7]);
+    assert_eq!(checks(&far, &[5, 97, 98, 99], Some(0)), [5]);
+    assert_eq!(checks(&far, &both, Some(1)), far);
+    assert_eq!(checks(&[4, 5, 6], &both, Some(0)), [4, 5, 6]);
+    assert_eq!(checks(&far, &[96, 97, 98, 99], Some(0)), far);
+    assert_eq!(checks(&far, &both, None), far);
 }

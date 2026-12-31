@@ -826,11 +826,18 @@ impl Terminal {
     }
 }
 
-/// A handle to the live request [`FetchCore::wants`] selected for a DATA frame. [`FetchCore::data`] consumes the handle and rechecks the request against the frame and its current window.
+/// [`FetchCore::data`] consumes the handle and rechecks the request against the frame and its current window.
 #[derive(Debug)]
 pub struct Wanted {
     /// The request's table handle, packed by [`RequestId::wire`].
     request: u64,
+}
+
+impl From<RequestId> for Wanted {
+    #[inline]
+    fn from(id: RequestId) -> Self {
+        Self { request: id.wire() }
+    }
 }
 
 /// What the client waits on for its fetches: whether a frame is due now, and the earliest timer.
@@ -1076,7 +1083,7 @@ impl<'p> FetchCore<'p> {
         (fetch.fits(header, manifest)
             && self.held[entries(id, window).start + fetch.entry_of(header.index, window)]
                 .is_none())
-        .then_some(Wanted { request: id.wire() })
+        .then(|| id.into())
     }
 
     /// For a DATA `header` from `peer`, the returned pair identifies the GET request and the byte offset where the fragment payload belongs.

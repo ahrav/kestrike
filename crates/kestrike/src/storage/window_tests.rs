@@ -1516,6 +1516,47 @@ fn a_volume_of_one_place_makes_its_runs_from_the_queue_s_tail_and_opens_no_windo
 }
 
 #[test]
+fn a_volume_of_one_place_with_a_run_short_evicts_by_its_policy_while_an_ended_resident_stands() {
+    const SECOND_NS: u64 = 1_000_000_000;
+    let keys = 64_000;
+    let storage = joining_volume(keys + 1, keys, 64);
+    let work = || WorkBudget::new(1 << 20);
+    (0..keys - 1).for_each(|n| place(&storage, n, 1));
+    publish(&storage, numbered(keys - 1), 10 * SECOND_NS, &[1; 100]);
+    let mut stream = SplitMix64::new(14);
+    let mut drawn: Vec<usize> = (0..keys - 1).collect();
+    for at in (1..keys - 1).rev() {
+        drawn.swap(at, stream.below(at as u64 + 1) as usize);
+    }
+    for &n in &drawn[..760] {
+        invalidate(&storage, &numbered(n)).unwrap();
+    }
+    let _ = storage.certify(&mut work()).unwrap();
+    storage.service(&mut work()).unwrap();
+    storage.platform.ticks(&[Some(10 * SECOND_NS)]);
+    refuse_the_largest(&storage);
+    let at_rest = storage.domain_report().unwrap();
+    assert!(
+        storage.expired_in_place() == Some(1)
+            && at_rest.free_slots >= at_rest.min_free_slots
+            && at_rest.longest_run < at_rest.kept_run,
+        "premise: slots free, the run short and one resident ended: {at_rest:?}"
+    );
+    let least = storage.maintain_minimum();
+    let first = (0..8).find_map(|_| match storage.maintain(&mut WorkBudget::new(least)) {
+        Ok(Maintained::Open(report)) if report.headroom.ran => Some(report),
+        Ok(Maintained::Open(_)) => None,
+        other => panic!("a call ended {other:?}"),
+    });
+    let first = first.expect("a call at the least allowance that reaches the Headroom stage");
+    assert!(
+        first.evicted > 0 && storage.maintain_totals().placed == 0,
+        "the policy takes a victim in its first Headroom step, since its victims make the run on this \
+         volume. The wrong form holds the policy until the sweep has covered every slot: {first:?}"
+    );
+}
+
+#[test]
 fn a_call_s_report_names_a_resting_window_and_no_window_that_names_a_victim() {
     let storage = filled(&[11, 12, 21, 26]);
     let mut reader = storage.register().unwrap();

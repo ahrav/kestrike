@@ -26,7 +26,7 @@
 //! under a pacer that frees no more tokens than their answers take; a
 //! wake whose acquisition unwinds; and an unwind outside an acquisition.
 
-use crate::net::adapters::FRAGMENT;
+use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::datagram::{HEADER_LEN, PeerId};
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
@@ -41,7 +41,7 @@ use crate::net::serve::ServeConfig;
 use crate::net::upload::UploadOutcome;
 use crate::net::window_tests::cancel_frame;
 use crate::sim::round::Actor;
-use crate::storage::owner_fixture::{INTERPOSE_BEFORE_RETAIN, reserve};
+use crate::storage::owner_fixture::{INTERPOSE_BEFORE_RETAIN, last_read, reserve};
 use crate::storage::{Crc32c, RefusalReason, SubmitRefusal};
 
 use super::reads::pending_reads;
@@ -1371,6 +1371,109 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
                 && (sent.first()).is_some_and(|sent| (sent.kind, sent.request) == (Kind::Data, at))
                 && sent.iter().all(|sent| sent.kind != Kind::Parked),
             "the wake empties the answer queued in its turn ({held}), and the read's DATA leaves next: {sent:?}"
+        );
+    });
+}
+
+/// A wake that finds no room for its record's bytes empties the request's
+/// queued answer as a wake into a read does. An older object is published
+/// and the owner counts its GETs by bytes, 30,000 at once. A request of
+/// client 1 parks behind the open upload under the one-token pacer. A read
+/// of the older object, 25,088 bytes, stands at the device, so the record
+/// the upload publishes, 16,384 bytes of body, passes the limit beside it.
+/// A frame of the parked request arrives in every turn, so an answer stands
+/// queued behind the pacer in the turn that publishes the fill. That turn's
+/// wake takes the request out of the park and into the list of the GETs
+/// that wait for bytes, and no PARKED frame leaves for it in the 60 turns
+/// behind the wake, in which no frame of it arrives. The standing read then
+/// ends, and the request reads the published record.
+#[test]
+fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
+    scene_with(PACED, &PRINCIPALS, |mut scene| {
+        let older = payload(3 * FRAGMENT - 100, 17);
+        let first = upload(&mut scene, 7, &older, 30_000_000);
+        let mut next = 0;
+        for _ in 0..4_000 {
+            if scene.clients[0].put_outcome(first).is_some() {
+                break;
+            }
+            let start = next as usize * FRAGMENT;
+            let piece = &older[start.min(older.len())..older.len().min(start + FRAGMENT)];
+            if !piece.is_empty() && scene.clients[0].supply(first, next, piece).is_ok() {
+                next += 1;
+            } else {
+                super::drive(&mut scene, 1);
+            }
+        }
+        assert_eq!(
+            scene.clients[0].put_outcome(first),
+            Some(UploadOutcome::Published),
+            "premise: the older object publishes"
+        );
+        assert!(
+            scene.clients[0].retire(first),
+            "premise: its upload retires"
+        );
+        for _ in 0..4_000 {
+            let census = scene.owner.census();
+            if census.active + census.draining == 0 {
+                break;
+            }
+            super::drive(&mut scene, 1);
+        }
+        scene.owner.bound_gets(Some(30_000));
+        let (put, object) = open_upload(&mut scene);
+        let at = own_request(&mut scene);
+        let parking = scene.get(1, at, NAME);
+        scene.inject(1, &parking);
+        let sent = sent_in(&mut scene, 30);
+        assert!(
+            sent.len() == 1 && answers(&sent[0], at) && parked(&scene) == 1,
+            "premise: the GET parked and drew its answer: {sent:?}"
+        );
+        scene.refresh(0);
+        let standing = scene.get(0, request(3, 64), 7);
+        scene.inject(0, &standing);
+        scene.polls(2);
+        let token =
+            last_read(&scene.control).expect("premise: the older object's GET starts its read");
+        scene.control.hold(token);
+        assert_eq!(
+            scene.owner.gets_out(),
+            (1, 25_088, 2),
+            "premise: one read stands at the device with its record's bytes"
+        );
+        finish_upload(&mut scene, put, &object);
+        let mut woke = None;
+        for _ in 0..400 {
+            let before = scene.owner.report();
+            let duplicate = scene.get(1, at, NAME);
+            scene.inject(1, &duplicate);
+            let sent = sent_in(&mut scene, 1);
+            if parked(&scene) == 0 {
+                let (queued, shared, ..) = counts(&scene, &before);
+                woke = Some((queued + shared, sent));
+                break;
+            }
+        }
+        let (held, mut sent) = woke.expect("premise: the fill published and woke the GET");
+        assert_eq!(
+            (held, scene.owner.get_waits()),
+            (1, [1, 0]),
+            "premise: an answer stood queued in the wake's turn, and the woken GET waits for its bytes"
+        );
+        sent.extend(sent_in(&mut scene, 60));
+        assert!(
+            sent.iter().all(|sent| sent.kind != Kind::Parked),
+            "the wake empties the answer queued in its turn: {sent:?}"
+        );
+        scene.control.release(token);
+        let sent = sent_in(&mut scene, 400);
+        assert!(
+            scene.owner.get_waits() == [0, 0]
+                && (sent.iter()).any(|sent| (sent.kind, sent.request) == (Kind::Data, at))
+                && sent.iter().all(|sent| sent.kind != Kind::Error),
+            "the request leaves the list behind the standing read's bytes and reads its record: {sent:?}"
         );
     });
 }

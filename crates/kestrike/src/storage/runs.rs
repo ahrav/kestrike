@@ -15,6 +15,7 @@ pub(super) struct RunWords {
     pub(super) refused_run: AtomicU64,
     pub(super) pressed: AtomicBool,
     pub(super) taken: AtomicU64,
+    pub(super) large_places: AtomicU32,
 }
 
 impl RunWords {
@@ -25,6 +26,7 @@ impl RunWords {
             refused_run: AtomicU64::new(0),
             pressed: AtomicBool::new(false),
             taken: AtomicU64::new(0),
+            large_places: AtomicU32::new(u32::MAX),
         }
     }
 }
@@ -92,6 +94,7 @@ pub(super) struct Reading {
     pub(super) loose: u64,
     pub(super) waiting: u64,
     pub(super) most: u64,
+    pub(super) large_places: u64,
     pub(super) now_us: u64,
 }
 
@@ -106,7 +109,7 @@ struct Goal {
     quiet_us: u64,
     taken: u64,
     seen: u64,
-    asked: bool,
+    asked: u64,
     dry: bool,
 }
 
@@ -116,7 +119,9 @@ impl Goal {
             (self.kept, self.runs) = (at.kept, 0);
             (self.taken, self.seen) = (at.taken, at.taken);
         }
-        self.asked |= at.waiting > 0 && at.free == 0;
+        if at.free == 0 {
+            self.asked = self.asked.max(at.waiting);
+        }
         self.dry |= at.free == 0;
         if at.waiting > 0 || at.taken != self.seen {
             (self.quiet_us, self.seen) = (at.now_us, at.taken);
@@ -140,8 +145,9 @@ impl Goal {
     fn turn(&mut self, at: &Reading) {
         let used = at.taken.wrapping_sub(self.taken);
         let again = self.runs == 0 || used > 1 || at.waiting > 0;
-        if self.asked && again {
-            self.runs = (2 * self.runs).max(1);
+        if self.asked > 0 && again {
+            let start = self.asked.min(at.large_places).max(1);
+            self.runs = (2 * self.runs).max(start);
         } else if !self.dry {
             let half = self.runs / 2;
             self.runs = match half > 1 {
@@ -151,7 +157,7 @@ impl Goal {
         }
         self.length_us = at.now_us.saturating_sub(self.began_us);
         (self.from, self.end, self.taken) = (at.tail, 0, at.taken);
-        (self.asked, self.dry) = (false, false);
+        (self.asked, self.dry) = (0, false);
     }
 }
 
@@ -184,7 +190,7 @@ impl Ahead {
                 quiet_us: 0,
                 taken: 0,
                 seen: 0,
-                asked: false,
+                asked: 0,
                 dry: false,
             },
             flying: Flying {

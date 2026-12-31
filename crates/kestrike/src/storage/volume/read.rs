@@ -1292,6 +1292,15 @@ impl Command {
     }
 }
 
+/// The windows of each read command of a record whose read ends at `end`: `windows`, or `fine`'s second count where the
+/// record reaches past its first count of bytes. `end` stands from the read's start, so all its commands have one answer.
+pub(super) fn windows_of(windows: u32, fine: Option<(u64, u32)>, end: u64) -> u32 {
+    fine.map_or(
+        windows,
+        |(from, fine)| if end > from { fine } else { windows },
+    )
+}
+
 /// Read command geometry in whole windows. The first command's required extent includes the window containing the first payload byte under the largest local header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadSpan {
@@ -1330,7 +1339,7 @@ impl ReadSpan {
         self.needed
     }
 
-    /// READ-EDGES holds when reads and writes start at the record boundary, the read length is a multiple of the write length, and only the record end shortens a command: every edge of a read command then lies on an edge of a write command of its record or at the record's end.
+    /// READ-EDGES holds when reads and writes start at the record boundary, the read length is a multiple of the write length, and only the record end shortens a command: every edge of a read command then lies on an edge of a write command of its record or at the record's end. A record that leaves in commands of a part of a buffer (`KindFacts::fine_cut`) has more read edges: there every edge of a write command lies on an edge of a read command.
     ///
     /// `meeting` returns the read length in windows and the write length in bytes. When `write_max` limits the write length, `meeting` rounds the read capacity down first to whole writes, then to whole windows. The second rounding preserves the write boundary when `chunk_len` divides the whole-write byte count.
     pub(crate) fn meeting(&self, chunk_len: u32, write_max: u32) -> (u32, u32) {

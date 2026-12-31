@@ -1,7 +1,5 @@
-//! A failed start of the linked ENA driver keeps each ring the device may
-//! still reach reserved and each posted buffer out of the receive pool, and
-//! the port's stop releases the ring reservations and returns the buffers to
-//! the receive pool.
+//! After a failed ENA start, the port's stop returns each posted buffer to the
+//! receive pool.
 //!
 //! The crate compiles this module only where the linked driver defines the
 //! start's mark, under `cfg(spdk_sys_ena_start_marked)`.
@@ -26,6 +24,7 @@ struct Reading {
     stop: i32,
     zones_kept_behind_the_stop: i32,
     buffers_out_behind_the_stop: u32,
+    rings_kept_behind_the_close: u32,
 }
 
 fn reading(binary: &Path, word: &str) -> Reading {
@@ -54,6 +53,7 @@ fn reading(binary: &Path, word: &str) -> Reading {
         stop: number("stop").parse().unwrap(),
         zones_kept_behind_the_stop: number("zones-kept-behind-the-stop").parse().unwrap(),
         buffers_out_behind_the_stop: number("buffers-out-behind-the-stop").parse().unwrap(),
+        rings_kept_behind_the_close: number("rings-kept-behind-the-close").parse().unwrap(),
     }
 }
 
@@ -114,8 +114,7 @@ const ROWS: [Row; 4] = [
 
 /// On each row the start returns its error, each ring the device holds names
 /// a reserved zone, and the buffers out of the pool are the buffers the
-/// device holds. The stop that follows returns zero, with the start's zones
-/// freed and every buffer back in the pool.
+/// device holds. The port's stop returns the posted buffers to the receive pool.
 #[test]
 fn a_failed_start_keeps_what_the_device_may_hold_until_the_stop() {
     let out = Path::new(env!("OUT_DIR"));
@@ -135,8 +134,9 @@ fn a_failed_start_keeps_what_the_device_may_hold_until_the_stop() {
                 buffers_out: row.buffers_held,
                 zones_kept: row.zones_kept,
                 stop: 0,
-                zones_kept_behind_the_stop: 0,
+                zones_kept_behind_the_stop: row.zones_kept,
                 buffers_out_behind_the_stop: 0,
+                rings_kept_behind_the_close: 0,
             },
             "the word {}: {}",
             row.word,
