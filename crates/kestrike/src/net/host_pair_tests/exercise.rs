@@ -10684,7 +10684,9 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
 ///
 /// The signal is sent inside the minute or not at all ([`signal_in`]), under a clock of the case's own,
 /// so that the case waits for nothing. The wait pauses to the minute's first second and looks at the
-/// clock again, so a clock that stepped back is waited out; the checks run inside the minute, the
+/// clock again: a reading that still stands ahead of the minute is paused on, inside the wait's
+/// bound of 2,100 s in all, and a reading of 0, or one behind the reading ahead of it, as a clock
+/// that stepped back gives, ends the kill with a line of its own. The checks run inside the minute, the
 /// signal behind them, and the row holds the second read behind the signal. A minute that has passed
 /// when the wait would start sends nothing and runs no check. Checks that end in the minute's last
 /// 10 s or behind it send nothing, and the reservation they made is ended; so do checks behind which
