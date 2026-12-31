@@ -1647,11 +1647,10 @@ fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_i
 /// changed one of a draw reaches the owner. Where the owner stood still, a sound copy of the fragment can come in the same
 /// receive call or in a later call of the same turn. The copy of the same call takes the place of the changed fragment,
 /// whose body the owner declines unread. A body of one fragment is the exception: the owner checks its fragments itself at
-/// the end of their group, so it
-/// can refuse the changed one beside a copy of the same call. The copy of a later call can come ahead of the check of the
-/// body or behind it. Each draw holds the owner's counts to that. Beside a copy or a decline a refusal is no evidence of
-/// its own, so the case draws again until the changed fragment stood alone in its turn and the owner declined nothing.
-/// The one refusal is then the changed fragment's: an owner that stored it fails the gets.
+/// the end of their group, so it can refuse the changed one beside a copy of the same call. The copy of a later call can
+/// come ahead of the check of the body or behind it. Each draw holds the owner's counts to that. Beside a copy or a decline
+/// a refusal is no evidence of its own, so the case draws again until the changed fragment stood alone in its turn and the
+/// owner declined nothing. The one refusal is then the changed fragment's: an owner that stored it fails the gets.
 #[test]
 fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
     const AT: u64 = 5_000_000;
