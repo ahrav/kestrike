@@ -1469,7 +1469,7 @@ is not the last holds a byte and ends at no line feed, the tool writes one
 line feed behind it, on standard output and in the judged text alike and
 ahead of the stream's standard-error section, so the next stream's first line
 starts at a line's start. The calls of one stream, and the two calls of a
-listing, share one file, and between two of them the tool writes one line feed
+listing, share one file, open for appending, and between two of them the tool writes one line feed
 into that file, behind the read of the one call's end and ahead of the start
 of the next, where the file holds a byte and its last byte is no line feed: a
 call's open last line does not stand on one line with the next call's first
@@ -1622,7 +1622,7 @@ the error: the line goes to standard error in pieces, each once a `poll`
 that does not wait reports that the stream takes data. The tool writes each of
 its two streams, where the stream is a pipe, through a second open of that
 pipe that does not block, so neither this line nor a piece of the run's output
-waits in a write where another writer takes the room between the `poll` and
+waits for room in a write where another writer takes it between the `poll` and
 the write, and the caller's descriptor keeps its file status flags. It makes no
 second open of a stream that is no pipe, where its descriptors have no entry
 under `/proc`, and where the open is refused, as of a pipe that another user
@@ -7260,7 +7260,13 @@ the library's test executable, which the row does not run:
 `cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them, as
 the workspace suite does. The cases of the row
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. The TLC row runs `--lib --test tools` and names the runner
+which no row names. They also use helpers of
+`crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
+`crates/kestrike-tools/tests/pre_push_checks/push.rs` and
+`crates/kestrike-tools/tests/process_support/`, and the tool opens a caller's
+pipe through `crates/kestrike-tools/src/tla_check/second_open.rs`. A change to
+one of these alone does not start the suite row: run the row's command by hand
+behind it. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
 A change to that helper alone does not select the TLC hook row. The workspace test job
