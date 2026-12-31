@@ -1147,6 +1147,9 @@ pub(crate) fn routes<'v>(
 /// One rule of a rule listing: the members the binder decides from.
 #[derive(Debug)]
 pub(crate) struct Rule<'v> {
+    /// The member `priority`, the rule's place among the rules of its
+    /// family. Several rules can stand at one priority.
+    pub(crate) priority: u32,
     /// The member `src`: `all`, `0` or an address.
     pub(crate) source: &'v str,
     /// The member `dst`, which a rule to every destination does not hold.
@@ -1179,9 +1182,7 @@ impl<'v> Rule<'v> {
             Some(Value::Number(priority)) => u32::try_from(*priority).ok(),
             _ => None,
         };
-        if priority.is_none() {
-            return Err(Refusal::Rule("priority"));
-        }
+        let priority = priority.ok_or(Refusal::Rule("priority"))?;
         // A rule that looks no table up holds no `table`, and one that does holds the table's
         // number.
         let table = string("table")?;
@@ -1195,6 +1196,7 @@ impl<'v> Rule<'v> {
             Some(_) => Err(Refusal::Rule(name)),
         };
         Ok(Self {
+            priority,
             source: string("src")?.ok_or(Refusal::Rule("src"))?,
             destination: string("dst")?,
             incoming: string("iif")?,

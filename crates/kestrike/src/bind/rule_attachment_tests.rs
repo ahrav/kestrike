@@ -133,6 +133,12 @@ fn refused(detail: &'static str) -> Captured {
 /// a rule whose name the fixture's other device holds as its name; and
 /// one whose name that device holds as an alternative name, where a hold
 /// against a link's name alone would refuse.
+///
+/// A mark on one selector excuses no other. A rule whose `iif` carries
+/// the kernel's mark and whose `oif` no link holds refuses with `rules`,
+/// and so does the rule the other way round, where a judgment that took
+/// a mark on either selector for the whole rule gives the state. The
+/// control carries the mark on both.
 #[test]
 fn an_ipv4_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
     let alone = captured(|_| {});
@@ -159,6 +165,16 @@ fn an_ipv4_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
         [alone.clone(), alone.clone(), alone.clone(), alone.clone()],
         "(the two with the kernel's mark of a detached name; a rule whose name the fixture's \
          other device holds, by `iif` and by `oif`)"
+    );
+    assert_eq!(
+        [
+            beside("32765:\tfrom all iif uplink0 [detached] oif uplink1 lookup 7"),
+            beside("32765:\tfrom all iif uplink1 oif uplink0 [detached] lookup 7"),
+            beside("32765:\tfrom all iif uplink0 [detached] oif uplink1 [detached] lookup 7"),
+        ],
+        [refused("rules"), refused("rules"), alone.clone()],
+        "(a rule with the mark on its `iif` and a name no link holds as its `oif`; the same the \
+         other way round; the control with the mark on both)"
     );
     let [ens5, ens6] = own_links();
     let renamed = [ens5.altname("uplink0"), ens6];
@@ -198,6 +214,10 @@ fn an_ipv4_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
 #[test]
 fn a_name_an_ipv4_rule_selects_by_is_held_whole_and_its_mark_is_a_member() {
     let alone = captured(|_| {});
+    assert!(
+        alone.iter().all(Result::is_ok),
+        "premise: the fixture's ENI is captured on both hosts: {alone:?}"
+    );
     let [ens5, ens6] = own_links();
     let beside = |line: &'static str, rule: Rule, links: Vec<Link>| {
         captured(move |kernel| {
@@ -252,6 +272,10 @@ fn a_name_an_ipv4_rule_selects_by_is_held_whole_and_its_mark_is_a_member() {
 #[test]
 fn an_ipv4_rule_by_a_name_of_the_eni_s_link_in_the_rules_own_listing_refuses_the_capture() {
     let alone = captured(|_| {});
+    assert!(
+        alone.iter().all(Result::is_ok),
+        "premise: the fixture's ENI is captured on both hosts: {alone:?}"
+    );
     let [ens5, ens6] = own_links();
     let gained = [ens5.clone(), ens6.clone().altname("uplink0")];
     let elsewhere = [ens5.altname("uplink0"), ens6];
@@ -275,6 +299,59 @@ fn an_ipv4_rule_by_a_name_of_the_eni_s_link_in_the_rules_own_listing_refuses_the
         whole: true,
     };
     assert_eq!(listed, [expected.clone(), expected]);
+}
+
+/// The class of rules on each of the two hosts where it reads whole and
+/// lists `listed`.
+fn whole(listed: &[&str]) -> [EniClass; 2] {
+    let class = EniClass {
+        listed: listed.iter().map(|&rule| rule.to_owned()).collect(),
+        whole: true,
+    };
+    [class.clone(), class]
+}
+
+/// A rule by the ENI's name that the JSON listing alone shows stands in
+/// the class of rules. The capture's two listings of the IPv4 rules are
+/// two processes, and a rule that arrives between them stands in the
+/// later one alone: here the printed listing holds the kernel's three
+/// rules and the JSON listing a rule by `ens6` as well. The capture
+/// refuses with `rules`, and the class lists the rule by its members. A
+/// class that passed a rule of the JSON listing over for its name, on
+/// the forecast that a printed line lists it, reads whole with no entry,
+/// which the binder's program prints as `none` beside the refusal. The
+/// control: the same rule in both listings stands in the class once, as
+/// its printed line.
+#[test]
+fn a_rule_by_the_eni_s_name_that_the_json_listing_alone_shows_stands_in_the_class_of_rules() {
+    let later = |kernel: &FakeKernel| set(kernel, READ4[1], Some(listed(rule().iif("ens6"))));
+    assert_eq!(captured(later), refused("rules"));
+    assert_eq!(
+        classed(later),
+        whole(&["priority 32765 src all iif ens6 table 7 protocol 0"])
+    );
+    assert_eq!(
+        classed(|kernel| hold(kernel, "32765:\tfrom all iif ens6 lookup 7")),
+        whole(&["32765: from all iif ens6 lookup 7"]),
+        "the control: both listings show the rule"
+    );
+}
+
+/// A rule that a listed printed line shows stands in the class of rules
+/// once. A rule from the ENI's own address by a name that no link holds
+/// is listed as its printed line, for the address, and refuses by its
+/// JSON object as well, for the name. The class lists it once, as the
+/// line. A class that passed a rule of the JSON listing over only where
+/// its `iif` or `oif` holds a word of the ENI's names lists this rule a
+/// second time, member by member.
+#[test]
+fn a_rule_from_the_eni_s_address_by_a_name_no_link_holds_stands_in_the_class_of_rules_once() {
+    let lost = "32765:\tfrom 10.0.1.5 iif uplink0 lookup 7";
+    assert_eq!(captured(|kernel| hold(kernel, lost)), refused("rules"));
+    assert_eq!(
+        classed(|kernel| hold(kernel, lost)),
+        whole(&["32765: from 10.0.1.5 iif uplink0 lookup 7"])
+    );
 }
 
 /// The listing of the links and the IPv4 rules is held to the closed

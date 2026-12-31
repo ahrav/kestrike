@@ -873,12 +873,13 @@ impl Listings {
         );
         selected.sort_unstable();
         let own = |address: &str| selected.binary_search(&address).is_ok();
-        let naming = (rules.iter())
+        let naming: Vec<String> = (rules.iter())
             .filter(|rule| names_device(rule, &names, own))
-            .map(|rule| rule.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
-        let (ruled4, rules4) = self.classes4(device.as_ref(), &names);
+            .map(|rule| rule.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        let (ruled4, rules4) = self.classes4(device.as_ref(), &naming);
         classes.rules.whole = led && device.is_some() && ruled4 && ruled6;
-        classes.rules.listed = naming.chain(rules4).chain(rules6).collect();
+        classes.rules.listed = (naming.into_iter()).chain(rules4).chain(rules6).collect();
         (classes.defaults.whole, classes.tables.whole) = (whole, whole);
         classes
     }
@@ -891,14 +892,22 @@ impl Listings {
     /// shows it member by member, and whether those rules were read
     /// whole. `device` is the device's address listing where it was read,
     /// which gives the device's interface index and its alternative
-    /// names, and `names` the words the printed lines were held against:
-    /// a rule whose `iif` or `oif` holds one of those words stands among
-    /// the printed lines and is not listed a second time. Where the
+    /// names, and `printed` the printed lines the class lists, each with
+    /// one space between two words: a rule that one of those lines shows
+    /// ([`shows`]) stands in the class as that line and is not listed a
+    /// second time. The two listings are two processes, so a rule of this
+    /// listing that no listed line shows is listed by its members,
+    /// whatever its name: the class then holds each rule that refused the
+    /// capture. Where the
     /// listing is outside the closed form or holds a rule outside its
     /// row, no rule is listed; where it holds a link outside its row or
     /// no link at the index, the rules read are listed all the same, by
     /// the address listing's names, and do not count as read whole.
-    fn classes4(&self, device: Option<&listing::Addressed>, names: &[&str]) -> (bool, Vec<String>) {
+    fn classes4(
+        &self,
+        device: Option<&listing::Addressed>,
+        printed: &[String],
+    ) -> (bool, Vec<String>) {
         let Some(Ok([links, rules])) = self.rules4.as_deref().map(listing::arrays) else {
             return (false, Vec::new());
         };
@@ -910,16 +919,12 @@ impl Listings {
         let own = device
             .zip(links.as_deref())
             .and_then(|(device, links)| (links.iter()).find(|link| link.index == device.index));
-        let printed = |rule: &listing::Rule<'_>| {
-            let selected = [rule.incoming, rule.outgoing].into_iter().flatten();
-            (selected.flat_map(str::split_ascii_whitespace)).any(|word| names.contains(&word))
-        };
         let listed = (rules.iter())
             .filter(|rule| {
                 selects(rule, &self.netdev, altnames, own, None)
                     || links.as_deref().is_some_and(|links| unheld(rule, links))
             })
-            .filter(|rule| !printed(rule))
+            .filter(|rule| !printed.iter().any(|line| shows(line, rule)))
             .map(listing::Rule::words);
         (own.is_some(), listed.collect())
     }
@@ -3108,6 +3113,33 @@ fn ipv4_rules(output: &str, index: u32, netdev: &str, altnames: &[String]) -> Re
         return Err(EniError::Unverifiable("rules"));
     }
     Ok(())
+}
+
+/// Whether `line`, a printed IPv4 rule, shows `rule`, a rule of the JSON
+/// listing of the IPv4 rules: the line leads with the rule's priority,
+/// and for each of `iif` and `oif` that the rule holds, the line holds
+/// that word with the words of the rule's name directly behind it. The
+/// priority and the words of the name a rule selects by are what the
+/// tool prints in both forms. The match is one of words, and several
+/// rules can stand at one priority: the line of one of them shows
+/// another as well where it holds the words of that rule's `iif` and
+/// `oif`, as the lines of two rules that differ in their source or
+/// their table do, and as the line of a name with white space does for
+/// a shorter name that the same words follow. A class that lists one
+/// such rule as its line then lists the other by no members.
+fn shows(line: &str, rule: &listing::Rule<'_>) -> bool {
+    let words: Vec<&str> = line.split_ascii_whitespace().collect();
+    let leads = (words.first())
+        .and_then(|first| first.strip_suffix(':'))
+        .is_some_and(|digits| digits.parse().ok() == Some(rule.priority));
+    let selected = |selector: &str, name: Option<&str>| {
+        name.is_none_or(|name| {
+            let name: Vec<&str> = name.split_ascii_whitespace().collect();
+            (words.windows(name.len() + 1))
+                .any(|window| window[0] == selector && window[1..] == name[..])
+        })
+    };
+    leads && selected("iif", rule.incoming) && selected("oif", rule.outgoing)
 }
 
 /// Whether `rule`, of either family, is attached to a device by a name

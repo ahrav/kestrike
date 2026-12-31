@@ -71,12 +71,12 @@ fn list(kernel: &FakeKernel, rule: Rule) {
 
 /// Scripts `kernel` to list the fixture's two devices for the capture's
 /// program of the links and the IPv4 rules, its other device `ens5` with
-/// the alternative name `name`: a holder of a name that a control's rule
-/// selects by.
-fn hold(kernel: &FakeKernel, name: &str) {
+/// the alternative name `name` and the ENI as `eni` shows it: a holder of
+/// a name that a rule selects by.
+fn hold(kernel: &FakeKernel, name: &str, eni: &Link) {
     let links = [
         Link::ether(5, "ens5", "0a:00:00:00:00:01").altname(name),
-        fake_links::ens6(),
+        eni.clone(),
     ];
     let listed = Some(fake_links::json_numeric(&links));
     (kernel.outputs.borrow_mut()).insert(READ4[0].to_owned(), listed);
@@ -115,7 +115,12 @@ fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
 /// which the capture reads word by word. A rule that selects by the ENI's
 /// alternative name `up link` refuses the capture with `rules`, and so does
 /// a rule that holds the name's later word alone, `iif link`: the capture
-/// holds a rule's line against each word of each alternative name. The
+/// holds a rule's line against each word of each alternative name. In
+/// that row the host's other device holds the name `link`, so the rule
+/// is attached to a name that a link holds and selects by no name of the
+/// ENI held whole: the words of its printed line alone refuse it, and a
+/// capture that held a line against an alternative name whole, or against
+/// its first word, gives its state. The
 /// control: beside a link with no such name the same rules name no name
 /// of the ENI, and the capture gives its state, where the host's other
 /// device holds the name each rule selects by. The rule's name stands
@@ -132,13 +137,13 @@ fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture()
             captured_on(link, rules, |_, kernel| {
                 list(kernel, Rule::lookup(32765, 100).protocol(0).iif(name));
                 if held {
-                    hold(kernel, name);
+                    hold(kernel, name, link);
                 }
             })
         };
         assert_eq!(beside(&fake_links::ens6(), true), Ok(()));
         assert_eq!(
-            beside(&fake_links::ens6().altname("up link"), false),
+            beside(&fake_links::ens6().altname("up link"), name == "link"),
             Err(EniError::Unverifiable("rules")),
             "{rules}"
         );
@@ -166,7 +171,7 @@ fn an_alternative_name_with_a_line_feed_refuses_the_capture_with_text() {
     };
     let control = captured_on(&fake_links::ens6(), rules, |_, kernel| {
         named(kernel);
-        hold(kernel, "\n7:");
+        hold(kernel, "\n7:", &fake_links::ens6());
     });
     assert_eq!(control, Ok(()));
     let link = fake_links::ens6().altname("\n7:");
@@ -249,7 +254,7 @@ fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
     let named = |kernel: &FakeKernel| list(kernel, Rule::lookup(32765, 7).protocol(0).iif("  "));
     let control = captured_on(&fake_links::ens6(), rules, |_, kernel| {
         named(kernel);
-        hold(kernel, "  ");
+        hold(kernel, "  ", &fake_links::ens6());
     });
     assert_eq!(control, Ok(()));
     for name in ["  ", "\t", ""] {
@@ -271,7 +276,7 @@ fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
         kernel.outputs.borrow_mut().insert(RULES.into(), listed);
         named(&kernel);
         if held {
-            hold(&kernel, "  ");
+            hold(&kernel, "  ", &fake_links::ens6());
         }
         let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
         (state.map(drop), kept.classes())

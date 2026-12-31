@@ -1162,8 +1162,9 @@ its priority, as its line prints, a rule of either family by its
 `iif` or `oif` and an IPv6 rule by its `src` or `dst`, as
 stated above, each by its members, with each rule of either family
 attached to a name that no listed
-device holds; an IPv4 rule that both of its listings show for a name
-is listed once, as its line. The class of rules can list a rule of the kernel's own:
+device holds; an IPv4 rule whose printed line is listed stands there
+once, as that line, and one that its JSON listing alone shows stands
+by its members. The class of rules can list a rule of the kernel's own:
 a word of one of the ENI's altnames that such a rule holds names the
 ENI there, as `main` of the altname `up main` stands in
 `32766: from all lookup main`, and a bind refuses with `rules` while
