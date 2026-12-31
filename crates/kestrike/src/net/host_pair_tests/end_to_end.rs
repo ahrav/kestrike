@@ -22,7 +22,8 @@
 //! no line end comes; at the pipe's end; and at the latest at the end of the test process. A
 //! later write of the program then meets a closed pipe, which can end it by SIGPIPE. A row of
 //! the targets file that the pair program printed no line for fails the case behind the
-//! comparison, which names the row.
+//! comparison, which names the row. A comparison that ended at status 0 passes the case only
+//! behind the closing line of CLOSING LINE HELD.
 //!
 //! The inputs are the variables `KESTRIKE_END_TO_END_` with the names of [`INPUTS`], eleven
 //! in all: the built program; its settings file, which holds the credential and which the
@@ -65,6 +66,14 @@
 //!   two reads is not seen, nor one that changes behind its second read. Where a child, a
 //!   missing row or a missing closing line failed the case, that failure stands and no second
 //!   read is made.
+//! - CLOSING LINE HELD: behind a comparison that ended at status 0 the case passes only where
+//!   the comparison's output holds exactly one line that opens with `COMPARED` and a space,
+//!   that line is the output's last, the text behind the word reads as JSON, and its `rows`
+//!   and its `clear` are each the count of the record's rows. It fails otherwise, by the
+//!   count of such lines, by the reader's error or by the two values that the line states.
+//!   The case reads no `COMPARE` line and repeats no arithmetic of the comparison. The tool
+//!   takes its closing line and its status from one count, so the line fails the case under
+//!   a tools binary whose status and report disagree, a faulty one or a foreign one.
 //! - WHOLE TRANSCRIPT: a child's standard output is its transcript only where the read
 //!   reached the pipe's end over lines of UTF-8 text and at most [`TRANSCRIPT_BYTES`] bytes.
 //!   A line that is no UTF-8 text, a read that fails and a transcript of more bytes each
@@ -85,7 +94,9 @@
 //!   not start by the child's name and the error; and a child that printed no line it owes
 //!   by the child's name and what it printed: the program's counts of `statuses` lines and
 //!   of digest lines, the rows that the pair program printed no line for with the
-//!   comparison's end, and for the comparison that it printed no closing line.
+//!   comparison's end, and for the comparison that it printed no closing line, the count of
+//!   its closing lines where they are not one line that ends its output, or what its closing
+//!   line states.
 //! - NO SIGNAL TO THE PROGRAM: the program holds a device, parks for good behind a contained
 //!   start or stop, and is ended by a signal with no stop of its port. Where it outlives its
 //!   share or its transcript is not whole, the case sends it no signal and makes one look at
@@ -446,8 +457,27 @@ fn held(
         let ended = compared.map_or_else(|failed| failed.said, |_| "the comparison passed".into());
         return Err(format!("measure-pair printed no line for {left_out:?}; {ended}").into());
     }
-    if !compared?.iter().any(|line| line.starts_with("COMPARED {")) {
-        return Err("measure-compare printed no closing line".to_owned().into());
+    // CLOSING LINE HELD: one closing line, the last line of the comparison's output, whose
+    // `rows` and `clear` are each the count of the record's rows.
+    let report = compared?;
+    let closes = |line: &&String| line.starts_with("COMPARED ");
+    let (lines, last) = (report.iter().filter(closes).count(), report.last());
+    let closing = match (lines, last.and_then(|line| line.strip_prefix("COMPARED "))) {
+        (0, _) => return Err("measure-compare printed no closing line".to_owned().into()),
+        (1, Some(closing)) => closing,
+        _ => {
+            let owed = "where it owes one, as its last line";
+            return Err(format!("measure-compare printed {lines} closing lines, {owed}").into());
+        }
+    };
+    let closing: serde_json::Value = serde_json::from_str(closing)
+        .map_err(|error| format!("measure-compare's closing line is no JSON text: {error}"))?;
+    let owed = serde_json::json!(recorded["rows"].as_array().map_or(0, Vec::len));
+    let (rows, clear) = (&closing["rows"], &closing["clear"]);
+    if *rows != owed || *clear != owed {
+        let stated = format!("measure-compare's closing line states rows {rows} and clear {clear}");
+        let owed = format!("states {owed} for each, the count of the record's rows");
+        return Err(format!("{stated}, where a run that passes {owed}").into());
     }
     // INPUTS HELD: the comparison, the last child, has ended, and its closing line was found.
     // Each file is read again in turn and held to the SHA-256 of its first read.
@@ -652,13 +682,39 @@ fn a_passing_run_starts_its_three_children_in_turn_and_relays_each_line() {
 /// comparison's name, its status and the file of its error stream: a worse run. A row of the
 /// targets file that the pair program printed no line for fails the case behind the
 /// comparison by the row's name, where the comparison ends at status 1 and also where one
-/// ends at status 0. Each run states no digest of the owner's, and starts the program with
+/// ends at status 0. CLOSING LINE HELD: a comparison that ends at status 0 fails the case as
+/// well where its output does not close with one line that says the run passed: the worse
+/// run's report, whose closing line counts one clear row of two; the passing report with a
+/// closing line that counts one row, clear, under the record's two, with its closing line
+/// twice, with its closing line ahead of its `COMPARE` lines, and with that line cut ahead
+/// of its last brace. Each run states no digest of the owner's, and starts the program with
 /// two words.
 #[test]
 fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_the_report() {
     let short = format!("{}\n", PASSING.lines().next().unwrap());
     let failed = "measure-compare ended at exit status: 1; its error stream is ";
     let left_out = "measure-pair printed no line for [\"io2-served.hit-throughput\"]; ";
+    // The passing report's `COMPARE` lines and its closing line, laid otherwise.
+    let passing = recorded!("passing.out");
+    let (rows, closing) = passing.split_at(passing.find("COMPARED ").unwrap());
+    let (twice, not_last) = (format!("{passing}{closing}"), format!("{closing}{rows}"));
+    let cut = passing.replacen("\"head_lead\": 0}", "\"head_lead\": 0", 1);
+    let one_row = passing.replacen("\"rows\": 2, \"clear\": 2", "\"rows\": 1, \"clear\": 1", 1);
+    assert!(
+        cut != passing && one_row != passing,
+        "premise: the closing line changed"
+    );
+    let states = |rows: u8, clear: u8| {
+        format!(
+            "measure-compare's closing line states rows {rows} and clear {clear}, where a run \
+             that passes states 2 for each, the count of the record's rows"
+        )
+    };
+    let owes = |lines: u8| {
+        format!(
+            "measure-compare printed {lines} closing lines, where it owes one, as its last line"
+        )
+    };
     let runs = [
         (
             recorded!("worse.lines"),
@@ -677,6 +733,21 @@ fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_
             recorded!("passing.out"),
             0,
             format!("{left_out}the comparison passed"),
+        ),
+        (
+            recorded!("worse.lines"),
+            recorded!("worse.out"),
+            0,
+            states(2, 1),
+        ),
+        (PASSING, one_row.as_str(), 0, states(1, 1)),
+        (PASSING, twice.as_str(), 0, owes(2)),
+        (PASSING, not_last.as_str(), 0, owes(1)),
+        (
+            PASSING,
+            cut.as_str(),
+            0,
+            "measure-compare's closing line is no JSON text: ".to_owned(),
         ),
     ];
     for (lines, report, status, opening) in runs {
