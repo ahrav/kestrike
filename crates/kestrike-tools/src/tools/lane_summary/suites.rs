@@ -10,7 +10,7 @@ use super::report::{Summary, at, line, red};
 use super::values::{Number, at_most, holds, members_of, shown, sorted_items, sum};
 use crate::json::{Integer, Object, Value};
 use crate::python::{self, same, truthy, type_name};
-use crate::selector::Pattern;
+use crate::selector::{Pattern, STARTED};
 use crate::text::{Text, newlines, text};
 use crate::tools::json_field::document::{
     Stop, backslashed, get, iterate, join, member, members, parse, string,
@@ -442,8 +442,17 @@ fn qualified(
         let run = newlines(String::from_utf8_lossy(&run).into_owned());
         for printed in Text::from(run.as_str()).splitlines() {
             let printed = printed.strip();
-            if matched(&patterns, &printed)? {
-                line(out, &text!("- ", printed))?;
+            // Without capture, libtest leaves a case's start line open, so the case's first output line
+            // stands behind its name.
+            let behind = printed
+                .to_str()
+                .and_then(|line| STARTED.captures(line)?.get(3))
+                .map(|output| Text::from(output.as_str()));
+            for read in std::iter::once(printed).chain(behind) {
+                if matched(&patterns, &read)? {
+                    line(out, &text!("- ", read))?;
+                    break;
+                }
             }
         }
     }
@@ -452,9 +461,9 @@ fn qualified(
         line(
             out,
             &Text::from(
-                "- test-build execution counts on this host's CPU: each kernel's count and detected \
-                 predicate in its witness line; release-build code and other CPUs are outside its \
-                 evidence",
+                "- test-build execution counts on this host's CPU: a row's witness line names either its \
+                 kernel's count and detected predicate, or the verdict its case read; release-build \
+                 code and other CPUs are outside its evidence",
             ),
         )?;
     }

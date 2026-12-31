@@ -4477,6 +4477,17 @@ impl Split {
         }
     }
 
+    /// `loom_alone` is true where `name` stands in this tree and [`Self::built`] gives no target that
+    /// builds it in a lane outside Loom: the Loom build alone compiles the test `name` or, where
+    /// `exact` is false, each test below the module `name`.
+    fn loom_alone(&self, name: &Text, exact: bool) -> bool {
+        if !text!(name, "::").starts_with(&self.prefixes().module) {
+            return false;
+        }
+        let built = self.built(name, exact);
+        !built.library && built.targets.is_empty()
+    }
+
     /// [`chain`] checks `mod` declarations starting at the split's `mod.rs`. `chained` passes
     /// `chain` the stem of `file` by default. When `prefix` has the form
     /// `<self.module>::<below>::` and starts outside the stem's module path, `chained` passes
@@ -5222,8 +5233,8 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let entry = entry_problems(FAILOVER.target, &routing, |test| {
         routing.builds(test) || host.builds(test)
     });
-    let bound = bound_rows(loaded, FAILOVER.target, tree);
-    let listed = library_lists(loaded, FAILOVER.target, tree);
+    let bound = bound_rows(loaded, &FAILOVER, tree);
+    let listed = library_lists(loaded, &FAILOVER, tree);
     Ok([routing.problems, uncited, entry, bound, listed].concat())
 }
 
@@ -5301,8 +5312,8 @@ fn host_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     };
     let tree = std::slice::from_ref(&routing);
     let uncited: Vec<Text> = uncited(&HOST.held(), tree).into_iter().collect();
-    let bound = bound_rows(loaded, HOST.target, tree);
-    let listed = library_lists(loaded, HOST.target, tree);
+    let bound = bound_rows(loaded, &HOST, tree);
+    let listed = library_lists(loaded, &HOST, tree);
     Ok([routing.problems, uncited, bound, listed].concat())
 }
 
@@ -5526,55 +5537,89 @@ static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `DOC_WORD` matches a word `--doc` or `--` in the code of a lane script's line, at the line's
-/// start or behind a blank, and ahead of a blank.
-static DOC_WORD: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?:^|[ \t])--(?:doc)?[ \t]"));
-
-/// `DOC_NAME` matches the code ahead of a path where it ends in the head of rustdoc's name of a
-/// documentation case: a file's path that ends in an identifier's character and `.rs`, then ` - `.
+/// `DOC_NAME` matches the text of a one-word line ahead of a path where the line can be an entry of
+/// a list of documentation cases: the list's name and `=(` where the line opens the list, one
+/// opening quote, and the head of rustdoc's name of such a case, which is a file's path that ends
+/// in an identifier's character and `.rs`, then ` - `.
 static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
     let word = continuing();
-    compiled(&format!(r"[{word}]\.rs - $"))
+    compiled(&format!(
+        r#"^(?:[0-9A-Za-z_]+=\()?(?:'[^']*|"[^"]*)[{word}]\.rs - $"#
+    ))
 });
 
+/// `DOC_COUNT` matches the text behind the path of such an entry: a colon, a count in digits, the
+/// closing quote, and the list's `)` where the line closes the list.
+static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?$"#));
+
 /// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a lane
-/// script's line, names a documentation case, which rustdoc builds from the library's sources and
-/// no test executable holds. It is true at two places and at no other. One is a filter of a Cargo
-/// command that runs such cases alone: the first word of [`DOC_WORD`] ahead of the path is `--doc`
-/// outside quotes, and plain words alone stand between it and the path, each character a blank,
-/// a letter, a digit or one of `_:-.=/+,@`. The word stands in a `test` command written plainly:
-/// ahead of it stand plain words and double-quoted expansions alone, each character plain or one
-/// of `"${}[]`, and the last run of plain characters holds the word `test`. This place holds what
-/// the line's words say and no more: it knows no option of a command that takes the next word as
-/// its value and follows no expansion, so the path of a line whose wrapper or expansion consumes
-/// the word `--doc` is not read. The other is an entry of the lane's list of such
-/// cases: inside quotes, [`DOC_NAME`] ahead of the path and a colon, a count in digits and the
-/// closing quote behind it. Both places err toward reading the path: a line that is refused
-/// wrongly is seen by its author, and one that passes wrongly by nobody. Neither place holds on a
-/// line whose code holds the text `--lib`, since a command that names the library's target runs
-/// no documentation case alone, whatever stands between the word and the path.
-fn documented(code: &str, path: &regex::Match<'_>) -> bool {
+/// script's line that [`shell_words`] splits into `words`, names a documentation case, which
+/// rustdoc builds from the library's sources and none of the package's unit and integration test
+/// targets holds. It holds the whole line to one of two forms, takes each word by its bytes in the
+/// code, its quotes among them, and is false on every other line, where [`script_names`] judges
+/// the path as any other.
+/// - The lane's step of a Cargo command that runs such cases alone, with the path behind `--doc`.
+///   Its words are, in this order: `step`, a name, `deadline` and a limit; the command's word,
+///   which is `cargo`, `cargo` with a toolchain word of the form `"+$NIGHTLY"` behind it, or an
+///   array of the form `"${lab_rustdoc[@]}"`; `test`; any plain words; `--doc`, ahead of which no
+///   word of the line is `--` or `--doc`; and words to the line's end, the path in one of them.
+///   Each word but the array and the toolchain word is plain: every character of it is a letter, a
+///   digit or one of `_:-.=/+,@`. The form does not ask which option takes the path, as
+///   `--target-dir` behind `--doc` takes a directory: where `--doc` is Cargo's own option, Cargo
+///   hands no word of the command to the package's unit and integration test targets, so no name
+///   that a lane runs there is left unread; the third limit below shows how an array can put
+///   `--doc` after `--` instead.
+/// - A literal entry of a list: one quoted text that [`DOC_NAME`] and [`DOC_COUNT`] match around
+///   the path. It stands on its line alone, or with the list's name and `=(` glued ahead of it,
+///   `)` glued behind it, or both. Any name of a list is taken. The word holds no character that
+///   [`shell_words`] marks but those parentheses, so a bare `$` in double quotes, which expands
+///   nothing, takes the form from it as an expansion does.
+///
+/// A line with the text `--lib` in its code has neither form: Cargo runs no command that takes
+/// `--doc` beside that option. Both forms err toward reading the path: the author of a line that
+/// is refused wrongly sees it, and nobody sees one that passes wrongly. The function judges a line
+/// by its text alone, so three limits stand:
+/// - It sees nothing that passes between two lines through a variable, an array or a function:
+///   neither what another line puts into one that this line uses, nor what a later line takes from
+///   this one, as by `$_` behind a step or by a cut of an entry's text.
+/// - A command continued over two physical lines is two lines to it, and so is a list, a quote or
+///   a here-document that an earlier line opens: a line inside one is judged as if it stood alone.
+/// - Behind an array that holds a `--` behind its `cargo test` the word `--doc` is no option of
+///   Cargo's. The path of
+///   `step extra deadline 1m "${build[@]}" test --skip --doc host::exit_tests::` is left unread
+///   there too, where Bash hands it to the test executable.
+fn documented(code: &str, words: &[Word], path: &regex::Match<'_>) -> bool {
     if code.contains("--lib") {
         return false;
     }
-    let (ahead, behind) = (&code[..path.start()], &code[path.end()..]);
-    let plain = |character: char| character.is_alphanumeric() || " \t_:-.=/+,@".contains(character);
-    let filter = DOC_WORD.find(ahead).is_some_and(|word| {
-        let command = &ahead[..word.start()];
-        let plainly = |character: char| plain(character) || "\"${}[]".contains(character);
-        let run = command.rsplit(|character: char| !plain(character)).next();
-        word.as_str().trim() == "--doc"
-            && run.is_some_and(|run| run.split([' ', '\t']).any(|part| part == "test"))
-            && command.chars().all(plainly)
-            && shell_scan(command).1.is_none()
-            && ahead[word.end()..].chars().all(plain)
-    });
-    let counted = |quote: char| {
-        let count = behind.strip_prefix(':').unwrap_or_default();
-        let closing = count.trim_start_matches(|digit: char| digit.is_ascii_digit());
-        closing.len() < count.len() && closing.starts_with(quote)
+    if let [entry] = words {
+        return DOC_NAME.is_match(&code[entry.range.start..path.start()])
+            && DOC_COUNT.is_match(&code[path.end()..entry.range.end])
+            && entry.shell.trim_matches(['(', ')']).is_empty();
+    }
+    let written: Vec<&str> = (words.iter().map(|word| &code[word.range.clone()])).collect();
+    let Some(doc) = (written.iter()).position(|word| matches!(*word, "--" | "--doc")) else {
+        return false;
     };
-    filter || (DOC_NAME.is_match(ahead) && shell_scan(ahead).1.is_some_and(counted))
+    let (["step", name, "deadline", limit, command @ ..], ["--doc", filters @ ..]) =
+        written.split_at(doc)
+    else {
+        return false;
+    };
+    let named = |word: &str, opening: &str, closing: &str| {
+        let name = (word.strip_prefix(opening)).and_then(|name| name.strip_suffix(closing));
+        let letter = |character: char| character.is_ascii_alphanumeric() || character == '_';
+        name.is_some_and(|name| !name.is_empty() && name.chars().all(letter))
+    };
+    let options = match command {
+        ["cargo", "test", options @ ..] => options,
+        ["cargo", toolchain, "test", options @ ..] if named(toolchain, "\"+$", "\"") => options,
+        [array, "test", options @ ..] if named(array, "\"${", "[@]}\"") => options,
+        _ => return false,
+    };
+    let plain = |character: char| character.is_alphanumeric() || "_:-.=/+,@".contains(character);
+    let mut plainly = [name, limit].into_iter().chain(options).chain(filters);
+    words[doc].range.end <= path.start() && plainly.all(|word| word.chars().all(plain))
 }
 
 /// `TEST_PATHS` lists the attribute paths that make a `fn` of the cache crate a test: the crate's
@@ -5966,21 +6011,26 @@ fn opened(loaded: &Loaded, tree: &Split, filter: &str, asked: &[&str]) -> Result
 /// no comment. A backslash outside single quotes takes the character behind it as text. Where
 /// the forms part, the reader keeps the rest of the line as code: Bash takes a `#` directly
 /// behind the `)` of a subshell as a comment and one behind the `)` of a substitution as text, and
-/// the reader keeps both. It judges each line alone: it follows no quote that an earlier line
-/// opened, no here-document and no backslash escape inside the quotes of `$'`.
+/// the reader keeps both. Once a line has shown the reader one of these forms, no `#` starts a
+/// comment for it to the line's end, so a path of a real comment there is read as well: the text
+/// `=~`, whose pattern can hold a `|` ahead of a `#` as text; a `$(` or a backquote inside double
+/// quotes, whose command can hold quotes of its own; and a quote that opens as `$'`, inside which
+/// a backslash can escape the closing quote. The reader judges each line alone: it follows no
+/// quote that an earlier line opened and no here-document.
 fn shell_code(line: &str) -> &str {
-    &line[..shell_scan(line).0]
-}
-
-/// `shell_scan` returns the length of [`shell_code`] of `line` and the quote that stands open there.
-fn shell_scan(line: &str) -> (usize, Option<char>) {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
-    let (mut dollar, mut expansions) = (false, 0_usize);
+    let (mut dollar, mut expansions, mut unfollowed) = (false, 0_usize, false);
     for (at, character) in line.char_indices() {
         if escaped {
             (escaped, word_start, dollar) = (false, false, false);
             continue;
         }
+        unfollowed |= match (quote, character) {
+            (None, '~') => line[..at].ends_with('='),
+            (None, '\'') | (Some('"'), '(') => dollar,
+            (Some('"'), '`') => true,
+            _ => false,
+        };
         match (quote, character) {
             (Some(open), _) if character == open => quote = None,
             (Some('\''), _) => {}
@@ -5988,7 +6038,7 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
             (_, '{') if dollar || expansions > 0 => expansions += 1,
             (_, '}') if expansions > 0 => expansions -= 1,
             (None, '\'' | '"') => quote = Some(character),
-            (None, '#') if word_start && expansions == 0 => return (at, None),
+            (None, '#') if word_start && expansions == 0 && !unfollowed => return &line[..at],
             _ => {}
         }
         dollar = character == '$' && quote != Some('\'');
@@ -5996,7 +6046,7 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
             && !escaped
             && matches!(character, ' ' | '\t' | ';' | '&' | '|' | '<' | '>');
     }
-    (line.len(), quote)
+    line
 }
 
 /// `Word` is one word of a shell line's code as [`shell_words`] splits it.
@@ -6018,8 +6068,8 @@ struct Word {
 }
 
 /// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
-/// outside quotes and behind no backslash. It ends a word where [`shell_scan`] reads the same
-/// quotes and backslashes, and judges the line alone.
+/// outside quotes and behind no backslash. It follows quotes and backslashes as [`shell_code`]
+/// does, and judges the line alone.
 fn shell_words(code: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut open: Option<Word> = None;
@@ -6142,8 +6192,9 @@ const SEARCHED: &str = "a report";
 /// - `TSAN_FRAME` opens the frame that the step requires of the control's report. The step
 ///   searches that report for it and hands it to no test command, so it stands as a filter on
 ///   the control's executable and answers for no keeper.
-/// - `LITMUS_TESTS` holds the litmus step's loops, which a command of the library's target runs
-///   under `--exact`.
+/// - `LITMUS_TESTS` holds the litmus step's loops. A command of the library's target runs the first
+///   field of each entry under `--exact`, and the step reads the rest of the entry as a label, so
+///   the row gives its command to a path that is an entry's [`first_field`] and to no other.
 ///
 /// The table holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
@@ -6151,12 +6202,35 @@ const DECLARED: [Declared; 5] = [
     ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
     ("TSAN_CONTROL", &[], true, false),
     ("TSAN_FRAME", &[SEARCHED], false, false),
-    ("LITMUS_TESTS", &[], true, true),
+    (LITMUS, &[], true, true),
 ];
 
+/// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
+const LITMUS: &str = "LITMUS_TESTS";
+
+/// `first_field` is true where `path`, a path in `code`, is what the lane hands on of `word`, an
+/// entry of the list [`LITMUS`]: the lane takes `${entry%% *}`, the entry's text ahead of its first
+/// space. The path opens the entry, behind its quotes alone, and the entry's text ends behind it or
+/// goes on with a space. The word that opens the list holds the list's name and `=(` or `+=(` ahead
+/// of its entry, and the one that closes it holds a `)` behind it: neither is text of the entry.
+fn first_field(code: &str, word: &Word, path: &regex::Match<'_>) -> bool {
+    fn entry(text: &str) -> &str {
+        let value = text.strip_prefix(LITMUS).unwrap_or_default();
+        let opened = value.strip_prefix("=(").or(value.strip_prefix("+=("));
+        opened.unwrap_or(text)
+    }
+    let ahead = entry(&code[word.range.start..path.start()]);
+    let label = entry(&word.text).strip_prefix(path.as_str());
+    ahead.chars().all(|quote| "\"'".contains(quote))
+        && label.is_some_and(|label| {
+            let closing = label == ")" && word.shell.ends_with(')');
+            label.is_empty() || label.starts_with(' ') || closing
+        })
+}
+
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
-/// command of the kernel package that selects the library's target and takes the name under
-/// `--exact`.
+/// command of the kernel package that selects the library's target and takes the whole value as
+/// one name under `--exact`.
 const REPLAY: &str = "REPLAY_TEST";
 
 /// `declared` returns the row of [`DECLARED`] whose declaration holds words of `code`, one line's
@@ -6300,9 +6374,14 @@ const VALUED: [&str; 7] = [
 /// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
 /// keeper's run. The test executable refuses `--ignored` beside `--include-ignored` and runs no
 /// test: the reader takes no such command. The command
-/// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
-/// of its own, and the library's target with every test target of the package by `--tests` or
-/// by `--all-targets`. The reader lists no default targets of a package: on a command that names
+/// selects the library's target by `--lib`, by `--benches` or by naming no target, a test target
+/// by a `--test` of its own, and the library's target with every test target of the package by
+/// `--tests` or by `--all-targets`. Under `--benches` Cargo runs the library's test executable
+/// while the `[lib]` table of the package's manifest does not set `bench` to `false`, and it runs
+/// no test target. A `--test` value is read without its quotes and names a target by a plain
+/// name, as `-p` names a package: the reader takes no command with another value, such as a
+/// pattern, since it lists no test targets of a package that a pattern could match. The reader
+/// lists no default targets of a package: on a command that names
 /// no target, a name that another unit-test target alone builds is refused, though Cargo would
 /// run it there.
 fn cargo_test(words: &[Word]) -> Option<CargoTest> {
@@ -6318,6 +6397,10 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     let (mut packages, mut tests) = (Vec::new(), Vec::new());
     let (mut library, mut every, mut others) = (false, false, false);
     let mut names = words.len();
+    let plain = |name: &str| {
+        let part = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
+        !name.is_empty() && name.chars().all(part)
+    };
     let mut rest = (test + 1..words.len()).map(|at| (at, words[at].text.as_str()));
     while let Some((at, word)) = rest.next() {
         let (option, value) = word
@@ -6326,26 +6409,28 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                 (option, Some(value.to_owned()))
             });
         match option {
+            "--" if value.is_some() => return None,
             "--" => {
                 names = at + 1;
                 break;
             }
             "-p" | "--package" | "--test" => {
                 let value = value.or_else(|| rest.next().map(|(_, next)| next.to_owned()))?;
+                if !plain(&value) {
+                    return None;
+                }
                 if option == "--test" {
                     tests.push(value);
                 } else {
                     packages.push(value);
                 }
             }
-            "--lib" => library = true,
+            "--lib" | "--benches" => library = true,
             "--tests" | "--all-targets" => every = true,
             "--workspace" | "--all" => return None,
             "--no-run" | "--help" => return None,
             "--config" | "--target" | "--manifest-path" => return None,
-            "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
-                others = true
-            }
+            "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--bench" => others = true,
             glued
                 if glued.strip_prefix('-').is_some_and(|flags| {
                     flags
@@ -6361,10 +6446,6 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     let [package] = &packages[..] else {
         return None;
     };
-    let plain = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
-    if package.is_empty() || !package.chars().all(plain) {
-        return None;
-    }
     if words[names..].iter().any(|word| word.text == "--") {
         return None;
     }
@@ -6429,10 +6510,13 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
 /// comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
 /// what the reader takes of the path's command. Of
-/// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
-/// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
-/// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
-/// read. It reads the lane script through [`read`] and ends a line at a line feed. In a script
+/// the lane script it returns no path that [`documented`] holds to a documentation case: a path
+/// behind `--doc` on a line of the lane's `step` form, and the path of a literal entry of a list.
+/// That function judges each line by its text alone, so three limits stand: what passes between two
+/// lines through a variable, an array or a function, a command, a list, a quote or a here-document
+/// that goes on over two physical lines, and a path behind an array that holds a `--` behind its
+/// `cargo test`. The reader reads the lane script through [`read`] and ends a line at a line feed.
+/// In a script
 /// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
 /// line endings writes it, that carriage return is part of the line's end, and the line's
 /// readers get the line without it. There the reader parts from Bash, which keeps that carriage
@@ -6448,10 +6532,13 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
 /// written out on the path's line, read by [`cargo_test`], where the path is a whole word behind
-/// the command's `--`. Such a word directly behind `--skip` is a name the command leaves out, and
-/// the reader returns no path for it. A string of the keyops driver takes its
-/// command where it is the value of the constant [`REPLAY`], written `const REPLAY_TEST: &str =`
-/// at the file's top level. Every other path is [`Reach::Unread`].
+/// the command's `--`. The row [`LITMUS`] gives its command to an entry's [`first_field`] alone, and
+/// any other path of that list is [`Reach::Unread`]. A whole word directly behind `--skip` is a name
+/// the command leaves out, and the reader returns no path for it. A string of the keyops driver
+/// takes its command where it is the value of the constant [`REPLAY`], written
+/// `const REPLAY_TEST: &str =` at the file's top level, and where the path is the string's whole
+/// content: the executable finds no test by a text that holds more than its name. Every other path
+/// is [`Reach::Unread`].
 ///
 /// A string of the driver is searched by its value, each escape and each continued line taken by
 /// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
@@ -6470,7 +6557,7 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
         let paths: Vec<regex::Match<'_>> = PLACED_TEST
             .captures_iter(code)
             .filter_map(|found| found.get(1))
-            .filter(|path| !documented(code, path))
+            .filter(|path| !documented(code, &words, path))
             .collect();
         let command = paths.first().and_then(|_| cargo_test(&words));
         for path in paths {
@@ -6483,8 +6570,14 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                 let at = (command.names..words.len()).find(whole)?;
                 Some((command, words[at - 1].text.as_str()))
             });
+            let first = || {
+                let entry = words.iter().find(|word| word.range.contains(&path.start()));
+                entry.is_some_and(|entry| first_field(code, entry, &path))
+            };
             let (reach, exact, ignored) = match (row, name) {
-                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2, None),
+                (Some((row, end)), _) if path.end() <= end && (row.0 != LITMUS || first()) => {
+                    (Reach::library(row.1), row.2, None)
+                }
                 (_, Some((_, "--skip"))) => continue,
                 (_, Some((command, _))) => (command.reach.clone(), command.exact, command.ignored),
                 _ => (Reach::Unread, false, None),
@@ -6531,11 +6624,12 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
         let value = cfg_value(word(&driver, entry).trim_start_matches(['b', 'c']));
         let value = value.unwrap_or_else(|| driver[content.clone()].to_owned());
         for found in PLACED_TEST.captures_iter(&value) {
+            let whole = replay && found[1] == value;
             names.push(ScriptName {
                 file: KEYOPS_DRIVER,
                 name: Text::from(&found[1]),
-                exact: replay,
-                reach: if replay {
+                exact: whole,
+                reach: if whole {
                     Reach::library(&[])
                 } else {
                     Reach::Unread
@@ -6645,7 +6739,7 @@ struct Placed {
     /// inventory's `loom` entries and the orderings record's entries of the lane `loom`. The
     /// lists that [`library_lists`] reads and the registry's rows that [`bound_rows`] reads are
     /// no source of `named`, so a test there that the Loom build alone compiles takes no refusal
-    /// by this set.
+    /// by this set: those two functions refuse it, each in the sources it reads.
     outside: BTreeSet<Text>,
     /// The names of [`loom_named`].
     loom: BTreeSet<Text>,
@@ -6820,7 +6914,7 @@ fn place(
             " that a lane runs in ",
             or(&ran, "no test target"),
             " by name builds in ",
-            or(&builders, "the Loom build alone")
+            or(&builders, LOOM_ALONE)
         ));
     }
     Ok(())
@@ -6912,32 +7006,43 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     })
 }
 
+/// `LOOM_ALONE` stands in a problem in the place of the target that builds a name, where
+/// [`Split::built`] gives no target of a lane outside Loom.
+const LOOM_ALONE: &str = "the Loom build alone";
+
 /// `bound_rows` reports each registry row outside `ordinary` that binds a test to `kestrike` when
-/// any routing in `routings` builds the test.
-fn bound_rows(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
+/// any routing in `routings` builds the test, or when the Loom build alone compiles it by `tree`.
+/// A `loom` row names its module as its target, so none binds a test to `kestrike`.
+fn bound_rows(loaded: &Loaded, tree: &Split, routings: &[Routing]) -> Vec<Text> {
     let mut problems = Vec::new();
     for key in loaded.registry.rows().iter().map(|row| row.key()) {
-        if key.cfg != "ordinary"
-            && key.target == "kestrike"
-            && routings.iter().any(|routing| routing.builds(&key.id))
-        {
-            problems.push(text!(
-                "the registry's ",
-                key.cfg,
-                " row of ",
-                key.id,
-                " binds a test of ",
-                target,
-                " to the library's target"
-            ));
+        if key.cfg == "ordinary" || key.target != "kestrike" {
+            continue;
         }
+        let builder = if routings.iter().any(|routing| routing.builds(&key.id)) {
+            tree.target
+        } else if tree.loom_alone(&key.id, true) {
+            LOOM_ALONE
+        } else {
+            continue;
+        };
+        problems.push(text!(
+            "the registry's ",
+            key.cfg,
+            " row of ",
+            key.id,
+            " binds a test of ",
+            builder,
+            " to the library's target"
+        ));
     }
     problems
 }
 
 /// `library_lists` reports each name of the library's `tests`, `modules` and ASan `tests` when any
-/// routing in `routings` builds the name.
-fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
+/// routing in `routings` builds the name, or when the Loom build alone compiles by `tree` the test
+/// or each test below the module: no lane of these lists runs that build.
+fn library_lists(loaded: &Loaded, tree: &Split, routings: &[Routing]) -> Vec<Text> {
     let library = [
         (
             "the library's tests",
@@ -6960,7 +7065,8 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             &loaded.committed
         };
         for name in text_list(at(holder, path)) {
-            let moved = if path.last() == Some(&"modules") {
+            let modules = path.last() == Some(&"modules");
+            let moved = if modules {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
                 routings.iter().any(|routing| {
@@ -6968,16 +7074,21 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
                     routing.builds(&name) || routing.prefixes.names_tree(&name) || command
                 })
             };
-            if moved {
-                problems.push(text!(
-                    list,
-                    " in scripts/test-inventory.json name ",
-                    name,
-                    ", which ",
-                    target,
-                    " builds"
-                ));
-            }
+            let builder = if moved {
+                tree.target
+            } else if tree.loom_alone(&name, !modules) {
+                LOOM_ALONE
+            } else {
+                continue;
+            };
+            problems.push(text!(
+                list,
+                " in scripts/test-inventory.json name ",
+                name,
+                ", which ",
+                builder,
+                " builds"
+            ));
         }
     }
     problems
@@ -7004,7 +7115,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
-    let mut problems = bound_rows(loaded, "storage_unit", std::slice::from_ref(&routing));
+    let mut problems = bound_rows(loaded, &STORAGE, std::slice::from_ref(&routing));
     let entry = [
         "ordinary",
         "kestrike",
@@ -7039,7 +7150,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     }
     problems.extend(library_lists(
         loaded,
-        "storage_unit",
+        &STORAGE,
         std::slice::from_ref(&routing),
     ));
     let uncited = uncited("storage_unit", std::slice::from_ref(&routing));
@@ -7078,8 +7189,8 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             list_repr(&witnesses)
         ));
     }
-    problems.extend(bound_rows(loaded, "cell_unit", &routings));
-    problems.extend(library_lists(loaded, "cell_unit", &routings));
+    problems.extend(bound_rows(loaded, CELL_UNIT[0], &routings));
+    problems.extend(library_lists(loaded, CELL_UNIT[0], &routings));
     Ok(problems)
 }
 

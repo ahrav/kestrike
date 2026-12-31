@@ -107,6 +107,37 @@ fn each_recorded_lane_summary_prints_the_program_s_lines() {
     replay(include_str!("report_recorded.json"), ended);
 }
 
+/// A case's first output line stands behind its name on the start line, where a witness anchored at
+/// the line's start is not found in the whole line. The summary prints that witness alone, without the
+/// case's name, prints a witness on a line of its own as it stands, and prints no output that no
+/// witness of the lane matches.
+#[test]
+fn a_witness_behind_a_case_s_name_prints_alone() {
+    let name = "isa-aarch64: the architecture lane's lines";
+    let printed = with_row(include_str!("report_recorded.json"), name, |row| {
+        let run = "test a::b ... isa: sha2-two ran 12 times; aarch64 sha2=true\n\
+                   isa: crc32 ran 40 times\n\
+                   ok\n\
+                   test a::c ... isa: sha2-two ran 0 times; aarch64 sha2=true\n\
+                   ok\n\
+                   test a::d ... ok\n";
+        fs::write(row.dir.join("evidence/run.txt"), run).expect("the run is written");
+        ended(row).expect("the summary prints")
+    });
+    let witnesses: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.contains("isa: ") || line.contains("a::"))
+        .collect();
+    assert_eq!(
+        witnesses,
+        [
+            "- isa: sha2-two ran 12 times; aarch64 sha2=true",
+            "- isa: crc32 ran 40 times",
+        ],
+        "{printed}"
+    );
+}
+
 #[test]
 fn a_failed_open_reads_as_no_failure_only_in_an_evidence_directory_with_no_entry_at_the_name() {
     let scratch = Scratch::new("vacant");
@@ -290,9 +321,8 @@ fn a_report_json_whose_open_fails_at_a_socket_or_a_fifo_ends_the_summary_with_it
     let red = "### RC11 litmus oracle: red\n\
                - revision 0123456789abcdef0123456789abcdef01234567\n\
                - reason: the judgment did not run\n";
-    let socket = std::os::unix::net::UnixListener::bind(&report).expect("the socket is bound");
+    socket_at(&report);
     assert_eq!(answer(&words, &host), Err(refused()), "a socket");
-    drop(socket);
     fs::remove_file(&report).expect("the socket is removed");
     // SAFETY: `geteuid` takes no argument and always succeeds.
     if unsafe { libc::geteuid() } == 0 {
