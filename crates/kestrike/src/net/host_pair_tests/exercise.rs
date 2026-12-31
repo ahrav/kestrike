@@ -8520,30 +8520,32 @@ fn served_behind(record: &[u8], child: (&str, u64)) -> Option<u64> {
 const STOP_LOOK_SECONDS: u64 = 30;
 
 /// The newest child of the supervisor's record where it has no end and `running` reads its process as
-/// one that runs, with the milliseconds the looks took: `record` gives the record's bytes at each look,
-/// a quarter of a second of `pause` apart, for [`STOP_LOOK_SECONDS`] at the most. `stop-proven` refuses
+/// one that runs, with the count of the pauses asked for ahead of that look: `record` gives the
+/// record's bytes at each look, one `pause` of a quarter of a second apart, for the pauses of
+/// [`STOP_LOOK_SECONDS`] at the most. The count is of pauses asked for: no clock is read, and it is no
+/// measured time. `stop-proven` refuses
 /// a stop where the record's newest child does not run, as between two children of the supervisor.
 ///
 /// # Errors
 ///
-/// The milliseconds the looks took, where none of them gave such a child.
+/// The count of the pauses, where no look gave such a child.
 fn child_at_work(
     record: &dyn Fn() -> Vec<u8>,
     running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
     pause: &dyn Fn(Duration),
 ) -> Result<(u64, String, u64), u64> {
-    let mut looked = 0;
+    let mut pauses = 0;
     loop {
         let newest = crate::bind::supervise::runs(&record()).pop();
         if let Some(run) = newest.filter(|run| run.end.is_none() && running(run)) {
             let volume = run.start.volume.as_str().to_owned();
-            return Ok((looked, volume, run.start.incarnation.get()));
+            return Ok((pauses, volume, run.start.incarnation.get()));
         }
-        if looked >= STOP_LOOK_SECONDS * 1_000 {
-            return Err(looked);
+        if pauses >= STOP_LOOK_SECONDS * 4 {
+            return Err(pauses);
         }
         pause(Duration::from_millis(250));
-        looked += 250;
+        pauses += 1;
     }
 }
 
@@ -8653,18 +8655,18 @@ fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, ho
     // looks for a child at work first, and behind the look holds that no later child served.
     let pause = |span: Duration| std::thread::sleep(span);
     match ahead_of_the_stop(&record, &crate::bind::supervise::running, &pause, child) {
-        Ok((looked, volume, incarnation)) => eprintln!(
+        Ok((pauses, volume, incarnation)) => eprintln!(
             "observe: child at work ahead of the stop: volume={volume} incarnation={incarnation} \
-             looked_ms={looked}"
+             pauses={pauses}"
         ),
         Err(Some(held)) => panic!("{held}"),
         Err(None) => {
             let show = ["show", "--property=ActiveState", "--value", unit];
             let (_, state) = ran("systemctl", &show);
-            let (state, looked) = (state.trim_end(), STOP_LOOK_SECONDS * 1_000);
+            let (state, pauses) = (state.trim_end(), STOP_LOOK_SECONDS * 4);
             let skipped = format!(
-                "stop skipped: no child of the unit ran with no end inside {looked} ms: unit={unit} \
-                 state={state}, not asked to stop, and its binding stands"
+                "stop skipped: no child of the unit ran with no end in {pauses} pauses of 250 ms: \
+                 unit={unit} state={state}, not asked to stop, and its binding stands"
             );
             eprintln!("{skipped}");
             panic!("{skipped}: the cycle is not met, and the host is held until its next boot");
@@ -8747,12 +8749,12 @@ fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer
     };
     assert_eq!(
         (child_at_work(&gap, &runs, &pause), pauses.get()),
-        (found(500, 4), 2)
+        (found(2, 4), 2)
     );
     for (record, running) in [(&ended, true), (&next, false)] {
         pauses.set(0);
         let never = child_at_work(&|| record.as_bytes().to_vec(), &|_| running, &pause);
-        assert_eq!((never, pauses.get()), (Err(30_000), 120), "{record}");
+        assert_eq!((never, pauses.get()), (Err(120), 120), "{record}");
     }
     // The hold stands behind the look: a child that reached service inside the gap fails it.
     let served_in = format!("{next}status volume=vol-0a incarnation=4 at_us=2000 phase=Serving\n");
