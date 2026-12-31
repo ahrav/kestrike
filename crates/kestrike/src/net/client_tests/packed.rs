@@ -1244,6 +1244,31 @@ fn a_failed_call_is_followed_by_a_call_for_the_datagrams_after_its_first() {
     );
 }
 
+/// Behind a failed call of a poll the frames that stay keep the sequences they took: nine GETs are due as datagrams of
+/// 8 and 1, the first call fails and loses the eight, and the second call takes nothing. The ninth GET, staged under 9,
+/// leaves in the next poll under 10.
+#[test]
+fn a_poll_with_a_failed_call_gives_back_no_sequence() {
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 31);
+    let now = turn * 100;
+    gets(&mut client, 9, now);
+    limits.offered.borrow_mut().clear();
+    limits.fail_next.set(true);
+    limits.allowance.set(Some(0));
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, true, Some(Some(libc::EIO)))
+    );
+    assert_eq!(*limits.offered.borrow(), [vec![1536, 192], vec![192]]);
+    limits.allowance.set(None);
+    assert_eq!(client.poll(now).sent, 1);
+    assert_eq!(sent(&net), [(192, vec![(Kind::Get, 8 << 48 | 8, 10)])]);
+}
+
 /// A poll whose hand-out is GET, 22 CANCELs of other requests, GET holds the 22 CANCELs and sends them after the two
 /// GETs, packed, in hand-out order, each under the sequence it took when staged, and allocates nothing: the 24 frames
 /// fill the batch, and the hold scratch holds every CANCEL. The hand-out starts at the cursor, slot 23, where the
