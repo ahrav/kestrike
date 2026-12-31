@@ -16,16 +16,16 @@ build and 4,000,000 uploads of 1,000 bytes flat out, each evicting one object:
 
 | | 400 MB, blocks charged whole | 533 MB, three eighths |
 | --- | --- | --- |
-| Longest upload | 2,617 and 2,483 ms | 22.6 and 23.0 ms |
-| Uploads sent again, first life | 22 | none |
-| Least room in the region | 31 and 30 blocks | 47,125 and 31,486 blocks |
-| Uploads a second, first life | 253,369 | 301,507 |
-| A pass, first life | 11.3 s | 7.3 s |
-| 99th percentile of a hit beside it, at half, first life | 92.9 us | 88.3 us |
+| Longest upload | [measured, record held by the campaign] ms | [held] ms |
+| Uploads sent again, first life | [held] | none |
+| Least room in the region | [held] blocks | [held] blocks |
+| Uploads a second, first life | [held] | [held] |
+| A pass, first life | [held] s | [held] s |
+| 99th percentile of a hit beside it, at half, first life | [held] us | [held] us |
 
-Inside the last 0.84 s of a pass that percentile read 109.7 us for 98.4, too short a
-time to judge by. Over 1.1 million slots nothing moved: 322,219 and 322,572 uploads
-a second for 322,519 and 322,758. The charge alone left a wait of 0.6 s in each
+Inside the last 0.84 s of a pass that percentile read [held] us for [held], too short a
+time to judge by. Over 1.1 million slots nothing moved: [held] uploads
+a second for [held]. The charge alone left a wait of 0.6 s in each
 pass of a simulated owner.
 
 What stays: a pass that nothing presses, `ebs` and `hdd` in each state, the order
