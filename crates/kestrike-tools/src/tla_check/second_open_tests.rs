@@ -1,0 +1,185 @@
+//! The loop of [`put_all`] on pipes whose room the case sets.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::{Unwritten, piece, put_all, second_open};
+use crate::paths::tests::Scratch;
+use crate::process_support::{answering, polls_refused, value};
+
+/// A short text goes behind the last byte of a pipe that reports no room. The pipe has one page, which
+/// holds one byte: its one slot is in use, so a `poll` reports no room, and the page takes the text all
+/// the same. A loop that asks ahead of its first write ends here on the case's check, with nothing written.
+#[test]
+fn a_text_that_fits_the_last_page_of_a_pipe_without_a_free_slot_waits_for_nothing() {
+    let (mut reader, mut writer) = io::pipe().expect("the pipe is made");
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the open descriptor of `writer` and an integer.
+    let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
+    assert!(size > 0, "{}", io::Error::last_os_error());
+    writer.write_all(b".").expect("the pipe takes a byte");
+    let mut polled = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let ready = unsafe { libc::poll(&raw mut polled, 1, 0) };
+    assert_eq!(ready, 0, "premise: the pipe reports no room");
+    let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+    let put = put_all(writer.as_fd(), Some(&second), b"a line\n", || Err(()));
+    assert!(put.is_ok(), "the text waits for room");
+    drop((writer, second));
+    let mut held = Vec::new();
+    reader.read_to_end(&mut held).expect("the pipe is read");
+    assert_eq!(held, b".a line\n");
+}
+
+/// [`put_all`] parts a text between two of its characters. The pipe is in packet mode, in which a read takes
+/// one write, and the text is one byte ahead of characters of two bytes, so `PIPE_BUF` bytes of it end
+/// inside a character: the first write is a byte shorter, and the second holds that character whole. No third
+/// one follows.
+#[test]
+fn a_text_longer_than_one_write_is_parted_between_two_characters() {
+    let (mut reader, writer) = io::pipe().expect("the pipe is made");
+    // SAFETY: `fcntl` with `F_SETFL` takes the open descriptor of `writer` and an integer.
+    let set = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+    let text = format!(".{}", "é".repeat(libc::PIPE_BUF / 2));
+    let put = put_all(writer.as_fd(), Some(&second), text.as_bytes(), || Err(()));
+    assert!(put.is_ok(), "the pipe has room for two packets");
+    // With no writer left, a read behind the last packet ends at once with 0 bytes.
+    drop((writer, second));
+    let mut packets = Vec::new();
+    let mut packet = vec![0; 2 * libc::PIPE_BUF];
+    loop {
+        match reader.read(&mut packet).expect("a packet is read") {
+            0 => break,
+            count => packets.push(packet[..count].to_vec()),
+        }
+    }
+    let (first, second) = text.as_bytes().split_at(libc::PIPE_BUF - 1);
+    let lengths: Vec<usize> = packets.iter().map(Vec::len).collect();
+    assert!(packets == [first, second], "{lengths:?}");
+}
+
+/// A stop that is recorded in the pause behind a refused write ends the text ahead of the next try, which would
+/// find room. The kernel refuses each `poll` of the text's thread, so the second try meets the full pipe too and
+/// the pause stands behind it. The case takes the thread's sleep, records the stop there and reads a page. A
+/// loop that asks its check ahead of the pause writes the text.
+#[test]
+fn a_stop_that_is_recorded_in_the_pause_ends_the_text_ahead_of_the_next_try() {
+    let (mut reader, writer) = io::pipe().expect("the pipe is made");
+    let mut second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+    let mut fill = 0;
+    while let Ok(count) = second.write(&[b'x'; libc::PIPE_BUF]) {
+        fill += count;
+    }
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (stop, mut paused) = (Arc::clone(&stopped), reader.try_clone().expect("a copy"));
+    let put = std::thread::spawn(move || {
+        let _pauses = answering(libc::SYS_clock_nanosleep, move |_| {
+            stop.store(true, Ordering::Release);
+            let mut page = vec![0; libc::PIPE_BUF];
+            paused.read_exact(&mut page).expect("a page is read");
+            value(0)
+        });
+        polls_refused().expect("premise: the kernel refuses each poll");
+        let mut asked = 0;
+        put_all(writer.as_fd(), Some(&second), b"a line\n", || {
+            asked += 1;
+            let stop = stopped.load(Ordering::Acquire);
+            // A sleep that the case does not take would leave the text waiting for good.
+            if stop || asked == 500 {
+                Err(stop)
+            } else {
+                Ok(())
+            }
+        })
+    });
+    let put = put.join().expect("the text's thread returns");
+    assert!(
+        matches!(put, Err(Unwritten::Stopped(true))),
+        "no stop is seen"
+    );
+    let mut held = Vec::new();
+    reader.read_to_end(&mut held).expect("the pipe is read");
+    assert!(held == vec![b'x'; fill - libc::PIPE_BUF], "{}", held.len());
+}
+
+/// A stop that stands behind a write which took a part of its piece, or which a signal ended, ends the text
+/// ahead of the next write. The case answers each `write` of the text's thread, the first with one byte or with
+/// `EINTR` and a later one with the rest of the line: a loop that asks no check there writes the line whole.
+#[test]
+fn a_stop_behind_a_write_that_took_a_part_or_was_interrupted_ends_the_text_ahead_of_the_next_write()
+{
+    for (first, rest) in [
+        (value(1), 6),
+        (
+            libc::seccomp_notif_resp {
+                error: -libc::EINTR,
+                ..value(0)
+            },
+            7,
+        ),
+    ] {
+        let (_reader, writer) = io::pipe().expect("the pipe is made");
+        let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+        let error = first.error;
+        let put = std::thread::spawn(move || {
+            let writes = answering(libc::SYS_write, move |index| match index {
+                0 => first,
+                _ => value(rest),
+            });
+            let put = put_all(writer.as_fd(), Some(&second), b"a line\n", || Err(()));
+            let stopped = matches!(put, Err(Unwritten::Stopped(())));
+            let within = std::time::Duration::from_secs(20);
+            let one = writes.recv_timeout(within).is_ok();
+            (stopped, one, writes.try_recv().is_err())
+        });
+        let ended = put.join().expect("the text's thread returns");
+        assert_eq!(ended, (true, true, true), "behind the error {error}");
+    }
+}
+
+/// A descriptor of a FIFO that was opened as a path alone gets no second open: it is none that a tool can write
+/// to. The refusal goes by `O_PATH` itself, since the mask of access modes holds that flag under musl and not
+/// under glibc. The FIFO has a reader, so an open for writing would end well, as it does for the FIFO's write end.
+#[test]
+fn a_descriptor_opened_as_a_path_alone_has_no_second_open() {
+    let scratch = Scratch::new("second-open-path");
+    let fifo = scratch.0.join("fifo");
+    crate::red_green::evidence::tests::mkfifo(&fifo);
+    let opened = |write: bool, flags| {
+        let mut options = File::options();
+        let options = options.read(!write).write(write).custom_flags(flags);
+        options.open(&fifo).expect("the FIFO opens")
+    };
+    let _reader = opened(false, libc::O_NONBLOCK);
+    assert!(second_open(opened(true, libc::O_NONBLOCK).as_fd()).is_some());
+    assert!(second_open(opened(false, libc::O_PATH).as_fd()).is_none());
+}
+
+/// One write takes `PIPE_BUF` bytes, one to three fewer where the cut would part a character, and
+/// `PIPE_BUF` of bytes that hold no character's edge there.
+#[test]
+fn one_write_ends_at_the_last_character_s_edge_within_its_bound() {
+    let bound = libc::PIPE_BUF;
+    for (ahead, character, taken) in [
+        (0, "é", bound),
+        (1, "é", bound - 1),
+        (0, "\u{1f980}", bound),
+        (1, "\u{1f980}", bound - 3),
+        (2, "\u{1f980}", bound - 2),
+        (3, "\u{1f980}", bound - 1),
+    ] {
+        let text = format!("{}{}", ".".repeat(ahead), character.repeat(bound));
+        assert_eq!(piece(text.as_bytes()).len(), taken, "{ahead} {character}");
+    }
+    assert_eq!(piece(&vec![0x80; bound + 1]).len(), bound);
+    assert_eq!(piece("é".as_bytes()), "é".as_bytes());
+}

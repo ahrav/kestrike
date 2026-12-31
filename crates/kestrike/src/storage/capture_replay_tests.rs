@@ -725,7 +725,7 @@ fn committed_capture_traces_replay() {
         Ok(())
     );
     assert_eq!(
-        taken,
+        Some(taken),
         replay_trace::choices(STEP),
         "the traces take each choice of the model's step"
     );
@@ -762,6 +762,37 @@ pub(super) fn empty() -> Value {
 #[test]
 fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// The committed declaration gives its nine names. One that puts a condition ahead of its choices, that goes on
+/// behind them or behind one of them, also where the brackets of a text hide that, or that names one twice
+/// gives no names, so a change of both the model and
+/// [`STEP`] to such a form fails the replay.
+#[test]
+fn negative_control_a_capture_step_of_another_shape_names_no_choices() {
+    let nine = [
+        "bind", "publish", "start", "remove", "release", "scan", "complete", "crash", "load",
+    ];
+    assert_eq!(replay_trace::choices(STEP), Some(BTreeSet::from(nine)));
+    let edited = |from: &str, to: &str| STEP.replacen(from, to, 1);
+    for step in [
+        edited(
+            "bind(slot,unit)",
+            "bind(slot,unit).then(any {publish(slot),start})",
+        ),
+        edited("    any {", "    if (st.loaded) crash else any {"),
+        edited("    any {", "    all {st.loaded, any {").replacen("load}", "load}}", 1),
+        edited("UNITS.oneOf()", "UNITS.oneOf() if (st.loaded) crash else"),
+        edited(
+            "remove(slot)",
+            r#"remove(if ("(" == "") slot else slot).then(crash(if (")" == "") slot else slot))"#,
+        ),
+        edited("load}", "load}.then(crash)"),
+        edited("load}", "load,crash}"),
+    ] {
+        assert_ne!(step, STEP);
+        assert_eq!(replay_trace::choices(&step), None, "{step}");
+    }
 }
 
 /// A driver that makes no call for a `scan` or for a `release` disagrees at the first state that step

@@ -1472,7 +1472,8 @@ fn leg(name: &str, legs: &[&str]) -> Option<String> {
     None
 }
 
-fn value(val: i64) -> libc::seccomp_notif_resp {
+/// The reported call returns `val`, and the kernel does not run it.
+pub(crate) fn value(val: i64) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         id: 0,
         val,
@@ -1503,7 +1504,7 @@ fn statement(code: u32, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
     }
 }
 
-fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> libc::c_long {
+fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> io::Result<libc::c_long> {
     let call = u32::try_from(call).expect("a system call number");
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
@@ -1514,8 +1515,13 @@ fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> libc::c_lon
     installed(&mut filter, flags)
 }
 
-/// Installs `filter` on the calling thread and returns what `seccomp` returns.
-fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_long {
+/// Installs `filter` on the calling thread and returns what `seccomp` returns. A `pre_exec` hook can call
+/// it: it makes two system calls, and it neither formats nor allocates.
+///
+/// # Errors
+///
+/// The kernel refuses one of the two calls.
+fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> io::Result<libc::c_long> {
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("the filter's length fits"),
         filter: filter.as_mut_ptr(),
@@ -1524,13 +1530,19 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_l
     // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
     let unprivileged =
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
-    assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
+    if unprivileged != 0 {
+        return Err(io::Error::last_os_error());
+    }
     let mode = u64::from(libc::SECCOMP_SET_MODE_FILTER);
     let mode = libc::c_long::try_from(mode).expect("the mode fits");
     let read = (&raw const program) as usize as libc::c_long;
     // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
     // the call.
-    unsafe { raw(libc::SYS_seccomp, [mode, flags, read, 0, 0, 0]) }
+    let answer = unsafe { raw(libc::SYS_seccomp, [mode, flags, read, 0, 0, 0]) };
+    if answer < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(answer)
 }
 
 /// `call_answered` installs on the calling thread a filter that answers each call of number
@@ -1538,11 +1550,95 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_l
 ///
 /// # Panics
 ///
-/// `call_answered` panics if `errno` is negative or `filtered` returns a nonzero value.
+/// `call_answered` panics if `errno` is negative or the kernel refuses the filter.
 pub(crate) fn call_answered(call: libc::c_long, errno: libc::c_int) {
+    try_call_answered(call, errno).unwrap_or_else(|error| panic!("premise: {error}"));
+}
+
+/// `try_call_answered` is [`call_answered`] for a `pre_exec` hook. The hook returns the kernel's refusal of
+/// the filter, and `spawn` reports it to the case. A panic there would write its message to the child's
+/// standard error ahead of its abort, and over a full pipe that write holds the child, and the case in
+/// `spawn`, for good.
+///
+/// # Errors
+///
+/// The kernel refuses the filter.
+///
+/// # Panics
+///
+/// `try_call_answered` panics if `errno` is negative.
+pub(crate) fn try_call_answered(call: libc::c_long, errno: libc::c_int) -> io::Result<()> {
     let action = libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
-    let installed = filtered(call, action, 0);
-    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+    filtered(call, action, 0).map(drop)
+}
+
+/// Loads the low 32 bits of the call's argument `place`, counted from 0. `seccomp_data` holds each
+/// argument as 8 bytes from offset 16. A big-endian target stores an argument's low word 4 bytes
+/// further.
+fn argument(place: u32) -> libc::sock_filter {
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let at = 16 + 8 * place + low;
+    statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at)
+}
+
+/// `argument_answered` installs on the calling thread a filter that answers with `errno` each call
+/// of number `call` whose argument `place`, counted from 0, holds `word` in its low 32 bits, and
+/// lets every other call through. A `pre_exec` hook can call it, as [`try_call_answered`].
+///
+/// # Errors
+///
+/// The kernel refuses the filter. An `errno` outside 1 to 4095, the numbers that the kernel returns as an
+/// error, is refused as well, with no filter installed: under an answer of 0, which is what the filter's
+/// action holds of 65536 too, the call would read as one that succeeded, while the kernel ran none.
+pub(crate) fn argument_answered(
+    call: libc::c_long,
+    place: u32,
+    word: u32,
+    errno: libc::c_int,
+) -> io::Result<()> {
+    let call = u32::try_from(call).expect("a system call number");
+    let Some(errno) = u32::try_from(errno)
+        .ok()
+        .filter(|errno| (1..=4095).contains(errno))
+    else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let answer = libc::SECCOMP_RET_ERRNO | errno;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        statement(equal, 0, 3, call),
+        argument(place),
+        statement(equal, 0, 1, word),
+        statement(libc::BPF_RET, 0, 0, answer),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    installed(&mut filter, 0).map(drop)
+}
+
+/// The system call that the C library's `poll` makes.
+#[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm"))]
+pub(crate) const POLL: libc::c_long = libc::SYS_poll;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm")))]
+pub(crate) const POLL: libc::c_long = libc::SYS_ppoll;
+
+/// `polls_refused` has the kernel answer each `poll` of the calling thread, and of what it starts, with
+/// `EINVAL`, and holds that the C library's `poll` meets that answer. A write behind such a `poll` is made at
+/// once, as behind a `poll` that reported room which another writer took. A `pre_exec` hook can call it, as
+/// [`try_call_answered`].
+///
+/// # Errors
+///
+/// The kernel refuses the filter, or the C library's `poll` does not return `EINVAL` behind it, as where it
+/// makes another call than [`POLL`], which is `ENOSYS`.
+pub(crate) fn polls_refused() -> io::Result<()> {
+    try_call_answered(POLL, libc::EINVAL)?;
+    // SAFETY: with a count of 0 `poll` reads no entry, and with a timeout of 0 it returns at once.
+    let polled = unsafe { libc::poll(std::ptr::null_mut(), 0, 0) };
+    if polled != -1 || io::Error::last_os_error().raw_os_error() != Some(libc::EINVAL) {
+        return Err(io::Error::from_raw_os_error(libc::ENOSYS));
+    }
+    Ok(())
 }
 
 /// `STATUS_AT` identifies the syscall that reads file metadata by path relative to a directory
@@ -1563,13 +1659,6 @@ fn status_answered(errno: libc::c_int) {
 /// descriptor `kept`. It allows every other system call, the status of a name among them.
 fn number_status_refused(kept: libc::c_int) {
     let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
-    // `seccomp_data` holds each argument as 8 bytes from offset 16. A big-endian target stores
-    // an argument's low word 4 bytes further.
-    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
-    let load = |index: u32| {
-        let at = 16 + 8 * index + low;
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at)
-    };
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
     let empty = u32::try_from(libc::AT_EMPTY_PATH).expect("the flag fits");
     let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
@@ -1577,15 +1666,14 @@ fn number_status_refused(kept: libc::c_int) {
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
         statement(equal, 3, 0, number(libc::SYS_fstat)),
         statement(equal, 0, 5, number(STATUS_AT)),
-        load(3),
+        argument(3),
         statement(equal, 0, 3, empty),
-        load(0),
+        argument(0),
         statement(equal, 1, 0, kept.cast_unsigned()),
         statement(libc::BPF_RET, 0, 0, refusal),
         statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
     ];
-    let installed = installed(&mut filter, 0);
-    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+    installed(&mut filter, 0).unwrap_or_else(|error| panic!("premise: {error}"));
 }
 
 /// `answering` is [`hearing`] with a response that rests on the call's index alone.
@@ -1604,6 +1692,113 @@ pub(crate) fn answering(
 pub(crate) fn hearing(
     call: libc::c_long,
     mut answer: impl FnMut(usize, u64, u32) -> libc::seccomp_notif_resp + Send + 'static,
+) -> std::sync::mpsc::Receiver<()> {
+    answering_notice(call, 0, move |index, notice| {
+        answer(index, notice.data.args[0], notice.pid)
+    })
+}
+
+/// The flags of the filter that [`room_reported`] installs.
+const ROOM_FLAGS: libc::c_ulong =
+    libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+
+/// Whether the kernel takes a filter with [`ROOM_FLAGS`], as Linux does since 5.19. The question names no
+/// filter, so none is installed: a kernel that knows the flags fails to read it, and another refuses them
+/// ahead of that.
+fn takes_room_flags() -> bool {
+    let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
+    let flags = libc::c_long::try_from(ROOM_FLAGS).expect("the flags");
+    // SAFETY: `seccomp` with a null program reads nothing and installs nothing.
+    let answer = unsafe { raw(libc::SYS_seccomp, [mode, flags, 0, 0, 0, 0]) };
+    answer < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+}
+
+/// Whether [`room_reported`] has no kernel to ask: the case that calls it ends as not run then.
+pub(crate) fn no_room_reports() -> bool {
+    let known = takes_room_flags();
+    if !known {
+        crate::restart::not_run("the kernel has no SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV");
+    }
+    !known
+}
+
+/// Has each `poll` of the calling thread report room at once, whatever its descriptors hold: `POLLOUT`
+/// stands in the `revents` of each entry that asks for it, and the call returns the count of those.
+/// `ahead` runs ahead of each report and gets the call's index. The returned receiver gets one unit for
+/// each call, as [`answering`]'s does.
+///
+/// No signal but a fatal one ends such a `poll` ahead of its report once the listener has taken it, so the
+/// entries that the report is written to stand until then.
+///
+/// # Panics
+///
+/// The kernel refuses the filter, as one before Linux 5.19 does, which knows no such wait. A case asks
+/// [`no_room_reports`] first.
+pub(crate) fn room_reported(
+    mut ahead: impl FnMut(usize) + Send + 'static,
+) -> std::sync::mpsc::Receiver<()> {
+    let waits = libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+    answering_notice(POLL, waits, move |index, notice| {
+        ahead(index);
+        let place = usize::try_from(notice.data.args[0]).expect("an address");
+        let count = usize::try_from(notice.data.args[1]).expect("a count of entries");
+        let entries = std::ptr::with_exposed_provenance_mut::<libc::pollfd>(place);
+        let mut room = 0;
+        for at in 0..count {
+            // SAFETY: the thread that called `poll` is one of this process, and under
+            // `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` it waits for this answer until a signal ends the
+            // whole process, so the `count` entries that it named stand, and nothing else reads or
+            // writes them meanwhile.
+            let entry = unsafe { &mut *entries.add(at) };
+            entry.revents = entry.events & libc::POLLOUT;
+            room += i64::from(entry.revents != 0);
+        }
+        value(room)
+    })
+}
+
+/// Has the kernel refuse each `poll` of the calling thread that states a wait, and run each that states none.
+/// The returned count is that of the refused ones.
+///
+/// # Panics
+///
+/// As [`room_reported`], whose wait of the thread for its answer this needs as well.
+pub(crate) fn waiting_polls_refused() -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let refused = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&refused);
+    let waits = libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+    answering_notice(POLL, waits, move |_, notice| {
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm"))]
+        let stated = notice.data.args[2] != 0;
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm")))]
+        let stated = {
+            let place = usize::try_from(notice.data.args[2]).expect("an address");
+            // SAFETY: the C library's `poll` hands `ppoll` a null pointer or its own `timespec`, and the
+            // thread waits for this answer until a signal ends the whole process, so that value stands.
+            let wait =
+                unsafe { std::ptr::with_exposed_provenance::<libc::timespec>(place).as_ref() };
+            wait.is_none_or(|wait| (wait.tv_sec, wait.tv_nsec) != (0, 0))
+        };
+        if stated {
+            count.fetch_add(1, Ordering::Relaxed);
+            libc::seccomp_notif_resp {
+                error: -libc::EINVAL,
+                ..value(0)
+            }
+        } else {
+            continued()
+        }
+    });
+    refused
+}
+
+/// [`hearing`] with an `answer` that gets the kernel's whole notice of the call, and with the filter
+/// flags `further` beside the listener's own.
+fn answering_notice(
+    call: libc::c_long,
+    further: libc::c_ulong,
+    mut answer: impl FnMut(usize, &libc::seccomp_notif) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
     let (hand, taken) = std::sync::mpsc::channel::<OwnedFd>();
     let (told, answers) = std::sync::mpsc::channel();
@@ -1634,7 +1829,7 @@ pub(crate) fn hearing(
             if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
                 return;
             }
-            let mut response = answer(index, notice.data.args[0], notice.pid);
+            let mut response = answer(index, &notice);
             response.id = notice.id;
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
             if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
@@ -1643,17 +1838,14 @@ pub(crate) fn hearing(
             let _ = told.send(());
         }
     });
-    let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).expect("a flag");
-    let listener = filtered(call, libc::SECCOMP_RET_USER_NOTIF, flags);
+    let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | further;
+    let flags = libc::c_long::try_from(flags).expect("the flags");
+    let listener = filtered(call, libc::SECCOMP_RET_USER_NOTIF, flags)
+        .unwrap_or_else(|error| panic!("premise: the installation returns a listener: {error}"));
     let listener = libc::c_int::try_from(listener)
         .ok()
-        .filter(|number| *number > 2);
-    let listener = listener.unwrap_or_else(|| {
-        panic!(
-            "premise: the installation returns a listener: {}",
-            io::Error::last_os_error()
-        )
-    });
+        .filter(|number| *number > 2)
+        .expect("premise: the installation returns a listener");
     // SAFETY: Taking ownership requires the kernel's genuine success result for
     // `SECCOMP_FILTER_FLAG_NEW_LISTENER`: a newly allocated listener descriptor.
     let listener = unsafe { OwnedFd::from_raw_fd(listener) };
@@ -1687,6 +1879,142 @@ fn closed(number: libc::c_int) -> bool {
     // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
     let flags = unsafe { libc::fcntl(number, libc::F_GETFD, 0) };
     flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+}
+
+/// A `pre_exec` hook whose filter the kernel refuses hands that refusal to `spawn`, also where the started
+/// process has a full pipe that nobody reads as its standard error. The hook first has the kernel refuse
+/// each `seccomp` call, so the filter behind it is refused. Where the host refuses that first filter the hook
+/// returns `ENOTSUP`, and the case fails. A hook that panics there sleeps in the write of
+/// its message, and `spawn` waits for it past the case's bound.
+#[test]
+fn a_hook_whose_filter_is_refused_returns_the_error_over_a_full_standard_error() {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    let (_reader, mut writer) = piped();
+    // SAFETY: `F_GETPIPE_SZ` takes the descriptor by value.
+    let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let size = usize::try_from(size).expect("the pipe has a size");
+    writer
+        .write_all(&vec![0; size])
+        .expect("the pipe takes its size in bytes");
+    let mut command = std::process::Command::new("/bin/true");
+    command.stderr(writer);
+    // SAFETY: both functions make system calls alone where an errno is no negative number, and neither
+    // formats, allocates or touches memory that the parent shares.
+    unsafe {
+        command.pre_exec(|| {
+            try_call_answered(libc::SYS_seccomp, libc::EPERM)
+                .map_err(|_| io::Error::from_raw_os_error(libc::ENOTSUP))?;
+            polls_refused()
+        })
+    };
+    let (told, spawned) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let refusal = command
+            .spawn()
+            .map(drop)
+            .map_err(|error| error.raw_os_error());
+        let _ = told.send(refusal);
+    });
+    let refusal = spawned.recv_timeout(Duration::from_secs(20));
+    assert_eq!(refusal, Ok(Err(Some(libc::EPERM))));
+}
+
+/// An answer that a caller would read as a success is refused, and no filter stands behind the refusal:
+/// `getpgid` of the calling process still returns the group's id, where a filter with an answer of 0 would
+/// have it return 0.
+#[test]
+fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
+    for errno in [0, -libc::EPERM, 4096, 65536] {
+        let refused =
+            argument_answered(libc::SYS_getpgid, 0, 0, errno).map_err(|error| error.kind());
+        assert_eq!(refused, Err(io::ErrorKind::InvalidInput), "{errno}");
+        // SAFETY: `getpgid` takes a process id by value.
+        assert!(unsafe { libc::getpgid(0) } > 0, "{errno}");
+    }
+}
+
+/// Under [`waiting_polls_refused`] a `poll` that states no wait gets the kernel's own answer, and one that states
+/// a wait, with or without an end, is refused and counted. On a target where the C library's `poll` made another
+/// call than [`POLL`], the one with no end would hold the case for good, so the case is built for the two targets
+/// whose call is known.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn a_poll_that_states_a_wait_is_refused_and_counted_and_another_runs() {
+    if no_room_reports() {
+        return;
+    }
+    let asked = std::thread::spawn(|| {
+        let refused = waiting_polls_refused();
+        let answers = [0, 20, -1].map(|wait| {
+            // SAFETY: with a count of 0 `poll` reads no entry.
+            let answer = unsafe { libc::poll(std::ptr::null_mut(), 0, wait) };
+            (answer == -1).then(|| io::Error::last_os_error().raw_os_error())
+        });
+        (answers, refused.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    let refusal = Some(Some(libc::EINVAL));
+    let expected = ([None, refusal, refusal], 2);
+    assert_eq!(asked.join().expect("the asking thread ends"), expected);
+}
+
+/// A kernel that refuses the flags of [`room_reported`]'s filter is told ahead of the filter. The case has the
+/// kernel refuse them on a thread of its own, as one that does not know them.
+#[test]
+fn a_kernel_without_the_wait_of_a_reported_poll_is_told_ahead_of_its_filter() {
+    let told = std::thread::spawn(|| {
+        let flags = u32::try_from(ROOM_FLAGS).expect("the flags");
+        argument_answered(libc::SYS_seccomp, 1, flags, libc::EINVAL)
+            .expect("premise: the kernel takes the filter");
+        takes_room_flags()
+    });
+    assert!(!told.join().expect("the asking thread ends"));
+}
+
+/// A `poll` that is reported to have room returns the count of the entries that ask for room and names
+/// `POLLOUT` in each of them and in no other. The entries name the read end of an empty pipe, for which
+/// the kernel reports neither room nor data. A signal reaches the polling thread behind the listener's
+/// notice and ahead of its answer: under a filter that lets it end the call, `poll` returns `EINTR` and its
+/// entries are gone when the report is written.
+#[test]
+fn a_poll_that_is_reported_to_have_room_names_it_in_each_entry_that_asks() {
+    extern "C" fn nothing(_: libc::c_int) {}
+    if no_room_reports() {
+        return;
+    }
+    let handler = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler touches nothing. A process ignores SIGWINCH by default, so the handler changes
+    // nothing for another case that gets the signal.
+    let earlier = unsafe { libc::signal(libc::SIGWINCH, handler) };
+    assert_ne!(earlier, libc::SIG_ERR, "{}", io::Error::last_os_error());
+    let (output, _input) = io::pipe().expect("a pipe is made");
+    let polled = || {
+        let mut entries = [libc::POLLOUT, libc::POLLIN].map(|events| libc::pollfd {
+            fd: output.as_raw_fd(),
+            events,
+            revents: 0,
+        });
+        // SAFETY: `entries` holds two initialized `pollfd`s that outlive the call, and the count is 2.
+        let count = unsafe { libc::poll(entries.as_mut_ptr(), 2, 0) };
+        (count, entries.map(|entry| entry.revents))
+    };
+    assert_eq!(polled(), (0, [0, 0]), "premise: the kernel's own report");
+    let reported = std::thread::scope(|scope| {
+        let answered = scope.spawn(|| {
+            // SAFETY: `pthread_self` takes no argument and always succeeds.
+            let polling = unsafe { libc::pthread_self() } as usize;
+            let _told = room_reported(move |_| {
+                // SAFETY: the thread waits in its `poll` for this answer, so its handle names it.
+                let sent =
+                    unsafe { libc::pthread_kill(polling as libc::pthread_t, libc::SIGWINCH) };
+                assert_eq!(sent, 0, "premise: the signal is sent");
+                std::thread::sleep(Duration::from_millis(100));
+            });
+            polled()
+        });
+        answered.join().expect("the polling thread ends")
+    });
+    assert_eq!(reported, (1, [libc::POLLOUT, 0]));
 }
 
 /// A listener answers the open of `/proc`, or of a record, with the number of a pipe the case

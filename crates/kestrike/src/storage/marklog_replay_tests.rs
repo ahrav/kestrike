@@ -36,11 +36,29 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::failover::records::{CoveragePage, ShardRecord};
+use crate::replay_trace;
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Client, FileLog, Key, Watermark, WatermarkLog};
 use crate::storage::store_tests::{client, fresh_directory, record, seeded, shard};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/marklog.qnt");
+/// The model's `step`, whose four choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = any {
+    {
+      nondet batch = PAGES.powerset().oneOf()
+      read(batch)
+    },
+    {
+      nondet batch = PAGES.powerset().oneOf()
+      nondet landed = PAGES.powerset().oneOf()
+      crash(batch, landed)
+    },
+    {
+      nondet k = PAGES.oneOf()
+      write(k)
+    },
+    restart,
+  }";
 
 macro_rules! fixtures {
     ($($name:literal),* $(,)?) => {
@@ -63,7 +81,7 @@ const TRACES: [(&str, &str); 12] = fixtures![
     "step_6b0d",
 ];
 
-/// `init` and every choice of the model's `step` with each way the log records a batch's marks.
+/// `init` and every choice of the model's [`STEP`] with each way the log records a batch's marks.
 const REACHED: [&str; 8] = [
     "crash inPlace",
     "crash whole",
@@ -331,6 +349,10 @@ fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
 /// each way the log records a batch's marks.
 #[test]
 fn committed_marklog_traces_replay() {
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
+    );
     let mut reached = BTreeSet::new();
     for (name, text) in TRACES {
         reached.extend(replay(name, &parse(name, text), Plant::None));
@@ -339,6 +361,13 @@ fn committed_marklog_traces_replay() {
         reached.iter().map(String::as_str).collect::<Vec<_>>(),
         REACHED
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_marklog_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// The message of the panic `run` ends in.

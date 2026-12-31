@@ -6,6 +6,8 @@ use std::path::Path;
 
 use super::{Halt, Progress, listed, lock_bytes, open_lock, progress, write_lock};
 use crate::plants::tests::Opens;
+use crate::process_support::polls_refused;
+use crate::tla_check::REFUSED_PAUSE;
 
 /// The listing is split at each of Python's line breaks, a form feed included, so a worktree whose path
 /// holds a form feed matches no line, while the plain path matches its line.
@@ -316,12 +318,23 @@ impl Pipe {
         line: &str,
         interrupt: &crate::process::Interrupt,
     ) -> Option<Result<(), Halt>> {
+        self.said_behind(line, interrupt, || {})
+    }
+
+    /// `said_behind` is [`Pipe::said`] with `ahead` run on the line's thread ahead of the line.
+    fn said_behind(
+        &mut self,
+        line: &str,
+        interrupt: &crate::process::Interrupt,
+        ahead: impl FnOnce() + Send,
+    ) -> Option<Result<(), Halt>> {
         let (sent, received) = std::sync::mpsc::channel();
         let line = crate::text::Text::from(line);
         let stream = &mut self.stream;
         let held = &mut self.held;
         std::thread::scope(|scope| {
             scope.spawn(move || {
+                ahead();
                 let _ = sent.send(progress(stream, &line, interrupt));
             });
             let said = received
@@ -363,6 +376,111 @@ fn a_progress_line_waits_for_room_until_a_signal_is_recorded() {
         pipe.drained(),
         vec![b'x'; fill],
         "the pipe holds the fill alone"
+    );
+}
+
+/// A progress line whose stream fills behind the `poll` waits again and reads the signal record: no
+/// write of it sleeps on the full pipe. The kernel refuses each `poll` of the line's thread, behind
+/// which the line is written at once, as behind a `poll` that reported room which another writer took.
+/// The pipe is full, nobody reads it and a signal is recorded: the line ends on the signal, with no byte
+/// of it written. A line that is written on the stream's own descriptor, which blocks, sleeps there.
+#[test]
+fn a_progress_line_whose_pipe_fills_behind_the_poll_ends_on_a_recorded_signal() {
+    let scratch = crate::paths::tests::Scratch::new("progress-raced");
+    let (mut pipe, path) = Pipe::at(&scratch, libc::O_WRONLY);
+    let fill = Pipe::filled(&path);
+    let interrupt = crate::process::Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let said = pipe.said_behind("p-first: missed", &interrupt, || {
+        polls_refused().expect("premise: the kernel refuses each poll of the line's thread");
+    });
+    assert_eq!(said, Some(Err(Halt::Interrupted(libc::SIGTERM))));
+    assert_eq!(pipe.drained(), vec![b'x'; fill]);
+}
+
+/// A progress line that a full pipe refuses again and again reaches the reader once and whole. The kernel
+/// answers each `poll` of the line's thread with a report of room, and behind each but the first the case
+/// reads a page. A line that goes on past a refused slice loses it, and a slice of more than `PIPE_BUF`
+/// bytes, of which a pipe can take a part, would stand there twice in part. The refused slice is tried
+/// again behind a pause: the answers alone take far less.
+#[test]
+fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() {
+    use std::io::Read;
+    if crate::process_support::no_room_reports() {
+        return;
+    }
+    let scratch = crate::paths::tests::Scratch::new("progress-refilled");
+    let (mut pipe, path) = Pipe::at(&scratch, libc::O_WRONLY);
+    let mut expected = vec![b'x'; Pipe::filled(&path)];
+    let line = "p-first: missed ".repeat(1024);
+    expected.extend_from_slice(line.as_bytes());
+    expected.push(b'\n');
+    let mut reader = pipe.held.try_clone().expect("the read end is duplicated");
+    let (sent, received) = std::sync::mpsc::channel();
+    let begun = std::time::Instant::now();
+    let said = pipe.said_behind(&line, &crate::process::Interrupt::new(), || {
+        crate::process_support::room_reported(move |index| {
+            let mut page = vec![0; if index == 0 { 0 } else { libc::PIPE_BUF }];
+            let count = reader.read(&mut page).unwrap_or(0);
+            let _ = sent.send(page[..count].to_vec());
+        });
+    });
+    let spent = begun.elapsed();
+    assert_eq!(said, Some(Ok(())));
+    assert!(spent >= REFUSED_PAUSE, "no pause stands in {spent:?}");
+    let mut held = received.try_iter().collect::<Vec<_>>().concat();
+    held.extend(pipe.drained());
+    assert!(held == expected, "{} of {}", held.len(), expected.len());
+}
+
+/// A progress line on a stream that is no pipe, whose own descriptor does not block, waits for room as one
+/// on a pipe does. The stream is a socket that took bytes until it refused one, and the kernel refuses
+/// each `poll` of the line's thread, so the line's write meets the refusal: a recorded signal ends the
+/// line, which is no failed write.
+#[test]
+fn a_progress_line_that_a_full_socket_refuses_ends_on_a_recorded_signal() {
+    use std::io::Write;
+    let (_held, mut stream) = std::os::unix::net::UnixStream::pair().expect("the pair is made");
+    stream
+        .set_nonblocking(true)
+        .expect("the socket waits for nothing");
+    for size in [4096, 1] {
+        while stream.write(&[b'x'; 4096][..size]).is_ok() {}
+    }
+    let mut stream = Sink(std::os::fd::OwnedFd::from(stream).into());
+    let interrupt = crate::process::Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let said = std::thread::spawn(move || {
+        polls_refused().expect("premise: the kernel refuses each poll of the line's thread");
+        progress(&mut stream, &"p-first: missed".into(), &interrupt)
+    });
+    assert_eq!(
+        said.join().expect("the line's thread returns"),
+        Err(Halt::Interrupted(libc::SIGTERM))
+    );
+}
+
+/// Writing a progress line to a readerless pipe fails the run with `EPIPE`.
+#[test]
+fn a_progress_line_on_a_pipe_with_no_reader_fails_with_the_write_s_error() {
+    use std::os::fd::AsRawFd;
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    drop(reader);
+    let mut polled = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let ready = unsafe { libc::poll(&raw mut polled, 1, 20_000) };
+    assert_eq!((ready, polled.revents), (1, libc::POLLERR), "no reader");
+    let mut stream = Sink(std::os::fd::OwnedFd::from(writer).into());
+    let line = crate::text::Text::from("p-first: missed");
+    assert_eq!(
+        progress(&mut stream, &line, &crate::process::Interrupt::new()),
+        Err(Halt::Failed(crate::text::Text::from(
+            "a progress line cannot be written: Broken pipe"
+        )))
     );
 }
 

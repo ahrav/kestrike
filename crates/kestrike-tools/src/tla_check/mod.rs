@@ -23,6 +23,7 @@ mod recovery;
 mod reopen;
 #[cfg(target_os = "linux")]
 mod run;
+mod second_open;
 
 #[cfg(test)]
 pub(crate) mod recorded_support;
@@ -49,3 +50,8 @@ pub use log::{
 };
 #[cfg(target_os = "linux")]
 pub use run::{RunFailure, run_case};
+#[cfg(test)]
+pub(crate) use second_open::REFUSED_PAUSE;
+#[cfg(target_os = "linux")]
+pub(crate) use second_open::put_at_once;
+pub(crate) use second_open::{Unwritten, put_all, second_open};

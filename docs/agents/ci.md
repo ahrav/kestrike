@@ -1827,12 +1827,13 @@ further test program, but for
 `no-python`'s; where the build step failed, no stream ran, and the listings
 run all the same: each listing call has Cargo build what Cargo finds unbuilt
 or stale of its selection when that call starts, which the tool does not
-check. The first listing's calls find unbuilt what the build step left so;
+check. The first listing's first call finds unbuilt what the build step left
+so, and its second call what those two left so;
 the second listing's calls build what they still find unbuilt, which is
 nothing where Cargo finds the first listing's units fresh. A call whose build
-fails again ends above 0 and leaves unbuilt what Cargo had not built by then. rustdoc compiles a
-selection's doc tests each
-time it lists them. The tool prints the build step's output and then each
+fails again ends above 0 and leaves unbuilt what Cargo had not built by then. Each
+time it lists a selection's doc tests, rustdoc compiles those that it merges
+into one program and none of the others, a `compile_fail` block among them. The tool prints the build step's output and then each
 stream's output whole in the table's order, the first stream's as it is
 written, and runs the judge over the joined listings, the streams' output as
 it printed it, in
@@ -1840,9 +1841,15 @@ the table's order, and the suite's status. Where the output of a stream that
 is not the last holds a byte and ends at no line feed, the tool writes one
 line feed behind it, on standard output and in the judged text alike and
 ahead of the stream's standard-error section, so the next stream's first line
-starts at a line's start; the joins between the calls of one stream and the
-joins inside each listing's file stay as the calls wrote them, so a call's
-open last line there stands on one line with the next call's first bytes. A listing holds the targets of
+starts at a line's start. The calls of one stream, and the two calls of a
+listing, share one file, open for appending, and between two of them the tool writes one line feed
+into that file, behind the read of the one call's end and ahead of the start
+of the next, where the file holds a byte and its last byte is no line feed: a
+call's open last line does not stand on one line with the next call's first
+bytes. The join of the build step's two calls, which is printed and not
+judged, stays as they wrote it. The tool looks at the file's last byte once: a
+process that an ended call left running and that holds the file can write
+behind that look. A listing holds the targets of
 `kestrike-tools` first. Where every stream passes and the judge credits the
 run, its report is one command's, and the closing line is where the two
 listings' statuses are too. A run that the judge refuses is refused under
@@ -1873,8 +1880,9 @@ binding holds against no writer of the same user or of root, which can put
 another file at that name and can write the streams' files themselves. The
 entry takes an owner's id as the kernel reports it in its own user namespace:
 an owner that a user namespace or an ID-mapped mount shows as the entry's
-user passes as that user, as an owner with no mapping there does where that
-user is the kernel's overflow id. The runner word names the tools binary by its path,
+user passes as that user. Every owner with no mapping there reads as the
+kernel's overflow id, so the entry refuses itself, as the tool does, where its
+own effective user is that id. The runner word names the tools binary by its path,
 so the binary stands there until the last test program of a run has started;
 a start that finds none fails, and its call ends above 0. The judged text of
 such a call so holds Cargo's lines and the
@@ -1886,13 +1894,23 @@ reaches the judge: a cancel or timeout marker, which with one command stood
 in the run's text and made the judge refuse the run. The tool appends each
 line of the standard-error sections it printed that the selector's reader of
 a run refuses as such a marker to the judged text, behind the streams' texts,
-so the judge refuses that run as before and no other status changes. It reads
+and one marker of its own behind them,
+so the judge refuses that run as before. No other status changes, except where
+the tool's own marker takes the text over the judge's bound on an input: the
+judge then ends 2 in the place of 4. Until the
+last stream's text stands it keeps those lines in `markers.txt` of its
+directory, where a line takes the disk a second time, at three bytes for each
+character that the tool replaces. That file stands until the directory goes,
+through the listings and the judgment as well. A write there that fails ends the tool 1
+behind `cannot write the marker lines`, ahead of the listings, and so does a `uname -m`
+that ends above 0, behind `uname ended N`, ahead of the judge. It reads
 the sections for this through the selector's own reader of an input, as the
 judge reads a run's text: a carriage return ends a line and a control
 sequence of the form that reader takes out, the form of Cargo's colors, is
 taken out ahead of the parser, so a marker inside a color sequence
 is found, and it stands in the judged text as a whole line of its own without
-the sequence. Other terminal formatting stays in the line, for the tool and
+the sequence, and with the replacement character in the place of each escape
+character that the reader leaves. Other terminal formatting stays in the line, for the tool and
 for the judge alike: it hides a marker that has to start its line or to be
 the whole line, as `##[error]`, `Killed` and `Terminated` have to, and a line
 that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM` behind it is still
@@ -1960,7 +1978,13 @@ removal that fails ends the tool 1 behind one more line, which names the
 directory and the error and stands behind the line of the four statuses: a
 run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
 line. The tool
-ends 1 with one line, having started no command, where the path of that
+ends 1 with one line, having started no command, where its effective user is
+the kernel's overflow id, whether that user has a mapping or not, since every
+user with no mapping in the tool's user namespace reads as that id, where that
+id is 0, as which such a user reads as root, or where
+`/proc/sys/kernel/overflowuid` cannot be read, stands on no process file system
+or holds no user id in decimal digits with no leading zero, as on a host that
+hides `/proc/sys`, where the path of that
 parent does not resolve or resolves to another directory, by device and
 inode, than a lookup of its spelling finds, where a user other than its
 own and root owns that parent, where the parent's group or other users can
@@ -1979,34 +2003,53 @@ failed, where that failure is the fault. Behind a wait of its own that
 failed, there or in the wait behind a fault, the tool sends a command nothing
 further and does not wait for it again, since its process id may by then
 name another process, but for the command that stops under a trace, which it
-ends as stated below. Where the kernel refuses a
+ends as stated below. A wait that fails behind a fault is said in one line
+with the command and the error, which the tool tries once, as the line of a
+refused send below. Where the kernel refuses a
 stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
-the error: the line goes to standard error in pieces, each once a `poll`
-that does not wait reports that the stream takes data. The write that
-follows can wait all the same: where the stream is a pipe that another
-writer fills between the two, the write waits until the pipe's reader drains
-it, and while it waits the tool looks at no command and reads no stop
-signal. Where the stream takes no data, or a write moves no
-byte or fails, the line or its rest is dropped; a write that `EINTR`
-interrupts is no such failure and is tried again, where the stream then
-takes data. A run's output can so lack the line of a send
-that the kernel refused. One command it
-does not wait for in that way: a command that stops under a trace, whose stop
-the kernel reports to the tool's wait as a status that is no end. The tool
-sends that command SIGKILL and waits for its end with a blocking wait, in
-which it looks at no other command, reads no stop signal and copies no
-output, so that wait can keep the other streams and the handling of a stop
-from their turn. Where the kernel refuses that SIGKILL, or that wait fails,
-the tool waits no further for the command. Such a refused SIGKILL gets no
-line of a signal that could not be sent: in a pass the fault's line gives the
-command's wait status, says that the tool could not end the command and gives
-the system's error, and names neither SIGKILL nor which of the two failed,
-the send or the wait; in the wait behind a fault, where a look's error is
-dropped, it gets no line at all. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
+the error, once every other command has its signal of that pass: the line goes
+to standard error, and where the stream has no room
+for it, the line or its rest is dropped. The tool writes each of
+its two streams, where the stream is a pipe, through a second open of that
+pipe that does not block, so neither this line nor a piece of the run's output
+waits for room in a write, and the caller's descriptor keeps its file status
+flags. It makes no
+second open of a stream that is no pipe, where its descriptors have no entry
+under `/proc`, and where the open is refused, as of a pipe that another user
+made: there it writes on the caller's descriptor behind a `poll` that reports
+room, a line that is worth no wait behind one such question with no wait ahead of each piece, and no further
+where it finds no room or fails; the write
+can wait until the stream's reader takes data, and while it waits the tool
+looks at no command and reads no stop
+signal. Where a write of such a line moves no
+byte or fails, the line or its rest is dropped as well. Behind a write that took a part, or that `EINTR`
+interrupted, a piece of the run's output goes on once the tool has looked for a stop signal, and such a
+line where there is room at once. A run's output can so lack the line of a send
+that the kernel refused. One command gets a further signal: a command that
+stops under a trace, whose stop the kernel reports to the tool's wait as a
+status that is no end. The tool sends that command SIGKILL, waits for nothing
+there and takes the stop as a fault, so each other command gets its SIGTERM at
+once; the fault's line names the stop where no other fault came first. In the
+wait behind the fault it looks for the command's end as for the
+others', without blocking. It takes the end of each thread that it traces as
+well, in that wait and ahead of a fault: in an exit of the whole command the
+kernel keeps such a thread until then, and reports the command's end behind
+that of its last thread. The kernel names the threads to the tool, which reads
+no `/proc` for them. Where the kernel refuses that look, as a system call filter does, the tool tries one
+line on it, once, and goes on to look at the commands whose ids it knows; a thread that it cannot see can
+then keep it waiting for a command with no end. It sends the command nothing
+further. Where the kernel refuses that SIGKILL, the tool tries the one line of
+a refused send for it as well, and waits until the command has ended by another
+hand. It sets no bound on that wait, and none on its wait for a command whose
+first thread runs on while another thread stops under a trace, nor on its wait for a command that another
+hand has stopped, by SIGSTOP or a job control stop, which keeps the forwarded signal pending until the
+caller resumes or kills it. So a job that
+runs the tool keeps a time
+limit of its own. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
 goes, in the wait
-behind that fault, to each command the tool still waits for and has not sent
+behind that fault, to each other command the tool still waits for and has not sent
 it, whether it came ahead of the fault or during that wait; a stop
 signal that arrives behind another goes to no command. [The pre-push hook](#pre-push-checks) runs
 the tool's cases for a push that changes the tool, its cases, the judge or a
@@ -7042,7 +7085,17 @@ require:
   digest before judging. A mismatch refuses the start, so the replay fails. The row passes `TMPDIR` as the
   push gives it, so a relative `TMPDIR` names a directory under the tip's
   worktree; give an absolute path to have the hook and the replay name one
-  scratch parent. A person runs it again from the tip's root with the pushing
+  scratch parent. The replay writes its lines through a second open of its
+  output pipe that does not block. Where it makes none, as for a stream that is
+  no pipe or a pipe that another user made, it writes on the stream it was
+  given, behind a wait for room (`stream::writable`): a write to a pipe that
+  another writer fills between the two can sleep until the pipe's reader takes
+  data. The replay reads a stop signal at a later wait for room that times out
+  or is interrupted, or once it has written every line, and not at the return
+  of that write. The doc of
+  `writable` names two callers with that wait; the suite tool, the TLC runner,
+  `model-links`, `probe-fence` and this replay call it as well. A person runs
+  the replay again from the tip's root with the pushing
   checkout's launcher, `bash <checkout>/scripts/tool.sh chaos-receipt-replay`,
   which builds that checkout's current sources; the tip's own
   `scripts/tool.sh` builds the tip's tool, which a tip cut before the tool
@@ -7680,10 +7733,22 @@ there that breaks that case first fails in the workspace suite; a ref line
 with no comparison base starts the row at a tip that holds the tool's cases,
 as this guide says of such a line. The tool's unit cases, in `tests.rs` of its root directory, are cases of
 the library's test executable, which the row does not run:
-`cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them, as
-the workspace suite does. The cases of the row
+`cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them on a
+Linux host, as
+the workspace suite does; on another host the command selects no case. A host that
+refuses a trace request or a user namespace passes over the bodies that need
+one, each behind a line `not run:`, and `KESTRIKE_REQUIRE_BODY=1` fails such a
+case there. The cases of the row
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. The TLC row runs `--lib --test tools` and names the runner
+which no row names. They also use helpers of
+`crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
+`crates/kestrike-tools/tests/pre_push_checks/push.rs`,
+`crates/kestrike-tools/tests/process_support/` and `bounded.rs` and
+`traced.rs` of `crates/kestrike-tools/tests/restart/`, and the tool opens a caller's
+pipe through `crates/kestrike-tools/src/tla_check/second_open.rs`. A change to
+one of these alone does not start the suite row: run
+`cargo test -p kestrike-tools --lib --test tools -- suite_with_selection::` by
+hand behind it, since the unit cases use all but the first two as well. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
 A change to that helper alone does not select the TLC hook row. The workspace test job
@@ -7836,8 +7901,11 @@ row's `cargo`, with a pause of at most 20 ms between two polls, and hands
 the bytes to a thread of its
 own, which writes them to the hook's standard output as they stand. The
 thread writes in slices of at most 512 bytes and, before each slice, waits
-while standard output cannot take a write, by the rule the tool holds for
-its lines to standard error; a recorded signal ends that wait. The
+while standard output cannot take a write; a recorded signal ends that wait.
+It writes on the standard output that the hook was given and makes no second
+open of it: another writer that takes the room between that wait and the write
+can hold the thread in the write, and holds no stop back, since the hook waits
+at most one second for the thread behind a recorded signal, as below. The
 hook queues at most sixteen reads of 64 KiB for that thread and holds one
 more. With the queue full and that read in hand it reads the pipe no
 further, so a row whose output standard output does not take waits on its
@@ -8455,11 +8523,17 @@ repository; `prune` acts on every worktree entry of the repository and keeps
 an entry that holds a `locked` file (read on Git 2.50.1,
 with an add ended by SIGKILL at each of those points and with an entry of
 `locked` and an empty `gitdir`). A line to
-standard error is written in slices of at most 512 bytes, and before each
-slice the tool waits while the stream cannot take a write; a recorded signal
-ends that wait with `128 + n`. Another writer that fills the stream between
-the poll and the write can still hold a slice's write until the stream's
-reader drains it.
+standard error is written in pieces of at most `PIPE_BUF` bytes, 4096 on
+Linux, and a piece for which the stream has no room waits; a recorded signal
+ends that wait with `128 + n`. Where the stream is a pipe, the tool writes it
+through a second open that does not block: it writes first and waits behind a
+write that the full pipe refused, so no write waits for the pipe's reader. A
+write can still wait for the kernel's lock of the pipe while another process
+holds it. Where no second open is
+made, as of a stream that is no pipe or a pipe that another user made, each
+piece waits until the stream reports room, and where another writer takes that
+room the write can wait until the stream's
+reader takes data.
 A removal that Git refuses prints the same line, the worktree stays
 registered, and the checks' results decide the exit. A worktree that holds
 a directory of another file system than its own, as a

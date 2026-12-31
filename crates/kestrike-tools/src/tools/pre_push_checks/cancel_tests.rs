@@ -379,9 +379,10 @@ fn slot() -> usize {
     usize::try_from(page).expect("the page size is positive")
 }
 
-/// On Linux a pipe takes a write while one of its buffer slots is free. The row fills every slot, frees
-/// one, and writes a line of three slices with a record stored: the first slice takes the free slot, and
-/// the wait before the second ends on the record while the pipe's reader stays open and unread.
+/// On Linux a pipe takes a write while one of its buffer slots is free or its last page has room. The row
+/// fills every slot, frees one, and writes a line longer than a slot with a record stored: the slot takes
+/// the line's start to its last byte, and the wait behind the write that the full pipe refuses ends on the
+/// record while the pipe's reader stays open and unread.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_recorded_signal_ends_the_wait_for_room_between_slices_of_a_line() {
@@ -406,7 +407,7 @@ fn a_recorded_signal_ends_the_wait_for_room_between_slices_of_a_line() {
         .read_exact(&mut page)
         .expect("one slot is freed");
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
-    let line = "y".repeat(1200);
+    let line = "y".repeat(slot + 1200);
     let (sent, received) = mpsc::channel();
     let stream = write.try_clone().expect("the write end is duplicated");
     thread::spawn(move || {
@@ -414,12 +415,12 @@ fn a_recorded_signal_ends_the_wait_for_room_between_slices_of_a_line() {
     });
     let said = received.recv_timeout(LIMIT);
     RECORD.store(0, Ordering::SeqCst);
-    assert_eq!(said, Ok(Err(143)), "the wait for the second slice ends");
+    assert_eq!(said, Ok(Err(143)), "the wait behind the full slot ends");
     let mut expected = vec![b'x'; filled - slot];
-    expected.extend(std::iter::repeat_n(b'y', super::super::SLICE));
+    expected.extend(std::iter::repeat_n(b'y', slot));
     assert!(
         drained(&read) == expected,
-        "the pipe holds the rest of the fill and the first slice alone"
+        "the pipe holds the rest of the fill and one slot of the line"
     );
 }
 
@@ -431,14 +432,14 @@ fn a_stream_with_room_takes_a_line_with_a_record_stored() {
     let scratch = crate::paths::tests::Scratch::new("line-room");
     let path = scratch.0.join("line");
     let file = std::fs::File::create_new(&path).expect("the file is made");
-    let line = format!("{}\n", "é".repeat(400));
+    let line = format!("{}\n", "é".repeat(libc::PIPE_BUF));
     RECORD.store(libc::SIGTERM, Ordering::SeqCst);
     let said = super::super::said(file.as_fd(), &line);
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(said, Ok(()), "the line is written");
     assert!(
-        line.len() > super::super::SLICE,
-        "the line takes two slices"
+        line.len() > libc::PIPE_BUF,
+        "the line takes two writes at least"
     );
     assert_eq!(
         std::fs::read(&path).expect("the file reads"),

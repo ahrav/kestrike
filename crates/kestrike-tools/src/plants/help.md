@@ -273,7 +273,8 @@ SIGINT, SIGTERM or SIGHUP the run records the first signal and ignores
 further ones, starts no further child, sends the running `campaign` command
 or proof rerun SIGTERM, waits for it, removes its
 worktrees, names on standard error each one it could not remove or could not
-list, and exits 128 plus the signal number without a score. A signal that
+list, where the stream has room for the line, and exits 128 plus the signal
+number without a score. A signal that
 lands once the run has begun to write its score ends nothing: the run
 finishes with its score and its own exit. A signal the run inherited as
 ignored stays ignored, and a proof rerun, which leads a session of its own,
@@ -284,13 +285,15 @@ stays as inherited. A Git command that runs when the signal arrives gets
 SIGKILL and a wait of at most 10 s; a worktree add, a child's start,
 the removals of the proof's worktree and of an
 archive's target directory, and the cleanup each run whole first. A progress
-line waits until standard error reports room, and a signal ends that wait
-with the line unwritten. On Linux a pipe reports room only once a whole
-buffer slot is free, so the line can wait where a plain write of it would
-have gone through: a pipe whose slots are all in use and whose last page
-has room, with a reader that takes nothing, such as a pipe of one page
-that holds the work line. That wait ends when the reader takes a page or
-a signal comes. A pipe another writer fills after the wait holds the line
-until its reader reads. The proof's worktree and its target directory go after
+line, a cleanup line and the line of a failure wait where standard error has
+no room for them, and a signal ends that wait with the line unwritten. The
+work line and a refusal ahead of it wait as well; the run handles no signal
+yet, so one that comes then ends the tool by its default action. The run
+writes these lines to a pipe through a second open of it that does not block:
+it writes first and waits behind a write that the full pipe refused. Where
+standard error is no pipe or the second open is refused, a line waits until
+the stream reports room, which a pipe on Linux does only once a whole buffer
+slot is free, and where another writer takes that room the write can wait
+until the stream's reader reads. The proof's worktree and its target directory go after
 the last proof rerun, or with the other worktrees when the run ends before
 that; the run prints each one that remains.
