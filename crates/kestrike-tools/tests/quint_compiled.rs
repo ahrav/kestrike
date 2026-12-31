@@ -155,7 +155,7 @@ fn a_start_that_fails_or_prints_no_module_is_no_pass() {
     let (code, err, _) = compared(|texts| {
         fs::write(texts.join("suffixClosed.tla"), "").expect("the copy is emptied");
     });
-    let empty = "MADE/suffixClosed/quint.txt: Quint wrote no module suffixClosed";
+    let empty = "\"MADE/suffixClosed/quint.txt\": Quint wrote no module suffixClosed";
     assert_eq!((code, err), (Some(1), format!("{TOOL}: {empty}\n")));
     let (code, err, _) = compared(|texts| removed(texts, "suffixClosed.tla"));
     assert_eq!(code, Some(1));
@@ -235,7 +235,7 @@ fn a_module_that_links_its_code_review_not_exactly_once_is_no_pass() {
     let twice = format!("{link}\n    \\* See the discussion in {link}");
     for other in ["another text", LINK, &twice] {
         let (code, err, starts) = compared(|texts| swap(&texts.join("Variants.tla"), &link, other));
-        let reason = "MADE/suffixClosed/tla2sany/StandardModules/Variants.tla: the module holds its line \
+        let reason = "\"MADE/suffixClosed/tla2sany/StandardModules/Variants.tla\": the module holds its line \
                       that links a code review not exactly once";
         let expected = (Some(1), format!("{TOOL}: {reason}\n"), String::new());
         assert_eq!((code, err, starts), expected, "{other:?}");

@@ -502,12 +502,12 @@ fn a_mismatch_and_the_dispatch_s_refusals_end_with_the_script_s_sentences() {
 fn the_stated_differences_end_with_one_sentence_where_the_script_raises() {
     differs(
         "undecoded",
-        "<output>/typecheck/quint.log: invalid utf-8 sequence of 1 bytes from index 1",
+        "\"<output>/typecheck/quint.log\": invalid utf-8 sequence of 1 bytes from index 1",
         "UnicodeDecodeError",
     );
     differs(
         "exists",
-        "<output>/typecheck: File exists (os error 17)",
+        "\"<output>/typecheck\": File exists (os error 17)",
         "FileExistsError",
     );
     differs("no-path", "'PATH'", "KeyError");
@@ -941,7 +941,7 @@ fn a_typecheck_refuses_a_replaced_log_before_judgment() {
         b"Error: invalid model\n"
     );
     let path = directory.join("quint.log");
-    let sentence = format!("{}: is not the log opened for this case", path.display());
+    let sentence = format!("{path:?}: is not the log opened for this case");
     assert_eq!(ran.end, End::Failed(sentence));
     assert_eq!(ran.lines, "RUN  renamed\n");
 }
@@ -952,7 +952,7 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nln -s /nonexistent _apalache-out\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
-    let sentence = format!("{}: is a symbolic link", path.display());
+    let sentence = format!("{path:?}: is a symbolic link");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -962,7 +962,7 @@ fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nrm session.qnt\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("removed/session.qnt");
-    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
+    let sentence = format!("{path:?}: No such file or directory (os error 2)");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 

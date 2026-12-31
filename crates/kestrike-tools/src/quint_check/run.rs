@@ -256,8 +256,13 @@ pub(super) fn plain(name: &str) -> Result<&Path, String> {
     }
 }
 
+/// The path stands in its `Debug` form, between double quotes with a byte outside UTF-8 as `\x` and
+/// two hex digits and a line feed as `\n`, so two paths that differ in such bytes give two sentences
+/// and a sentence stays one line. The form is the standard library's, as the toolchain that builds
+/// this file writes it. A search of a sentence for a path's own bytes finds them only where the path
+/// holds no character that the form escapes.
 pub(super) fn at(path: &Path, error: impl std::fmt::Display) -> String {
-    format!("{}: {error}", path.display())
+    format!("{path:?}: {error}")
 }
 
 pub(super) fn mkdir(path: &Path) -> Result<(), String> {
