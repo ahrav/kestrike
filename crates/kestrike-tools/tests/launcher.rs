@@ -240,7 +240,7 @@ echo "decoy $0 $*" >> '@ROOT@/log'
 exit 3
 "#;
 
-use rustix::fs::{CWD, FileType, Mode, OFlags, fcntl_setfl, mknodat};
+use rustix::fs::{CWD, FileType, Mode, OFlags, fcntl_getfl, fcntl_setfl, mknodat};
 use rustix::process::{getpgrp, setpgid};
 
 use crate::chaos_receipt_replay::collected;
@@ -655,6 +655,11 @@ fn published(tree: &Tree, ids: &mut Ids) -> io::Result<Pinned> {
 #[test]
 fn an_id_that_comes_in_parts_is_read_whole() {
     let (mut ids, mut sink) = Ids::new();
+    let flags = fcntl_getfl(&ids.pipe).expect("the read end has its flags");
+    assert!(
+        flags.contains(OFlags::NONBLOCK),
+        "a read of the empty pipe would wait for this thread, which holds the write end: {flags:?}"
+    );
     for part in ["", "12", "34"] {
         sink.write_all(part.as_bytes())
             .expect("the pipe takes the part");
