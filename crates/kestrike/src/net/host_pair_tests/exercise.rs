@@ -3860,7 +3860,8 @@ fn followed(
             format!("{second_line}, ended at exit=10 and left no mark: its proofs passed")
         }
         (Some(Waited::Exit(10)), Some(Some(true))) => {
-            let what = "ended at exit=10 beside the mark of the running boot: its proof was refused";
+            let what =
+                "ended at exit=10 beside the mark of the running boot: its proof was refused";
             return unmet(format!("{second_line}, {what}"), rest);
         }
         (Some(Waited::Exit(10)), Some(None)) => {
@@ -4004,16 +4005,25 @@ fn restarted(binary: &str, config: &str, state: &std::path::Path, serving: &str)
 fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     let unit = unit_of(config);
     let runs = crate::bind::supervise::recorded(state).ok();
-    let show = |unit: &str| ran("systemctl", &["show", "--property=ActiveState", "--value", unit]);
+    let show = |unit: &str| {
+        ran(
+            "systemctl",
+            &["show", "--property=ActiveState", "--value", unit],
+        )
+    };
     let active = unit.as_deref().map(show);
-    let active = active.as_ref().and_then(|(status, out)| (*status == Some(0)).then(|| out.trim_end()));
-    let marker = (unit.as_deref()).map(|unit| std::path::Path::new(CUSTODY_DIR).join(marker_name(unit)));
+    let active = active
+        .as_ref()
+        .and_then(|(status, out)| (*status == Some(0)).then(|| out.trim_end()));
+    let marker =
+        (unit.as_deref()).map(|unit| std::path::Path::new(CUSTODY_DIR).join(marker_name(unit)));
     let marker = marker.and_then(|marker| crate::bind::Host::bytes_of(&marker, OPEN_BYTES));
     let lock = std::fs::canonicalize(state.join(crate::bind::LOCK_NAME)).ok();
     let table = processes(std::path::Path::new("/proc")).ok();
     let holds = |process: &Process, lock: &std::path::Path| {
         let pid = process.pid;
-        let theirs = |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
+        let theirs =
+            |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
         holds_lock(process, lock, &theirs)
     };
     let held = (table.as_deref().zip(lock.as_deref()))
@@ -4653,8 +4663,7 @@ fn reservation(
             )),
         };
     }
-    let unusable =
-        |error: std::io::Error| format!("{} does not read: {error}", lock.display());
+    let unusable = |error: std::io::Error| format!("{} does not read: {error}", lock.display());
     std::fs::create_dir_all(custody).map_err(unusable)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).mode(0o644);
@@ -4826,9 +4835,11 @@ impl Retained<'_> {
             words.find_map(|word| word.strip_prefix(key))
         };
         let child = named("volume=").zip(named("incarnation="));
-        let own = opened_as(open).zip(child).is_some_and(|((held, number), child)| {
-            (held.as_str(), number.to_string().as_str()) == child
-        });
+        let own = opened_as(open)
+            .zip(child)
+            .is_some_and(|((held, number), child)| {
+                (held.as_str(), number.to_string().as_str()) == child
+            });
         let first = OpenLine::Accepted(Opened::Fresh, (1, FIRST_EPOCH));
         match own && OpenLine::of(open) == Some(first) {
             true => Place::ThisCycle,
@@ -5172,12 +5183,18 @@ fn look_rows(
     let roots = retained.map_or(Place::Unread, |(kept, _)| kept.roots());
     let [alone, booted] = host_rows("owner", sole, boot);
     vec![
-        row("LOOK", &["owners", "config", config.as_deref().unwrap_or(unread)]),
+        row(
+            "LOOK",
+            &["owners", "config", config.as_deref().unwrap_or(unread)],
+        ),
         row("LOOK", &["owners", "status", status.unwrap_or(unread)]),
         alone,
         booted,
         row("LOOK", &["host", "owner", "iommu", iommu]),
-        row("LOOK", &["volume", "id", volume.as_deref().unwrap_or(unread)]),
+        row(
+            "LOOK",
+            &["volume", "id", volume.as_deref().unwrap_or(unread)],
+        ),
         row("LOOK", &["place", "state-directory", state.word()]),
         row("LOOK", &["place", "volume", unread]),
         row("LOOK", &["place", "volume-roots", roots.word()]),
@@ -5516,7 +5533,8 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str) {
     let child = newest.and_then(|run| table.iter().find(|process| process.pid == run.start.pid));
     let lock = child.zip(lock.as_deref()).map(|(child, lock)| {
         let pid = child.pid;
-        let theirs = |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
+        let theirs =
+            |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
         holds_lock(child, lock, &theirs)
     });
     let stored = match std::fs::read_dir(state.join(crate::soak::store::STORE_DIR)) {
@@ -6635,7 +6653,10 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     file.lock().unwrap();
     assert!(holds(&lock), "the exclusive lock");
     assert!(!holds(&elsewhere.join(crate::bind::LOCK_NAME)));
-    assert!(!holds_lock(&own(), &lock, &|_| None), "an fdinfo that does not read");
+    assert!(
+        !holds_lock(&own(), &lock, &|_| None),
+        "an fdinfo that does not read"
+    );
     file.unlock().unwrap();
     assert!(!holds(&lock), "behind the unlock");
     std::fs::remove_dir_all(&dir).unwrap();
@@ -6817,7 +6838,8 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     let proved = format!("{second}{}", end(3, "exit=10"));
     // One run of the follower: its lines, how often it read the mark and how often it asked the stop.
     let run = |records: &[&str], mark: Option<bool>, stopped: Option<i32>| {
-        let (looks, reads, stops, pauses) = (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0));
+        let (looks, reads, stops, pauses) =
+            (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0));
         let at = || records[(looks.get() - 1_usize).min(records.len() - 1)];
         let mut recorded = || {
             looks.set(looks.get() + 1);
@@ -6835,7 +6857,10 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         };
         let mut pause = || {
             pauses.set(pauses.get() + 1);
-            assert!(pauses.get() < 8, "the follower waits on a record that does not change");
+            assert!(
+                pauses.get() < 8,
+                "the follower waits on a record that does not change"
+            );
         };
         let lines = restart_followed(serving, &mut recorded, &mut marked, &mut stop, &mut pause);
         // The mark's row stands ahead of the outcome's line, one for the one read of the mark.
@@ -6855,8 +6880,11 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         (lines.map(strip).map_err(strip), reads.get(), stops.get())
     };
     let line = |words: &str| vec![format!("observe: restart: {words}")];
-    let unmet =
-        |words: &str| line(&format!("the cycle is not met: {words}; the unit is stopped"));
+    let unmet = |words: &str| {
+        line(&format!(
+            "the cycle is not met: {words}; the unit is stopped"
+        ))
+    };
     let third = "the start behind the kill, incarnation=3";
     let passed = format!("{third}, ended at exit=10 and left no mark: its proofs passed");
     let behind = "; a start stands behind the start that was turned down, incarnation=";
@@ -6873,7 +6901,9 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     assert_eq!(
         run(&[&second, &proved, &fourth, &good], Some(false), Some(0)),
         (
-            Ok(line(&format!("{passed}; the start behind it, incarnation=4, serves"))),
+            Ok(line(&format!(
+                "{passed}; the start behind it, incarnation=4, serves"
+            ))),
             1,
             0
         )
@@ -6911,7 +6941,8 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     );
     // The child behind a proof that passed ends with no service, and a fourth child stands behind it.
     let again = format!("{fourth}{}", end(4, "exit=10"));
-    let turned = format!("{passed}; the start behind it, incarnation=4, ended at exit=10 with no service");
+    let turned =
+        format!("{passed}; the start behind it, incarnation=4, ended at exit=10 with no service");
     assert_eq!(
         run(&[&again], Some(false), Some(0)),
         (Err(unmet(&turned)), 1, 1)
@@ -6929,10 +6960,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     );
     let mut unstopped = unmet(none);
     unstopped[0].push_str("; the stop ended at Some(1)");
-    assert_eq!(
-        run(&[&other], Some(false), Some(1)),
-        (Err(unstopped), 0, 1)
-    );
+    assert_eq!(run(&[&other], Some(false), Some(1)), (Err(unstopped), 0, 1));
     // A record that did not read.
     let stops = Cell::new(0);
     let lines = restart_followed(
@@ -6979,7 +7007,10 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         format!("end volume=vol-0a incarnation={n} at_us=120 {waited} label=none\n")
     };
     let children = |record: &str| crate::bind::supervise::runs(record.as_bytes());
-    let (one, unserved) = (children(&format!("{}{}", start(2), serves(2))), children(&start(2)));
+    let (one, unserved) = (
+        children(&format!("{}{}", start(2), serves(2))),
+        children(&start(2)),
+    );
     let fresh = b"open volume=vol-0a incarnation=2 opened fresh tenure=1.2\n".to_vec();
     let warm = b"open volume=vol-0a incarnation=2 opened warm tenure=1.4\n".to_vec();
     let digest = "a".repeat(64);
@@ -6999,11 +7030,12 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         stored: Some(0),
     };
     let shown: Result<String, String> = Ok("observe: exclusive use: shown".to_owned());
-    let look = |owners, sole: Option<&Result<String, String>>, custody, kept: Option<&Retained<'_>>| {
-        let held = kept.map(Retained::shown);
-        let retained = kept.zip(held.as_ref());
-        look_rows(owners, (sole, custody), retained, Some(boot), Some(false))
-    };
+    let look =
+        |owners, sole: Option<&Result<String, String>>, custody, kept: Option<&Retained<'_>>| {
+            let held = kept.map(Retained::shown);
+            let retained = kept.zip(held.as_ref());
+            look_rows(owners, (sole, custody), retained, Some(boot), Some(false))
+        };
     let whole = look(Some(1), Some(&shown), Place::ThisCycle, Some(&kept));
     let stated = format!(
         "LOOK\towners\tconfig\t1\nLOOK\towners\tstatus\t1\nLOOK\thost\towner\tsole\tyes\n\
@@ -7063,7 +7095,12 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         ..kept
     };
     assert_eq!(
-        differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(&waiting))),
+        differs(look(
+            Some(1),
+            Some(&shown),
+            Place::ThisCycle,
+            Some(&waiting)
+        )),
         row(1, "LOOK\towners\tstatus\t0")
     );
     // A warm open: state that is retained, and roots that are not this cycle's.
@@ -7090,7 +7127,12 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         (8, "LOOK\tplace\tvolume-roots\tunread".to_owned()),
     ];
     assert_eq!(
-        differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(&unopened))),
+        differs(look(
+            Some(1),
+            Some(&shown),
+            Place::ThisCycle,
+            Some(&unopened)
+        )),
         none
     );
     let moved = Retained {
@@ -7105,7 +7147,13 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(&moved))),
         two
     );
-    let present = look_rows(Some(1), (Some(&shown), Place::ThisCycle), None, None, Some(true));
+    let present = look_rows(
+        Some(1),
+        (Some(&shown), Place::ThisCycle),
+        None,
+        None,
+        Some(true),
+    );
     assert_eq!(present[4], "LOOK\thost\towner\tiommu\tpresent");
     // The standby's two rows.
     let standby = host_rows("standby", Some(&shown), Some(boot));
@@ -7124,13 +7172,26 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         rows("RUN\tstart\t1\tsignal=9\nRUN\tstart\t2\texit=10\nRUN\tstart\t3\tserving")
     );
     let begun = children(&format!("{proved}{}", start(4)));
-    assert_eq!(start_rows(Some(&begun), &|_| true)[2], "RUN\tstart\t3\tstarted");
+    assert_eq!(
+        start_rows(Some(&begun), &|_| true)[2],
+        "RUN\tstart\t3\tstarted"
+    );
     // A child whose supervisor was ended with it has no end line: it serves by the record alone,
     // and its row says so only where its process runs.
-    assert_eq!(start_rows(Some(&one), &|_| false), rows("RUN\tstart\t1\tno-end"));
-    assert_eq!(start_rows(Some(&one), &|_| true), rows("RUN\tstart\t1\tserving"));
+    assert_eq!(
+        start_rows(Some(&one), &|_| false),
+        rows("RUN\tstart\t1\tno-end")
+    );
+    assert_eq!(
+        start_rows(Some(&one), &|_| true),
+        rows("RUN\tstart\t1\tserving")
+    );
     assert_eq!(start_rows(None, &|_| true), rows("RUN\tstart\tunread"));
-    let marker = marker_line(boot, "owner-supervised-sigkill", "kestrike-owner@lab.service");
+    let marker = marker_line(
+        boot,
+        "owner-supervised-sigkill",
+        "kestrike-owner@lab.service",
+    );
     assert_eq!(
         marker_row(Some(marker.as_bytes())),
         format!("RUN\tmarker\tkept\t{boot}")
@@ -7178,16 +7239,31 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         unit: Some("activating"),
         ..unmet
     };
-    assert_eq!(tail(active), last("activating", "free", "this-cycle", "this-cycle"));
-    let unshown = Unmet { unit: None, ..unmet };
-    assert_eq!(tail(unshown), last("unread", "free", "this-cycle", "this-cycle"));
+    assert_eq!(
+        tail(active),
+        last("activating", "free", "this-cycle", "this-cycle")
+    );
+    let unshown = Unmet {
+        unit: None,
+        ..unmet
+    };
+    assert_eq!(
+        tail(unshown),
+        last("unread", "free", "this-cycle", "this-cycle")
+    );
     let held = Unmet {
         held: Some(true),
         ..unmet
     };
     assert_eq!(tail(held), last("stopped", "held", "this-cycle", "other"));
-    let unwalked = Unmet { held: None, ..unmet };
-    assert_eq!(tail(unwalked), last("stopped", "unread", "this-cycle", "unread"));
+    let unwalked = Unmet {
+        held: None,
+        ..unmet
+    };
+    assert_eq!(
+        tail(unwalked),
+        last("stopped", "unread", "this-cycle", "unread")
+    );
     let other = Unmet {
         state: Ahead {
             log: Some(&flipped),
@@ -7302,10 +7378,16 @@ fn the_script_ahead_of_the_bind_stands_between_the_start_s_words_and_the_bind_co
     let served = "bind status=0 line=bound\nstart volume=vol-0a incarnation=2 serving_us=1150\n";
     assert_eq!(ahead_ended(served), None);
     assert_eq!(ahead_ended("bind status=3 line=\n"), Some("3"));
-    assert_eq!(ahead_ended("bind status=signal:9 line=bound\n"), Some("signal:9"));
+    assert_eq!(
+        ahead_ended("bind status=signal:9 line=bound\n"),
+        Some("signal:9")
+    );
     assert_eq!(ahead_ended("bind status=1 line=status=0\n"), Some("1"));
     assert_eq!(ahead_ended(""), None);
-    assert_eq!(ahead_ended("start volume=vol-0a\nbind status=3 line=\n"), None);
+    assert_eq!(
+        ahead_ended("start volume=vol-0a\nbind status=3 line=\n"),
+        None
+    );
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
