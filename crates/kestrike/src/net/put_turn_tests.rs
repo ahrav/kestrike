@@ -3717,6 +3717,43 @@ fn four_fragments_taken_as_a_run_leave_the_verdicts_and_the_due_call() {
 }
 
 #[test]
+fn a_batch_of_two_fragments_sent_twice_leaves_a_turn_s_work_only_where_the_body_has_more() {
+    for (len, fragments, left) in [(8_192, 2, false), (253_888, 32, true)] {
+        scene_of_sixteen_with_room(1, |mut scene| {
+            let object = payload(len, 4525);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert_eq!(count, fragments, "premise");
+            let (other, _) = ready(&mut scene, PEER, request(1, 1), 6, &payload(8_192, 4529));
+            let held = Held::hold();
+            inject(&mut scene, other, &payload(8_192, 4529), 0..1);
+            scene.turns(1);
+            drop(held);
+            checked(&scene);
+            for index in [0, 1, 0, 1] {
+                inject(&mut scene, upload, &object, index..index + 1);
+            }
+            let now = scene.turn * 100 + DUE_US;
+            record();
+            let (_, _, calls) = poll_with(&mut scene, None, now);
+            assert_eq!(
+                (recorded().contains(&Step::Verdicts), calls),
+                (!left, u64::from(!left)),
+                "a body of {fragments} fragments: the look for verdicts and the due call. The wrong form takes \
+                 the four datagrams for the fragments of a longer body"
+            );
+            for index in 2..count {
+                inject(&mut scene, upload, &object, index..index + 1);
+                scene.turns(1);
+                checked(&scene);
+            }
+            scene.turns(12);
+            scene.reopen(OTHER);
+            assert_eq!(scene.fetch(5), object, "{fragments} fragments");
+        });
+    }
+}
+
+#[test]
 fn a_write_that_ends_in_a_turn_that_leaves_its_verdict_is_published_in_the_next_turn_with_nothing_arriving()
  {
     scene_of_sixteen_with_room(1, |mut scene| {
