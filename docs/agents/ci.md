@@ -1267,6 +1267,78 @@ refusal alone; a later test that met the limit holds 124 in its
 faster host or with a longer limit, and no finding against the tests. No x64
 runner of the lane is measured.
 
+### The short landing gate
+
+The full gate decides every landing until the build lead records the
+switch in the shared queue. Use the full gate for any doubt about the
+files, the profile or a worker. Keep the review, scan, hold, source push
+and publication rules for both gates.
+
+#### Choosing the gate
+
+A short batch has one to eight clean two-parent merges. Check each merge
+against its first parent and each head against its one merge base with
+that parent. Check the combined change too. Require the reserved tree
+and ordered heads. Every change must add or edit a regular UTF-8 text
+file in this list, with mode `100644` and at most 1 MiB per version.
+
+- `README.md` or `docs/sizing.md`
+- A Markdown file directly under `docs/decisions/`
+- A Rust or JSON file under `crates/kestrike-tools/tests/`
+
+Take the full gate for a deletion, rename, binary, change of mode,
+manual resolution, frozen path, gate or proof rule, or any change to
+storage, recovery or consensus. A hold stops publication on either path.
+
+#### Running the checks
+
+Keep [the per-merge checks](#a-landing-gate-outside-the-workflow),
+the batch check for Python, the full policy and lint groups, and all
+tests of `kestrike-tools`, including the atomic census cases and doc
+tests. Use separate target directories for lint, policy, library tests
+and the other tools tests. Keep the worker's build settings and thread
+limits. Workspace Clippy must cover all targets. Only the tests of the
+other crates may wait for the full gate. Record each result under its
+own profile. A short pass gives no credit toward a full result.
+
+For 24 hours compare both verdicts on the same reservations while
+the full result decides. Record both timings and every short pass with
+a full failure, including the failing commands. A full record can supply
+both verdicts when it covers every short command with the same inputs.
+Measure a separate short run for its elapsed time. A missing result gives
+no pass. Before switching, the build lead checks the records, resolves
+every discrepancy and adds coverage for any missed fault. After such a
+change, compare the new profile for another 24 hours. Check that
+the [simulation publisher](sim-hosts.md#prepare-the-publisher) runs the
+version that fetches `verified` or is stopped pending installation.
+Record each campaign's tested pin. New builds, benchmarks and releases
+use verified commits. A change of profile or scope requires a fresh
+comparison before the affected batches can use the short gate.
+
+#### Publishing and catching up
+
+The driver that pushes reserves its own full worker before a short
+landing. Record the worker, batch and both profiles in the shared queue
+before the push. Without that reservation run the full gate first.
+Reconcile the queue with the first-parent history of `main` before every
+[locked push](#publishing-a-batch) and after any restart or lost reply.
+On readback of a short landing, start the full gate immediately on the
+reserved tip and base, even if a later batch has landed.
+
+Stop all ordinary pushes at three landed batches awaiting a full result,
+any red full result or an uncertain publication. A lost worker still
+counts as pending. On failure the driver sets a shared hold and tells
+the build lead. Apply [the lane evidence rules](#lane-evidence-and-flaky-tests).
+For a repair, the build lead and hold owner must record the failure,
+the exact repair and its full pass before releasing that repair alone
+through the lock. Keep every failed tip ineligible for use.
+
+Resume ordinary pushes only with the log reconciled, no unresolved
+failures or holds and fewer than three pending. Advance
+[the verified branch](#the-verified-branch) in order through full passes.
+A repair can cover a failed batch only with that recorded resolution.
+A later pass alone cannot clear an earlier failure or a gap.
+
 ### The verified branch
 
 After a batch lands, the build lead's program advances `verified` only
@@ -1330,7 +1402,7 @@ Before landing, follow [Source pushes](#source-pushes) even if the branch
 has stayed at its reviewed commit. The current base can require checks
 that the gate omits.
 
-A gate that lands branches on `main` from outside this workflow takes its
+The full gate outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
 the script commands of the `comment-policy` job. The `lane-script`,
 `rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
@@ -1354,7 +1426,9 @@ The first parent isolates each pull request and its acknowledgements.
 A failure holds the batch. At the last merge run
 `bash scripts/tool.sh no-python --commit HEAD --since "$base"` with
 `base` set to the reserved batch base. It walks the first-parent chain.
-Run the full suite and the remaining commands there once.
+Run the full suite and the remaining commands there once. For a
+[short landing](#the-short-landing-gate), record the short checks before
+the push and run the full gate on that same tip after publication.
 
 | Job | Judgment | Cover |
 | --- | --- | --- |
