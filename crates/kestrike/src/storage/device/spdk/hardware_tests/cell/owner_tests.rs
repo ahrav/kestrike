@@ -11639,6 +11639,7 @@ fn volume_in_service_opens_an_authorized_line_without_an_id_warm_and_records_the
     stop(&mut rig, tenure).unwrap();
 }
 
+super::binding::head_form! {
 /// Rejects, row by row, an open that takes a line without an ID in every launch, one that compares no ID under the exercise's word, one that takes such a line with no authorization of its digest, and one that takes it over a volume that read no ID.
 #[test]
 fn beside_the_line_of_volume_in_service_each_line_and_launch_opens_cold_as_before() {
@@ -11716,6 +11717,7 @@ fn beside_the_line_of_volume_in_service_each_line_and_launch_opens_cold_as_befor
         }
         stop(&mut rig, tenure).unwrap();
     }
+}
 }
 
 /// Rejects an answer to `Attach::unstated` by the hook of any other caller of `open`: the two measures' gates, the batch cell's limit, or one added later. A type without the method keeps the trait's `false`.
