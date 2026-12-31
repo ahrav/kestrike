@@ -1154,3 +1154,76 @@ fn an_uncredited_receipt_of_another_launch_is_inconclusive_and_disproves_nothing
         assert_eq!(first_failure, Some(string(&reason)), "{at}");
     }
 }
+
+/// A receipt that names the launch's profile, role and episode and records no revision is the
+/// one a role saves where it ends ahead of its read of the host's facts. It gives no verdict of
+/// its own, and the controller's reason, the judge's sentence of the missing name, carries the
+/// receipt's own first failure, which says why the role ended: a controller that gives the
+/// sentence alone fails the first row, and one that lets such a receipt on to its verdicts
+/// disproves the case on the failed line the row's entry holds. The receipt's failure rides
+/// with that name alone: a receipt with no first failure, one whose first failure is null and
+/// one that also names another profile each keep the sentence of the name that differs.
+#[test]
+fn a_receipt_that_lacks_the_revision_alone_gives_its_own_first_failure_and_no_verdict() {
+    let revision = "0123456789abcdef0123456789abcdef01234567";
+    let launch = format!(
+        r#"{{"profile": "fis-read-latency", "role": "owner", "episode": "unit",
+            "revision": "{revision}", "mappings": null}}"#
+    );
+    let launch = json::parse(&launch).expect("the launch is JSON");
+    let Value::Object(identity) = &launch else {
+        panic!("the launch is an object");
+    };
+    let failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out";
+    let ended = "the run directory cannot be held: Permission denied (os error 13)";
+    let quoted = format!("\"{ended}\"");
+    let unrevised =
+        format!("the case's lane receipt names revision None, not the launched '{revision}'");
+    let own = format!("{unrevised}; the receipt's first failure: {ended}");
+    let other = "the case's lane receipt names profile 'fis-write-latency', not the launched \
+                 'fis-read-latency'";
+    // What the receipt holds as its first failure, whether it names another profile, and the
+    // controller's reason.
+    let rows: [(Option<&str>, bool, &str); 4] = [
+        (Some(&quoted), false, &own),
+        (None, false, &unrevised),
+        (Some("null"), false, &unrevised),
+        (Some(&quoted), true, other),
+    ];
+    for (at, (first, another, reason)) in rows.into_iter().enumerate() {
+        let mut section = identity.clone();
+        section.remove("mappings");
+        section.remove("revision");
+        section.insert("credited", Value::Bool(false));
+        let cases = format!(r#"[{{"id": "c", "exit": 1, "summary": ["{failed}"]}}]"#);
+        section.insert("cases", json::parse(&cases).expect("the cases are JSON"));
+        if let Some(first) = first {
+            section.insert("first_failure", json::parse(first).expect("JSON"));
+        }
+        if another {
+            section.insert("profile", string("fis-write-latency"));
+        }
+        let mut receipt = crate::json::Object::new();
+        receipt.insert("hardware", Value::Object(section));
+        let receipt = Value::Object(receipt);
+        let (first_failure, verdict) = with_episode(|episode| {
+            let scratch = Path::new(episode.invocation.custody).with_file_name("named");
+            fs::create_dir(&scratch).expect("the row's directory is made");
+            let path = scratch.join("receipt.json");
+            fs::write(&path, json::text(&receipt)).expect("the receipt is written");
+            let log = scratch.join("case.log");
+            fs::write(&log, format!("receipt: {}\n", path.display())).expect("written");
+            (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
+            episode.launch_identity = Some(launch.clone());
+            let (store, mut seam) = (Delivered::new(), Idle(0));
+            let mut record = Record::new(&store);
+            let ended = episode.finish(&mut seam, &Disk, &mut record, false);
+            assert_eq!(ended, Ok(()), "{at}");
+            assert_eq!(seam.0, 0, "{at}: an uncredited receipt reaches no judge");
+            let member = |key| episode.section.get(key).cloned();
+            (member("first_failure"), member("verdict"))
+        });
+        assert_eq!(verdict, Some(string("INCONCLUSIVE")), "{at}");
+        assert_eq!(first_failure, Some(string(reason)), "{at}");
+    }
+}
