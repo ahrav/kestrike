@@ -29,19 +29,20 @@ use super::config::StorageConfig;
 use super::evict::{Commit, EvictReport, SELECT_CONTROLS, SELECT_PER_VISIT};
 use super::evict_tests::{drain, generous};
 use super::layout::{IO_UNIT, record_len};
-use super::lookup_tests::{key as small_key, lookup};
-use super::maintain_tests::behind_wide;
+use super::lookup_tests::{key as small_key, lookup, publish};
+use super::maintain::MaintainReport;
+use super::maintain_tests::{behind_wide, maintain};
 use super::owner::Storage;
-use super::owner_fixture::held_units;
+use super::owner_fixture::{floor_marks, held_units, largest_charge};
 use super::portable::PortableExpiry;
 use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
 use super::reserve::Restored;
 use super::seeded::SplitMix64;
-use super::tables::SlotIndex;
+use super::tables::{Ordered, SlotIndex, Walk};
 use super::test_platform::TestPlatform;
 use super::word;
-use super::{AllocationId, ExtentLease};
+use super::{AllocationId, ExtentLease, VolumeWatermarks};
 use crate::index::{IndexConfig, Key};
 
 const UNITS: usize = 8192;
@@ -53,6 +54,14 @@ const BODIES: [usize; 4] = [6000, 10_000, 14_000, 239_000];
 const DEADLINE: u64 = u64::MAX;
 
 fn storage() -> Storage<TestPlatform> {
+    joining(false, false)
+}
+
+fn maintained() -> Storage<TestPlatform> {
+    joining(false, true)
+}
+
+fn joining(best_fit: bool, marked: bool) -> Storage<TestPlatform> {
     let mut config = StorageConfig {
         body_cap: BODIES[3],
         lease_limit: 4 * SLOTS,
@@ -61,6 +70,14 @@ fn storage() -> Storage<TestPlatform> {
     };
     config.volume = crate::storage::test_volume(UNITS * IO_UNIT, SLOTS);
     config.volume.write_join = (64 * IO_UNIT) as u32;
+    config.volume.best_fit = best_fit;
+    if marked {
+        let largest = largest_charge(&config);
+        config.volume.maintenance = Some(VolumeWatermarks {
+            low_units: FREE,
+            ..floor_marks(&config, 1, largest)
+        });
+    }
     let (limits, fills) = ([SLOTS], [2usize]);
     let index = IndexConfig {
         fills: &fills,
@@ -138,9 +155,42 @@ impl<'s> Fills<'s> {
         number
     }
 
+    fn make_room(&mut self) {
+        loop {
+            let (mut report, mut victims) = (MaintainReport::default(), Vec::new());
+            let call = (self.storage).maintain_into(&mut generous(), &mut report, |removed| {
+                victims.push(removed.allocation);
+            });
+            assert!(
+                matches!(call, Ok(None)),
+                "premise: an open maintenance call"
+            );
+            for victim in &victims {
+                let number = (self.members)
+                    .remove(&victim.slot_index())
+                    .expect("premise: the victim is a member");
+                self.evicted.push(number);
+            }
+            drain(self.storage);
+            if victims.is_empty() {
+                break;
+            }
+        }
+        let free = free_units(self.storage);
+        assert!(
+            free >= FREE,
+            "premise: maintenance leaves the low-unit mark of {FREE} units free: {free}"
+        );
+    }
+
     fn reserve(&mut self, class: usize, late: u64) -> Placed {
-        while free_units(self.storage) < FREE {
-            self.evict();
+        match (self.storage.live_pool()).and_then(|pool| pool.watermarks()) {
+            Some(_) => self.make_room(),
+            None => {
+                while free_units(self.storage) < FREE {
+                    self.evict();
+                }
+            }
         }
         let reservation = (self.storage)
             .reserve(Some(4), Some(BODIES[class]), &mut generous())
@@ -275,7 +325,7 @@ fn the_records_take_the_units_the_bound_is_worked_from() {
 #[test]
 fn two_laps_behind_a_load_in_order_fill_whole_stretches() {
     for seed in 1..=3 {
-        let storage = storage();
+        let storage = maintained();
         let mut fills = Fills::new(&storage, seed);
         fills.fill_volume();
         let placed = fills.laps(2, |_| {});
@@ -288,7 +338,7 @@ fn two_laps_behind_a_load_in_order_fill_whole_stretches() {
 #[test]
 fn two_laps_behind_reads_fill_whole_stretches() {
     for seed in 1..=3 {
-        let storage = storage();
+        let storage = maintained();
         let mut reader = storage.register().expect("premise: a reader");
         let mut read = |number: u32| {
             drop(lookup(&mut reader, &key(number), RETRIES).expect("premise: a hit"));
@@ -315,7 +365,7 @@ fn two_laps_behind_reads_fill_whole_stretches() {
 /// takes the leased member.
 #[test]
 fn a_leased_member_and_an_open_reservation_each_cut_one_stretch_a_pass() {
-    let storage = storage();
+    let storage = maintained();
     let mut reader = storage.register().expect("premise: a reader");
     let mut fills = Fills::new(&storage, 1);
     fills.fill_volume();
@@ -461,17 +511,31 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
     let capture = live.capture_lock().expect("the capture lock");
     let reserve = [restored.len() as u64];
     let mut lane = tables
-        .lanes(live, &capture, SLOTS, &reserve)
+        .lanes(live, &capture, SLOTS, &reserve, None)
         .next()
         .expect("one lane");
     for binding in &restored {
         lane.install(binding, WRITER).expect("premise: the install");
     }
     let folds = vec![lane.done()];
-    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
+    if tables.fold_lanes(live, &capture, folds, None) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);
+    let (mut walk, mut steps) = (Walk::default(), 0);
+    while tables.order_by_place(live, &mut walk, 32) != Ordered::Whole {
+        steps += 1;
+        assert_eq!(
+            tables.queue().members().len(),
+            restored.len(),
+            "step {steps} ends with every member linked"
+        );
+    }
+    assert!(
+        steps > restored.len() / (32 + 256),
+        "{steps} steps over {} members",
+        restored.len()
+    );
     // The lowest longest gap between the held extents is where the allocator goes on, and the queue runs from the
     // first member behind that gap's start to the last member before it, by first unit.
     let ends = held.iter().map(|&(_, end)| end);
@@ -520,7 +584,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
 #[test]
 fn two_laps_behind_a_warm_restart_fill_whole_stretches() {
     for seed in 1..=3 {
-        let (first, second) = (storage(), storage());
+        let (first, second) = (maintained(), maintained());
         let mut fills = Fills::new(&first, seed);
         fills.fill_volume();
         let mut fills = restart(fills, &second);
@@ -628,4 +692,192 @@ fn an_object_read_four_fills_behind_its_publication_is_there() {
     });
     assert!(hits >= 1200, "premise: twelve laps read {hits} objects");
     assert_eq!(misses, 0, "of {} reads", hits + misses);
+}
+
+#[test]
+fn a_joining_volume_of_best_fit_passes_a_read_member_and_fills_the_hole_its_victim_left() {
+    for best_fit in [false, true] {
+        let storage = joining(best_fit, false);
+        let places = {
+            let live = storage.live_pool().expect("a live storage");
+            let mut access = live.lock().expect("the pool gate");
+            let places = access.tables().places();
+            access.release();
+            places
+        };
+        assert_eq!(places, u64::from(!best_fit), "best fit {best_fit}");
+        let mut reader = storage.register().expect("premise: a reader");
+        let mut fills = Fills::new(&storage, 1);
+        for _ in 0..3 {
+            fills.reserve(0, 0);
+            fills.publish_due();
+        }
+        assert_eq!(
+            fills.placed,
+            [(0, 2), (2, 2), (4, 2)],
+            "premise: three objects of two units side by side"
+        );
+        drop(lookup(&mut reader, &key(1), RETRIES).expect("premise: a hit of the oldest"));
+        let victim = fills.evict();
+        let hole = fills.reserve(0, 0);
+        let expected = if best_fit { (2, (2, 2)) } else { (1, (6, 2)) };
+        assert_eq!(
+            (victim, hole),
+            expected,
+            "best fit {best_fit}: the victim beside a read oldest member, and the place of the next two units"
+        );
+    }
+}
+
+#[test]
+fn a_member_whose_read_command_is_open_at_the_device_keeps_its_units_through_a_lap_and_goes_behind_the_terminal()
+ {
+    use super::device::sim::Event;
+    use super::volume::{ReadEvent, ReadStatus};
+    use super::volume_fixture::{DEPTH, attach_sized, maintenance_len, pools_on};
+    let storage = maintained();
+    let geometry = storage.pool().descriptor().geometry;
+    let capacity = (geometry.metadata_units() + geometry.payload_units()) * IO_UNIT as u64;
+    let join = (64 * IO_UNIT) as u32;
+    let arena = pools_on(
+        TestPlatform::heap(PAGE),
+        (4, join),
+        (9, join),
+        maintenance_len(),
+    );
+    let (mut volume, control) =
+        attach_sized(&storage, &arena, DEPTH, join, capacity).expect("premise: the attach");
+    let mut reader = storage.register().expect("premise: a reader");
+    let mut fills = Fills::new(&storage, 1);
+    fills.fill_volume();
+    let oldest = *fills.members.values().min().expect("premise: a member");
+    let lease = lookup(&mut reader, &key(oldest), RETRIES).expect("premise: a hit");
+    let leased = held_units(&storage, lease.id());
+    let op = volume
+        .read(lease, u64::MAX)
+        .expect("premise: the read is admitted");
+    let submitted = |event: &Event| match event {
+        Event::Submitted(token, _) => Some(*token),
+        _ => None,
+    };
+    let token = (control.events().iter().rev())
+        .find_map(submitted)
+        .expect("premise: the read's command is at the device");
+    control.hold(token);
+    let mut out = Vec::with_capacity(8);
+    let first = fills.laps(1, |_| {
+        control.tick(8);
+        let _ = volume.poll_storage(0, &mut out);
+    });
+    assert!(out.is_empty(), "the held command delivers no event");
+    assert!(
+        fills.members.values().any(|&number| number == oldest),
+        "the member stays through the lap"
+    );
+    let apart = |&(at, len): &Placed| {
+        at + u64::from(len) <= leased.0 || leased.0 + u64::from(leased.1) <= at
+    };
+    assert!(
+        first.iter().all(apart),
+        "no placement of the lap takes a unit under the open command"
+    );
+    volume.cancel_read(op).expect("premise: a live read");
+    control.tick(8);
+    let _ = volume.poll_storage(0, &mut out);
+    let done = |event: ReadEvent<'_>| match event {
+        ReadEvent::Done { op, status, .. } => Some((op, status)),
+        ReadEvent::Chunk { .. } => None,
+    };
+    let ended: Vec<_> = out.drain(..).filter_map(done).collect();
+    assert_eq!(
+        ended,
+        [(op, ReadStatus::Cancelled)],
+        "the cancel ends the read with its command at the device"
+    );
+    assert_ne!(
+        fills.evict(),
+        oldest,
+        "the step behind the cancel passes the member whose command is open"
+    );
+    control.release(token);
+    for _ in 0..4 {
+        control.tick(8);
+        let _ = volume.poll_storage(0, &mut out);
+    }
+    assert!(
+        out.is_empty(),
+        "the terminal of the cancelled read delivers no event"
+    );
+    assert_eq!(
+        fills.evict(),
+        oldest,
+        "the step behind the command's terminal"
+    );
+    let second = fills.laps(1, |_| {});
+    let placed = [first, second].concat();
+    assert_whole(&placed, 2, "a read command open across a lap");
+}
+
+const PACKED_UNITS: usize = 2048;
+const PACKED_FREE: usize = 40;
+
+fn packed() -> Storage<TestPlatform> {
+    let slots = PACKED_UNITS + 64;
+    let mut config = StorageConfig {
+        body_cap: BODIES[3],
+        engine_budget: 1 << 28,
+        ..storage_config(slots)
+    };
+    config.volume = crate::storage::test_volume(PACKED_UNITS * IO_UNIT, slots);
+    config.volume.write_join = (64 * IO_UNIT) as u32;
+    let charge = largest_charge(&config);
+    config.volume.maintenance = Some(floor_marks(&config, 1, 4 * charge));
+    let (limits, fills) = ([slots], [2usize]);
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    for n in 0..(PACKED_UNITS - PACKED_FREE) as u32 {
+        publish(&storage, key(n), DEADLINE, &[7; 100]);
+    }
+    storage
+}
+
+#[test]
+fn two_uploads_that_wait_on_a_full_address_ordered_volume_get_two_whole_runs_behind_the_stores_answer()
+ {
+    let storage = packed();
+    let start = storage.domain_report().expect("a volume with watermarks");
+    let charge = start.charge_units;
+    assert!(
+        start.ordered && start.free_units <= PACKED_UNITS as u64 / 32 && start.placeable_units == 0,
+        "premise: the full volume places by address and holds no whole run: {start:?}"
+    );
+    let live = storage.live_pool().expect("a live storage");
+    live.suffix_tail.store((1 << 16) + 1, Ordering::Release);
+    storage.await_runs(2, charge, 0);
+    for _ in 0..400 {
+        maintain(&storage);
+    }
+    let asked = storage.domain_report().expect("a volume with watermarks");
+    let evicted = start.members - asked.members;
+    assert!(
+        evicted as u64 >= 2 * charge && asked.free_units == start.free_units,
+        "premise: the stage removed two runs' units or more and the store has answered for none: {asked:?}"
+    );
+    live.journal_words().prefix.store(2, Ordering::Release);
+    storage.returns.certain.store(2, Ordering::Release);
+    for _ in 0..8 {
+        storage.service(&mut generous()).expect("a live storage");
+    }
+    let answered = storage.domain_report().expect("a volume with watermarks");
+    assert!(
+        answered.placeable_units >= 2 * charge,
+        "the {evicted} one-unit residents removed for two waiting uploads leave {} units in whole runs of \
+         {charge} behind the answer, the longest free run {}: {answered:?}",
+        answered.placeable_units,
+        answered.longest_run
+    );
 }

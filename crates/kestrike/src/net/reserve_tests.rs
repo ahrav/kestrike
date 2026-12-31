@@ -105,12 +105,12 @@ pub(super) fn audited(scene: &mut Scene<'_, '_>, config: OwnerConfig) -> Rc<Cell
     reached
 }
 
-fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
+pub(super) fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_a, first, _net_a) = network(64, 8384, 94, [Faults::default(); 2]);
-    let (_b, second, _net_b) = network(64, 8384, 95, [Faults::default(); 2]);
+    let (_a, first, _net_a) = network(64, 8400, 94, [Faults::default(); 2]);
+    let (_b, second, _net_b) = network(64, 8400, 95, [Faults::default(); 2]);
     match start_owner(
         &storage,
         &buffers,

@@ -202,6 +202,15 @@ session tokens (IMDSv2) and a response hop limit that reaches this process
 (HttpPutResponseHopLimit). An attach refused behind a metadata read names no
 answer, a refused session token and another instance apart.
 
+A run claims the recorded device ahead of its environment. Where the
+record states a mark, the function at its address has the recorded PCI
+pair, and that function shows another mark or none that can be read, the
+claim refuses and the run ends
+`kestrike-soak: attach: SpdkAttachError::Identity part=instance` and exits
+2. A second line, which starts `kestrike-soak: attach: `, gives the act:
+keep the record as it is, release nothing by address, and compare the
+attachment with the record by `kestrike-inspect bind-record`.
+
 One host and one state directory serve a volume: a second start's Register
 can end the first soak. The store stays with the volume for its whole life:
 copy `soak-store` with `cp -a` behind each run, and restore only the last
@@ -292,7 +301,9 @@ record of another format ends the run at exit status 2 with
 remedy line that names step 9 of RB-wave.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
-until`; ahead of that line it can end the process where it stands. SIGINT
+until`; ahead of that line it can end the process where it stands. A run
+that lays the mark of the boot takes the signals from ahead of the mark on,
+and a request ahead of that line ends it ahead of its attach. SIGINT
 and SIGHUP ask the same from that line on, each where the run was not
 started with it ignored, as under `nohup`. The line names each of the two
 that the run took, as `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`,
@@ -355,7 +366,10 @@ left it, ahead of any run on that run's volume: where that run was killed
 or parked, or ended on an error or on a failure whose act keeps the
 volume, start no run and escalate with the entry; where its act was a
 rerun, or the entry is no run's, move it to another name, which keeps
-what it holds, before the next run at the path. Ahead of its first byte
+what it holds, before the next run at the path. The open refuses such a
+receipt, and one that does not stand yet, whose name ends in `.partial`,
+and makes or changes no entry: a file of such a name can hold the lines of
+another run, which a receipt published there would replace. Ahead of its first byte
 the partial receipt takes the owner, the group, the access ACL and the permission bits of the receipt
 that stood, and no other attribute of that file. A run that is neither root
 nor the receipt's owner cannot give a file that owner and is refused at the
@@ -499,25 +513,74 @@ cut, and judges each read as every read of the run. It releases the leases
 the workload holds ahead of that read-back, so the read-back's lookups have
 the rights those leases held. A pass therefore states
 that the run recorded no failure, that every record the soak held at its
-close read back whole, and that the teardown ended. A pass leaves unshown
+close read back whole, and that the teardown ended. On a shared reach a
+pass also states that a Report behind the run's unregister listed no
+registration of the run's host ID. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
 earlier run on the volume. A run's storage spans the first 64 MiB of the
 volume and holds at most 32 records of up to 200,000 bytes there at a time:
 a pass shows nothing of a byte that no record and no metadata of the run
 took, inside that span or behind it, and of its speed only that each fill
-the run published took at most 30 seconds and that each read had ended by
-the first poll behind its 30 seconds. The read-back and the drain
+the run published took at most 30 seconds and that each read had its
+verdict by the end of the deadline collection behind its 30 seconds. The
+read-back and the drain
 share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
 unread, the run fails `Inconclusive`. A run whose record window closed
-ahead of the read-back's end fails `Unrenewed`. A read whose completion
-stands at the one poll behind the patience counts as whole where one
-command serves it, since its bytes are checked, and that holds for a read
-of the workload that is still out there as for a read of the read-back; a
-record that takes two commands can end `Stalled` there. The patience ends
+ahead of the read-back's end fails `Unrenewed`. A read's deadline is
+judged in a deadline collection: the first poll at or behind a read's 30
+seconds, the takes behind that poll and the judgment behind the last
+take. The poll is one whole poll and may dispatch: it gives a waiting
+read its command and submits what any poll submits. Behind it the soak
+takes the completions the device hands over, of any command, and checks
+what is verifiable of each read it took. The takes release no submission:
+until it has judged, the soak gives no read its next command and advances
+no fill, and a take reaps the device's completions through a pick that
+leaves each command written and not yet released to the device as it
+stands, one the poll wrote among them. A take can write one kind of
+command: the second read of a read that failed its check or, on the kinds
+`nvme` and `hdd`, that the device failed or cut short. No take releases
+it: it waits, written, for the next whole poll. A take is idle
+where it takes no completion from the device, applies none and leaves no
+read it took waiting for its check. The taking has three exits: an idle
+take, a ledger with no read left to judge, and a bound. The bound: the
+soak makes at most one take more than the commands the volume held behind
+the poll, the cancelled ones among them. A take spends one of that bound
+however many completions it takes, and a take that takes only completions
+which end no command spends one and ends none: a completion of no command,
+one part of a command that the driver's library split at the namespace's
+optimal I/O boundary, one part of a read or a write that the driver itself
+split, whose end pushes nothing until the command's last part, and a
+completion that the library answers by writing its command again, which it
+does on no controller the shipped driver connects, since that connect asks
+for no retry. The bound leaves room for one such take, so two of them can
+end the taking while a read's completion still stands posted at the
+device, and a namespace that splits commands at its optimal I/O boundary
+is a sound device that can bring a run there, as is a device of kind `hdd`
+whose reads or writes the driver splits. The
+judgment reads the clock behind the last take: a read that
+then has no verdict and has reached its 30 seconds fails the run
+`Stalled`. A record that takes two commands ends `Stalled` there where
+its second command still waited for the soak to give it, and so do a read
+that waited for a free command and a read whose command the poll wrote,
+which no take released. The read-back judges so at its patience and the
+close ahead of its cancels, a read of the workload that is still out as a
+read of the read-back. The receipt witnesses a verdict by the end of the
+deadline collection and no time of arrival: the soak holds no time at
+which a completion arrived, and a completion handed over while it takes
+is credited though it may have arrived behind the 30 seconds. Two things
+leave at the device a completion that stood posted while the soak took: a
+taking that ends at its bound, and a driver whose take is idle while a
+completion waits, one that takes no completion from the device, applies
+none and leaves none waiting, which ends the taking as an idle device
+does. The read then
+fails `Stalled` though its completion stood posted, or the close cancels
+it with its bytes unchecked, which records no failure, and the printed
+lines cannot tell such a read from a real stall. `Stalled` keeps its act
+either way: keep the volume, start no run and escalate. The patience ends
 the wait for a read that does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails the
@@ -550,6 +613,7 @@ kind, the first failure stands.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
+file on a hugetlbfs mount, where a run's device memory is held, a
 FIFO with no reader, a regular file that another run holds as its receipt,
 a regular receipt beside which a partial receipt stands or whose name holds
 another entry than the opened one, a regular receipt of another user for a
@@ -598,12 +662,17 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-The soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena at
-every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB
-each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
+The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, three on
+kind `nvme`, six on `ebs` and eleven on `hdd`. The count on `ebs` holds at
+every `KESTRIKE_N_REG` the run admits: the two reservation buffers of that
+arena hold 4 KiB
+each up to 62 registrants and at most 256 KiB each, at 4,094, and the arenas
+of `nvme` and `hdd` hold no reservation buffer. The arena's
+maintenance pool holds 16 buffers, of 131,072 bytes each on `nvme`, 262,144
+on `ebs` and 1,048,576 on `hdd`. DPDK's own
 allocations draw from the same hugepage pool. In IOMMU mode the arena's
 registration requires a memlock limit of at least the arena's extent,
-8 MiB for four hugepages. The limit is the soft `RLIMIT_MEMLOCK` of the
+6 MiB for three hugepages, 12 MiB for six and 22 MiB for eleven. The limit is the soft `RLIMIT_MEMLOCK` of the
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
@@ -686,11 +755,15 @@ Exit status, each with what stands behind it:
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
      drain, environment finish or arena release error of a run that
-     recorded no failure. What stands behind it follows the place of the
+     recorded no failure. A run on a shared reach that recorded no failure
+     and could not show its reservation registration removed ends with
+     this status as well, behind one line that starts `kestrike-soak:
+     release: `. What stands behind it follows the place of the
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
-     owner lock, a mappings file of another owner or one that another user
+     owner lock, a mark of the running boot under
+     KESTRIKE_ALLOW_NO_IOMMU=1, a mappings file of another owner or one that another user
      can write, and a mapping whose kind is not ruled supported on its reach
      come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
@@ -710,7 +783,9 @@ Exit status, each with what stands behind it:
      this stop the run recorded the failure` and that failure behind it,
      and no cause line and no act: start no run, release, bind or zeroing
      on the volume, and escalate with the line and the receipt. A stop that
-     is refused behind an error of the run prints the stop's error alone.
+     is refused behind an error of the run prints one line as well, the
+     stop's error with `ahead of this stop the run ended with:` and that
+     error behind it.
      In the device
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
@@ -736,6 +811,47 @@ Exit status, each with what stands behind it:
      among these: a standard output that does not take it ends the program
      with status 2, and the bound of 30 seconds does not cover its write.
 
+On a shared reach, a run that recorded no failure removes its own
+reservation registration ahead of its stop. Ahead of the volume's close it
+polls until each of its commands returned, a renewal Report among them, for
+at most KESTRIKE_T_REPORT. Behind the close it
+reads a Report, sends one Reservation Register with the action Unregister
+under its own key, and reads a second Report; the stop and the detach
+follow once that Report lists no registration of the run's host ID. The
+run holds the state directory's lock from ahead of its Register until
+behind that second Report. The pair of the state directory is the measure:
+a clean end also takes away the registration that an earlier run from the
+same state directory left, and it ends no registration under another host
+ID or another key. A run from a new state directory removes the old pair
+in no end, and the old pair then stays until a clean end of a run from its
+own state directory removes it; where that directory is gone, the steps of
+RB-bind-volume end in an escalation. Any other answer leaves the stop and
+the teardown as they are
+and ends the run with exit status 2 behind one line that names the host ID
+and the key and says what this run sent and read. The line starts
+`kestrike-soak: release: the run sent no unregister: ` where the
+run's close had stopped the controller with a command outstanding, or the
+first Report had no answer within KESTRIKE_T_REPORT, failed, did not pass
+the driver's check or showed another state than this registration as the
+one holder of a type-2 reservation, a second row marked as holder and
+another reservation type among them. A close stops the controller where a
+command stayed out through the wait ahead of it: one that had no answer
+within KESTRIKE_T_REPORT, or renewal Reports that each take longer than
+KESTRIKE_REPORT_PERIOD_US. The line starts
+`kestrike-soak: release: the run sent its unregister, and no Report shows
+its registration removed: ` where the unregister failed or had no answer
+within KESTRIKE_T_PA, or the second Report failed, had no answer, names a
+reservation type that NVMe reserves or still lists the host ID. A run that
+recorded a failure ahead of the release, a signal that ended it and a last
+write with no answer among them, sends none of these commands and leaves
+what it registered, and a run on a single reach sends none. A failure
+behind the second Report leaves the registration removed: a refused stop,
+unregistration or detach then ends with exit status 2 and says so in its
+error, a receipt that refuses its last line ends with exit status 1
+behind a line that says so, and a park of the release or of the driver
+says so ahead of its notice. RB-bind-volume states
+the steps under "What the run leaves on the volume".
+
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop
 can end the same way: the unregistration, the detach and the environment's
@@ -748,9 +864,17 @@ volume's stop stays unproven or the quiesced volume keeps its driver, the
 run prints, ahead of the park's notice, the failure it recorded with its
 cause, or that it recorded none, and then the park's own act. The driver's
 parks print the same ahead of their notice: a controller whose stop stays
-unproven or gives no proof, a refused attach that keeps its controller, and
-a teardown that outlasts its watchdog. A run that ended on an error names
-that error in the failure's place. The notice is two lines, `kestrike:
+unproven or gives no proof, a refused attach that keeps its controller, a
+run that panics between its attach and its proven stop, and a teardown that
+outlasts its watchdog. So do the release's two parks, where
+its command table stays unquiesced or still owns a command. At the
+release's parks and the driver's, a run that ended on an error names that
+error in the failure's place, and the line of the release is such an
+error. At the same parks, a run on a shared reach that recorded no failure
+and whose second Report lacked its registration says as well that a Report
+showed the registration removed: its line reads `kestrike-soak: the soak
+recorded no failure ahead of this park, and a Report showed the run's
+registration removed`. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
 and none of them proves the device contained`; the notice is attempted
@@ -759,18 +883,39 @@ the thread's timed wait, the thread keeps its custody and makes no later
 attempt until its park returns. A parked process ignores
 SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit do
 not end it, and it takes SIGTERM without closing. While the process is
-parked, send it no signal and start no release, bind, zeroing or run on
-the host: the park holds the
-custody of commands the device still owns.
+parked, start no release, bind, zeroing or run on the host: the park holds
+the custody of commands the device still owns. Send it no signal either,
+but where the run keeps its device memory in files, as below: there its act
+is the end of the process by SIGKILL and then the act of a killed run. The
+device acceptance mode prints that act ahead of its notice, and none where
+its memory stands in no file.
 
 A run that SIGKILL or another fatal signal ends with commands open, at
 work or parked, leaves the volume's controller enabled, and nothing stops
-those commands until a later start's connect disables it. On a host
-without an IOMMU they go on over the memory that the run held, which the
-kernel gives to other processes: an open read overwrites that memory, and
-an open write puts its bytes on the volume. Run the soak on a host that
-serves nothing else, and restart the host behind such an end ahead of any
-other use of it.
+those commands until a later start's connect disables it. On a host without a
+guest IOMMU they go on over the memory that the run held: an open read
+overwrites that memory, and an open write puts its bytes on the volume.
+Under `KESTRIKE_ALLOW_NO_IOMMU=1` both modes take that memory from files
+under `/dev/hugepages/kestrike-held-<device>-<inode>`, named by the
+numbers of the state directory, and lay the mark of the boot, the entry
+`cell-unstopped` of the state directory, ahead of it. The kernel gives the
+pages of a standing file to no other process. A start whose native library
+left no file in that directory attaches nothing and ends with exit status 2
+and a line that opens `kestrike-soak: the native library made no file in`.
+An end that showed the
+controller stopped, or gave it no memory, removes the files and lifts the
+mark. A kill and a park leave both, and the mark then refuses the next run
+over the directory in that boot, ahead of its receipt, with exit status 2
+and a line that opens `kestrike-soak: cell-unstopped holds this boot's id`.
+Remove neither: a soak lifts no mark of an earlier start. Run the soak on a
+host that serves nothing else. Behind a kill, and behind a park once SIGKILL
+has ended the process, start once the owner whose
+configuration names the state directory: it proves each recorded device
+quiet and lifts the mark, and its line holds `the next start goes on`. That
+owner can then end `ended rerun: Rerun(Records)` over what the soak wrote,
+which is no fault; stop it ahead of the next soak. Where no owner's
+configuration names the directory, and where the proof is refused,
+restart the host ahead of any other use of it.
 
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and

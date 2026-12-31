@@ -585,6 +585,20 @@ fn each_check_variant_reads_the_label_of_its_name() {
     for label in super::super::CHECKS {
         assert!(labels.contains(label), "{label:?} has no producing check");
     }
+    // One value of the driver check reads a label of its own in the restart and in the takeover, and the other
+    // values read `Driver`.
+    for (driver, label) in [
+        (Driver::GeometryMismatch, RecoveryCheck::GeometryMismatch),
+        (Driver::LiveQueues, RecoveryCheck::Driver),
+        (Driver::KernelBinding, RecoveryCheck::Driver),
+        (Driver::StaleRecord, RecoveryCheck::Driver),
+    ] {
+        let read = [
+            RecoveryCheck::from(&restart::Check::Driver(driver)),
+            RecoveryCheck::from(&takeover::Check::Driver(driver)),
+        ];
+        assert_eq!(read, [label; 2], "{driver:?}");
+    }
     // The `Reach` of the restart and of the fresh first acquisition reads `Records` and carries no store class.
     let reach = crate::failover::records::Reach::Instance;
     let of_restart = restart::Refused {
@@ -1006,6 +1020,9 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Persist(_) => (RecoveryCheck::Persist, None),
             C::EnrollRefused(_) => (RecoveryCheck::EnrollRefused, None),
             C::EnrollWrite(_) => (RecoveryCheck::EnrollWrite, Some(StoreClass::Unknown)),
+            // One value of the driver check has a label of its own; an attach error outside the driver type, as
+            // the samples' `Attach` rows carry, reads `driver` with the other driver values.
+            C::Driver(Driver::GeometryMismatch) => (RecoveryCheck::GeometryMismatch, None),
             C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
                 (RecoveryCheck::Driver, None)
             }
@@ -1330,4 +1347,20 @@ fn a_later_recorded_drop_replaces_the_cold_fallback_record_and_its_refusing_tenu
         None,
         "its own acknowledgment retires it"
     );
+}
+
+#[test]
+fn a_connect_s_wait_stands_on_the_attempt_that_ran_at_its_answer_until_the_next_start() {
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.connected(7);
+    assert_eq!(status.connect_us(), None, "no attempt runs");
+    status.start(RecoveryKind::Restart, 10);
+    assert_eq!(status.connect_us(), None);
+    status.connected(118_000);
+    assert_eq!(status.connect_us(), Some(118_000));
+    status.complete();
+    status.connected(9);
+    assert_eq!(status.connect_us(), Some(118_000), "an ended attempt");
+    status.start(RecoveryKind::Fresh, 20);
+    assert_eq!(status.connect_us(), None, "the next start");
 }

@@ -1,0 +1,1823 @@
+use super::super::allocation::AllocationId;
+use super::super::budget::WorkBudget;
+use super::super::claim_exit_tests::judged;
+use super::super::device::sim::{Captured, Fault, SimControl};
+use super::super::device::{
+    BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, SMALL_EXTENT,
+};
+use super::super::evict::Commit;
+use super::super::extent::{ExtentLocator, work_bound};
+use super::super::lookup::LookupError;
+use super::super::lookup_tests::lookup;
+use super::super::owner_fixture::{ask_sweep, write_holds, write_tokens};
+use super::super::publication::Kept;
+use super::super::publication_tests::{DEADLINE, drain as serve};
+use super::super::publish_tests::{TRIES, budget, key, refs};
+use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
+use super::super::recovery::session_at;
+use super::super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixShort};
+use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
+use super::super::test_platform::TestPlatform;
+use super::super::volume_fixture::{
+    BUFFER, Device, OfKind, OneBlock, ample_io, arena_classed, arena_with, attach_shaped,
+    device_byte, extent, place as lay, pools_on, read_back, receive_all, record_bytes,
+    settle as drive,
+};
+use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
+use super::super::{
+    ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError, Storage,
+    WritableFill,
+};
+use super::removed_slot_tests::{free, invalidate, settle};
+use super::warm_sim::{
+    SUFFIX_LIMITS, TenureA, cold, config_changed, formed, index_over, layout, regioned,
+    storage_changed, storage_over, storage_with_fills, tenure, tenure_a_with, warm_device,
+};
+use crate::bind::DeviceKind;
+use crate::failover::records::{Ancestry, Layout, ShardRecord, Suffix};
+use crate::index::ShardIndex;
+use crate::storage::MetadataOutcome;
+use crate::storage::store_tests::{record, shard};
+
+type Fill<'s, 'a> = WritableFill<'s, 'a, TestPlatform>;
+
+const BODY: usize = IO_UNIT;
+const UNIT: usize = IO_UNIT;
+const JOINS: [u32; 2] = [0, 4 * IO_UNIT as u32];
+const HEADER: usize = 84 + 4;
+const TAIL: usize = HEADER + BODY - UNIT;
+const CHUNK: u64 = 8192;
+const EVERY_HOLD: u8 = TAIL_ROWS + 1;
+
+fn sharing(join: u32) -> Storage<TestPlatform> {
+    formed(storage_changed(|config| {
+        config.body_cap = 5 * IO_UNIT;
+        config.volume.shared_tails = true;
+        config.volume.write_join = join;
+    }))
+}
+
+fn buffers() -> BufferArena<TestPlatform> {
+    arena_with(4, 12)
+}
+
+fn records(storage: &Storage<TestPlatform>) -> u64 {
+    storage.with_suffix(|log| log.next_seq()).unwrap()
+}
+
+fn body(n: u8) -> Vec<u8> {
+    bytes(BODY, u64::from(n))
+}
+
+fn sent<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    n: u8,
+) -> Fill<'s, 'a> {
+    sent_as(storage, dev, &key(n), &body(n))
+}
+
+fn sent_as<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    named: &[u8; 32],
+    body: &[u8],
+) -> Fill<'s, 'a> {
+    let mut fill = reserve(storage, named, 0, BODY).expect("a fill of one unit and a row");
+    let taken = fill.receive(&mut dev.volume, body, &mut ample_io());
+    assert_eq!(
+        (taken, fill.submit_refused()),
+        (Ok(BODY), false),
+        "{named:?}"
+    );
+    fill
+}
+
+fn place(storage: &Storage<TestPlatform>, fill: &Fill<'_, '_>) -> TailPlace {
+    let place = storage.pool().tail_places().get(fill.id().slot_index());
+    place.expect("the fill's slot names its page")
+}
+
+fn holds(storage: &Storage<TestPlatform>, place: TailPlace) -> u8 {
+    storage.pool().tail_units().read(place).0
+}
+
+fn page_byte(storage: &Storage<TestPlatform>, place: TailPlace) -> usize {
+    device_byte(storage, ExtentLocator::new(place.unit(), 1).unwrap())
+}
+
+fn first_byte(storage: &Storage<TestPlatform>, fill: &Fill<'_, '_>) -> usize {
+    device_byte(
+        storage,
+        storage.pool().records()[fill.id().slot_index()].locator(),
+    )
+}
+
+fn writes(control: &SimControl) -> Vec<(CommandToken, usize, usize)> {
+    let capture = control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    let ranges = (capture.events.iter()).filter_map(|event| match event {
+        Captured::Submitted {
+            operation: Operation::Write,
+            device,
+            ..
+        } => Some((device.start() as usize, device.byte_len() as usize / UNIT)),
+        _ => None,
+    });
+    let ranges: Vec<_> = ranges.collect();
+    let tokens = write_tokens(control);
+    let from = tokens.len() - ranges.len();
+    (tokens[from..].iter().zip(ranges))
+        .map(|(&token, (start, units))| (token, start, units))
+        .collect()
+}
+
+fn reads(control: &SimControl) -> Vec<usize> {
+    let capture = control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    let starts = (capture.events.iter()).filter_map(|event| match event {
+        Captured::Submitted {
+            operation: Operation::Read,
+            device,
+            ..
+        } => Some(device.start() as usize),
+        _ => None,
+    });
+    starts.collect()
+}
+
+fn poll(dev: &mut Device<'_, '_>) {
+    let mut out = Vec::with_capacity(8);
+    let _ = dev.volume.poll_storage(0, &mut out);
+}
+
+fn end(dev: &mut Device<'_, '_>, token: CommandToken) {
+    dev.control.execute(token);
+    dev.control.post(token);
+    poll(dev);
+}
+
+fn stored(
+    storage: &Storage<TestPlatform>,
+    control: &SimControl,
+    named: (u8, AllocationId, u64),
+) -> Vec<u8> {
+    stored_of(storage, control, named, TAIL as u8)
+}
+
+fn stored_of(
+    storage: &Storage<TestPlatform>,
+    control: &SimControl,
+    (_, id, session): (u8, AllocationId, u64),
+    len: u8,
+) -> Vec<u8> {
+    let slot = id.slot_index();
+    let place = storage.pool().tail_places().get(slot);
+    let place = place.expect("the member's slot names its page");
+    let page = control.device(page_byte(storage, place), UNIT);
+    let tail = open_row(
+        Crc32c::detect(),
+        &page,
+        place,
+        id.record_tag(),
+        session,
+        len,
+    );
+    let locator = storage.pool().records()[slot].locator();
+    let units = locator.len_units() as usize * UNIT;
+    let mut stored = control.device(device_byte(storage, locator), units);
+    stored.extend_from_slice(tail.expect("the page holds the member's row"));
+    stored
+}
+
+fn built(
+    storage: &Storage<TestPlatform>,
+    (n, id, session): (u8, AllocationId, u64),
+    body: &[u8],
+) -> Vec<u8> {
+    let layout = storage.record.compact_layout(0, body.len() as u32).unwrap();
+    let identity = RecordIdentity {
+        key: key(n),
+        allocation: id.record_tag(),
+        session,
+        version: 0,
+    };
+    let mut record = vec![0; layout.header_bytes()];
+    record.extend_from_slice(body);
+    let crc = Crc32c::detect();
+    encode_header(crc, &layout, &identity, ExtentPosition::FIRST, &mut record).unwrap();
+    record
+}
+
+fn publish<'s, 'a>(dev: &mut Device<'s, 'a>, fill: Fill<'s, 'a>) -> Result<(), FillPublishError> {
+    (fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())).map(drop)
+}
+
+fn emptied(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>, keys: &[u8]) {
+    for &n in keys {
+        let _ = invalidate(storage, n);
+    }
+    assert!(settle(storage, dev), "premise: the removals are durable");
+    for shard in [0, 1] {
+        let budget = &mut WorkBudget::new(1 << 20);
+        storage.service_fills(ShardIndex(shard), 8, budget).unwrap();
+    }
+    serve(storage);
+}
+
+#[test]
+fn a_member_publishes_behind_the_terminals_of_its_first_page_and_of_its_tail_page() {
+    for page_first in [false, true] {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let whole = free(&storage);
+        dev.control.clear_capture();
+        let fills = [1, 2].map(|n| sent(&storage, &mut dev, n));
+        dev.volume.flush_writes();
+        let page = place(&storage, &fills[0]);
+        assert_eq!(page, place(&storage, &fills[1]), "one page has both rows");
+        let commands = writes(&dev.control);
+        let ranges: Vec<_> = (commands.iter())
+            .map(|command| (command.1, command.2))
+            .collect();
+        let firsts = fills.each_ref().map(|fill| (first_byte(&storage, fill), 1));
+        assert_eq!(
+            ranges,
+            [firsts[0], firsts[1], (page_byte(&storage, page), 1)]
+        );
+
+        let mut order = [0, 1, 2].map(|at: usize| commands[at].0);
+        order.rotate_right(usize::from(page_first));
+        end(&mut dev, order[0]);
+        end(&mut dev, order[1]);
+        let seen = fills.each_ref().map(|fill| {
+            let progress = fill.progress(&dev.volume);
+            let units = (progress.completed_units, progress.len_units);
+            (fill.is_ready(&dev.volume), units)
+        });
+        let first = (page_first, (1 + u32::from(page_first), 2));
+        assert_eq!(seen, [first, (false, (1, 2))], "page first: {page_first}");
+        let [one, two] = fills;
+        let before = records(&storage);
+        assert_eq!(publish(&mut dev, two), Err(FillPublishError::Incomplete));
+        assert_eq!(records(&storage), before, "the log holds no INSERT");
+
+        end(&mut dev, order[2]);
+        let named = (1, one.id(), dev.volume.session());
+        assert_eq!(
+            stored(&storage, &dev.control, named),
+            built(&storage, named, &body(1))
+        );
+        assert_eq!(publish(&mut dev, one), Ok(()));
+        assert_eq!(records(&storage), before + 1, "one INSERT");
+        assert_eq!(judged(&storage), Ok(()));
+        emptied(&storage, &mut dev, &[1, 2]);
+        assert_eq!((holds(&storage, page), free(&storage)), (0, whole));
+    }
+}
+
+fn fault(dev: &Device<'_, '_>, page: usize, fault: Fault) {
+    let commands = writes(&dev.control);
+    let holds_page = |&&(_, start, units): &&(CommandToken, usize, usize)| {
+        (start..start + units * UNIT).contains(&page)
+    };
+    let command = commands.iter().find(holds_page).expect("the page was sent");
+    dev.control.fault(command.0, fault);
+}
+
+#[test]
+fn a_page_that_ends_badly_fails_each_member_and_keeps_its_unit_and_their_first_pages() {
+    let bad = [
+        Fault::Status(DeviceStatus::Kernel(-5)),
+        Fault::Short { units: 0 },
+        Fault::TornWrite { sectors: 3 },
+        Fault::LandedStatus(DeviceStatus::Kernel(-5)),
+    ];
+    for (join, ending) in JOINS
+        .into_iter()
+        .flat_map(|join| bad.map(|bad| (join, bad)))
+    {
+        let case = format!("join {join}, {ending:?}");
+        let torn = matches!(ending, Fault::TornWrite { .. } | Fault::Short { .. });
+        let _sectors = torn.then(|| OneBlock::hold(BlockWrite::Sealed));
+        let (storage, arena) = (sharing(join), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let whole = free(&storage);
+        let before = records(&storage);
+        dev.control.clear_capture();
+        let fills = [1, 2].map(|n| sent(&storage, &mut dev, n));
+        dev.volume.flush_writes();
+        let page = place(&storage, &fills[0]);
+        let mut kept: Vec<u64> = (fills.iter())
+            .map(|fill| {
+                storage.pool().records()[fill.id().slot_index()]
+                    .locator()
+                    .start_unit()
+            })
+            .chain([page.unit()])
+            .collect();
+        kept.sort_unstable();
+        fault(&dev, page_byte(&storage, page), ending);
+        drive(&mut dev.volume, &dev.control);
+        for fill in fills {
+            assert!(fill.progress(&dev.volume).failed, "{case}");
+            assert_eq!(
+                publish(&mut dev, fill),
+                Err(FillPublishError::Incomplete),
+                "{case}"
+            );
+        }
+        assert_eq!(records(&storage), before, "{case}: the log holds no INSERT");
+        emptied(&storage, &mut dev, &[]);
+        let (held, units) = write_holds(&storage);
+        let runs = held.into_iter();
+        let mut held: Vec<u64> = runs.flat_map(|(start, len)| start..start + len).collect();
+        held.sort_unstable();
+        assert_eq!((held, units), (kept, 3), "{case}");
+        assert_eq!(
+            (holds(&storage, page), free(&storage)),
+            (0, whole - 3),
+            "{case}"
+        );
+        assert_eq!(judged(&storage), Ok(()), "{case}");
+    }
+}
+
+#[test]
+fn a_fill_takes_a_page_only_once_the_named_checkpoint_is_of_the_form_that_states_places() {
+    let (storage, arena) = (
+        storage_changed(|config| {
+            config.body_cap = 5 * IO_UNIT;
+            config.volume.shared_tails = true;
+        }),
+        buffers(),
+    );
+    let mut dev = tenure(&storage, &arena, 8);
+    let whole = free(&storage);
+    let units = |storage: &Storage<TestPlatform>, fill: &Fill<'_, '_>| {
+        let slot = fill.id().slot_index();
+        let units = storage.pool().records()[slot].locator().len_units();
+        (units, storage.pool().tail_places().get(slot).is_some())
+    };
+    let ahead = sent(&storage, &mut dev, 1);
+    assert_eq!(units(&storage, &ahead), (2, false), "over an earlier form");
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, ahead), Ok(()));
+    assert_eq!(free(&storage), whole - 2);
+    dev.volume.replaced();
+    let behind = sent(&storage, &mut dev, 2);
+    assert_eq!(units(&storage, &behind), (1, true), "behind the Publish");
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, behind), Ok(()));
+    for n in [1, 2] {
+        assert!(found(&storage, n).is_some(), "key {n}");
+    }
+}
+
+#[test]
+fn a_page_leaves_a_local_drive_250_us_behind_its_first_row_with_no_later_fill() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (sharing(0), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let turn = |dev: &mut Device<'_, '_>, now: u64| {
+        let mut out = Vec::with_capacity(8);
+        dev.volume.begin_write_turn(8, now);
+        dev.volume.poll_terminals(now, &out);
+        let _ = dev.volume.poll_storage_prepared(now, &mut out);
+        writes(&dev.control).len()
+    };
+    dev.control.clear_capture();
+    turn(&mut dev, 1_000);
+    let one = sent(&storage, &mut dev, 1);
+    dev.volume.flush_writes();
+    assert_eq!(turn(&mut dev, 1_100), 1, "the first page alone");
+    let two = sent(&storage, &mut dev, 2);
+    assert_eq!(place(&storage, &one), place(&storage, &two));
+    dev.volume.flush_writes();
+    assert_eq!(
+        turn(&mut dev, 1_249),
+        2,
+        "a later row starts no wait of its own"
+    );
+    assert_eq!(turn(&mut dev, 1_250), 3, "the page");
+
+    let three = sent(&storage, &mut dev, 3);
+    dev.volume.flush_writes();
+    assert_eq!(turn(&mut dev, 1_260), 4, "the next page waits");
+    dev.volume.page_waits(false);
+    assert_eq!(turn(&mut dev, 1_261), 5, "a stop ends the wait");
+    drive(&mut dev.volume, &dev.control);
+    for fill in [one, two, three] {
+        assert_eq!(publish(&mut dev, fill), Ok(()));
+    }
+}
+
+#[test]
+fn a_page_that_waits_takes_a_later_row_behind_a_turn_with_no_write_left() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (sharing(0), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    dev.control.clear_capture();
+    dev.volume.begin_write_turn(1, 0);
+    let one = sent(&storage, &mut dev, 1);
+    assert_eq!(dev.volume.turn_write_room(), 0, "premise");
+    dev.volume.flush_writes();
+    dev.volume.begin_write_turn(8, 10);
+    let two = sent(&storage, &mut dev, 2);
+    assert_eq!(place(&storage, &one), place(&storage, &two));
+    assert_eq!(writes(&dev.control).len(), 2, "the page waits");
+}
+
+#[test]
+fn a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal() {
+    for join in JOINS {
+        for way in ["cancel", "stop", "expiry", "revoked"] {
+            let case = format!("join {join}, {way}");
+            let (storage, arena) = (sharing(join), buffers());
+            let mut dev = tenure(&storage, &arena, 8);
+            let whole = free(&storage);
+            let [one, two] = [1, 2].map(|n| sent(&storage, &mut dev, n));
+            let page = place(&storage, &one);
+            assert_eq!(holds(&storage, page), EVERY_HOLD, "{case}");
+            match way {
+                "cancel" => one.abort(),
+                "revoked" => {
+                    let _ = invalidate(&storage, 1);
+                    drop(one);
+                }
+                "expiry" => {
+                    dev.volume.flush_writes();
+                    drive(&mut dev.volume, &dev.control);
+                    let late = one.publish(&mut dev.volume, 1, TRIES, &mut budget());
+                    assert_eq!(late.err(), Some(FillPublishError::Expired), "{case}");
+                }
+                _ => {
+                    let _ = dev.volume.close();
+                    one.abort();
+                }
+            }
+            serve(&storage);
+            let waits = way != "expiry" && way != "stop";
+            if waits {
+                assert_eq!(
+                    holds(&storage, page),
+                    EVERY_HOLD,
+                    "{case}: ahead of the write"
+                );
+            }
+            dev.volume.flush_writes();
+            drive(&mut dev.volume, &dev.control);
+            let published = publish(&mut dev, two);
+            assert_eq!(published.is_ok(), way != "stop", "{case}: {published:?}");
+            if way == "stop" {
+                serve(&storage);
+            } else {
+                emptied(&storage, &mut dev, &[2]);
+            }
+            assert_eq!(
+                (holds(&storage, page), free(&storage)),
+                (0, whole),
+                "{case}"
+            );
+            assert_eq!(judged(&storage), Ok(()), "{case}");
+        }
+    }
+}
+
+fn second<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    a: &TenureA,
+) -> Device<'s, 'a> {
+    let named = ShardRecord {
+        checkpoint: Some(a.named),
+        ..record()
+    };
+    let source = (&named, layout(), session_at(3, 4));
+    let mut dev = warm_device(storage, arena, &a.media, source, None, None).expect("warm");
+    assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
+    let limits = (SUFFIX_LIMITS, &layout());
+    let own = Suffix {
+        session: session_at(3, 4).get(),
+        start: 0,
+        certified: 0,
+        end: 8,
+    };
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), limits, own, 0));
+    assert_eq!(opened, Ok(true), "premise: B's log opens");
+    storage.readiness.opened();
+    dev.volume.certify_to(u64::MAX);
+    dev
+}
+
+fn third(a: &TenureA, suffix: Suffix, (first, keys): (bool, &[u8]), case: &str) -> Vec<bool> {
+    let (storage, arena) = (sharing(0), buffers());
+    let named = ShardRecord {
+        checkpoint: Some(a.named),
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..record()
+    };
+    let source = (&named, layout(), session_at(3, 6));
+    let dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::Open,
+        "{case}"
+    );
+    let mut reader = storage.register().unwrap();
+    let mut pages = Vec::new();
+    let found: Vec<bool> = (keys.iter())
+        .map(|&n| match lookup(&mut reader, &key(n), 4) {
+            Ok(lease) => {
+                let named = (n, lease.id(), suffix.session);
+                let whole = built(&storage, named, &body(n));
+                assert_eq!(
+                    stored(&storage, &dev.control, named),
+                    whole,
+                    "{case}: key {n}"
+                );
+                pages.extend(storage.pool().tail_places().get(lease.id().slot_index()));
+                true
+            }
+            Err(LookupError::Missing) => false,
+            Err(refused) => panic!("{case}: key {n}: {refused:?}"),
+        })
+        .collect();
+    if let Some(&page) = pages.first() {
+        assert!(pages.iter().all(|other| *other == page), "{case}");
+        assert_eq!(usize::from(holds(&storage, page)), pages.len(), "{case}");
+    }
+    let kept = lookup(&mut reader, &key(1), 4).is_ok();
+    assert_eq!(kept, first, "{case}: A's object");
+    assert_eq!(judged(&storage), Ok(()), "{case}");
+    found
+}
+
+fn first_tenure() -> TenureA {
+    tenure_a_with(1, |_| [&key(1)[..4], &[1; 40][..]].concat())
+}
+
+fn recorded(storage: &Storage<TestPlatform>) -> Suffix {
+    storage.with_suffix(|log| log.recorded()).unwrap()
+}
+
+#[test]
+fn a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a_restart() {
+    let a = first_tenure();
+    let suffix = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let [one, two] = [2, 3].map(|n| sent(&storage, &mut dev, n));
+        assert_eq!(place(&storage, &one), place(&storage, &two));
+        dev.volume.flush_writes();
+        assert!(!invalidate(&storage, 2), "the key has no entry yet");
+        drive(&mut dev.volume, &dev.control);
+        assert!(
+            publish(&mut dev, one).is_err(),
+            "a revoked fill publishes nothing"
+        );
+        assert_eq!(publish(&mut dev, two), Ok(()));
+        assert!(settle(&storage, &mut dev), "premise: the INSERT is durable");
+        recorded(&storage)
+    };
+    assert_eq!(third(&a, suffix, (true, &[2, 3]), "restart"), [false, true]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    End(usize),
+    Publish(u8),
+    Land,
+}
+
+#[test]
+fn a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses() {
+    use Step::{End, Land, Publish};
+    let ends = [[0, 1, 2], [2, 0, 1], [0, 2, 1]];
+    let mut listed = [0usize; 3];
+    for order in ends {
+        let mut steps: Vec<Step> = order.map(End).to_vec();
+        steps.extend([Publish(2), Land, Publish(3), Land]);
+        for (kill, seed) in (0..=steps.len()).flat_map(|kill| [0, 1, 2].map(|seed| (kill, seed))) {
+            let case = format!("order {order:?}, killed behind {kill} steps, seed {seed}");
+            let a = first_tenure();
+            let (mut published, mut landed) = ([false; 2], [false; 2]);
+            let suffix = {
+                let (storage, arena) = (sharing(0), buffers());
+                let mut dev = second(&storage, &arena, &a);
+                dev.control.clear_capture();
+                let mut fills = [2, 3].map(|n| Some(sent(&storage, &mut dev, n)));
+                dev.volume.flush_writes();
+                let commands = writes(&dev.control);
+                assert_eq!(commands.len(), 3, "{case}");
+                for &step in &steps[..kill] {
+                    match step {
+                        End(at) => end(&mut dev, commands[at].0),
+                        Publish(n) => {
+                            let at = usize::from(n - 2);
+                            let fill = fills[at].take().unwrap();
+                            assert_eq!(publish(&mut dev, fill), Ok(()), "{case}");
+                            published[at] = true;
+                        }
+                        Land => {
+                            assert!(settle(&storage, &mut dev), "{case}");
+                            landed = published;
+                        }
+                    }
+                }
+                let suffix = recorded(&storage);
+                dev.control.cut(seed);
+                suffix
+            };
+            let found = third(&a, suffix, (true, &[2, 3]), &case);
+            for at in 0..2 {
+                assert!(
+                    found[at] || !landed[at],
+                    "{case}: a durable INSERT is loaded"
+                );
+                assert!(published[at] || !found[at], "{case}: no INSERT, no entry");
+            }
+            listed[found.iter().filter(|found| **found).count()] += 1;
+        }
+    }
+    assert!(
+        listed.iter().all(|&count| count >= 9),
+        "premise: {listed:?}"
+    );
+}
+
+#[test]
+fn a_page_opens_beside_a_free_unit_0_and_a_restart_names_it() {
+    let a = first_tenure();
+    let suffix = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let mut fill = reserve(&storage, &key(2), 0, BODY).unwrap();
+        emptied(&storage, &mut dev, &[1]);
+        let lowest = {
+            let pool = storage.live_pool().unwrap();
+            let mut access = pool.lock().unwrap();
+            let runs = access.tables().extents().free_set();
+            access.release();
+            runs[0].0
+        };
+        assert_eq!(lowest, 0, "premise: A's object lay on unit 0");
+        let taken = fill.receive(&mut dev.volume, &body(2), &mut ample_io());
+        assert_eq!((taken, fill.submit_refused()), (Ok(BODY), false));
+        assert_ne!(place(&storage, &fill).unit(), 0);
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+        assert_eq!(publish(&mut dev, fill), Ok(()));
+        assert!(settle(&storage, &mut dev), "premise: the INSERT is durable");
+        recorded(&storage)
+    };
+    assert_eq!(third(&a, suffix, (false, &[2]), "restart"), [true]);
+}
+
+fn escrow(storage: &Storage<TestPlatform>) -> u64 {
+    storage.pool().telemetry().escrow()
+}
+
+#[test]
+fn a_fill_refused_at_its_page_s_promise_holds_nothing() {
+    let (storage, arena) = (sharing(0), buffers());
+    let _dev = tenure(&storage, &arena, 8);
+    let mut held = Vec::new();
+    while free(&storage) > 2 {
+        held.push(storage.reserve(Some(0), Some(40), &mut budget()).unwrap());
+    }
+    let attempt = |n: u8| reserve(&storage, &key(n), 0, BODY);
+    assert_eq!(attempt(1).err(), Some(FillReserveError::CleanReserve));
+    assert_eq!((free(&storage), escrow(&storage)), (2, 0));
+    assert_eq!(judged(&storage), Ok(()));
+    assert_eq!(held.pop().unwrap().cancel(), Ok(()));
+    let fill = attempt(2).expect("a unit, the page's and the clean reserve");
+    assert_eq!((free(&storage), escrow(&storage)), (2, 1));
+    fill.abort();
+    assert_eq!((free(&storage), escrow(&storage)), (3, 0));
+}
+
+#[test]
+fn a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_promise() {
+    let mut config = wide_config(8, 600);
+    config.volume.shared_tails = true;
+    let (storage, arena) = (formed(wide_from(2, &config)), buffers());
+    let mut dev = Device::new(&storage, &arena);
+    let whole = free(&storage);
+    let mut fill = reserve(&storage, &key(1), 0, BODY).unwrap();
+    let taken = {
+        let pool = storage.live_pool().unwrap();
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let limit = pool.image.extent_bound;
+        let taken = (0..)
+            .take_while(|_| {
+                let budget = &mut WorkBudget::new(limit);
+                (tables.extents().reserve_unit_below(512, limit, budget)).is_ok()
+            })
+            .count() as u64;
+        access.release();
+        taken
+    };
+    let sent = fill.receive(&mut dev.volume, &body(1), &mut ample_io());
+    assert_eq!((sent, fill.submit_refused()), (Ok(BODY), true));
+    for _ in 0..4 {
+        drive(&mut dev.volume, &dev.control);
+        let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
+        assert_eq!(again, Err(ReceiveError::TableFull));
+        let progress = fill.progress(&dev.volume);
+        assert_eq!((progress.submitted_units, progress.len_units), (1, 2));
+    }
+    assert_eq!((free(&storage), escrow(&storage)), (whole - 1 - taken, 1));
+    fill.abort();
+    serve(&storage);
+    assert_eq!((free(&storage), escrow(&storage)), (whole - taken, 0));
+}
+
+#[test]
+fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
+    let (storage, arena) = (sharing(0), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let mut fill = reserve(&storage, &key(1), 0, BODY).unwrap();
+    let gate = storage.live_pool().unwrap().lock().unwrap();
+    let taken = fill.receive(&mut dev.volume, &body(1), &mut ample_io());
+    assert_eq!((taken, fill.submit_refused()), (Ok(BODY), true));
+    gate.release();
+    let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
+    assert_eq!(
+        again,
+        Err(ReceiveError::TableFull),
+        "one try of the gate a turn"
+    );
+    poll(&mut dev);
+    let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
+    assert_eq!(again, Ok(0));
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, fill), Ok(()));
+}
+
+fn member_len(body: u64) -> u64 {
+    (1..)
+        .map(|chunks| (chunks, 84 + 4 * chunks + body))
+        .find(|(chunks, len)| *len <= chunks * CHUNK)
+        .unwrap()
+        .1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    Pieces(usize),
+    Lent,
+}
+
+#[test]
+fn a_member_of_any_length_lands_as_its_whole_record() {
+    const WIDE: u32 = 8 * IO_UNIT as u32;
+    let mut lengths = Vec::new();
+    for units in [1, 2, 4, 5] {
+        lengths.extend([1, TAIL, 128].map(|tail| {
+            let least = (units * UNIT + tail) as u64;
+            (1..).find(|&body| member_len(body) >= least).unwrap()
+        }));
+    }
+    for (join, granted) in [(0, BUFFER), (0, WIDE), (WIDE, WIDE)] {
+        for road in [Road::Pieces(1 << 20), Road::Pieces(997), Road::Lent] {
+            let mut config = wide_config(8, 128);
+            config.volume.shared_tails = true;
+            config.volume.write_join = join;
+            let storage = formed(wide_from(2, &config));
+            let arena = arena_classed((8, WIDE), (4, SMALL_EXTENT));
+            let mut dev = Device::granting(&storage, &arena, (granted, 8));
+            for &len in &lengths {
+                let case = format!("{len} bytes, join {join}, transfer {granted}, {road:?}");
+                let body = bytes(len as usize, len);
+                let mut fill = reserve(&storage, &key(1), 0, body.len()).unwrap();
+                let record = member_len(len);
+                assert_eq!(fill.layout().units() as u64, record / UNIT as u64, "{case}");
+                let mut packets = Vec::new();
+                let copied = dev.volume.report().write_lists_copied;
+                match (road, fill.lends(&dev.volume)) {
+                    (Road::Lent, Some(first)) => {
+                        let (held, pieces) = frames(&arena, &body, first, 0xEE);
+                        packets = held;
+                        for (piece, checksum) in pieces {
+                            let at = fill.received();
+                            let budget = &mut ample_io();
+                            let lent = fill.lend(&mut dev.volume, piece, checksum, budget);
+                            assert!(lent.is_ok(), "{case}: the piece at {at}");
+                            assert!(fill.verified(at, checksum), "{case}");
+                        }
+                        let ended = fill.receive(&mut dev.volume, &[], &mut ample_io());
+                        assert_eq!(ended, Ok(0), "{case}");
+                    }
+                    (road, _) => {
+                        let piece = match road {
+                            Road::Pieces(piece) => piece,
+                            Road::Lent => 1 << 20,
+                        };
+                        let (volume, control) = (&mut dev.volume, &dev.control);
+                        receive_all(&mut fill, volume, control, &body, piece);
+                    }
+                }
+                dev.volume.flush_writes();
+                drive(&mut dev.volume, &dev.control);
+                assert!(fill.is_ready(&dev.volume), "{case}");
+                assert_eq!(dev.volume.report().write_lists_copied, copied, "{case}");
+                let named = (1, fill.id(), dev.volume.session());
+                let tail = (record % UNIT as u64) as u8;
+                let whole = built(&storage, named, &body);
+                assert!(
+                    stored_of(&storage, &dev.control, named, tail) == whole,
+                    "{case}"
+                );
+                assert_eq!(publish(&mut dev, fill), Ok(()), "{case}");
+                drop(packets);
+                assert!(invalidate(&storage, 1), "{case}");
+                dev.volume.certify_to(u64::MAX);
+                serve(&storage);
+                assert_eq!((free(&storage), escrow(&storage)), (128, 0), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_run_carries_its_members_and_their_page_in_one_command() {
+    let (storage, arena) = (sharing(JOINS[1]), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let whole = free(&storage);
+    dev.control.clear_capture();
+    let one = sent(&storage, &mut dev, 1);
+    let two = sent(&storage, &mut dev, 2);
+    let first = first_byte(&storage, &one);
+    let page = page_byte(&storage, place(&storage, &one));
+    assert_eq!(
+        (page, first_byte(&storage, &two)),
+        (first + UNIT, first + 2 * UNIT)
+    );
+    assert_eq!(place(&storage, &one), place(&storage, &two));
+    dev.volume.flush_writes();
+    let sent = writes(&dev.control);
+    let ranges: Vec<_> = sent.iter().map(|write| (write.1, write.2)).collect();
+    assert_eq!(ranges, [(first, 3)]);
+    drive(&mut dev.volume, &dev.control);
+    for (n, fill) in [(1, one), (2, two)] {
+        let named = (n, fill.id(), dev.volume.session());
+        assert_eq!(
+            stored(&storage, &dev.control, named),
+            built(&storage, named, &body(n))
+        );
+        assert_eq!(publish(&mut dev, fill), Ok(()));
+    }
+    emptied(&storage, &mut dev, &[1, 2]);
+    assert_eq!(free(&storage), whole);
+}
+
+#[test]
+fn a_full_page_leaves_and_the_next_member_opens_another() {
+    for waits in [false, true] {
+        full_page(waits);
+    }
+}
+
+fn full_page(waits: bool) {
+    let _kind = waits.then(|| OfKind::hold(|facts| facts.kind = DeviceKind::Nvme));
+    const FILLS: usize = 42;
+    const ROWS: usize = (UNIT - 116 - 2) / (10 + TAIL);
+    assert_eq!(ROWS, 40);
+    let storage = storage_with_fills(FILLS, |config| {
+        config.body_cap = 5 * IO_UNIT;
+        config.lease_limit = 2 * FILLS + 8;
+        config.volume.shared_tails = true;
+    });
+    let storage = formed(storage);
+    let arena = arena_with(4, 90);
+    let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
+    let mut dev = Device { volume, control };
+    let whole = free(&storage);
+    dev.control.clear_capture();
+    let keys = 1..=FILLS as u8;
+    let fills: Vec<_> = (keys.clone())
+        .map(|n| sent(&storage, &mut dev, n))
+        .collect();
+    let pages: Vec<_> = fills.iter().map(|fill| place(&storage, fill)).collect();
+    assert!(pages[..ROWS].iter().all(|page| *page == pages[0]));
+    assert!(pages[ROWS] != pages[0] && pages[ROWS] == pages[ROWS + 1]);
+    assert_eq!(writes(&dev.control).len(), FILLS, "each first page is sent");
+    dev.volume.flush_writes();
+    let left = if waits { 1 } else { 2 };
+    assert_eq!(writes(&dev.control).len(), FILLS + left, "waits: {waits}");
+    dev.volume.page_waits(false);
+    drive(&mut dev.volume, &dev.control);
+    let session = dev.volume.session();
+    for (n, fill) in keys.clone().zip(fills) {
+        let named = (n, fill.id(), session);
+        assert_eq!(
+            stored(&storage, &dev.control, named),
+            built(&storage, named, &body(n))
+        );
+        assert_eq!(publish(&mut dev, fill), Ok(()), "key {n}");
+    }
+    assert_eq!(free(&storage), whole - FILLS as u64 - 2);
+    dev.volume.certify_to(u64::MAX);
+    for n in keys {
+        assert!(invalidate(&storage, n));
+    }
+    for _ in 0..8 {
+        serve(&storage);
+    }
+    assert_eq!((free(&storage), escrow(&storage)), (whole, 0));
+}
+
+#[test]
+fn a_header_of_version_4_stands_on_members_alone() {
+    let bodies = [
+        (4_010, 1),
+        (4_008, 0),
+        (5_000, 0),
+        (3_000, 0),
+        (61_440, 1),
+        (65_426, 0),
+    ];
+    let mut config = wide_config(8, 128);
+    config.body_cap = 80_000;
+    config.volume.shared_tails = true;
+    let storage = formed(wide_from(bodies.len(), &config));
+    let arena = pools_on(TestPlatform::heap(4096), (4, BUFFER), (16, 65_536), 4096);
+    let mut dev = Device::granting(&storage, &arena, (65_536, 16));
+    let mut fills = Vec::new();
+    for (n, (len, member)) in (1..).zip(bodies) {
+        let body = bytes(len, n);
+        let mut fill = reserve(&storage, &key(n as u8), 0, len).unwrap();
+        assert_eq!(
+            usize::from(fill.layout().is_member()),
+            member,
+            "{len} bytes"
+        );
+        if n > 2 {
+            receive_all(&mut fill, &mut dev.volume, &dev.control, &body, len);
+        } else {
+            let taken = fill.receive(&mut dev.volume, &body, &mut ample_io());
+            assert_eq!((taken, fill.submit_refused()), (Ok(len), false));
+        }
+        fills.push((fill, body, member));
+    }
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    for (n, (fill, body, member)) in (1..).zip(fills) {
+        let len = body.len();
+        let start = first_byte(&storage, &fill);
+        let word = dev.control.device(start + 8, 4);
+        let expected: u32 = if member == 1 { 4 | 2 << 16 } else { 3 };
+        assert_eq!(word, expected.to_le_bytes(), "{len} bytes");
+        let place = storage.pool().tail_places().get(fill.id().slot_index());
+        assert_eq!(usize::from(place.is_some()), member, "{len} bytes");
+        if member == 0 {
+            let whole = record_bytes(
+                &storage,
+                key(n),
+                fill.id(),
+                dev.volume.session(),
+                &[],
+                &body,
+            );
+            assert!(
+                dev.control.device(start, whole.len()) == whole,
+                "{len} bytes"
+            );
+        }
+        assert_eq!(publish(&mut dev, fill), Ok(()), "{len} bytes");
+    }
+}
+
+fn answering(kept: usize) -> Storage<TestPlatform> {
+    formed(storage_changed(|config| {
+        config.body_cap = 5 * IO_UNIT;
+        config.volume.shared_tails = true;
+        config.volume.kept_tails = kept;
+    }))
+}
+
+fn answered<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    n: u8,
+) -> Result<AllocationId, FillPublishError> {
+    answered_as(storage, dev, n, &body(n), DEADLINE)
+}
+
+fn answered_as<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    n: u8,
+    body: &[u8],
+    deadline: u64,
+) -> Result<AllocationId, FillPublishError> {
+    dev.control.clear_capture();
+    let fill = sent_as(storage, dev, &key(n), body);
+    let id = fill.id();
+    let first = writes(&dev.control)[0].0;
+    end(dev, first);
+    let published = fill.publish(&mut dev.volume, deadline, TRIES, &mut budget());
+    published?;
+    Ok(id)
+}
+
+fn end_pages(dev: &mut Device<'_, '_>) {
+    dev.volume.page_waits(false);
+    poll(dev);
+    drive(&mut dev.volume, &dev.control);
+    poll(dev);
+}
+
+fn is_member(storage: &Storage<TestPlatform>, id: AllocationId) -> bool {
+    let pool = storage.pool();
+    let capture = pool.capture_membership_guard().unwrap();
+    pool.capture_step(&capture, id.slot_index()) != 0
+}
+
+fn found(storage: &Storage<TestPlatform>, n: u8) -> Option<AllocationId> {
+    let mut reader = storage.register().unwrap();
+    lookup(&mut reader, &key(n), 4).ok().map(|lease| lease.id())
+}
+
+#[test]
+fn a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let (whole, before) = (free(&storage), records(&storage));
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    assert_eq!(found(&storage, 1), Some(id), "a hit finds it");
+    assert_eq!(
+        (records(&storage), is_member(&storage, id)),
+        (before, false)
+    );
+    end_pages(&mut dev);
+    assert_eq!(
+        (records(&storage), is_member(&storage, id)),
+        (before + 1, true)
+    );
+    assert!(!dev.volume.pages_stand());
+    let named = (1, id, dev.volume.session());
+    assert_eq!(
+        stored(&storage, &dev.control, named),
+        built(&storage, named, &body(1))
+    );
+    assert_eq!(judged(&storage), Ok(()));
+    let kept = || storage.pool().kept().len(id);
+    assert_eq!(kept(), Some(TAIL as u8));
+    emptied(&storage, &mut dev, &[1]);
+    assert_eq!(free(&storage), whole);
+    assert_eq!(kept(), None, "the return empties the place");
+    let word = storage.pool().tail_places().get(id.slot_index());
+    assert_eq!(word, None, "the return empties the slot's word");
+}
+
+fn hit<'s>(dev: &mut Device<'s, '_>, lease: &ExtentLease<'s, TestPlatform>) -> Vec<usize> {
+    dev.control.clear_capture();
+    let read = read_back(&mut dev.volume, &dev.control, lease);
+    assert_eq!(read.status, ReadStatus::Complete);
+    assert!(read.bytes == body(1), "another object's bytes");
+    reads(&dev.control)
+}
+
+#[test]
+fn a_hit_on_a_member_with_no_kept_place_takes_its_row_from_the_volume_until_the_page_lands() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for leaves in [false, true] {
+        let (storage, arena) = (answering(0), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let (whole, before) = (free(&storage), records(&storage));
+        let id = answered(&storage, &mut dev, 1).expect("answered ahead of its page");
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(1), 4).expect("a hit finds it");
+        let place = storage.pool().tail_places().get(id.slot_index()).unwrap();
+        let (unit, page) = (
+            device_byte(
+                &storage,
+                storage.pool().records()[id.slot_index()].locator(),
+            ),
+            page_byte(&storage, place),
+        );
+        let out = leaves.then(|| {
+            dev.control.clear_capture();
+            dev.volume.page_waits(false);
+            poll(&mut dev);
+            let out = writes(&dev.control)[0];
+            assert_eq!(out.1, page, "premise: the page's write is out");
+            dev.control.hold(out.0);
+            out.0
+        });
+        assert_eq!(
+            hit(&mut dev, &lease),
+            [unit],
+            "one command, for its own unit"
+        );
+        assert_eq!(hit(&mut dev, &lease), [unit], "the next hit as the first");
+        assert_eq!(records(&storage), before, "no INSERT ahead of the page");
+        if let Some(out) = out {
+            dev.control.release(out);
+        }
+        end_pages(&mut dev);
+        assert_eq!(records(&storage), before + 1, "one INSERT behind it");
+        assert_eq!(
+            hit(&mut dev, &lease),
+            [unit, page],
+            "the row lies on the page alone"
+        );
+        drop(lease);
+        emptied(&storage, &mut dev, &[1]);
+        assert_eq!(free(&storage), whole);
+    }
+}
+
+#[test]
+fn a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for changed in [0, UNIT / 2, UNIT - 1] {
+        let (storage, arena) = (answering(0), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(1), 4).unwrap();
+        let own = storage.pool().records()[id.slot_index()].locator();
+        let mut unit = extent(&storage, &dev.control, own);
+        unit[changed] ^= 1;
+        lay(&storage, &dev.control, own, &unit);
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_ne!(read.status, ReadStatus::Complete, "byte {changed}");
+        assert!(read.bytes.is_empty(), "byte {changed}");
+    }
+}
+
+#[test]
+fn an_object_that_leaves_ahead_of_its_page_lends_its_row_to_no_later_object_of_its_slot() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    const LATER: std::ops::Range<u8> = 2..40;
+    const SOON: u64 = 100 * 1_000_000_000;
+    for (way, kept) in
+        (["invalidated", "replaced", "expired"].into_iter()).flat_map(|way| [(way, 64), (way, 0)])
+    {
+        let case = format!("{way}, {kept} places");
+        let (storage, arena) = (answering(kept), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let ends = if way == "expired" { SOON } else { DEADLINE };
+        let first = answered_as(&storage, &mut dev, 1, &body(1), ends).unwrap();
+        match way {
+            "invalidated" => assert!(invalidate(&storage, 1)),
+            "replaced" => assert!(answered_as(&storage, &mut dev, 1, &body(99), DEADLINE).is_ok()),
+            _ => {
+                storage.platform.ticks(&[Some(2 * SOON)]);
+                ask_sweep(&storage);
+                let swept = storage.expire_step(&mut WorkBudget::new(1 << 20)).unwrap();
+                let held = (swept.commit.is_none(), swept.held);
+                assert_eq!(held, (true, 1), "{case}: the page's right holds it");
+            }
+        }
+        let stands = (way == "replaced").then_some(());
+        assert_eq!(found(&storage, 1).map(drop), stands, "{case}");
+        serve(&storage);
+        assert!(storage.identity_is_current(first), "{case}: the slot waits");
+        end_pages(&mut dev);
+        if way == "expired" {
+            ask_sweep(&storage);
+            let swept = storage.expire_step(&mut WorkBudget::new(1 << 20)).unwrap();
+            assert!(
+                matches!(swept.commit, Some(Commit::Evicted { .. })),
+                "{case}"
+            );
+            assert!(
+                settle(&storage, &mut dev),
+                "{case}: premise: the REMOVE is durable"
+            );
+        }
+        serve(&storage);
+        assert!(
+            !storage.identity_is_current(first),
+            "{case}: the slot is free"
+        );
+        dev.volume.page_waits(true);
+        let there = LATER.into_iter().find(|&n| {
+            for shard in [0, 1] {
+                let budget = &mut WorkBudget::new(1 << 20);
+                storage.service_fills(ShardIndex(shard), 8, budget).unwrap();
+            }
+            let id = answered(&storage, &mut dev, n).unwrap();
+            let there = id.slot_index() == first.slot_index();
+            if !there {
+                end_pages(&mut dev);
+                dev.volume.page_waits(true);
+            }
+            there
+        });
+        let n = there.unwrap_or_else(|| panic!("{case}: premise: a later object there"));
+        assert!(
+            dev.volume.pages_stand(),
+            "{case}: premise: its row is not down"
+        );
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(n), 4).unwrap();
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(read.status, ReadStatus::Complete, "{case}");
+        assert!(read.bytes == body(n), "{case}");
+    }
+}
+
+#[test]
+fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let (whole, before) = (free(&storage), records(&storage));
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    assert!(invalidate(&storage, 1));
+    serve(&storage);
+    assert_eq!((records(&storage), found(&storage, 1)), (before, None));
+    assert!(
+        storage.identity_is_current(id),
+        "the slot waits for the page"
+    );
+    end_pages(&mut dev);
+    assert_eq!(records(&storage), before, "the dropped INSERT stays out");
+    serve(&storage);
+    assert_eq!(
+        (storage.identity_is_current(id), free(&storage)),
+        (false, whole)
+    );
+}
+
+#[test]
+fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let whole = free(&storage);
+    let first = answered(&storage, &mut dev, 1).unwrap();
+    for _ in 0..3 {
+        dev.volume.tails_at(1_000);
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+    }
+    dev.volume.tails_at(1_000);
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert!(is_member(&storage, first), "premise: the first is recorded");
+    let before = records(&storage);
+    let second = answered(&storage, &mut dev, 1).unwrap();
+    assert_eq!(records(&storage), before + 1, "the REMOVE of the first");
+    let third = answered(&storage, &mut dev, 1).unwrap();
+    assert_eq!(
+        records(&storage),
+        before + 1,
+        "nothing for a pending version"
+    );
+    end_pages(&mut dev);
+    assert_eq!(
+        records(&storage),
+        before + 2,
+        "the INSERT of the third alone"
+    );
+    let members = [first, second, third].map(|id| is_member(&storage, id));
+    assert_eq!(
+        (members, found(&storage, 1)),
+        ([false, false, true], Some(third))
+    );
+    emptied(&storage, &mut dev, &[1]);
+    assert_eq!(free(&storage), whole);
+}
+
+#[test]
+fn a_failed_page_takes_its_answered_objects_out_of_the_index() {
+    failed_page(64);
+    failed_page(0);
+}
+
+fn failed_page(kept: usize) {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(kept), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let before = records(&storage);
+    let ids = [1, 2].map(|n| answered(&storage, &mut dev, n).unwrap());
+    let page = storage
+        .pool()
+        .tail_places()
+        .get(ids[0].slot_index())
+        .unwrap();
+    dev.control.clear_capture();
+    dev.volume.page_waits(false);
+    dev.volume.flush_writes();
+    fault(
+        &dev,
+        page_byte(&storage, page),
+        Fault::Status(DeviceStatus::Kernel(-5)),
+    );
+    drive(&mut dev.volume, &dev.control);
+    for _ in 0..3 {
+        poll(&mut dev);
+    }
+    assert_eq!([1, 2].map(|n| found(&storage, n)), [None, None]);
+    assert_eq!(records(&storage), before, "neither object is recorded");
+    assert!(!dev.volume.pages_stand());
+}
+
+fn wide_key(n: u16) -> [u8; 32] {
+    let mut named = [0; 32];
+    named[..2].copy_from_slice(&n.to_le_bytes());
+    named
+}
+
+fn alone_ended<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    n: u16,
+) -> Fill<'s, 'a> {
+    for shard in [0, 1] {
+        let budget = &mut WorkBudget::new(1 << 20);
+        storage.service_fills(ShardIndex(shard), 8, budget).unwrap();
+    }
+    dev.control.clear_capture();
+    let fill = sent_as(storage, dev, &wide_key(n), &bytes(BODY, u64::from(n)));
+    let own = first_byte(storage, &fill);
+    let commands = writes(&dev.control);
+    let own = commands.iter().find(|command| command.1 == own).unwrap();
+    dev.control.execute(own.0);
+    dev.control.post(own.0);
+    fill
+}
+
+/// A page that one live object is left on costs that object the unit it takes with no shared page, and its removal
+/// gives the unit back. So a volume full of such pages holds half as many objects as units, and never fewer.
+#[test]
+fn a_volume_of_pages_with_one_live_row_each_holds_an_object_for_every_two_units_and_its_removals_free_all()
+ {
+    const ROWS: u64 = 4;
+    let _region = regioned(512);
+    let (storage, arena) = (sharing(0), arena_with(4, 24));
+    let mut dev = cold(&storage, &arena);
+    dev.volume.certify_to(u64::MAX);
+    let own = Suffix {
+        session: dev.volume.session(),
+        start: 0,
+        certified: 0,
+        end: 512,
+    };
+    let limits = SuffixLimits {
+        uncertified: 512,
+        ..SUFFIX_LIMITS
+    };
+    let open = (limits, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "premise: the suffix log opens");
+    let (whole, kept) = (free(&storage), 1);
+    assert_eq!(storage.pool().image.reserve_units, kept, "premise");
+    let (mut thin, mut keys) = (Vec::new(), 1..=u8::MAX);
+    while free(&storage) >= kept + 2 {
+        // A claim asks for its page's unit too, also where a page is open.
+        let rows = (free(&storage) - kept).saturating_sub(2).clamp(1, ROWS) as usize;
+        let named: Vec<u8> = keys.by_ref().take(rows).collect();
+        let sent = |&n: &u8| sent(&storage, &mut dev, n);
+        let fills: Vec<_> = named.iter().map(sent).collect();
+        let page = place(&storage, &fills[0]);
+        assert!(fills.iter().all(|fill| place(&storage, fill) == page));
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+        for fill in fills {
+            assert_eq!(publish(&mut dev, fill), Ok(()));
+        }
+        emptied(&storage, &mut dev, &named[1..]);
+        assert_eq!(holds(&storage, page), 1, "one object is left on the page");
+        thin.push((named[0], page));
+        assert_eq!(whole - free(&storage), 2 * thin.len() as u64);
+    }
+    assert_eq!((whole, thin.len()), (65, 32), "the volume is full");
+    for (left, (n, page)) in (0..thin.len() as u64).rev().zip(thin) {
+        emptied(&storage, &mut dev, &[n]);
+        assert_eq!(
+            (holds(&storage, page), free(&storage)),
+            (0, whole - 2 * left)
+        );
+    }
+    assert_eq!(judged(&storage), Ok(()));
+}
+
+#[test]
+fn a_257th_answered_object_waits_for_its_page_and_a_lone_fill_behind_it_waits_no_longer_than_its_own()
+ {
+    const LISTED: u16 = 256;
+    const UNITS: usize = 768;
+    const SLOTS: usize = 512;
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let config = config_changed(|config| {
+        config.body_cap = 5 * IO_UNIT;
+        let volume = &mut config.volume;
+        volume.raw_bytes = (UNITS + volume.metadata_units as usize) * IO_UNIT;
+        volume.slot_count = SLOTS;
+        volume.kept_tails = SLOTS;
+        volume.shared_tails = true;
+        volume.alloc_search_words = work_bound(UNITS as u64, SLOTS, 1);
+    });
+    let storage = formed(storage_over(&config, &index_over(&[324; 2], &[4; 2])));
+    let arena = arena_with(4, 24);
+    let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
+    let mut dev = Device { volume, control };
+    let own = Suffix {
+        session: dev.volume.session(),
+        start: 0,
+        certified: 0,
+        end: 8,
+    };
+    let bound = Layout {
+        entries: SLOTS as u32,
+        ..layout()
+    };
+    let limits = SuffixLimits {
+        flush_ns: u32::MAX,
+        ..SUFFIX_LIMITS
+    };
+    let open = (limits, &bound);
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "premise: the suffix log opens");
+    let before = records(&storage);
+    let (mut pages, mut ids) = (Vec::new(), Vec::new());
+    let page_of = |dev: &Device<'_, '_>, fill: &Fill<'_, '_>| {
+        let at = page_byte(&storage, place(&storage, fill));
+        let sent = writes(&dev.control);
+        (sent.iter().find(|command| command.1 == at)).map(|command| command.0)
+    };
+    for n in 1..=LISTED {
+        let fill = alone_ended(&storage, &mut dev, n);
+        poll(&mut dev);
+        pages.extend(page_of(&dev, &fill));
+        assert!(fill.is_ready(&dev.volume), "fill {n} is answered");
+        ids.push(fill.id());
+        assert_eq!(publish(&mut dev, fill), Ok(()), "fill {n}");
+    }
+    assert_eq!(
+        (pages.len(), records(&storage)),
+        (6, before),
+        "6 full pages"
+    );
+    assert_eq!(dev.volume.answered(), usize::from(LISTED));
+
+    let next = alone_ended(&storage, &mut dev, LISTED + 1);
+    land_with(&mut dev, 249);
+    let waits = |dev: &Device<'_, '_>, fill: &Fill<'_, '_>| {
+        let progress = fill.progress(&dev.volume);
+        let units = (progress.completed_units, progress.len_units);
+        (fill.is_ready(&dev.volume), progress.failed, units)
+    };
+    assert_eq!(waits(&dev, &next), (false, false, (1, 2)));
+    assert_eq!(dev.volume.report().rows_waited, 1);
+    assert_eq!(page_of(&dev, &next), None);
+    land_with(&mut dev, 250);
+    let seventh = page_of(&dev, &next).expect("250 us behind the page's first row");
+
+    land_with(&mut dev, 1_000);
+    let lone = alone_ended(&storage, &mut dev, LISTED + 2);
+    assert_ne!(place(&storage, &lone), place(&storage, &next));
+    land_with(&mut dev, 1_249);
+    assert_eq!(waits(&dev, &lone), (false, false, (1, 2)));
+    assert_eq!(page_of(&dev, &lone), None);
+    land_with(&mut dev, 1_250);
+    let page = page_of(&dev, &lone).expect("250 us behind the lone fill's own row");
+    dev.control.execute(page);
+    dev.control.post(page);
+    land_with(&mut dev, 1_251);
+    assert_eq!(waits(&dev, &lone), (true, false, (2, 2)));
+    ids.extend([next.id(), lone.id()]);
+    assert_eq!(publish(&mut dev, lone), Ok(()));
+    assert_eq!(dev.volume.answered(), usize::from(LISTED));
+    assert_eq!(records(&storage), before + 1, "the lone fill's INSERT");
+    assert_eq!(dev.volume.report().rows_waited, 2);
+
+    dev.control.execute(seventh);
+    dev.control.post(seventh);
+    land_with(&mut dev, 1_252);
+    assert_eq!(waits(&dev, &next), (true, false, (2, 2)));
+    assert_eq!(publish(&mut dev, next), Ok(()));
+    for page in pages {
+        dev.control.execute(page);
+        dev.control.post(page);
+    }
+    land_with(&mut dev, 1_253);
+    land_with(&mut dev, 1_254);
+    let all = u64::from(LISTED + 2);
+    assert_eq!(records(&storage), before + all, "one INSERT for each fill");
+    assert!(!dev.volume.pages_stand());
+    for (n, id) in (1..).zip(ids) {
+        assert!(is_member(&storage, id), "fill {n}");
+        assert_eq!(refs(&storage, id), 1, "fill {n}: the anchor alone");
+    }
+    assert_eq!(judged(&storage), Ok(()));
+}
+
+fn land_with(dev: &mut Device<'_, '_>, now: u64) {
+    let mut out = Vec::with_capacity(8);
+    let _ = dev.volume.poll_storage(now, &mut out);
+}
+
+#[test]
+fn each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back() {
+    let ways = [
+        "failed",
+        "failed behind its bytes",
+        "closed",
+        "closed at the device",
+        "lost",
+        "released",
+    ];
+    for (way, kept) in (ways.into_iter()).flat_map(|way| [(way, 64), (way, 0)]) {
+        let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+        let (storage, arena) = (answering(kept), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let before = records(&storage);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        assert_eq!(refs(&storage, id), 2, "{way}: the anchor and the page");
+        assert_eq!(storage.lease_report().unwrap().reserved, 0, "{way}");
+        dev.control.clear_capture();
+        if way != "closed" {
+            dev.volume.page_waits(false);
+            dev.volume.flush_writes();
+            assert_eq!(writes(&dev.control).len(), 1, "{way}: the page is sent");
+        }
+        match way {
+            "failed" | "failed behind its bytes" => {
+                let page = writes(&dev.control)[0].0;
+                let fault = match way {
+                    "failed behind its bytes" => Fault::LandedStatus(DeviceStatus::Kernel(-5)),
+                    _ => Fault::Status(DeviceStatus::Kernel(-5)),
+                };
+                dev.control.fault(page, fault);
+                drive(&mut dev.volume, &dev.control);
+                poll(&mut dev);
+            }
+            "lost" => dev.lose(),
+            "released" => {}
+            _ => {
+                let _ = dev.volume.close();
+                drive(&mut dev.volume, &dev.control);
+                poll(&mut dev);
+            }
+        }
+        if way != "lost" && way != "released" {
+            assert!(!dev.volume.pages_stand(), "{way}");
+            assert_eq!(refs(&storage, id), 1, "{way}: the anchor");
+        }
+        let (mut volume, mut released) = (Some(dev.volume), false);
+        for _ in 0..8 {
+            let Some(held) = volume.take() else { break };
+            match held.release() {
+                Ok(_) => released = true,
+                Err(left) => {
+                    let mut left = left.0;
+                    dev.control.tick(8);
+                    let _ = left.poll_storage(0, &mut Vec::with_capacity(8));
+                    volume = Some(left);
+                }
+            }
+        }
+        assert!(released, "{way}: premise: the volume is released");
+        assert_eq!(refs(&storage, id), 1, "{way}: behind the release");
+        assert_eq!(found(&storage, 1), None, "{way}");
+        assert_eq!(records(&storage), before, "{way}");
+        assert_eq!(judged(&storage), Ok(()), "{way}");
+    }
+}
+
+#[test]
+fn an_insert_that_meets_a_busy_mutex_is_tried_again() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let before = records(&storage);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let busy = storage.pool().capture_lock().unwrap();
+    end_pages(&mut dev);
+    assert!(dev.volume.pages_stand());
+    drop(busy);
+    assert_eq!((records(&storage), refs(&storage, id)), (before, 2));
+    poll(&mut dev);
+    assert_eq!((records(&storage), refs(&storage, id)), (before + 1, 1));
+    assert!(!dev.volume.pages_stand());
+}
+
+#[test]
+fn an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let before = records(&storage);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    storage.with_suffix(|log| log.close()).unwrap();
+    end_pages(&mut dev);
+    land_with(&mut dev, 49_999);
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (Some(id), 2));
+    land_with(&mut dev, 50_000);
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
+    assert_eq!(records(&storage), before);
+    assert!(!dev.volume.pages_stand());
+}
+
+#[test]
+fn a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let whole = free(&storage);
+    dev.control.clear_capture();
+    let fill = sent(&storage, &mut dev, 1);
+    let (id, page) = (fill.id(), place(&storage, &fill));
+    let first = writes(&dev.control)[0].0;
+    end(&mut dev, first);
+    let late = fill.publish(&mut dev.volume, 1, TRIES, &mut budget());
+    assert_eq!(late.err(), Some(FillPublishError::Expired));
+    serve(&storage);
+    assert!(!storage.identity_is_current(id));
+    assert_eq!(
+        (holds(&storage, page), free(&storage)),
+        (EVERY_HOLD - 1, whole - 1)
+    );
+    end_pages(&mut dev);
+    assert_eq!((holds(&storage, page), free(&storage)), (0, whole));
+    assert!(!dev.volume.pages_stand());
+}
+
+#[test]
+fn a_fill_whose_page_ends_ahead_of_its_publication_follows_the_page() {
+    for (bound, landed) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("bound {bound}, landed {landed}");
+        let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let (whole, before) = (free(&storage), records(&storage));
+        dev.control.clear_capture();
+        let mut fill = sent(&storage, &mut dev, 1);
+        let first = writes(&dev.control)[0].0;
+        end(&mut dev, first);
+        let mut kept = Kept::Nothing;
+        let busy = {
+            let capture = bound.then(|| storage.pool().capture_lock().unwrap());
+            let gate = (!bound).then(|| storage.live_pool().unwrap().lock().unwrap());
+            let by = (DEADLINE, None);
+            let busy = fill.publish_keeping(&mut dev.volume, by, 1, &mut budget(), &mut kept);
+            drop(capture);
+            if let Some(gate) = gate {
+                gate.release();
+            }
+            busy
+        };
+        assert_eq!(busy.err(), Some(FillPublishError::Contended), "{case}");
+        assert!(kept == Kept::Fill, "{case}: premise: the fill is kept");
+        dev.control.clear_capture();
+        dev.volume.page_waits(false);
+        dev.volume.flush_writes();
+        if !landed {
+            let page = writes(&dev.control)[0].0;
+            dev.control
+                .fault(page, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+        drive(&mut dev.volume, &dev.control);
+        poll(&mut dev);
+        assert!(!dev.volume.pages_stand(), "{case}");
+        let published = publish(&mut dev, fill);
+        let (expected, recorded) = match landed {
+            true => (Ok(()), 1),
+            false => (Err(FillPublishError::Incomplete), 0),
+        };
+        assert_eq!(
+            (published, records(&storage)),
+            (expected, before + recorded),
+            "{case}"
+        );
+        assert_eq!(found(&storage, 1).is_some(), landed, "{case}");
+        emptied(&storage, &mut dev, &[1]);
+        let kept_units = if landed { 0 } else { 1 };
+        assert_eq!(free(&storage), whole - kept_units, "{case}");
+        assert_eq!(judged(&storage), Ok(()), "{case}");
+    }
+}
+
+#[test]
+fn a_kill_behind_each_step_of_two_pending_versions_brings_no_older_version_back() {
+    for kill in 0..=4 {
+        let case = format!("killed behind step {kill}");
+        let a = first_tenure();
+        let suffix = {
+            let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+            let (storage, arena) = (answering(64), buffers());
+            let mut dev = second(&storage, &arena, &a);
+            let mut pages = Vec::new();
+            for step in 1..=kill {
+                if step <= 2 {
+                    answered(&storage, &mut dev, 1).unwrap();
+                    dev.control.clear_capture();
+                    dev.volume.page_waits(false);
+                    dev.volume.flush_writes();
+                    dev.volume.page_waits(true);
+                    let page = writes(&dev.control)[0].0;
+                    dev.control.hold(page);
+                    pages.push(page);
+                } else {
+                    let page = pages[step - 3];
+                    dev.control.release(page);
+                    end(&mut dev, page);
+                    poll(&mut dev);
+                }
+                assert!(settle(&storage, &mut dev), "{case}");
+            }
+            let suffix = recorded(&storage);
+            dev.control.cut(0);
+            suffix
+        };
+        let stands = kill == 0 || kill == 4;
+        let none: [u8; 0] = [];
+        third(&a, suffix, (stands, &none), &case);
+    }
+}
+
+#[test]
+fn an_invalidate_between_an_answer_and_its_page_s_end_holds_across_a_cut() {
+    for lands in [false, true] {
+        let a = first_tenure();
+        let suffix = {
+            let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+            let (storage, arena) = (answering(64), buffers());
+            let mut dev = second(&storage, &arena, &a);
+            answered(&storage, &mut dev, 2).unwrap();
+            assert!(invalidate(&storage, 2));
+            if lands {
+                end_pages(&mut dev);
+            }
+            assert!(settle(&storage, &mut dev));
+            let suffix = recorded(&storage);
+            dev.control.cut(0);
+            suffix
+        };
+        let found = third(&a, suffix, (true, &[2]), "cut");
+        assert_eq!(found, [false], "page lands: {lands}");
+    }
+}
+
+#[test]
+fn the_entry_cap_counts_the_answered_objects_that_wait_for_their_insert() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let small = Layout {
+        entries: 2,
+        ..layout()
+    };
+    let own = recorded(&storage);
+    let opened = storage.with_suffix(|log| {
+        *log = SuffixLog::default();
+        log.open((Crc32c::detect(), shard()), (SUFFIX_LIMITS, &small), own, 0)
+    });
+    assert_eq!(opened, Ok(true), "premise: a log over two entries");
+    for n in [1, 2] {
+        assert!(answered(&storage, &mut dev, n).is_ok(), "key {n}");
+    }
+    let third = answered(&storage, &mut dev, 3);
+    assert_eq!(third, Err(FillPublishError::History(SuffixShort::Room)));
+    let again = answered(&storage, &mut dev, 2);
+    assert!(again.is_ok(), "it takes the place of a waiting version");
+}
+
+mod sealed {
+    crate::storage::volume_fixture::sealed_too! {
+        a_member_publishes_behind_the_terminals_of_its_first_page_and_of_its_tail_page,
+        a_fill_takes_a_page_only_once_the_named_checkpoint_is_of_the_form_that_states_places,
+        a_page_leaves_a_local_drive_250_us_behind_its_first_row_with_no_later_fill,
+        a_page_that_waits_takes_a_later_row_behind_a_turn_with_no_write_left,
+        a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal,
+        a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a_restart,
+        a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses,
+        a_page_opens_beside_a_free_unit_0_and_a_restart_names_it,
+        a_fill_refused_at_its_page_s_promise_holds_nothing,
+        a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_promise,
+        a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step,
+        a_member_of_any_length_lands_as_its_whole_record,
+        a_run_carries_its_members_and_their_page_in_one_command,
+        a_full_page_leaves_and_the_next_member_opens_another,
+        a_header_of_version_4_stands_on_members_alone,
+        a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it,
+        a_hit_on_a_member_with_no_kept_place_takes_its_row_from_the_volume_until_the_page_lands,
+        a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds,
+        an_object_that_leaves_ahead_of_its_page_lends_its_row_to_no_later_object_of_its_slot,
+        an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot,
+        a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded,
+        a_failed_page_takes_its_answered_objects_out_of_the_index,
+        a_volume_of_pages_with_one_live_row_each_holds_an_object_for_every_two_units_and_its_removals_free_all,
+        a_257th_answered_object_waits_for_its_page_and_a_lone_fill_behind_it_waits_no_longer_than_its_own,
+        each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back,
+        an_insert_that_meets_a_busy_mutex_is_tried_again,
+        an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound,
+        a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,
+        a_fill_whose_page_ends_ahead_of_its_publication_follows_the_page,
+        a_kill_behind_each_step_of_two_pending_versions_brings_no_older_version_back,
+        an_invalidate_between_an_answer_and_its_page_s_end_holds_across_a_cut,
+        the_entry_cap_counts_the_answered_objects_that_wait_for_their_insert,
+    }
+}

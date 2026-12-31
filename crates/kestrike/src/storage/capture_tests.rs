@@ -13,7 +13,7 @@ fn refused(error: CaptureError) -> Result<usize, Unvisited> {
 }
 
 fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
 }
 
 /// A capture start that reads the epoch before a wholesale replacement and the readiness word after it refuses
@@ -501,6 +501,7 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
         queue_blocks: 4,
         oldest_ns: 1 << 40,
         uncertified: 3,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + REGION,
@@ -577,7 +578,7 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
         "a log closed behind its open stays with the publication's guard"
     );
     for (queue_blocks, (flush_ns, oldest_ns), refusal) in [
-        (1, (1 << 40, 1 << 50), Refusal::Queue),
+        (1, (u32::MAX, 1 << 50), Refusal::Queue),
         (4, (5, 10), Refusal::Stalled),
     ] {
         let s = storage(16, &index_config(&[16], (1, 1), 2));
@@ -586,6 +587,7 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
             queue_blocks,
             oldest_ns,
             uncertified: 3,
+            rest_ns: 50_000_000,
         };
         let own = Suffix {
             session: SESSION,
@@ -637,10 +639,11 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
     // No flush comes due, so the open block takes every record that fits it, and the log holds one reserved block
     // under a capacity and a bound that lie past it.
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 4,
         oldest_ns: 1 << 50,
         uncertified: 3,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 6,
@@ -731,4 +734,89 @@ fn a_reservation_on_a_storage_still_coming_up_leaves_the_fill_to_its_bootstrappi
         "premise: a storage that is coming up"
     );
     assert_eq!(s.admits_fill_record(1), Ok(()));
+}
+
+#[test]
+fn a_prepare_s_read_answers_a_withdrawn_or_closed_storage_ahead_of_the_journal_s_room() {
+    use super::FillReserveError::{Closed, Withdrawn};
+    use super::SuffixShort::Unopened;
+    let required = || {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        s.with_suffix(|log| log.require()).unwrap();
+        s
+    };
+    let s = required();
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Ok(Err(Unopened)), None),
+        "a storage that takes fills: the PUT waits for the log's open"
+    );
+    assert_eq!(
+        super::store_tests::start_loading(&s),
+        Ok(super::Readiness::Loading),
+        "premise: a storage that is coming up"
+    );
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Ok(Err(Unopened)), None),
+        "a storage still coming up: the PUT waits for the log's open, as its load ends the refusal"
+    );
+    assert_eq!(s.withdraw(), super::Readiness::Withheld);
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Closed), Some(Closed)),
+        "a storage that withdrew"
+    );
+    let s = required();
+    s.readiness
+        .set_authority(crate::failover::serving::State::Withdrawn, 1);
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Withdrawn), Some(Withdrawn)),
+        "a storage whose authority withdrew"
+    );
+    let s = required();
+    s.close();
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Closed), Some(Closed)),
+        "a storage that closed admission"
+    );
+}
+#[test]
+fn a_pass_emits_each_entry_s_tail_without_the_four_bits_above_it() {
+    use super::tables::TAIL_BITS;
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    let ids: Vec<_> = (0..10)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let pass = |number| {
+        s.start_capture(16, true, 16).unwrap();
+        let mut entries = Vec::new();
+        while s
+            .capture_visit(number, 5, |entry| entries.push(entry.clone()))
+            .unwrap()
+            > 0
+        {}
+        finish(&s);
+        entries
+    };
+    let before = pass(1);
+    let live = s.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    for id in &ids {
+        access.tables().tails[id.slot_index()] |= !TAIL_BITS;
+    }
+    access.release();
+    let after = pass(2);
+    assert!(
+        before.len() == 10 && before.iter().all(|entry| entry.tail & !TAIL_BITS == 0),
+        "premise: ten entries whose tails lie within twelve bits"
+    );
+    assert_eq!(
+        after, before,
+        "each resident's tails entry carries its four high bits set, and the pass emits the tails it \
+         emitted before. The wrong form copies the entry whole, so a checkpoint would carry a clearing's \
+         stamp into the next tenure as a tail of 61,440 bytes or more"
+    );
 }

@@ -41,8 +41,8 @@ use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with as storage_with;
 use super::super::report::WarmReport;
 use super::tests::{
-    Edit, decoded_from, live, read_or_miss, relaunch_in, resident, root_probes, served, settle,
-    units, writes,
+    Edit, decoded_from, first_publish, live, read_or_miss, relaunch_in, replayed, resident,
+    root_probes, served, settle, units, writes,
 };
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -91,7 +91,7 @@ fn checkpointed(
 
 /// As in [`checkpointed`], the tenure on `storage` publishes `objects` and writes the checkpoint into a slot of
 /// `layout`.
-fn checkpointed_on(
+pub(super) fn checkpointed_on(
     storage: &Storage<TestPlatform>,
     layout: Layout,
     objects: impl IntoIterator<Item = (crate::index::Key, Vec<u8>)>,
@@ -166,7 +166,12 @@ fn checkpointed_on(
 }
 
 /// The shard record naming `named` at `cut` with `ancestry`, under the test shard at the fixture generation.
-fn manifest(named: NamedCheckpoint, cut: u64, ancestry: &[Suffix], generation: u64) -> ShardRecord {
+pub(super) fn manifest(
+    named: NamedCheckpoint,
+    cut: u64,
+    ancestry: &[Suffix],
+    generation: u64,
+) -> ShardRecord {
     ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         checkpoint: Some(named),
@@ -189,7 +194,7 @@ fn relaunch_sourced<R>(
 }
 
 /// [`relaunch_sourced`] on `storage`.
-fn relaunch_sourced_on<R>(
+pub(super) fn relaunch_sourced_on<R>(
     storage: Storage<TestPlatform>,
     store: &Media,
     maintenance: u32,
@@ -218,8 +223,21 @@ fn relaunched<R>(
 
 fn relaunched_under<R>(
     storage: Storage<TestPlatform>,
-    (store, maintenance, gated): (&Media, u32, bool),
+    medium: (&Media, u32, bool),
     label: super::super::super::recovery::Labeled,
+    source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
+) -> R {
+    relaunched_headed(storage, medium, (label, None), source, body)
+}
+
+fn relaunched_headed<R>(
+    storage: Storage<TestPlatform>,
+    (store, maintenance, gated): (&Media, u32, bool),
+    (label, head): (
+        super::super::super::recovery::Labeled,
+        Option<super::super::super::recovery::Head>,
+    ),
     source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
@@ -228,7 +246,9 @@ fn relaunched_under<R>(
     } else {
         arena_maintaining(maintenance, 4096)
     };
-    let mut authority = crate::storage::ServingAuthority::fixture().labeled(label);
+    let mut authority = crate::storage::ServingAuthority::fixture()
+        .labeled(label)
+        .headed(head);
     authority.warm = source(&authority.session).map(Box::new);
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
@@ -317,7 +337,7 @@ fn raised(volume: &TestVolume<'_, '_>) -> Option<Vec<(u64, u64)>> {
 }
 
 /// Ticks `volume` through its warm read and install, at most 128 ticks.
-fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
+pub(super) fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     for _ in 0..128 {
         if !volume.readiness().initializing() {
             return;
@@ -451,9 +471,9 @@ fn a_short_maintenance_buffer_shortens_the_reads_and_the_load_is_unchanged() {
     );
 }
 
-const WIDE: usize = 400;
+pub(super) const WIDE: usize = 400;
 
-const WIDE_LAYOUT: Layout = Layout {
+pub(super) const WIDE_LAYOUT: Layout = Layout {
     units: 64,
     slots: 3,
     slot_units: 12,
@@ -466,7 +486,15 @@ const WIDE_BLOCKS: u64 = 18;
 /// The key pair every [`wide`] storage hashes its index under, so each run routes the wide keys alike.
 const WIDE_HASH: (u64, u64) = (0x5749_4445_5F4B_3030, 0x5749_4445_5F4B_3031);
 
-fn wide(limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits)) -> Storage<TestPlatform> {
+pub(crate) fn wide(
+    limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits),
+) -> Storage<TestPlatform> {
+    wide_with(|volume| limits(&mut volume.recovery))
+}
+
+pub(super) fn wide_with(
+    edit: impl FnOnce(&mut super::super::VolumeConfig),
+) -> Storage<TestPlatform> {
     use super::super::super::config::StorageConfig;
     use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
     let (shards, fills) = ([WIDE], [2]);
@@ -482,7 +510,7 @@ fn wide(limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits)) -> Stor
     super::super::super::owner_fixture::grow_prefix(&mut config.volume, WIDE_LAYOUT.units);
     let jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
     (config.volume.recovery.jobs, config.volume.recovery.adopt) = (jobs, jobs);
-    limits(&mut config.volume.recovery);
+    edit(&mut config.volume);
     let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
     let (k0, k1) = WIDE_HASH;
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(k0, k1));
@@ -512,7 +540,7 @@ fn every_wide_storage_routes_each_wide_key_alike() {
     );
 }
 
-fn wide_key(n: u16) -> crate::index::Key {
+pub(super) fn wide_key(n: u16) -> crate::index::Key {
     let mut key = [0xA5; 32];
     key[..2].copy_from_slice(&n.to_le_bytes());
     key
@@ -520,7 +548,7 @@ fn wide_key(n: u16) -> crate::index::Key {
 
 /// `wide_tenure` checkpoints [`WIDE`] objects with [`WIDE_LAYOUT`] and appends [`WIDE_BLOCKS`] suffix blocks. It
 /// returns the keys the suffix blocks remove as the fourth tuple element.
-fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
+pub(crate) fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
     use super::super::super::recovery::delta::Block;
     let objects = (1..=WIDE as u16).map(|n| (wide_key(n), vec![n as u8; 40]));
     let (store, entries, named, layout, session, _) =
@@ -554,19 +582,19 @@ fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
 
 /// When `reserving` is true, the driver reserves the command share from [`limits`](super::super::gate_fixture::limits).
 #[derive(Debug, Clone, Copy)]
-struct Table {
-    depth: u16,
-    reserving: bool,
-    staggered: bool,
+pub(crate) struct Table {
+    pub(crate) depth: u16,
+    pub(crate) reserving: bool,
+    pub(crate) staggered: bool,
 }
 
 /// `held` measures peak outstanding reads at the device; `peak` comes from `recovery_report().warm_reads_peak`.
 /// `inversions` counts the slot reads the device released at an earlier tick than the read submitted just before
 /// them. `served` lists each `n` whose [`wide_key`] a lookup at `Live` finds, with the bytes its read completed with.
 #[derive(Debug, PartialEq, Eq)]
-struct Deep {
-    held: usize,
-    peak: u32,
+pub(crate) struct Deep {
+    pub(crate) held: usize,
+    pub(crate) peak: u32,
     inversions: usize,
     installed: u64,
     resident: usize,
@@ -579,22 +607,25 @@ struct Deep {
 /// The device holds each slot read for at least `HELD_TICKS` ticks after submission.
 const HELD_TICKS: u32 = 3;
 
-/// During warm open, the device holds each slot read for [`HELD_TICKS`] ticks after submission, and a staggered
-/// table's read for up to two ticks more.
-fn held_open(
-    storage: Storage<TestPlatform>,
-    (store, named, suffix): (&Media, NamedCheckpoint, Suffix),
-    maintenance: u32,
-    table: Table,
-) -> Deep {
-    use super::super::super::device::sim::SimConfig;
-    let buffers = super::super::super::volume_fixture::pools_maintained(
+fn maintained(maintenance: u32) -> crate::storage::BufferArena<TestPlatform> {
+    super::super::super::volume_fixture::pools_maintained(
         TestPlatform::heap(4096),
         (4, BUFFER),
         (9, BUFFER),
         (maintenance, 4096),
         2,
-    );
+    )
+}
+
+/// During warm open, the device holds each slot read for [`HELD_TICKS`] ticks after submission, and a staggered
+/// table's read for up to two ticks more.
+pub(crate) fn held_open(
+    storage: Storage<TestPlatform>,
+    (store, named, suffix): (&Media, NamedCheckpoint, Suffix),
+    buffers: &crate::storage::BufferArena<TestPlatform>,
+    table: Table,
+) -> Deep {
+    use super::super::super::device::sim::SimConfig;
     let mut authority = crate::storage::ServingAuthority::fixture();
     let record = manifest(named, 0, &[suffix], authority.session.generation().get());
     let source = WarmSource::new(&record, WIDE_LAYOUT, &authority.session, &fenced(&[]));
@@ -608,10 +639,10 @@ fn held_open(
     let deep = if table.reserving {
         let share = super::super::gate_fixture::limits().commands();
         let (disk, _registry) = super::super::gate_fixture::reserving(disk);
-        let volume = attached(&storage, &buffers, disk, authority, table.depth);
+        let volume = attached(&storage, buffers, disk, authority, table.depth);
         held(volume, &control, &storage, (share, table.staggered))
     } else {
-        let volume = attached(&storage, &buffers, disk, authority, table.depth);
+        let volume = attached(&storage, buffers, disk, authority, table.depth);
         held(volume, &control, &storage, (0, table.staggered))
     };
     PARK.with(|park| park.set(false));
@@ -759,7 +790,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         reserving: false,
         staggered: false,
     };
-    let one = held_open(wide(|_| {}), tenure, 1, plain);
+    let one = held_open(wide(|_| {}), tenure, &maintained(1), plain);
     assert_eq!(
         (one.held, one.peak, one.inversions),
         (1, 1, 0),
@@ -792,8 +823,29 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         (20, 24, 24, deep, "READ_DEPTH"),
         (12, 20, 20, shared, "the reservation share"),
         (3, 20, 20, plain, "the buffers"),
-        (12, 20, 5, plain, "the output bound"),
-        (12, 4, 20, plain, "the input bound"),
+        (
+            12,
+            20,
+            2,
+            plain,
+            "the table's depth over two windows of output",
+        ),
+        (
+            12,
+            2,
+            20,
+            plain,
+            "the table's depth over two windows of input",
+        ),
+        (3, 2, 2, plain, "the buffers over two windows"),
+        (20, 2, 2, deep, "READ_DEPTH"),
+        (
+            12,
+            2,
+            2,
+            staggered,
+            "the table's depth over two windows, reads landing out of order",
+        ),
         (
             12,
             20,
@@ -803,7 +855,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         ),
     ] {
         let room = usize::from(table.depth) - if table.reserving { share } else { 0 };
-        let mut bounds = [READ_DEPTH, room, maintenance as usize, input, output];
+        let mut bounds = [READ_DEPTH, room, maintenance as usize];
         bounds.sort_unstable();
         assert!(
             bounds[0] < bounds[1],
@@ -825,7 +877,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
             storage.recovery.jobs as usize > input.max(output),
             "{bound}"
         );
-        let deep = held_open(storage, tenure, maintenance, table);
+        let deep = held_open(storage, tenure, &maintained(maintenance), table);
         assert_eq!(
             (deep.held, deep.peak as usize),
             (least, least),
@@ -880,13 +932,7 @@ fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced
         storage.metadata_commands < maintenance,
         "premise: the buffers carry more reads than the metadata share of the table"
     );
-    let buffers = super::super::super::volume_fixture::pools_maintained(
-        TestPlatform::heap(4096),
-        (4, BUFFER),
-        (9, BUFFER),
-        (maintenance, 4096),
-        2,
-    );
+    let buffers = maintained(maintenance);
     let mut authority = crate::storage::ServingAuthority::fixture();
     let record = manifest(named, 0, &[suffix], authority.session.generation().get());
     let source = WarmSource::new(&record, WIDE_LAYOUT, &authority.session, &fenced(&[]));
@@ -1748,7 +1794,12 @@ fn block_start(layout: &Layout, lsn: u64) -> usize {
 }
 
 /// Writes `units` as the suffix blocks from LSN `first` of `layout`'s delta region into `store`.
-fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UNIT_LEN]>]) {
+pub(super) fn plant_suffix(
+    store: &Media,
+    layout: &Layout,
+    first: u64,
+    units: &[Box<[u8; UNIT_LEN]>],
+) {
     for (lsn, unit) in (first..).zip(units) {
         let prefix = block_start(layout, lsn);
         store.borrow_mut()[prefix..prefix + IO_UNIT].copy_from_slice(&unit[..]);
@@ -1758,7 +1809,7 @@ fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UN
 /// A maker of suffix inserts over a checkpoint of `entries`: its insert takes the caller's `key(n)`, the next slot
 /// no entry holds, at incarnation 1, and the next payload unit past the end of every entry's extents. For distinct
 /// `n` whose keys no entry holds, no entry and no other insert of the maker shares its key, slot or unit.
-fn inserting(entries: &[CaptureEntry]) -> impl FnMut(u8) -> Record + '_ {
+pub(super) fn inserting(entries: &[CaptureEntry]) -> impl FnMut(u8) -> Record + '_ {
     let taken = |bits: &u64| {
         let extent = super::ExtentLocator::from_bits(*bits);
         extent.start_unit() + u64::from(extent.len_units())
@@ -2528,9 +2579,9 @@ fn a_covered_key_in_the_sources_coverage_is_omitted_and_an_invalidation_after_th
             assert_eq!(volume.recovery_report().warm.omitted, 1);
             assert_eq!(resident(storage), 2);
             assert_eq!(
-                units(storage).0,
-                writer.0 + units_of(2),
-                "the covered entry's units are free"
+                (units(storage).0, first_publish(storage, volume)),
+                (writer.0, units_of(2)),
+                "the covered entry keeps its units until the first Publish returns them"
             );
             let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
             // The warm load requires the tenure's suffix, so the invalidation is recorded once the log opens.
@@ -2748,7 +2799,12 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         let (held, budget, control) = attach(&spare, expected - 1);
         let mut volume =
             held.expect("a budget one byte short of the warm plan holds the cold plan");
-        let reads = super::super::metadata::cells(spare.metadata_commands, None);
+        let survey = super::super::metadata::survey_reads(
+            spare.read_commands,
+            spare.metadata_commands,
+            pool,
+        );
+        let reads = super::super::metadata::cells(spare.metadata_commands, survey, None);
         assert_eq!(
             (
                 budget.used(),
@@ -2776,7 +2832,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         let mut volume = attached.expect("the exact budget attaches");
         assert_eq!(
             volume.metadata.commands.len(),
-            super::super::metadata::READS + 1 + cells,
+            (super::super::metadata::READS + 1 + cells).max(super::super::metadata::UNITS[1] + 1),
             "command cells over a pool of {pool} buffers"
         );
         assert_eq!(budget.used(), expected);
@@ -3007,6 +3063,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
         load,
         payload_units,
         (lanes, groups, index.geometry.inventory().geometry_bytes),
+        0,
     )
     .unwrap();
     assert!(
@@ -3104,6 +3161,7 @@ fn split_compact(
         (246, chunks, destinations),
         payload_units,
         (lanes, groups, shared),
+        0,
     );
     assert_eq!(
         Some(planned.envelope),
@@ -3630,15 +3688,18 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
                     held.input
                 );
                 let reads = prefix_reads(control).len();
-                assert!(reads <= 1, "tick {now}: {reads} slot reads issued");
+                assert!(
+                    reads <= 2,
+                    "tick {now}: {reads} slot reads issued over two buffers"
+                );
                 if held.input == filled {
                     reached = reached.or(Some(now));
                 }
                 if let Some(at) = reached {
                     assert_eq!(
                         (held.input, reads),
-                        (filled, 1),
-                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with one slot read issued"
+                        (filled, 2),
+                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with two slot reads issued"
                     );
                 }
                 assert!(
@@ -7014,15 +7075,24 @@ fn warmed(
     plant: impl FnOnce(&mut [u8]),
     fault: Option<(u64, super::super::super::device::sim::Fault)>,
 ) -> Warmed {
+    warmed_headed(unit, None, plant, fault)
+}
+
+fn warmed_headed(
+    unit: u32,
+    head: Option<super::super::super::recovery::Head>,
+    plant: impl FnOnce(&mut [u8]),
+    fault: Option<(u64, super::super::super::device::sim::Fault)>,
+) -> Warmed {
     use super::super::super::recovery::Labeled;
     let (store, named, layout, own) = imaged(unit);
     let _unit = super::super::super::volume_fixture::Unit::hold(unit);
     plant(&mut store.borrow_mut()[..]);
     let before = store.borrow().clone();
-    let seen = relaunched_under(
+    let seen = relaunched_headed(
         sourced(),
         (&store, 1, false),
-        Labeled::Committed(own),
+        (Labeled::Committed(own), head),
         naming(named, layout, Vec::new()),
         |storage, volume, control| {
             let mut pending = fault;
@@ -7302,6 +7372,229 @@ fn a_nominal_slot_beside_a_matching_root_ends_unsupported_on_another_version_and
                     ended,
                     "unit {unit}, slot {slot:?}: {case}"
                 );
+            }
+        }
+    }
+}
+
+fn longer_slot_a(bytes: &mut [u8], len: u32, unit: u32) {
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{FormatId, Slot};
+    use super::super::super::volume_fixture::root_of_unit;
+    let (len, b) = (len as usize, unit as usize);
+    let mut root = root_of_unit(len as u32, FormatId([0x5a; 16]), 3, Slot::A);
+    root[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    bytes[..b].copy_from_slice(&root[..b]);
+    bytes[(2 * b).min(len)..len].fill(0);
+    reseal(&mut bytes[..len]);
+}
+
+const LONGER: [u32; 4] = [20_480, 24_576, 28_672, 32_768];
+
+#[test]
+fn a_whole_slot_a_of_20480_to_32768_bytes_beside_a_matching_slot_b_ends_a_labeled_warm_attach_unsupported()
+ {
+    use super::super::super::recovery::Slot;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            let third_block_read = unit == 12_288 && len > 24_576;
+            assert_eq!(
+                warmed(unit, |bytes| longer_slot_a(bytes, len, unit), None),
+                Warmed {
+                    outcome: MetadataOutcome::Unsupported {
+                        slot: Slot::A,
+                        version: 0x8003,
+                    },
+                    restored: 0,
+                    writes: 0,
+                    past: third_block_read,
+                },
+                "unit {unit}, slot A of {len} bytes: a read past the root area is the area's third block alone"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slot_a_of_20480_to_32768_bytes_with_a_failed_checksum_beside_a_matching_slot_b_opens_warm() {
+    type Edit = fn(&mut [u8]);
+    let edits: [(&str, Edit); 3] = [
+        ("one bit changed at byte 300", |bytes| bytes[300] ^= 1),
+        ("the second sector of another write", |bytes| {
+            bytes[512..1024].fill(0xA5);
+        }),
+        ("the first sector zeroed", |bytes| bytes[..512].fill(0)),
+    ];
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for (case, edit) in edits {
+                let plant = |bytes: &mut [u8]| {
+                    longer_slot_a(bytes, len, unit);
+                    edit(bytes);
+                };
+                assert_eq!(
+                    warmed(unit, plant, None),
+                    Warmed {
+                        outcome: MetadataOutcome::Open,
+                        restored: 3,
+                        writes: 0,
+                        past: true,
+                    },
+                    "unit {unit}, slot A of {len} bytes: {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_labeled_warm_attach_behind_a_format_over_a_20480_byte_layout_opens_warm() {
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{FormatId, Slot};
+    use super::super::super::volume_fixture::root_of_unit;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        let plant = |bytes: &mut [u8]| {
+            let mut earlier = root_of_unit(20_480, FormatId([0x5a; 16]), 3, Slot::B);
+            earlier[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+            reseal(&mut earlier);
+            let from = (2 * unit as usize).max(20_480);
+            bytes[from..32_768].copy_from_slice(&earlier[from - 20_480..12_288]);
+        };
+        assert_eq!(
+            warmed(unit, plant, None),
+            Warmed {
+                outcome: MetadataOutcome::Open,
+                restored: 3,
+                writes: 0,
+                past: true,
+            },
+            "unit {unit}"
+        );
+    }
+}
+
+#[test]
+fn a_labeled_atomic_warm_attach_over_its_own_roots_reads_the_root_area_s_blocks_and_no_more() {
+    use super::super::super::recovery::Labeled;
+    use super::super::super::volume_fixture::Unit;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        let (store, named, layout, own) = imaged(unit);
+        let _unit = Unit::hold(unit);
+        let size = u64::from(unit);
+        let blocks = |from: u64| (from..32_768u64.div_ceil(size)).map(|n| (n * size, unit));
+        assert_eq!(
+            labeled_attach(&store, Labeled::Committed(own), (named, layout), None),
+            (
+                MetadataOutcome::Open,
+                blocks(0).chain(blocks(2)).collect::<Vec<_>>()
+            ),
+            "unit {unit}"
+        );
+    }
+    let (store, named, layout, own) = imaged(16_384);
+    let _unit = Unit::hold(16_384);
+    assert_eq!(
+        labeled_attach(
+            &store,
+            Labeled::Committed(own),
+            (named, layout),
+            Some((16_384, 0))
+        ),
+        (MetadataOutcome::Open, vec![(0, 16_384), (16_384, 16_384)]),
+        "a 16,384-byte unit, the read of slot B failed"
+    );
+}
+
+#[test]
+fn a_labeled_atomic_warm_attach_beside_an_unread_slot_b_over_nonzero_bytes_ends_unreadable_below_16384_bytes_and_opens_at_16384()
+ {
+    use super::super::super::recovery::{Labeled, Slot};
+    use super::super::super::volume_fixture::Unit;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        let (store, named, layout, own) = imaged(unit);
+        let _unit = Unit::hold(unit);
+        let block = u64::from(unit);
+        let mut words = crate::storage::seeded::SplitMix64::new(0x0B1A_4C0D_E5EE_D00B);
+        for word in store.borrow_mut()[unit as usize..32_768]
+            .as_chunks_mut::<8>()
+            .0
+        {
+            *word = words.next_u64().to_le_bytes();
+        }
+        let before = store.borrow().clone();
+        let ended = match unit {
+            16_384 => MetadataOutcome::Open,
+            _ => MetadataOutcome::SlotUnreadable { slot: Slot::B },
+        };
+        assert_eq!(
+            labeled_attach(
+                &store,
+                Labeled::Committed(own),
+                (named, layout),
+                Some((block, 0))
+            ),
+            (ended, vec![(0, unit), (block, unit)]),
+            "unit {unit}: the read of slot B failed, and the device holds no zero byte run from slot B to the root area's end"
+        );
+        assert!(
+            *store.borrow() == before,
+            "unit {unit}: the medium is unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_whole_slot_a_of_20480_to_32768_bytes_beside_a_slot_b_with_no_root_ends_a_labeled_warm_attach_unsupported_under_each_head()
+ {
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{FormatId, Head, HeadSlots, Labeled, Slot};
+    let first = Labeled::Committed(FormatId([0x44; 16]));
+    let heads = [
+        None,
+        Some(Head {
+            slots: HeadSlots::Zeros,
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Roots(FormatId([0x5a; 16]), None),
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Other,
+            first,
+        }),
+    ];
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for zeroed in [false, true] {
+                for head in heads {
+                    let plant = |bytes: &mut [u8]| {
+                        longer_slot_a(bytes, len, unit);
+                        let b = unit as usize;
+                        bytes[b..2 * b].fill(0);
+                        if !zeroed {
+                            let mut words =
+                                crate::storage::seeded::SplitMix64::new(0x510F_B0DE_C0DE_0B0B);
+                            for word in bytes[b..2 * b].as_chunks_mut::<8>().0 {
+                                *word = words.next_u64().to_le_bytes();
+                            }
+                        }
+                        reseal(&mut bytes[..len as usize]);
+                    };
+                    assert_eq!(
+                        warmed_headed(unit, head, plant, None),
+                        Warmed {
+                            outcome: MetadataOutcome::Unsupported {
+                                slot: Slot::A,
+                                version: 0x8003,
+                            },
+                            restored: 0,
+                            writes: 0,
+                            past: false,
+                        },
+                        "unit {unit}, slot A of {len} bytes, slot B zeroed {zeroed}, {head:?}"
+                    );
+                }
             }
         }
     }
@@ -8403,7 +8696,7 @@ impl Written {
                     (
                         suffix.damage.len(),
                         suffix.tails.len(),
-                        suffix.dropped.len(),
+                        suffix.dropped as usize,
                         suffix.unread.len(),
                         suffix.missed,
                     ),
@@ -9232,6 +9525,8 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
 #[path = "warm_lost_unit_tests.rs"]
 mod lost_unit_tests;
 
+#[path = "warm_read_ahead_tests.rs"]
+mod ahead;
 #[path = "warm_read_last_unit_tests.rs"]
 mod last_unit;
 #[path = "warm_wrong_read_tests.rs"]

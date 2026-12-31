@@ -190,11 +190,18 @@ const ELSEWHERE: &[(&str, &[Place])] = &[
     ),
     (
         "kestrike-owner",
-        &[(
-            "crates/kestrike-aws/src/bin/kestrike-owner/supervise.rs",
-            "invoked",
-            Side::Pattern,
-        )],
+        &[
+            (
+                "crates/kestrike-aws/src/bin/kestrike-owner/supervise.rs",
+                "invoked",
+                Side::Pattern,
+            ),
+            (
+                "crates/kestrike-aws/src/bin/kestrike-owner/lab/acts.rs",
+                "Words::read",
+                Side::Pattern,
+            ),
+        ],
     ),
 ];
 
@@ -272,7 +279,7 @@ impl<'ast> Visit<'ast> for Texts<'_> {
 
     fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
         let named = match &*item.self_ty {
-            Type::Path(path) => path.path.get_ident().map(ToString::to_string),
+            Type::Path(path) => path.path.segments.last().map(|last| last.ident.to_string()),
             _ => None,
         };
         let outer = std::mem::replace(&mut self.owner, named);

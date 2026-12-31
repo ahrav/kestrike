@@ -60,6 +60,11 @@ fn section(text: &str) -> Vec<&str> {
         .collect()
 }
 
+fn unsuccessful(bundle: &[u8]) -> Option<String> {
+    let loaded = crate::sim::trace::load(bundle, u64::MAX).unwrap();
+    super::super::super::bundle::unsuccessful_rule(&loaded)
+}
+
 /// A run-site failure following a turn is that turn's action's, the last
 /// turn before it and not an earlier or later one; one following a clock
 /// move is the stopped-boundary check's and names no turn, though a turn
@@ -790,9 +795,14 @@ fn a_recorded_shortfall_names_the_minima_its_coverage_misses() {
     }
 }
 
+/// A recorded run that ends short of its minima places its minimum check
+/// at settlement.
 #[test]
 fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
-    let bytes = super::super::tests::recorded("cluster-broad", 11);
+    let bytes = (1..=200)
+        .map(|root| super::super::tests::recorded("cluster-broad", root))
+        .find(|bytes| unsuccessful(bytes).is_some_and(|rule| rule.starts_with("fewer exact reads")))
+        .expect("the premise: a root from 1 to 200 ends with fewer exact reads than it requires");
     let narrated = narrate(&unique("settled"), &bytes, &["--failure"], &here());
     assert_eq!(narrated.code, 0, "{}", narrated.err);
     let text = narrated.text.unwrap();
@@ -841,7 +851,14 @@ fn recorded_failures_name_their_site_and_rule() {
         ("cluster-stale-read", Some("raised: by turn ")),
         ("upload", None),
     ] {
-        let bytes = super::super::tests::recorded(profile, 3);
+        let bytes = (1..=40)
+            .map(|root| super::super::tests::recorded(profile, root))
+            .find(|bytes| {
+                let terminal = crate::sim::trace::load(bytes, u64::MAX).unwrap().terminal;
+                let undecided = [Outcome::Inconclusive, Outcome::Unsuccessful];
+                !matches!(terminal, Terminal::Complete { outcome, .. } if undecided.contains(&outcome))
+            })
+            .unwrap_or_else(|| panic!("the premise: no root from 1 to 40 decides {profile}"));
         let narrated = narrate(&unique(profile), &bytes, &["--failure"], &here());
         let text = narrated.text.unwrap();
         let lines = section(&text);
@@ -875,7 +892,15 @@ fn recorded_failures_name_their_site_and_rule() {
 /// the writer's layout and not only with a hand-built one.
 #[test]
 fn a_recorded_cluster_configuration_admits_the_derived_cause() {
-    let bytes = super::super::tests::recorded("cluster-broad", 4);
+    let bytes = (1..=40)
+        .map(|root| super::super::tests::recorded("cluster-broad", root))
+        .find(|bytes| {
+            crate::sim::trace::load(bytes, u64::MAX)
+                .unwrap()
+                .terminal
+                .counts()
+        })
+        .expect("the premise: a broad run from root 1 to 40 passes");
     let (loaded, manifest) = super::super::super::replay::recorded(&bytes).unwrap();
     let mut recorder = Recorder::new(Vec::new(), manifest.capacity());
     for record in bytes.as_chunks::<RECORD>().0 {

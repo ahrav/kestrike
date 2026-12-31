@@ -242,9 +242,10 @@ impl LockedState {
         let names = [WATERMARK, crate::status::JSON, crate::status::SEALED];
         let staged = [crate::status::JSON, crate::status::SEALED].map(crate::status::staged);
         let staging = format!("{WATERMARK}.tmp");
+        let displaced = format!("{WATERMARK}.displaced");
         let written = names
             .into_iter()
-            .chain([staging.as_str()])
+            .chain([staging.as_str(), displaced.as_str()])
             .chain(staged.iter().map(String::as_str));
         for name in written {
             let (held, entry) = (&self.state.handle, OsStr::new(name));

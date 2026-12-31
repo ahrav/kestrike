@@ -10,9 +10,9 @@ use crate::host::Inbound;
 use crate::storage::store::sim::AsReconciler;
 
 pub(crate) struct Turned {
-    at: u64,
+    pub(super) at: u64,
     pub(super) took: Vec<Status>,
-    report: Vec<u8>,
+    pub(super) report: Vec<u8>,
     pub(super) healthy: bool,
 }
 
@@ -76,16 +76,8 @@ pub(crate) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
         .collect()
 }
 
-/// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
-pub(crate) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
-    let mut fired = BTreeMap::new();
-    for (row, severity, turn) in firings(turns) {
-        let first = fired.entry(row).or_insert((severity, u64::MAX));
-        first.1 = first.1.min(turn);
-    }
-    fired
-}
-
+/// Each firing of a catalog row over the turns' reports, in the catalog's order of rows: the row, its severity
+/// and the turn it fired at (numbered from 1).
 pub(crate) fn firings(turns: &Turns) -> Vec<(String, &'static str, u64)> {
     use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
     let mut reader = Reader::default();
@@ -107,10 +99,24 @@ pub(crate) fn firings(turns: &Turns) -> Vec<(String, &'static str, u64)> {
         .collect()
 }
 
+/// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
+pub(crate) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+    let mut fired = BTreeMap::new();
+    for (row, severity, turn) in firings(turns) {
+        let first = fired.entry(row).or_insert((severity, u64::MAX));
+        first.1 = first.1.min(turn);
+    }
+    fired
+}
+
 /// `unheld_parked` defines the expected status independently of the builder under test.
 pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
     let unheld = (RecoveryKind::Restart, RecoveryCheck::Unheld);
-    refused_parked(holder, run, unheld, (RecoveryNext::Hold, None))
+    let mut status = refused_parked(holder, run, unheld, (RecoveryNext::Hold, None));
+    if let Some(entry) = &mut status.entry {
+        entry.recovery.attempts = Some(2);
+    }
+    status
 }
 
 pub(super) fn refused_parked(
@@ -263,6 +269,9 @@ enum Publishes {
     EntrylessParked(Label),
     UnheldParked,
     ReachParked,
+    /// The parked status of a fresh acquisition's request to retire, which carries the request's entry and its
+    /// target.
+    RequestParked,
 }
 
 fn names_another_shard(store: &Shared) {
@@ -345,7 +354,7 @@ fn single_reach() -> World {
     world
 }
 
-fn unrecorded_registrant() -> World {
+pub(super) fn unrecorded_registrant() -> World {
     let mut world = World::warm(false);
     let unrecorded = vec![registrant(own(), 1, true), registrant(foreign(), 2, false)];
     world.registry = shared_table(unrecorded);
@@ -377,7 +386,7 @@ type ParkRow = (
 #[test]
 fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_that_carries_the_refusal()
  {
-    use Publishes::{EntrylessParked, ReachParked, StartingAlone, UnheldParked};
+    use Publishes::{EntrylessParked, ReachParked, RequestParked, StartingAlone, UnheldParked};
     let plain: Customize = |_, drive| drive;
     let refused_connect: Customize = |_, drive| Drive {
         refused: Some(SpdkAttachError::Connect),
@@ -452,7 +461,7 @@ fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_
             World::fresh,
             refused_connect,
             "Retire(",
-            EntrylessParked(Label::Retire),
+            RequestParked,
         ),
     ];
     let (shard, holder) = (inputs().shard(), *inputs().holder());
@@ -484,6 +493,7 @@ fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_
             EntrylessParked(label) => vec![vec![entryless(label)]; 4],
             UnheldParked => vec![vec![unheld_parked(&holder, run(2))]; 4],
             ReachParked => vec![vec![reach_parked(&holder, run(2), RecoveryKind::Restart)]; 4],
+            RequestParked => vec![vec![refused_connect_request(&world.store)]; 4],
         };
         let took: Vec<Vec<Status>> = (turns.borrow().iter())
             .map(|turn| turn.took.clone())
@@ -495,13 +505,12 @@ fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_
         let carries = publishes == UnheldParked;
         assert_eq!(checked.iter().any(unheld), carries, "{name}");
         assert_eq!(pages, carries, "{name}: the page fires for this park alone");
-        let asks = |status: &Status| {
-            status.target.is_some() || status.entry.is_some_and(|entry| entry.flip)
-        };
-        assert!(
-            !took.concat().iter().any(asks),
-            "{name}: a flip or a target"
-        );
+        let took = took.concat();
+        let flips = |status: &Status| status.entry.is_some_and(|entry| entry.flip);
+        assert!(!took.iter().any(flips), "{name}: a flip request");
+        let targets = took.iter().filter(|status| status.target.is_some());
+        let requests = if publishes == RequestParked { 4 } else { 0 };
+        assert_eq!(targets.count(), requests, "{name}: a target");
         if !carries {
             continue;
         }

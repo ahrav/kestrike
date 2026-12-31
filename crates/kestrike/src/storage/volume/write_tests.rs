@@ -34,7 +34,7 @@ use super::super::word;
 use super::super::writable_tests::{
     bytes, partition, reserve, reserve_at, reserve_until_refused, wide, wide_over,
 };
-use super::super::{CacheVersion, LookupError, RawPartition, ReserveError};
+use super::super::{CacheVersion, FillReserveError, LookupError, RawPartition, ReserveError};
 use super::volume_tests::{TICK, TestVolume, arena, attach, storage, write, write_set};
 use super::write_guard::{self, Guarded};
 use super::{KeyReadError, RawRead, ReadStatus};
@@ -698,8 +698,7 @@ enum Sibling {
 /// How far a run goes and which state a negative control plants in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Steps 1 to 7: the hold, the late terminal and the refill.
-    Reuse,
+    Kept,
     /// Steps 1 to 8: the recorded attempt also lands again on the reused extent.
     Landing,
     /// In steps 1 to 8, the repeated attempt writes only the payload.
@@ -716,6 +715,15 @@ enum Mode {
     /// fill A's ended allocation is then planted by hand, so the lookup of the key in the next snapshot is refused
     /// and proves no absence. The run ends behind that snapshot.
     StalePair,
+}
+
+impl Mode {
+    fn sound(self) -> bool {
+        match self {
+            Self::Landing | Self::PayloadLanding | Self::ZeroCount | Self::StaleIdentity => true,
+            Self::Kept | Self::TailChanged | Self::StalePair => false,
+        }
+    }
 }
 
 /// A storage service pass: the obligations it returned and the slots it held.
@@ -884,8 +892,8 @@ struct Ended {
     /// The neighbour's allocation.
     near_id: AllocationId,
     /// Fill A's extent uses `(first unit, unit count)`.
-    extent_units: (u64, u64),
     holds: (Vec<(u64, u64)>, u64),
+    kept_units: u64,
 }
 
 impl Ended {
@@ -949,9 +957,7 @@ struct Landing {
 /// The readings of one run. The scenario ends at the hold when those readings show it broken, since the held
 /// command's terminal would then release a right the slot no longer counts or find no write set to end. It ends
 /// at the service after the terminal when that service leaves the slot held or the partitions short of their
-/// reading before the fill, since fill B then has no freed extent to take. It ends behind step 7, the refill and
-/// the judgments the scenario makes in place there, where `mode` names no landing and in the failed arm, which
-/// records no attempt to land. The stale-pair control's run returns no readings: it fails at the snapshot behind
+/// reading before the fill, since fill B then has no freed extent to take. The stale-pair control's run returns no readings: it fails at the snapshot behind
 /// its plant, or behind that snapshot where it returned.
 struct Run {
     hold: Hold,
@@ -1053,7 +1059,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             .map(|(slot, _)| Member {
                 identity: pool.gate_state(slot),
                 entry: (pool.capture_entry(&mut tables, slot))
-                    .expect("premise: a member's entry is copied"),
+                    .expect("premise: a member's entry is copied")
+                    .0,
             })
             .collect();
         access.release();
@@ -1151,7 +1158,10 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             && extent.start < plain_range.start,
         "premise: the last command writes the header at the extent's first byte"
     );
-    dev.control.fault(faulted, FAILED);
+    let sound = mode.sound();
+    if !sound {
+        dev.control.fault(faulted, FAILED);
+    }
     dev.control.hold(header);
     // Where the case puts the payload commands' terminals: behind the fill's end or ahead of it, behind a first
     // service pass or ahead of the one pass, and both in one poll of the volume or one at a time.
@@ -1175,8 +1185,12 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let captured_at_script = dev.control.capture().events.len();
     // The payload commands' two completions as the device delivers them: the injected failed status under the
     // faulted command's token and the whole write under the unfaulted command's.
+    let faulted_status = match sound {
+        true => DeviceStatus::Kernel(faulted_range.len() as i32),
+        false => EIO,
+    };
     let sibling_statuses = [
-        (faulted, EIO),
+        (faulted, faulted_status),
         (plain, DeviceStatus::Kernel(plain_range.len() as i32)),
     ];
     let mut out = Vec::with_capacity(16);
@@ -1194,13 +1208,13 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             progress.failed,
             dev.control.outstanding()
         ),
-        (at_abort, !behind, at_abort as usize),
+        (at_abort, !behind && !sound, at_abort as usize),
         "premise: ahead of the abort the held command is outstanding, alone behind its sibling's failed terminal \
          or beside its two held siblings"
     );
     // The payload commands' terminals ahead of the abort: the faulted sibling's failed one and the unfaulted
     // sibling's written one, whose one attempt the device recorded, or none where both commands are held.
-    let early = u64::from(!behind);
+    let (early, failed) = (u64::from(!behind), u64::from(!sound));
     let applied = dev.volume.report();
     assert_eq!(
         (
@@ -1208,7 +1222,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             applied.writes_failed - scripted_at.writes_failed,
             (dev.control.attempts().len() - recorded_at_script) as u64
         ),
-        (early, early, early),
+        (early * (2 - failed), early * failed, early * (2 - failed)),
         "premise: ahead of the abort the volume applied one failed terminal and one written terminal of fill A's \
          payload commands and the device recorded one attempt, or with both commands held no terminal and no \
          attempt"
@@ -1402,8 +1416,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     settle(&mut dev.volume, &dev.control);
     // The terminals this run delivers behind the fill's end, by status: the late one, and one written and one
     // failed sibling's where the siblings were held.
-    let writes_done = u64::from(behind) + u64::from(scripted.is_some());
-    let writes_failed = u64::from(behind) + u64::from(scripted.is_none());
+    let writes_done = u64::from(behind) * (2 - failed) + u64::from(scripted.is_some());
+    let writes_failed = u64::from(behind) * failed + u64::from(scripted.is_none());
     let report = dev.volume.report();
     assert_eq!(
         (
@@ -1452,8 +1466,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         metadata: 0..pool.descriptor().geometry.metadata_units() as usize * IO_UNIT,
         neighbour: of_slot(neighbour.id().slot_index()),
         near_id: neighbour.id(),
-        extent_units: (a_locator.start_unit(), u64::from(a_locator.len_units())),
         holds: write_holds(&storage),
+        kept_units: storage.kept_units(),
     };
     // A later snapshot's refusal is none of the plant's: the control's run ends here where the snapshot behind the
     // plant returned.
@@ -1461,7 +1475,15 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         mode != Mode::StalePair,
         "the snapshot behind the planted pair returned, so no lookup of it was refused"
     );
-    if (ended.pass, ended.state) != FREED || ended.ledger[0] != ended.ledger[1] {
+    if !sound {
+        service(&storage);
+        assert_eq!(
+            reserve_at(&storage, &refill, FILL_VERSION, 4, 1).err(),
+            Some(FillReserveError::WritesFailed),
+            "a failed write of fill A keeps its extent past the hold set's unit cap and stops fills"
+        );
+    }
+    if !sound || (ended.pass, ended.state) != FREED || ended.ledger[0] != ended.ledger[1] {
         return Run {
             hold,
             ended: Some(ended),
@@ -1608,7 +1630,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let recorded = match mode {
         Mode::Landing | Mode::StaleIdentity => ended.late.attempt.as_ref(),
         Mode::PayloadLanding => {
-            (ended.siblings.iter()).find_map(|sibling| sibling.attempt.as_ref())
+            (ended.siblings.last()).and_then(|sibling| sibling.attempt.as_ref())
         }
         _ => None,
     };
@@ -1793,9 +1815,8 @@ fn no_reservation_overlaps(hold: &Hold) {
 /// behind the fill's end, one terminal or both in one poll, and behind it the slot counts that right and the
 /// volume keeps the write set, and the service passes and those deliveries stand in the case's order. The
 /// command's terminal releases the right and frees the write set, service then returns the slot and leaves it
-/// free, and the pool ledger's partitions equal their reading before the fill. Returns the readings from the
-/// terminal on; behind these judgments the scenario ran step 7, the refill of the freed extent.
-fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
+/// free.
+fn released_by_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     let hold = &run.hold;
     assert_eq!(
         (hold.count, hold.sets),
@@ -1836,19 +1857,28 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
         FREED,
         "the service after the terminal returns the slot and nothing else"
     );
+    ended
+}
+
+fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
+    let ended = released_by_its_terminal(run, sibling);
+    let hold = &run.hold;
     let [before, after] = ended.ledger;
+    let kept = RawPartition {
+        free: before.0.free - hold.extent,
+        waste: before.0.waste + hold.extent,
+        ..before.0
+    };
     assert_eq!(
-        after, before,
-        "the pool ledger's partitions equal their reading before the fill"
-    );
-    assert!(
-        ended.extent_units.1 > crate::storage::extent::hold_unit_limit(UNITS as u64),
-        "premise: fill A's extent passes the hold set's unit cap on this volume"
+        after,
+        (kept, before.1),
+        "the pool ledger's partitions equal their reading before the fill but for fill A's extent, which stays \
+         taken as waste"
     );
     assert_eq!(
-        ended.holds,
-        (Vec::new(), 0),
-        "past the unit cap service returns fill A's write-failed extent to the free set"
+        (&ended.holds, ended.kept_units),
+        (&(Vec::new(), 0), (hold.extent / IO_UNIT) as u64),
+        "past the hold set's unit cap fill A's write-failed extent is kept"
     );
     ended
 }
@@ -2027,8 +2057,7 @@ fn gains_no_owner(landing: &Landing) {
 
 /// The written arm. An ended fill's header write is held at the device behind a failed sibling terminal: the slot
 /// counts one right, service holds the slot, and the reservations that take every free unit but the clean reserve
-/// lie outside the fill's extent. The held write's written terminal releases the right, service returns the slot,
-/// and a fill of the same size under another key takes the extent and reads back its own bytes. The terminal
+/// lie outside the fill's extent. The held write's written terminal releases the right and service returns the slot. The terminal
 /// changes nothing a recovery reads, its recorded attempt lies on the range the held command submitted, and the
 /// media differs from its reading before the terminal by that attempt alone.
 #[test]
@@ -2039,7 +2068,7 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
             Late::Written,
             key(2),
             Sibling::BeforeEnd,
-            Mode::Reuse,
+            Mode::Kept,
         );
         let ended = held_until_its_terminal(&run, Sibling::BeforeEnd);
         recovery_reads_the_same(ended);
@@ -2053,8 +2082,31 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
     });
 }
 
+#[test]
+fn a_reservation_for_the_units_of_an_ended_fill_with_no_failed_write_is_refused_until_its_held_write_ends()
+ {
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(2),
+            Sibling::BeforeEnd,
+            Mode::Landing,
+        );
+        no_reservation_overlaps(&run.hold);
+        let ended = released_by_its_terminal(&run, Sibling::BeforeEnd);
+        assert_eq!(
+            (ended.ledger[1], ended.kept_units),
+            (ended.ledger[0], 0),
+            "the pool ledger's partitions equal their reading before the fill and no unit is kept"
+        );
+        recovery_reads_the_same(ended);
+        terminals_move_their_own_bytes_alone(ended);
+    });
+}
+
 /// The failed arm: the held write ends in the failed status the test injects, a fault under which the device moves
-/// no byte. The same hold and release, with the refill under the ended fill's own key, and the terminal moves no
+/// no byte. The same hold and release, and the terminal moves no
 /// byte of the media.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_fails() {
@@ -2064,7 +2116,7 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
             Late::Failed,
             key(A_KEY),
             Sibling::BeforeEnd,
-            Mode::Reuse,
+            Mode::Kept,
         );
         let ended = held_until_its_terminal(&run, Sibling::BeforeEnd);
         recovery_reads_the_same(ended);
@@ -2083,14 +2135,13 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
 /// of an ended fill while the header's command is still at the device. Those terminals release no slot right and
 /// free no write set: behind each of them the slot counts one right and the volume keeps the write set, and behind
 /// both service holds the slot and the reservations lie outside the fill's extent. The held write then ends in the
-/// injected failed status, which releases the right, and a fill of the same size under another key takes the
-/// extent. None of the three terminals behind the fill's end changes what a recovery reads, judged behind each
+/// injected failed status, which releases the right. None of the three terminals behind the fill's end changes what a recovery reads, judged behind each
 /// in turn. The written sibling's recorded attempt lies on the range its command submitted, the media differs
 /// across that terminal by that attempt alone, and no byte of the media differs across either failed terminal.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_terminals() {
     under_each_layout(|layout| {
-        let run = held_write(layout, Late::Failed, key(2), Sibling::AfterEnd, Mode::Reuse);
+        let run = held_write(layout, Late::Failed, key(2), Sibling::AfterEnd, Mode::Kept);
         let ended = held_until_its_terminal(&run, Sibling::AfterEnd);
         recovery_reads_the_same(ended);
         assert_eq!(
@@ -2115,7 +2166,7 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_
 /// one right and the volume keeps the write set, the service pass behind both holds the slot again, and the
 /// reservations lie outside the fill's extent. The hold's readings keep both passes around the two terminals, so
 /// this order is told from the one that runs the terminals ahead of the one pass. The held write then ends
-/// written, which releases the right, and a fill of the same size under the ended fill's key takes the extent.
+/// written, which releases the right.
 /// None of the three terminals behind the fill's end changes what a recovery reads, judged behind each in turn.
 /// The recorded attempts of the written sibling and of the held command each lie on the range their command
 /// submitted, the media differs across each of those terminals by its attempt alone, and no byte differs across
@@ -2128,7 +2179,7 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_beh
             Late::Written,
             key(A_KEY),
             Sibling::AfterService,
-            Mode::Reuse,
+            Mode::Kept,
         );
         let ended = held_until_its_terminal(&run, Sibling::AfterService);
         recovery_reads_the_same(ended);
@@ -2153,7 +2204,7 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_beh
 /// the write set of an ended fill while the header's command is still at the device. Behind that poll the slot
 /// counts one right and the volume keeps the write set, read once behind both terminals, service then holds the
 /// slot, and the reservations lie outside the fill's extent. The held write ends in the injected failed status,
-/// which releases the right, and a fill of the same size under another key takes the extent. What a recovery
+/// which releases the right. What a recovery
 /// reads is equal from before that poll to behind it, with no reading between its two terminals, and across the
 /// late terminal. The written sibling's recorded attempt lies on the range its command submitted, the media
 /// differs across the poll by that attempt alone, and no byte differs across the failed late terminal.
@@ -2161,7 +2212,7 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_beh
 fn a_reservation_is_refused_through_late_sibling_terminals_that_one_poll_applies() {
     under_each_layout(|layout| {
         let sibling = Sibling::OnePollAfterEnd;
-        let run = held_write(layout, Late::Failed, key(2), sibling, Mode::Reuse);
+        let run = held_write(layout, Late::Failed, key(2), sibling, Mode::Kept);
         let ended = held_until_its_terminal(&run, sibling);
         recovery_reads_the_same(ended);
         assert_eq!(
@@ -2181,7 +2232,7 @@ fn a_reservation_is_refused_through_late_sibling_terminals_that_one_poll_applies
 /// nor reads, to the write set of an ended fill whose slot service has passed over. Behind that poll the slot
 /// counts one right and the volume keeps the write set, read once behind both terminals, the service pass behind
 /// it holds the slot again, and the reservations lie outside the fill's extent. The held write then ends written,
-/// which releases the right, and a fill of the same size under the ended fill's key takes the extent. What a
+/// which releases the right. What a
 /// recovery reads is equal from before that poll to behind it, with no reading between its two terminals, and
 /// across the late terminal; the poll's window runs from the snapshot behind the abort, across the first service
 /// pass, to the snapshot behind the poll. The recorded attempts of the written sibling and of the held command
@@ -2191,7 +2242,7 @@ fn a_reservation_is_refused_through_late_sibling_terminals_that_one_poll_applies
 fn a_reservation_is_refused_through_terminals_that_one_poll_applies_behind_a_service() {
     under_each_layout(|layout| {
         let sibling = Sibling::OnePollAfterService;
-        let run = held_write(layout, Late::Written, key(A_KEY), sibling, Mode::Reuse);
+        let run = held_write(layout, Late::Written, key(A_KEY), sibling, Mode::Kept);
         let ended = held_until_its_terminal(&run, sibling);
         recovery_reads_the_same(ended);
         assert_eq!(
@@ -2301,9 +2352,6 @@ fn count_planted_to_zero(sibling: Sibling, order: &[Reading]) {
     no_reservation_overlaps(&run.hold);
 }
 
-/// The slot's count is set to zero while the held command is outstanding, the state a release at the sibling's
-/// failed terminal would leave: service returns the slot under the write, and a reservation receives units of the
-/// fill's extent.
 #[test]
 #[should_panic(expected = "a reservation received a unit of an extent under a held write")]
 fn negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment() {
@@ -2434,7 +2482,7 @@ fn negative_control_a_landing_scripted_off_its_command_s_range_fails_the_media_j
         Late::OffRange,
         key(2),
         Sibling::BeforeEnd,
-        Mode::Reuse,
+        Mode::Kept,
     );
     let ended = held_until_its_terminal(&run, Sibling::BeforeEnd);
     recovery_reads_the_same(ended);

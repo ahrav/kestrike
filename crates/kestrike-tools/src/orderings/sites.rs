@@ -300,7 +300,7 @@ pub fn line_of(text: &str, offset: usize) -> usize {
 }
 
 /// The offset of the innermost bracket open at `offset`.
-pub(super) fn opener(scanned: &str, offset: usize) -> Option<usize> {
+pub(crate) fn opener(scanned: &str, offset: usize) -> Option<usize> {
     let mut depth = 0_usize;
     for (index, &byte) in scanned.as_bytes()[..offset].iter().enumerate().rev() {
         match byte {

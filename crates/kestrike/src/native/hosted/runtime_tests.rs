@@ -2,11 +2,13 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
+use std::convert::Infallible;
 use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,25 +19,30 @@ use super::super::bringup_tests::{
     self, Script, hosted_public_start, hosted_start, hosted_unwatched, process_latch,
     run_in_scratch,
 };
+use super::super::dataplane::DataplaneError;
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
-use super::super::env::Reservation;
+use super::super::env::{EnvError, Reservation};
 use super::super::hosted_tests::{
     LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
 };
 use super::super::mempool::{MempoolError, PacketMempool, mbuf_room};
+use super::super::pin_tests::Made;
 use super::super::watchdog::Supervisor;
+use super::super::{RegistrationError, RegistrationStep};
 use super::UNBLOCKED;
 use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
 use super::config_tests::{self, config, whole};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
+use super::lock::probe::{self, Noted};
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Told, Wire, driver_charge, native, placed, reserved, returned,
     route_places, serve, source_slots, spawn,
 };
 use super::trust::client_inventory;
+use super::worded::Worded;
 use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
 use crate::native::burst_tests::Containment;
@@ -43,30 +50,35 @@ use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{Link, RecoveryStage, RecoveryWatch};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
-use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
-use crate::net::link::rx_drawn_stands;
+use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, linked_under, scenario};
+use crate::net::link::{Counts, rx_drawn_stands};
+use crate::net::owner_tests::FOUR_SLOTS;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
     EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
-    PacketPool, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
-    SourceSlot, SourcesError, Status,
+    PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions,
+    ShardRoutes, SourceSlot, SourcesError, Status,
 };
-use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
+use crate::storage::{
+    Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec,
+};
 
 mod boot_mark;
 mod contained;
 mod further_counts;
 mod peer_turns;
 mod port_counts;
+mod rekeys;
 mod slot_of_two;
+mod upload_share;
 
 use port_counts::{SIX, over_watched_mock_port};
 
 const KEY: [u8; 32] = [9; 32];
 
-/// A deadline no case reaches: one minute, in microseconds.
+/// A deadline no case reaches on the host's clock: one minute, in microseconds. [`expired_behind`] reads one as passed under a script of the timer, on its case's own thread.
 const FAR_US: u64 = 60_000_000;
 
 /// The time a case's wakes must arrive within.
@@ -84,6 +96,8 @@ const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_
 
 const SWEEP: &str =
     "native::hosted::runtime_tests::a_failed_stage_returns_its_error_with_every_release_run";
+
+const UNVALUED: &str = "native::hosted::runtime_tests::a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage";
 
 /// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
 const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
@@ -132,23 +146,35 @@ pub(crate) struct Gate {
     /// The INVALIDATE frames the driver's transport handed to the link.
     invalidates: AtomicUsize,
     /// The request datagrams the link took from the driver's sends: each whose first frame is a GET, a PUT BEGIN or an INVALIDATE.
-    requests: AtomicUsize,
+    pub(crate) requests: AtomicUsize,
     /// The READY frames the driver's transport handed in from the link.
     readies: AtomicUsize,
     /// The HELLO frames the link took from the driver's sends: the first of each opening and each resend of one.
     hellos: AtomicUsize,
     /// What a case asks of the owner's side, which the polling thread's hook carries out once, ahead of the owner's turn, with this lock held.
     order: Mutex<Option<Order>>,
-    /// The reclaims made on the lent transport.
+    /// The recovery halves made on the lent transport: the loan's calls behind a turn.
     reclaims: AtomicU64,
     /// The sends the driver's transport refused while a frame stood set aside.
     refused: AtomicUsize,
     /// What a case armed for one turn's reclaim: a kind, and the act that the reclaim of the turn whose receive hands in the first frame of that kind runs.
     armed: Mutex<Option<(Kind, AtReclaim)>>,
-    /// The transmit cleanups made on the lent transport, each apart from its service.
+    /// The cleanup halves made on the lent transport: the loan's calls at a poll's ask.
     returns: AtomicU64,
     /// Whether the driver's transport has one header buffer: a send takes one frame with it, and takes the next only behind a cleanup, where the device returns the buffer.
     one_header: AtomicBool,
+    /// The frames set aside that a recovery half of the lent transport settled, each as a recovery of the port's burst settles one.
+    settled: AtomicU64,
+    /// What a case armed for the uncertain post: the send that makes it runs this once on the polling thread, inside its turn and ahead of that turn's publication.
+    posted: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The receives made on the lent transport.
+    receives: AtomicU64,
+    /// The INVALIDATE frames the driver's transport saw, in order.
+    purges: Mutex<Vec<Purge>>,
+    /// What the driver's transport did since a case armed this trail, in order; nothing is recorded while it is not armed.
+    trail: Mutex<Option<Vec<Did>>>,
+    /// The entry a case named: the polling thread, in its hook ahead of its next turn, waits until a caller is parked on that entry's condition.
+    parked: Mutex<Option<u32>>,
     /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last. It wins over every other switch of the gate: a send it fails reaches neither the set-aside frame, the one header nor the uncertain post, and leaves an armed uncertain post armed.
     failing: AtomicBool,
     /// The receives the driver's transport failed while it was failing.
@@ -161,18 +187,35 @@ pub(crate) struct Gate {
     empty_sends: AtomicUsize,
     /// A defect for the polling thread: the pass that takes it sets `PLANT` on that thread.
     planted: Mutex<Option<Plant>>,
+    shares: AtomicBool,
 }
 
-/// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
-type AtReclaim = Box<dyn FnOnce() + Send>;
+/// One INVALIDATE the driver's transport saw: whether the link took it, its key and the two ends of its interval. The link took each it accepted in a send and the one the uncertain post handed it; it did not take one that headed a send refused behind a frame set aside.
+type Purge = (bool, [u8; 32], u64, u64);
+
+/// One act of the driver's transport that a case's trail records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Did {
+    /// The link took a PUT DATA frame.
+    Data,
+    /// The cleanup half ran, where the device returns the header buffer it finished with.
+    Cleanup,
+    /// The link took an INVALIDATE.
+    Purge,
+}
+
+/// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery. It is handed what the wake probe noted on that thread since the armed frame came in: the release of the turn's publication section and each wake that publication made.
+type AtReclaim = Box<dyn FnOnce(Vec<Noted>) + Send>;
 
 /// What a case asks of a link's owner side, each by a shard number.
 #[derive(Debug, Clone, Copy)]
-enum Order {
-    /// The owner ends and another starts at its address under the shard.
-    Relaunch(u32),
+pub(crate) enum Order {
+    /// The owner ends and another starts at its address under the shard, at the shard generation the order names behind it.
+    Relaunch(u32, u64),
     /// A HOLDER of the shard, sealed under the owner's key and carried by no session, is queued toward the driver.
     Holder(u32),
+    /// The owner rekeys in place to [`rekeys::NEW_KEY`] at the key epoch.
+    Rekey(u32),
 }
 
 /// The owner's replies to one get, each by its kind and its index.
@@ -202,30 +245,35 @@ struct Cutting<'t, D> {
     gate: &'t Gate,
     /// Whether an uncertain post set a frame aside that no reclaim has settled: the transport then refuses each send, as a poisoned burst does.
     poisoned: bool,
-    /// The armed act, from the receive that handed in the armed kind's first frame until the service that runs it.
+    /// The armed act, from the receive that handed in the armed kind's first frame until the recovery half that runs it.
     due: Option<AtReclaim>,
     /// Whether the one header buffer is out with the device, from the send that took it until the next cleanup.
     spent: bool,
 }
 
 impl<D> Cutting<'_, D> {
-    /// The first half of the reclaim, as the burst's cleanup: the device returns the header buffer it finished with.
+    /// The cleanup half of the reclaim, in the burst's place: at each call the device returns the header buffer it finished with.
     fn tx_returns(&mut self) {
         self.gate.returns.fetch_add(1, Ordering::SeqCst);
+        self.gate.did(Did::Cleanup);
         self.spent = false;
     }
 
-    /// The second half of the reclaim, as the burst's service: it runs the armed act where the burst runs its recovery, and settles a frame set aside.
-    fn service<'a>(&mut self)
+    /// The recovery half of the reclaim, as the burst's. Where a recovery is due, an armed act or a frame set aside, and `withheld` does not answer that the loan's caller holds it back, it runs the armed act where the burst runs its recovery and settles the frame. It then makes the link's own reclaim, which the link has in one piece.
+    fn recovery<'a>(&mut self, withheld: &dyn Fn() -> bool)
     where
         D: Datagrams<'a>,
     {
         self.gate.reclaims.fetch_add(1, Ordering::SeqCst);
-        if let Some(act) = self.due.take() {
-            act();
+        if (self.due.is_some() || self.poisoned) && !withheld() {
+            if let Some(act) = self.due.take() {
+                act(probe::noted());
+            }
+            // The recovery half behind the turn settles a frame set aside, as the burst's recovery does.
+            let settled = u64::from(self.poisoned);
+            self.gate.settled.fetch_add(settled, Ordering::SeqCst);
+            self.poisoned = false;
         }
-        // The service behind the turn settles a frame set aside, as the burst's recovery does.
-        self.poisoned = false;
         self.end.reclaim();
     }
 }
@@ -243,6 +291,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             return Err(DatagramError::Failed { code });
         }
         let received = self.end.receive(pool, into, meta)?;
+        self.gate.receives.fetch_add(1, Ordering::SeqCst);
         let carries = |lease: &Option<PacketLease<'_>>, kind: Kind| {
             let header =
                 (lease.as_ref()).and_then(|lease| Message::decode(0, 0, 0, lease.bytes()).header);
@@ -257,6 +306,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         let handed = |kind| into[..received].iter().any(|lease| carries(lease, kind));
         if armed.as_ref().is_some_and(|(kind, _)| handed(*kind)) {
             self.due = armed.take().map(|(_, act)| act);
+            // The armed act reads the wakes of this turn's publication: the probe notes them from here on.
+            probe::arm(8);
         }
         drop(armed);
         if !self.gate.cuts() {
@@ -284,13 +335,13 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         self.end.rx_drawn()
     }
 
-    /// The whole reclaim, as the burst's: the service, then the cleanup. The loan calls the two halves apart and never this.
+    /// The whole reclaim, as the burst's order has it: the recovery half, which holds no recovery back, then the cleanup half. The loan calls the two halves apart and never this.
     fn reclaim(&mut self) {
-        self.service();
+        self.recovery(&|| false);
         self.tx_returns();
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.end.egress_exceeded()
     }
 
@@ -302,6 +353,9 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
+            if let Some((key, low, high)) = batch.first().and_then(purge_of) {
+                (self.gate.purges.lock().unwrap()).push((false, key, low, high));
+            }
             return Err(DatagramError::RecoveryDue);
         }
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
@@ -313,12 +367,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         let offered = batch.len();
         let batch = if one { &batch[..1] } else { batch };
-        let invalidates = |datagram: &Outgoing<'_, '_>| {
-            let header = Message::decode(0, 0, 0, datagram.header).header;
-            header.is_some_and(|header| header.kind == Kind::Invalidate)
-        };
         // The uncertain post: the link gets the frame, the send counts it as the one frame of its prefix, and the transport stands poisoned with that frame set aside.
-        if batch.first().is_some_and(invalidates)
+        if let Some((key, low, high)) = batch.first().and_then(purge_of)
             && self.gate.uncertain.swap(false, Ordering::SeqCst)
         {
             assert_eq!(
@@ -328,15 +378,39 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             );
             self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
             self.gate.requests.fetch_add(1, Ordering::SeqCst);
+            (self.gate.purges.lock().unwrap()).push((true, key, low, high));
             self.poisoned = true;
+            // A case's armed post: the act runs here, inside the turn, with the frame set aside.
+            let armed = self.gate.posted.lock().unwrap().take();
+            if let Some(act) = armed {
+                act();
+            }
             return Ok(1);
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
         let short = usize::from(0 < taken && taken < offered);
         self.gate.short_sends.fetch_add(short, Ordering::SeqCst);
-        let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
-        (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
+        // A case's witnesses of what the link took, in its order: each INVALIDATE with its key and interval, a payload send in each PUT DATA frame, a cancel sent in each CANCEL and each PUT CANCEL frame, and an opening in each HELLO.
+        let gate = &self.gate;
+        for frame in &batch[..taken] {
+            if let Some((key, low, high)) = purge_of(frame) {
+                gate.invalidates.fetch_add(1, Ordering::SeqCst);
+                (gate.purges.lock().unwrap()).push((true, key, low, high));
+                gate.did(Did::Purge);
+                continue;
+            }
+            match kind_of(frame) {
+                Some(Kind::PutData) => {
+                    gate.put_data.fetch_add(1, Ordering::SeqCst);
+                    gate.did(Did::Data);
+                }
+                Some(Kind::Cancel) => _ = gate.cancels.fetch_add(1, Ordering::SeqCst),
+                Some(Kind::PutCancel) => _ = gate.put_cancels.fetch_add(1, Ordering::SeqCst),
+                Some(Kind::Hello) => _ = gate.hellos.fetch_add(1, Ordering::SeqCst),
+                _ => {}
+            }
+        }
         // A case's witness of a request offered to the owner: each datagram the link took whose first frame asks for a key.
         let asks = |datagram: &&Outgoing<'_, '_>| {
             let header = Message::decode(0, 0, 0, datagram.header).header;
@@ -345,19 +419,14 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         };
         let requests = batch[..taken].iter().filter(asks).count();
         self.gate.requests.fetch_add(requests, Ordering::SeqCst);
-        // A case's witnesses of what the link took, each datagram decoded once: a payload send in each PUT DATA frame, a cancel sent in each CANCEL and each PUT CANCEL frame, and an opening in each HELLO.
-        let gate = &self.gate;
-        for sent in &batch[..taken] {
-            match kind_of(sent) {
-                Some(Kind::PutData) => _ = gate.put_data.fetch_add(1, Ordering::SeqCst),
-                Some(Kind::Cancel) => _ = gate.cancels.fetch_add(1, Ordering::SeqCst),
-                Some(Kind::PutCancel) => _ = gate.put_cancels.fetch_add(1, Ordering::SeqCst),
-                Some(Kind::Hello) => _ = gate.hellos.fetch_add(1, Ordering::SeqCst),
-                _ => {}
-            }
-        }
         Ok(taken)
     }
+}
+
+/// The key of an INVALIDATE and the two ends of its interval, where `datagram` is one by its first frame.
+fn purge_of(datagram: &Outgoing<'_, '_>) -> Option<([u8; 32], u64, u64)> {
+    let header = Message::decode(0, 0, 0, datagram.header).header?;
+    (header.kind == Kind::Invalidate).then_some((header.key, header.allocation, header.offset))
 }
 
 /// The kind of the frame `datagram` is, by its bytes as the link carries them: the header and each payload piece behind it. The copy it reads them from is the case's own, so it stays out of the polling thread's count of allocations.
@@ -468,10 +537,7 @@ impl Gate {
         let Some((withholds, reply)) = cut.withholds.zip(reply) else {
             return true;
         };
-        let judged = matches!(
-            reply.kind,
-            Kind::Start | Kind::Data | Kind::Complete | Kind::Error
-        );
+        let judged = matches!(reply.kind, Kind::Data | Kind::Error);
         if !judged {
             return true;
         }
@@ -494,47 +560,99 @@ impl Gate {
         (cut.crossed.clone(), cut.withheld.clone())
     }
 
-    /// Arms one turn's reclaim: the turn whose receive hands in the first frame of `kind` runs `act` in its reclaim, on the polling thread.
-    fn arm(&self, kind: Kind, act: impl FnOnce() + Send + 'static) {
+    /// Arms one turn's reclaim: the turn whose receive hands in the first frame of `kind` runs `act` in its reclaim, on the polling thread, with what the wake probe noted of that turn's publication.
+    fn arm(&self, kind: Kind, act: impl FnOnce(Vec<Noted>) + Send + 'static) {
         *self.armed.lock().unwrap() = Some((kind, Box::new(act)));
     }
 
-    /// Arms a recovery of the client's own port: the reclaim of the turn whose receive hands in the first frame of `kind` holds the polling thread for [`PAUSE`], as the burst's recovery holds it inside its reclaim. Returns where the runtime's clock at the pause's two ends arrives once the pause is over.
-    fn recovers(&self, kind: Kind, handle: &Handle) -> mpsc::Receiver<(u64, u64)> {
+    /// Records `what` in the trail, where a case armed it.
+    fn did(&self, what: Did) {
+        if let Some(trail) = self.trail.lock().unwrap().as_mut() {
+            trail.push(what);
+        }
+    }
+
+    /// Arms a recovery of the client's own port that the case holds: the reclaim of the turn whose receive hands in the first frame of `kind` holds the polling thread, as the burst's recovery holds it, until `read` reports that the waiter read its result, and then until the runtime's clock stands behind `deadline_us`. Each of the two holds is bound by [`PROMPT`] on the wall clock, which only ends a hang. Returns where what the held recovery saw arrives once it is over.
+    fn recovers(
+        &self,
+        kind: Kind,
+        handle: &Handle,
+        deadline_us: u64,
+        read: mpsc::Receiver<()>,
+    ) -> mpsc::Receiver<Recovered> {
         let (tell, told) = mpsc::channel();
         let handle = handle.clone();
-        self.arm(kind, move || {
+        self.arm(kind, move |woke| {
             let began_us = handle.now_us();
-            thread::sleep(PAUSE);
-            let _ = tell.send((began_us, handle.now_us()));
+            let reported = read.recv_timeout(PROMPT).is_ok();
+            // The deadline's crossing is the runtime's own clock's, read here on the polling thread.
+            let held = Instant::now();
+            while handle.now_us() <= deadline_us && held.elapsed() < PROMPT {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let ended_us = handle.now_us();
+            let _ = tell.send(Recovered {
+                woke,
+                reported,
+                began_us,
+                ended_us,
+            });
         });
         told
     }
 }
 
-/// The pause of an armed recovery of the client's own port: two seconds.
-const PAUSE: Duration = Duration::from_secs(2);
-
-/// The wait of a request whose deadline falls inside that pause: one second, in microseconds.
+/// The wait of a request whose deadline a held recovery crosses: one second, in microseconds.
 const WAIT_US: u64 = 1_000_000;
 
-/// The runtime's clock at the end of the pause that `told` reports, once the pause is over. The pause began ahead of `deadline_us` and ended behind it; `answered`, the completion its turn decided, was published ahead of the pause, so the reclaim ran behind that turn's publication; and the caller's wait returned at `returned_us`, ahead of its deadline, which a pause that holds the table's lock when the wait takes it does not allow.
-fn paused_behind(
-    told: &mpsc::Receiver<(u64, u64)>,
-    answered: &Completion,
-    returned_us: u64,
-    deadline_us: u64,
-) -> u64 {
-    let (began_us, ended_us) = (told.recv_timeout(PROMPT))
-        .expect("the reclaim of the turn that took the armed frame held the polling thread");
-    let published_us = answered.end_us();
-    assert!(
-        published_us <= began_us
-            && began_us.max(returned_us) < deadline_us
-            && deadline_us < ended_us,
-        "{answered:?} published at {published_us} and read at {returned_us}, beside a pause from {began_us} to {ended_us} and a deadline of {deadline_us}"
-    );
-    ended_us
+/// What a held recovery of the client's own port saw, on the polling thread.
+struct Recovered {
+    /// What the wake probe noted of the recovering turn's publication.
+    woke: Vec<Noted>,
+    /// Whether the waiter reported its read while the recovery held the thread.
+    reported: bool,
+    /// The runtime's clock where the recovery began, and where it ended.
+    began_us: u64,
+    ended_us: u64,
+}
+
+impl Recovered {
+    /// Asserts that `answered`, the completion that the caller parked on `entry` read, reached that caller ahead of the recovery's end: the caller reported its read while the recovery held the polling thread; the publication of the recovering turn woke a caller parked on `entry`; that publication stands ahead of the recovery's beginning; and the recovery ended behind `deadline_us`. No reading of a clock behind the wait's return decides.
+    fn behind(&self, answered: &Completion, entry: u32, deadline_us: u64) {
+        assert!(
+            self.reported,
+            "the parked caller read no result while the recovery held the polling thread: {answered:?}"
+        );
+        assert!(
+            self.woke.contains(&Noted::Woke(entry)),
+            "the recovering turn's publication woke no caller parked on entry {entry}: {:?}",
+            self.woke
+        );
+        let published_us = answered.end_us();
+        assert!(
+            published_us <= self.began_us && deadline_us < self.ended_us,
+            "{answered:?} published at {published_us}, beside a recovery from {} to {} and a deadline of {deadline_us}",
+            self.began_us,
+            self.ended_us
+        );
+    }
+}
+
+/// A caller parked on `ticket`'s entry ahead of the polling thread's next turn. A thread of its own waits for the ticket's completion and, once it read it, says so through the returned channel; the gate holds the polling thread in its hook until that caller is parked. Returns the thread, whose result is the completion it read.
+fn parked_waiter(
+    gate: &Gate,
+    handle: &Handle,
+    ticket: Ticket,
+) -> (thread::JoinHandle<Completion>, mpsc::Receiver<()>) {
+    let (report, read) = mpsc::channel();
+    let waiting = handle.clone();
+    let waiter = thread::spawn(move || {
+        let completion = done(waiting.wait(ticket));
+        let _ = report.send(());
+        completion
+    });
+    *gate.parked.lock().unwrap() = Some(ticket.entry);
+    (waiter, read)
 }
 
 /// One scripted process: the latch its starts share, the gate of its polling threads, the starts whose polling thread reached its stages, and what the script of the last such start recorded.
@@ -557,6 +675,8 @@ struct Scripted {
     unwritable: bool,
     /// The supervisor each start's rig gives the start, where a case sets one; else the bring-up's recording supervisor.
     supervisor: Option<Arc<dyn Supervisor>>,
+    /// The made kernel and library each start's pin runs over, where a case sets them: the scripted host then stands in the physical-address posture, with no guest IOMMU.
+    made: Option<Made>,
 }
 
 impl Scripted {
@@ -573,6 +693,7 @@ impl Scripted {
             staged: None,
             unwritable: false,
             supervisor: None,
+            made: None,
         }
     }
 
@@ -623,10 +744,11 @@ impl Scripted {
         let function = self.function;
         let (driver, unopenable) = (self.driver, self.unopenable);
         let (staged, unwritable) = (self.staged, self.unwritable);
-        let supervisor = self.supervisor.clone();
+        let (supervisor, made) = (self.supervisor.clone(), self.made.clone());
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
+        let counts = (dataplane.descriptors, dataplane.batch);
         move |script: &Script| {
             reached.fetch_add(1, Ordering::SeqCst);
             let counted = Some(Arc::clone(&script.counted));
@@ -638,7 +760,10 @@ impl Scripted {
             script.plant.set(staged);
             script.unwritable.set(unwritable);
             script.sized.set(Some(sized));
+            script.counts.set(Some(counts));
             script.supervisor.replace(supervisor);
+            script.physical.set(made.is_some());
+            script.made.replace(made);
             PLANT.set(plant);
             on_polling_thread();
             Box::new(move |_| gate.pass())
@@ -657,6 +782,20 @@ fn done(taken: Taken) -> Completion {
         Taken::Done(completion) => completion,
         other => panic!("the request has its completion: {other:?}"),
     }
+}
+
+/// Waits for the return of the stop that the thread `stopper` runs, by a call of [`Runtime::stop`] or by the drop of the runtime, and gives what the thread returned. The wait stands within [`PROMPT`] of this call, which a case that shut its gate makes directly behind the gate's opening. A stop still out at that bound fails the case with the count of the sends the driver's transport failed, so a stop that does not return fails its case where a bare join, or a stop on the case's own thread, would hang it.
+pub(super) fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T {
+    let began = Instant::now();
+    while !stopper.is_finished() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the stop returns inside the prompt time: the driver's transport has failed {} sends",
+            gate.failed_sends.load(Ordering::SeqCst)
+        );
+        thread::sleep(Duration::from_micros(200));
+    }
+    stopper.join().expect("the stop returns")
 }
 
 /// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and each instant is a reading of the clock and not the deadline copied, so each stands before that deadline.
@@ -722,7 +861,7 @@ pub(crate) enum Custody {
 }
 
 /// A runtime from `config` over the simulated link beside an owner: the polling thread builds the link, the owner and the driver's side, runs the runtime's body over the lent end, and turns the owner between two turns unless `gate` says it is silent. The link has no stage to release, so the thread reports a release of the port's proven stop alone, or of no stage under [`Custody::Unproven`].
-fn link_start(
+pub(crate) fn link_start(
     config: Config,
     plant: Option<Plant>,
     gate: &Arc<Gate>,
@@ -741,7 +880,10 @@ fn link_start(
             charged.config.dataplane.reserve,
             charged.config.clients[0].batch,
         );
-        linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
+        let mut under = FOUR_SLOTS;
+        under.put.ahead = 2 * u32::from(gate.shares.load(Ordering::SeqCst));
+        let body_cap = charged.config.body_cap;
+        linked_under(under, SEED, &pools, sizes, body_cap, |link| {
             let Linked {
                 mut end,
                 arena,
@@ -816,7 +958,7 @@ fn link_start(
             let served = serve(
                 &charged,
                 shell,
-                OnLoan::new(&mut cutting).halved(Cutting::tx_returns, Cutting::service),
+                OnLoan::new(&mut cutting).halved(Cutting::tx_returns, Cutting::recovery),
                 parts(),
                 &mut budget,
                 fixed,
@@ -826,9 +968,17 @@ fn link_start(
                     *gate.asked.lock().unwrap() = (shell.lock.now_us(), until_us);
                     let mut order = gate.order.lock().unwrap();
                     match order.take() {
-                        Some(Order::Relaunch(shard)) => owner.relaunch(shard, shell.lock.now_us()),
+                        Some(Order::Relaunch(shard, generation)) => {
+                            owner.relaunch((shard, generation), shell.lock.now_us());
+                        }
                         Some(Order::Holder(shard)) => owner.holder(shard),
-                        None => {}
+                        // An owner that still holds a request is asked again behind its next turn.
+                        Some(Order::Rekey(epoch))
+                            if !owner.rekey(&rekeys::NEW_KEY, epoch, shell.lock.now_us()) =>
+                        {
+                            *order = Some(Order::Rekey(epoch));
+                        }
+                        Some(Order::Rekey(_)) | None => {}
                     }
                     drop(order);
                     if !gate.silent.load(Ordering::SeqCst) {
@@ -837,6 +987,15 @@ fn link_start(
                     gate.sources
                         .store((sources - free()) as usize, Ordering::SeqCst);
                     gate.pass();
+                    // A case's parked caller: the next turn starts only once a caller is parked on the entry the case named.
+                    let awaited = gate.parked.lock().unwrap().take();
+                    if let Some(entry) = awaited {
+                        let began = Instant::now();
+                        while shell.lock.sleepers(entry).1 == 0 {
+                            assert!(began.elapsed() < PROMPT, "a caller parks on entry {entry}");
+                            thread::sleep(Duration::from_micros(50));
+                        }
+                    }
                 },
             );
             // The body has returned; the link's end, the view and the arena still stand.
@@ -1098,6 +1257,7 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             let Some(StartError::Stage(refusal)) = refused else {
                 panic!("{stage:?} refuses the start: {refused:?}");
             };
+            let line = refusal.to_string();
             let StageRefusal {
                 stage: named,
                 cause,
@@ -1109,6 +1269,11 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
                 panic!("{stage:?} refuses with the bring-up's own error: {cause:?}");
             };
             assert_eq!(error.stage(), Some(stage));
+            // The refusal the start returned reads as its line: the stage, the bring-up's own error and a release that ran to its end, which binds the process to nothing.
+            let whole = format!(
+                "the stage Dataplane({stage:?}) refused: {error:?}; the release ran to its end"
+            );
+            assert_eq!(line, whole);
             let completed: Vec<_> = times.iter().map(|(stage, _)| *stage).collect();
             assert_eq!(completed, bringup_tests::UP[..at], "{stage:?}");
             let release = release.expect("the release ran to its end").stages;
@@ -1147,6 +1312,11 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
         let Some(StartError::Stage(refusal)) = refused else {
             panic!("the driver's stage refuses the start: {refused:?}");
         };
+        // The line of the refusal the start returned words the engine client's own refusal under the driver's stage.
+        assert_eq!(
+            refusal.to_string(),
+            "the stage Driver refused: the engine client refused its build: the fetch boxes, `clients.fetch.boxes`, hold fewer than one fetch window, `clients.fetch.window` as the engine clamps it; the release ran to its end"
+        );
         let StageRefusal {
             stage,
             cause,
@@ -1547,6 +1717,41 @@ fn a_budget_that_holds_the_entries_and_not_the_backing_is_refused_at_load_naming
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
+/// The polling thread rejects zero `descriptors` or `batch` at `Stage::Thread` before the environment probe, leaving the process available for a corrected start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage() {
+    // The 120-second deadline bounds the test if a hosted start stalls.
+    crate::exact_child::run(UNVALUED, Duration::from_secs(120), || {
+        let scene = Scripted::new();
+        let refused_by = |value: bringup::ValueError, change: fn(&mut Config)| {
+            let mut unvalued = config();
+            change(&mut unvalued);
+            let refused = scene.start(unvalued, None, None).err();
+            let Some(StartError::Stage(refusal)) = refused else {
+                panic!("{value:?} refuses the start at a stage: {refused:?}");
+            };
+            let cause = Failure::Dataplane(bringup::StartError::Value(value));
+            assert_eq!((refusal.stage, refusal.cause), (Stage::Thread, cause));
+            assert_eq!(refusal.release, Ok(ReleaseReport::default()));
+            assert!(refusal.times.is_empty(), "{value:?}: no stage completed");
+            let steps = scene.steps();
+            assert_eq!((steps.read(), steps.clears()), ((0, 0), 0), "{value:?}");
+        };
+        refused_by(bringup::ValueError::Descriptors, |config| {
+            config.dataplane.descriptors = 0;
+        });
+        refused_by(bringup::ValueError::Batch, |config| {
+            config.dataplane.batch = 0;
+        });
+        let runtime = (scene.start(config(), None, None)).expect("the corrected value starts");
+        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    });
+}
+
 /// The budget's own refusal inside a stage's cause, where the cause is one a hosted start's body can give: the memory stage's, the source slots', the driver's build's, and the engine client's for its own state or for its fetch core. `None` for every other cause, a refused thread and an engine's own check among them.
 fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
     match cause {
@@ -1574,32 +1779,6 @@ fn a_refusal_at_the_runtime_s_memory_stage_reads_memory_as_the_end_record_s_word
     let release = Ok(ReleaseReport::default());
     let refused = StartError::stage(Stage::Memory, Failure::Budget(exceeded), release, vec![]);
     assert_eq!(super::failed_at(&refused), "Memory");
-}
-
-/// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE, through a start: a payload pool of no descriptor passes the checks under the value's own public sum, which counts the pool at no byte, and the start is then refused at the payload pool's stage for the count, with no stage failed by the script, behind the ordered release of the stages ahead of it. The scripted stage refuses the count where the native pool's own size function gives none, as the native constructor does; that constructor's refusal is held on the constructor itself. A sum that refused the value at load would end this start as the configuration's, and a start that skipped the pool's stage for the count would come up.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_payload_pool_of_no_descriptor_passes_the_checks_and_is_refused_at_its_stage() {
-    let scene = Scripted::new();
-    let mut config = config();
-    config.dataplane.descriptors = 0;
-    config.dataplane.engine_bytes = whole(&config);
-    let refused = scene.start(config, None, None).err();
-    let Some(StartError::Stage(refusal)) = refused else {
-        panic!("the payload pool's stage refuses the start: {refused:?}");
-    };
-    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::PayloadPool));
-    let count = bringup::StartError::PayloadPool(MempoolError::Count);
-    assert_eq!(refusal.cause, Failure::Dataplane(count));
-    // The release of a start that came up, less the two pools this start never built: the payload pool, whose stage refused, and the receive pool behind it.
-    let unbuilt = [ReleaseStage::PayloadPool, ReleaseStage::ReceivePool];
-    let released = RELEASE.into_iter().filter(|stage| !unbuilt.contains(stage));
-    let stages = refusal.release.map(|report| report.stages);
-    assert_eq!(stages, Ok(released.collect()), "the release ran to its end");
-    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
 }
 
 /// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.
@@ -1695,7 +1874,7 @@ fn request_table_s_charge(config: &Config) -> usize {
         receive_reserve: config.dataplane.reserve,
         batch: client.batch,
     };
-    let table = shape.validate::<ClientRequest>(&arena.expect("a valid arena"));
+    let table = shape.validate::<ClientRequest>(&arena.expect("a valid arena"), 0);
     table.expect("a valid shape").charge()
 }
 
@@ -2001,8 +2180,18 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         };
         let unlent = || panic!("a refused body lends nothing");
         let mut budget = charged.budget;
-        let pool = Failure::Driver(DriverError::Client(ClientError::Pool));
-        let pool = Err((Stage::Driver, pool));
+        // The pool's refusal at the driver's stage, with what its bound of the reserve read: the ring as the transport reported it, 16, beside the reserve and the batch of the link's configuration. Its sentence names that bound alone, with those values, over the value the engine's own check formed.
+        let short = |refused: &Result<(), (Stage, Failure)>| {
+            let Err((Stage::Driver, Failure::Driver(DriverError::Client(read)))) = refused else {
+                return false;
+            };
+            let (reserve, batch) = sizes;
+            let sentence = format!(
+                "the reserve of {reserve} buffers, `dataplane.reserve`, is below the transport's receive ring of 16 plus one batch, `clients.batch`, of {batch}"
+            );
+            matches!(read, ClientError::Pool { reserve, ring: 16, batch, .. } if (*reserve, *batch) == sizes)
+                && Worded(read).to_string() == sentence
+        };
 
         end.set_ring(16);
         let over_link = OnLoan::new(&mut end);
@@ -2016,7 +2205,10 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
             unlent,
             |_| {},
         );
-        assert_eq!(refused, pool, "the premise: the ring passes the reserve");
+        assert!(
+            short(&refused),
+            "the premise: the ring passes the reserve: {refused:?}"
+        );
         let mut silent = Silent::beside(&end);
         let refused = serve(
             &charged,
@@ -2028,7 +2220,10 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
             unlent,
             |_| {},
         );
-        assert_eq!(refused, pool, "beside a port whose ring passes the reserve");
+        assert!(
+            short(&refused),
+            "beside a port whose ring passes the reserve: {refused:?}"
+        );
 
         end.set_ring(0);
         let mut silent = Silent::beside(&end);
@@ -2078,7 +2273,7 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
         "the release is not through"
     );
     scene.gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&scene.gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(
         report
@@ -2138,7 +2333,7 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
         "the release is not through"
     );
     scene.gate.open();
-    dropper.join().expect("the drop returns behind the release");
+    stop_returned(&scene.gate, dropper);
     let completion = done(handle.take(pending));
     assert_eq!(completion.outcome(), Outcome::Stopped);
     assert_eq!(completion.decided_us(), completion.end_us());
@@ -2170,7 +2365,7 @@ fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_the
     let after_us = handle.now_us();
     assert!(lent.write(b"ab"));
     assert_eq!(handle.counters().entries_in_use, 2);
-    let report = runtime.stop();
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
     assert_eq!(report.outcome, Outcome::Stopped);
     let stages = report
         .release
@@ -2229,7 +2424,7 @@ fn a_stop_with_no_proven_port_stop_contains_the_runtime_and_ends_its_request_con
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     let unproven = StopReport {
         outcome: Outcome::Contained,
         release: Some(Ok(ReleaseReport::default())),
@@ -2284,7 +2479,7 @@ fn stopped_over(fault: bringup_tests::Plant) -> (StopReport, Outcome) {
         thread::yield_now();
     }
     scene.gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&scene.gate, stopper);
     (report, done(handle.take(ticket)).outcome())
 }
 
@@ -2316,6 +2511,11 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
         Outcome::Contained,
         "the stop contained the runtime, which ended the get"
     );
+    // The report the stop returned reads as its line: held at the stage that refused, with the memory that release kept the process's for its life and the call leaving it free to end.
+    assert_eq!(
+        report.to_string(),
+        format!("the stop's release is held at {:?}{KEPT}", held.stage)
+    );
 
     let (report, read) = stopped_over(bringup_tests::Plant::Refuse(ReleaseStage::PortClose));
     let held = (report.release.as_ref())
@@ -2328,6 +2528,11 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
     );
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(read, Outcome::Stopped);
+    // The report the stop returned stands behind the port's stop and the registration's undo, and its line ends as every held release's does.
+    assert_eq!(
+        report.to_string(),
+        format!("the stop's release is held at PortClose{KEPT}")
+    );
 }
 
 /// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline.
@@ -2799,7 +3004,7 @@ fn a_row_reads_each_change_of_a_silent_owner_s_endpoint_behind_a_turn_that_chang
 }
 
 /// Hands the link's owner side `order` and returns once the polling thread's hook carried it out and two passes more went by, so what the order left on the link has reached a turn of the driver.
-fn ordered(gate: &Gate, order: Order) {
+pub(crate) fn ordered(gate: &Gate, order: Order) {
     *gate.order.lock().unwrap() = Some(order);
     let began = Instant::now();
     while gate.order.lock().unwrap().is_some() {
@@ -2935,12 +3140,12 @@ fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool, late:
         runtime
     } else {
         let (runtime, _) = link_heard(config, &gate);
-        ordered(&gate, Order::Relaunch(other));
+        ordered(&gate, Order::Relaunch(other, 1));
         passed_over(&runtime.handle(), other);
         runtime
     };
     let handle = runtime.handle();
-    ordered(&gate, Order::Relaunch(declared));
+    ordered(&gate, Order::Relaunch(declared, 1));
     if late {
         passed_over_late(&handle, declared);
     } else {
@@ -3107,7 +3312,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
         )
     };
     assert!(room(refused(sized(receive, 8))), "8 KiB holds no frame");
-    let stated = mbuf_room(8 << 10).expect("8 KiB has a room an mbuf states");
+    let stated = mbuf_room(receive, 8 << 10).expect("8 KiB has a room an mbuf states");
     assert!(!holds_frame(stated), "the port's predicate refuses it too");
     assert_eq!(
         refused(sized(receive, 128)),
@@ -3115,7 +3320,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
     );
     assert_eq!(refused(sized(header, 128)), ConfigError::PacketRoom(header));
     for kib in [16, 32, 64] {
-        let stated = mbuf_room((kib as usize) << 10);
+        let stated = mbuf_room(receive, (kib as usize) << 10);
         assert!(stated.is_some_and(holds_frame), "{kib} KiB");
         let taken = sized(receive, kib).validate();
         assert!(taken.is_ok(), "{kib} KiB: {:?}", taken.err());
@@ -3177,7 +3382,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     let mut held = 4;
     assert_eq!(
@@ -3227,7 +3432,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     assert_eq!(handle.counters().entries_in_use, 1);
     let completion = done(handle.take(queued));
@@ -3242,26 +3447,42 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     );
 }
 
-/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put. Behind the stop the link has taken no PUT CANCEL and no CANCEL from the driver's sends over the runtime's life. The read counts those two kinds with no get pending, where the engine's close has no CANCEL to drain and makes no send: it rejects a stop that sends one of the two for the put it ends, and it is no witness of what the close leaves of an upload's due frame, which is the engine's close of every upload as it stands. Under `Custody::Unproven` the stop's release shows no proven stop, and the stop contains the runtime.
+/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The gate is shut ahead of the submit and the owner is silent from there on, so the put stays unsettled. The polling thread is stepped until the link has taken a request datagram behind the submit: every earlier get was read to its terminal, so the put is the one request the driver still sends for, and that datagram carries the put's BEGIN. The ticket reads `Pending` while the thread waits at the gate, a second thread calls the stop, and the gate opens once the stop has closed admission. The thread's next turn is then the one that finds admission closed: the engine spends the BEGIN's resend budget in turns of the driver, so the put stays pending from that read to the stop however long the case's own thread takes between the two. Behind the stop the link has taken no PUT CANCEL and no CANCEL from the driver's sends over the runtime's life. The read counts those two kinds with no get pending, where the engine's close has no CANCEL to drain and makes no send: it rejects a stop that sends one of the two for the put it ends, and it is no witness of what the close leaves of an upload's due frame, which is the engine's close of every upload as it stands. Under `Custody::Unproven` the stop's release shows no proven stop, and the stop contains the runtime.
 fn stopped_put(plant: Option<Plant>, custody: Custody) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, custody);
     let handle = runtime.handle();
     assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    let _shut = gate.stall();
     gate.silent.store(true, Ordering::SeqCst);
+    let requests = || gate.requests.load(Ordering::SeqCst);
+    let asked = requests();
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"unsettled"));
     let deadline_us = handle.now_us() + FAR_US;
     let submitted = lent.put(KEY, 1, 0, 9, 60_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
-    // The turn behind the submit offers the put to the engine, whose BEGIN leaves in that turn's poll or the next.
-    gate.passed(4);
+    // Each step is one poll of the driver. The turn behind the submit offers the put to the engine, whose BEGIN leaves in that turn's poll or the next.
+    let mut steps = 0;
+    while requests() == asked {
+        assert!(steps < 8, "the link takes the put's BEGIN");
+        gate.step();
+        steps += 1;
+    }
     assert!(matches!(handle.take(ticket), Taken::Pending));
     let ended = match custody {
         Custody::Unproven => Outcome::Contained,
         _ => Outcome::Stopped,
     };
-    assert_eq!(runtime.stop().outcome, ended);
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stop_returned(&gate, stopper);
+    assert_eq!(report.outcome, ended);
     let closing = [&gate.cancels, &gate.put_cancels].map(|count| count.load(Ordering::SeqCst));
     assert_eq!(
         closing,
@@ -3419,7 +3640,7 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     let completion = done(handle.take(ticket));
     let admitted = completion.admitted_us().is_some();
@@ -3446,9 +3667,7 @@ fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
 
 /// The fragments of the object a stopped get's history asks for, and the owner's replies to that get by kind and index.
 const FRAGMENTS: u32 = 3;
-const START: (Kind, u32) = (Kind::Start, 0);
 const DATA: [(Kind, u32); FRAGMENTS as usize] = [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)];
-const COMPLETE: (Kind, u32) = (Kind::Complete, FRAGMENTS);
 
 /// One history of a get the stop finds pending: the replies its cut withholds, the replies that must have crossed and been withheld for the cut to count as made, and the received fragments the engine then holds.
 struct History {
@@ -3461,12 +3680,12 @@ struct History {
 /// The history of a get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, which holds its one data lease.
 const MIDDLE_GAP: History = History {
     withholds: |kind, index| kind == Kind::Data && index == 1,
-    crossed: &[START, DATA[0], DATA[2]],
+    crossed: &[DATA[0], DATA[2]],
     withheld: &[DATA[1]],
     held: 1,
 };
 
-/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box. Last, the stop's close: the body closed its driver once, behind its last turn and ahead of its return, which stands ahead of every release stage, so the link took one CANCEL frame from the driver's sends over the runtime's life. The scene holds one get, so that frame is read as the pending get's; the read is a count by kind, and the request, the key and the status a CANCEL carries are the engine's own and no part of it. Where `fails`, the driver's transport fails each call from the last finished turn on: the link took no CANCEL, and the transport failed one send, the close's, and no receive.
+/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. The stop's return is waited for within [`PROMPT`] of the gate's opening, and a stop still out at that bound fails the case with the count of the sends the driver's transport failed. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease, which is asserted first and under a message of its own, and the release board, read through a fetch core, counts no reserved box. Last, the stop's close: the body closed its driver once, behind its last turn and ahead of its return, which stands ahead of every release stage, so the link took one CANCEL frame from the driver's sends over the runtime's life. The scene holds one get, so that frame is read as the pending get's; the read is a count by kind, and the request, the key and the status a CANCEL carries are the engine's own and no part of it. Where `fails`, the driver's transport fails each call from the last finished turn on: the link took no CANCEL, and the transport failed one send, the close's, and no receive.
 fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
@@ -3508,7 +3727,7 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(
         handle.leases_held(),
         history.held,
@@ -3524,14 +3743,16 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
         completion.allocation(),
     );
     assert_eq!(object, (0, 0, 0, None), "a stopped get carries no object");
-    let none = LeftBehind {
-        data_leases: 0,
-        reserved: Some(0),
-    };
+    let left = (handle.left_behind()).expect("the body returned and noted what it left behind");
+    // The data leases stand first and alone: a body that keeps its driver keeps the release board with it, which then reads as absent, so a check of the two counts together fails on the board whatever the view counts.
     assert_eq!(
-        handle.left_behind(),
-        Some(none),
-        "all counts are zero after body return before pool release"
+        left.data_leases, 0,
+        "the receive view counts no data lease after body return before pool release"
+    );
+    assert_eq!(
+        left.reserved,
+        Some(0),
+        "the release board is read and counts no reserved box after body return before pool release"
     );
     let closing = (
         gate.cancels.load(Ordering::SeqCst),
@@ -3545,23 +3766,6 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
     );
 }
 
-/// A get whose object was copied whole, stopped with its COMPLETE withheld: the driver copied all three fragments and returned their leases, so the receive view holds no data lease at the last finished turn. The ticket reads `Stopped` with no object, and nothing is left behind the body's return.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
- {
-    let history = History {
-        withholds: |kind, _| kind == Kind::Complete,
-        crossed: &[START, DATA[0], DATA[1], DATA[2]],
-        withheld: &[COMPLETE],
-        held: 0,
-    };
-    stopped_get(&history, None, false);
-}
-
 /// A get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, and the receive view holds one data lease at the last finished turn. The stop's close of the driver returns it: nothing is left behind the body's return.
 #[cfg_attr(
     miri,
@@ -3572,19 +3776,36 @@ fn a_stopped_get_in_a_middle_gap_holds_one_data_lease_and_leaves_none_behind_the
     stopped_get(&MIDDLE_GAP, None, false);
 }
 
-/// A get stopped with its DATA ahead of its START: the START is withheld, so the engine holds all three fragments unbound, and the receive view holds three data leases at the last finished turn. The stop's close of the driver returns them: nothing is left behind the body's return.
+/// Withholding DATA[0] keeps DATA[1] and DATA[2] buffered in the engine. The receive view holds their two leases at the last completed turn; the stop's close of the driver returns both before the body returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stopped_get_with_data_ahead_of_its_start_holds_three_data_leases_and_leaves_none_behind_the_body_s_return()
+fn a_stopped_get_behind_a_gap_at_its_first_fragment_holds_two_data_leases_and_leaves_none_behind_the_body_s_return()
  {
     let history = History {
-        withholds: |kind, _| kind == Kind::Start,
-        crossed: &DATA,
-        withheld: &[START],
-        held: 3,
+        withholds: |kind, index| kind == Kind::Data && index == 0,
+        crossed: &[DATA[1], DATA[2]],
+        withheld: &[DATA[0]],
+        held: 2,
+    };
+    stopped_get(&history, None, false);
+}
+
+/// With DATA[2] withheld, the receive view holds zero data leases at the last completed turn and when the body returns.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_whose_last_fragment_is_withheld_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
+ {
+    let history = History {
+        withholds: |kind, index| kind == Kind::Data && index == 2,
+        crossed: &[DATA[0], DATA[1]],
+        withheld: &[DATA[2]],
+        held: 0,
     };
     stopped_get(&history, None, false);
 }
@@ -3600,19 +3821,21 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
     let history = History {
         withholds: |_, _| true,
         crossed: &[],
-        withheld: &[START, DATA[0], DATA[1], DATA[2]],
+        withheld: &DATA,
         held: 0,
     };
     stopped_get(&history, None, false);
 }
 
-/// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check behind the body's return fails by itself, on its own message.
+/// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check of the data leases behind the body's return fails by itself, on its own message.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-#[should_panic(expected = "all counts are zero after body return before pool release")]
+#[should_panic(
+    expected = "the receive view counts no data lease after body return before pool release"
+)]
 fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_return() {
     stopped_get(&MIDDLE_GAP, Some(Plant::DriverKept), false);
 }
@@ -3679,31 +3902,64 @@ fn negative_control_a_completion_stamped_with_its_deadline() {
     timed_miss(Some(Plant::DeadlineStamped));
 }
 
-/// One get over the link under `plant`, waited for to its completion, and the reports the table had refused once the polling side held the get no more: the get's outcome and that count.
+/// One get over the link under `plant`, and the reports the table had refused once the polling side held the get no more: the get's outcome and that count. Without a plant the get is waited for to its completion; under one it is read behind the two reports the table refuses, as [`keyed_get_until`] states.
 fn keyed_get(plant: Option<Plant>) -> (Outcome, u64) {
     let (outcome, refused, _) = keyed_get_until(plant, if plant.is_some() { 2 } else { 0 });
     (outcome, refused)
 }
 
-/// [`keyed_get`] that waits until the table has refused `refusals` reports, and also gives the starts the table took back from the polling side.
+/// [`keyed_get`] that reads its get behind `refusals` refused reports, and also gives the starts the table took back from the polling side. The get's deadline stands a minute behind the clock's read ([`FAR_US`]). With no report to refuse, the get is waited for to the driver's terminal: a stall of the host under that minute between the clock's read and that terminal changes nothing, and a longer one ends the wait at the deadline, with `Expired`. With one or more, the get can end at its deadline alone, and [`expired_behind`] reads it there. Behind the get's end the polling thread makes four passes, inside [`PROMPT`], ahead of the read of the two counts, so a report the polling side makes behind that end stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken, which a right polling side does not make.
 fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> (Outcome, u64, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_start(link_config(), plant, &gate, Custody::Lent).expect("the link starts");
     let handle = runtime.handle();
-    let submitted = handle.get(KEY, 0, handle.now_us() + 50_000);
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = handle.get(KEY, 0, deadline_us);
     let ticket = submitted.expect("the table takes the get").ticket;
-    let outcome = done(handle.wait(ticket)).outcome();
-    // The polling side takes the driver's terminal and reports the retirement within a few turns of the get's end.
+    let outcome = if refusals == 0 {
+        done(handle.wait(ticket)).outcome()
+    } else {
+        expired_behind(&runtime, &gate, ticket, deadline_us, refusals).outcome()
+    };
+    // The polling side reports what it still holds of the get within a few turns of the get's end.
+    gate.passed(4);
+    let refused = runtime.refused_reports();
+    let returned = runtime.returned_starts();
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
+    (outcome, refused, returned)
+}
+
+/// The completion of `ticket`'s get, read behind the `refusals` reports that the table refuses of it. Its callers form the deadline `deadline_us` a minute behind a read of the clock ([`FAR_US`]): a stall of the host under that minute between that read and this helper's first take changes nothing, and [`PROMPT`] bounds each wait. The polling side's reports come first: the wait ends on the count of the refused ones. Behind four further passes the ticket still reads `Pending`, which a take answers from its entry's mark. The expiry is then read on a clock this thread moves: one take under a script of the production timer, one microsecond past the deadline, with the script taken off ahead of every assertion. The call takes and does not wait, so a table that does not end the get there fails the case by name. The expiry's stamp is that scripted reading, so the scripted take wrote it: a get that a refused report had ended under a mark left standing reads `Pending` above and carries an earlier stamp here. The polling thread keeps the host's clock throughout.
+fn expired_behind(
+    runtime: &Runtime,
+    gate: &Gate,
+    ticket: Ticket,
+    deadline_us: u64,
+    refusals: u64,
+) -> Completion {
+    let handle = runtime.handle();
     let began = Instant::now();
     while runtime.refused_reports() < refusals {
         assert!(began.elapsed() < PROMPT, "the polling side reports");
         gate.passed(1);
     }
     gate.passed(4);
-    let refused = runtime.refused_reports();
-    let returned = runtime.returned_starts();
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
-    (outcome, refused, returned)
+    let ahead = handle.take(ticket);
+    assert!(
+        matches!(ahead, Taken::Pending),
+        "no refused report ended the get: {ahead:?}"
+    );
+    super::lock::SIMULATED_US.set(Some(deadline_us + 1));
+    let taken = handle.take(ticket);
+    super::lock::SIMULATED_US.set(None);
+    let expired = done(taken);
+    assert_eq!(
+        expired.decided_us(),
+        deadline_us + 1,
+        "the scripted take wrote the expiry and stamped it with its own reading: {expired:?}"
+    );
+    expired
 }
 
 /// A start the driver does not take goes back to the table under its key and waits in its entry again: the next turn offers it, the driver takes it, and the get reads the driver's own terminal. The table took one start back and refused nothing.
@@ -3736,7 +3992,7 @@ fn a_returned_start_the_table_refuses_is_counted_and_ends_at_its_deadline() {
     assert_eq!((refused, returned), (1, 0));
 }
 
-/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, and its entry stays occupied behind the taken and dropped completion. The runtime serves on: a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
+/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, stamped with the reading of the take that wrote it, and its entry stays occupied behind the taken and dropped completion. The runtime serves on: a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3748,15 +4004,11 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
     let runtime = link_start(link_config(), planted, &gate, Custody::Lent);
     let runtime = runtime.expect("the link starts");
     let handle = runtime.handle();
-    let deadline_us = handle.now_us() + 50_000;
+    let deadline_us = handle.now_us() + FAR_US;
     let submitted = handle.get(KEY, 0, deadline_us);
     let lost = submitted.expect("the table takes the get").ticket;
-    let expired = done(handle.wait(lost));
+    let expired = expired_behind(&runtime, &gate, lost, deadline_us, 1);
     assert_eq!(expired.outcome(), Outcome::Expired);
-    assert!(
-        expired.decided_us() >= deadline_us,
-        "the table wrote the expiry at the caller's deadline: {expired:?}"
-    );
     assert_eq!(expired.decided_us(), expired.end_us());
     drop(expired);
     assert_eq!(runtime.refused_reports(), 1);
@@ -3781,25 +4033,26 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
         "no other entry is lost"
     );
     assert_eq!(runtime.refused_reports(), 1, "and no other report refused");
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
-/// A terminal over another buffer than its start's reaches no request: the table hands it back, the shell counts it, and the get ends at its own deadline.
+/// A terminal over another buffer than its start's reaches no request: the table hands it back and then refuses the retirement behind it, since the entry still owes its terminal, the shell counts both, and the get ends at its own deadline.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_counted() {
-    let (outcome, refused, _) = keyed_get_until(Some(Plant::OtherBuffer), 1);
+    let (outcome, refused, _) = keyed_get_until(Some(Plant::OtherBuffer), 2);
     assert_eq!(
         outcome,
         Outcome::Expired,
         "the terminal the table handed back reached no ticket"
     );
-    assert!(
-        refused >= 1,
-        "the terminal the table handed back: {refused}"
+    assert_eq!(
+        refused, 2,
+        "the terminal the table handed back and the retirement it refused"
     );
 }
 
@@ -3940,7 +4193,8 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
             "the premise: the thread held the get through every turn"
         );
         gate.open();
-        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+        let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+        assert_eq!(report.outcome, Outcome::Stopped);
     }
 }
 
@@ -3977,7 +4231,8 @@ fn behind_sends_that_fail_an_unsent_invalidate_leaves_the_polling_thread_its_per
         "the premise: the invalidate waited through every turn"
     );
     gate.open();
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// The wait of a quiet miss's deadline, in microseconds: far above the time its polls take.
@@ -4170,7 +4425,8 @@ fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024
         "no turn allocated"
     );
     gate.open();
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// ONE ANSWER A START, UNDER THE START'S KEY, where one turn starts, ends and retires several requests. With every owner dark the case holds the thread at its gate, fills the table with four gets, each with an intended instant of its own, and lets one turn pass. That turn takes the four starts, the driver ends each `OwnerUnavailable` with nothing sent, and the pass reports each one's terminal and, behind it, its retirement: it reads four records, one for each request, and the next turn reads none, since each entry left the list with its retirement. Each ticket reads its own terminal once, by the instant its get carried, and every entry is free behind its dropped completion. The table refused no report, so no retirement stood ahead of its terminal and none named a request that owed none. The two turns allocate nothing on the polling thread, with every entry of the table in the list at once.
@@ -4353,7 +4609,7 @@ fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with the contended status, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
+/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with status 30, `Covered`, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4377,7 +4633,7 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
         assert_eq!(refused.outcome(), Outcome::Failed, "version {fenced}");
         assert_eq!(
             refused.status(),
-            Some(Status::Contended as u16),
+            Some(Status::Covered as u16),
             "version {fenced}"
         );
         assert_eq!(
@@ -4431,9 +4687,9 @@ fn an_invalidate_whose_post_the_device_may_have_taken_reaches_the_owner_once() {
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a put: the client takes a put's PUT RESULT in the turn whose reclaim then holds the polling thread for two seconds, and the put's caller, whose wait is one second, reads `Published` inside that second, published ahead of the pause. A get with the same deadline that the turn did not decide, every reply of its owner withheld, gets no outcome while the pause lasts: read behind the pause it is `Expired`, decided behind it. That get's retry ladder is set past its wait, so nothing but its deadline ends it. No result is counted late.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a put: the put's caller is parked in its wait before the polling thread turns again, the client takes the put's PUT RESULT in a turn whose reclaim then holds the polling thread, and that hold ends only once the caller has reported that it read `Published` and the runtime's clock has crossed the put's deadline of one second. The publication of that turn woke the parked caller. A get with the same deadline that the turn did not decide, every reply of its owner withheld, gets no outcome while the recovery lasts: read behind it, it is `Expired`, decided behind the recovery's end. That get's retry ladder is set past its wait, so nothing but its deadline ends it. No result is counted late.
 ///
-/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the put's caller then reads the table's `Expired` at its deadline, and the `Published` that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well: that wait then returns only once the pause is over. The count case's take rejects a lock held in the reclaim on every schedule.
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the parked caller then reads the table's `Expired` at its deadline, and the `Published` that the turn publishes behind the recovery is dropped and counted late. It rejects a publication that wakes no parked caller, which the wake probe's record of that publication shows on every schedule, and a reclaim that holds the table's lock, under which the woken caller cannot read its result while the recovery holds the thread.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4448,7 +4704,8 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
     let handle = runtime.handle();
     // The owner's answers to a get of the key reach no turn, so nothing decides that get.
     gate.cut(|_, _| true);
-    let told = gate.recovers(Kind::PutResult, &handle);
+    // The polling thread waits at the gate while the two requests are submitted, and turns again once the put's caller is parked.
+    let shut = gate.stall();
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"answered"), "the object fits the caps");
     let deadline_us = handle.now_us() + WAIT_US;
@@ -4457,62 +4714,115 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
     let submitted = lent
         .put([0x51; 32], 1, 0, 8, 60_000, 0, deadline_us)
         .expect("the table takes the put");
-    let published = done(handle.wait(submitted.ticket));
-    let returned_us = handle.now_us();
+    let (waiter, read) = parked_waiter(&gate, &handle, submitted.ticket);
+    let told = gate.recovers(Kind::PutResult, &handle, deadline_us, read);
+    drop(shut);
+    let recovered = (told.recv_timeout(3 * PROMPT))
+        .expect("the reclaim of the turn that took the armed frame held the polling thread");
+    let published = waiter.join().expect("the caller's thread ends");
     assert_eq!(published.outcome(), Outcome::Published, "{published:?}");
     in_order(&published, submitted.attempted_us, deadline_us);
-    let ended_us = paused_behind(&told, &published, returned_us, deadline_us);
+    recovered.behind(&published, submitted.ticket.entry, deadline_us);
     drop(published);
     let expired = done(handle.wait(undecided));
     assert_eq!(expired.outcome(), Outcome::Expired, "{expired:?}");
     assert!(
-        expired.decided_us() >= ended_us,
-        "the get the turn did not decide ended behind the pause, which ended at {ended_us}: {expired:?}"
+        expired.decided_us() >= recovered.ended_us,
+        "the get the turn did not decide ended behind the recovery, which ended at {}: {expired:?}",
+        recovered.ended_us
     );
     drop(expired);
-    // The turns behind the pause end the get with the driver and read what the owner still sends for it.
+    // The turns behind the recovery end the get with the driver and read what the owner still sends for it.
     gate.passed(8);
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the client takes a get's COMPLETE in the turn whose reclaim then holds the polling thread for two seconds, and the get's caller, whose wait is one second, reads `Complete` with the object's bytes inside that second, published ahead of the pause. No result is counted late.
-///
-/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the pause is dropped and counted late. It rejects a reclaim that holds the table's lock when the caller's wait takes it as well, as the put's case does.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_wait() {
+/// A get of a stored object whose caller is parked in its wait before the polling thread turns again, answered in a turn whose reclaim holds the polling thread until that caller has reported its read and the runtime's clock has crossed the get's deadline of one second. With `offers`, the case steps the turns one at a time and submits an invalidate of another key ahead of each, so the turn that takes the get's DATA also sends an INVALIDATE behind its poll's ask.
+fn get_answered_in_a_recovering_turn(offers: bool) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
     let stored = put(&handle, KEY, 1, b"answered", 0);
     assert_eq!(stored.outcome(), Outcome::Published);
     drop(stored);
-    let told = gate.recovers(Kind::Complete, &handle);
+    // The turns behind the put retire it, so its entry is free again.
+    gate.passed(8);
+    let shut = gate.stall();
     let deadline_us = handle.now_us() + WAIT_US;
     let submitted = handle.get(KEY, 0, deadline_us);
     let submitted = submitted.expect("the table takes the get");
-    let read = done(handle.wait(submitted.ticket));
-    let returned_us = handle.now_us();
+    let (waiter, read) = parked_waiter(&gate, &handle, submitted.ticket);
+    let told = gate.recovers(Kind::Data, &handle, deadline_us, read);
+    let recovered = if offers {
+        // Each step is one turn. An invalidate submitted ahead of a step starts in that step's turn, whose offers send its INVALIDATE behind the poll's ask.
+        let mut step = 0u8;
+        loop {
+            assert!(step < 6, "the owner's DATA comes in within six turns");
+            step += 1;
+            let purge = handle.invalidate([step; 32], 5, 5, 0, handle.now_us() + FAR_US);
+            // The invalidate's own ending is not this case's: the turns behind the recovery or the stop end it.
+            let _ = purge.expect("the table takes the invalidate");
+            *gate.trail.lock().unwrap() = Some(Vec::new());
+            gate.step();
+            let did = gate.trail.lock().unwrap().take();
+            if let Ok(recovered) = told.try_recv() {
+                assert_eq!(
+                    did.as_deref(),
+                    Some(&[Did::Cleanup, Did::Purge][..]),
+                    "the premise: the turn that took the DATA sent an INVALIDATE behind its poll's ask"
+                );
+                break recovered;
+            }
+        }
+    } else {
+        drop(shut);
+        (told.recv_timeout(3 * PROMPT))
+            .expect("the reclaim of the turn that took the armed frame held the polling thread")
+    };
+    let read = waiter.join().expect("the caller's thread ends");
     assert_eq!(
         (read.outcome(), read.bytes()),
         (Outcome::Complete, &b"answered"[..]),
         "{read:?}"
     );
     in_order(&read, submitted.attempted_us, deadline_us);
-    paused_behind(&told, &read, returned_us, deadline_us);
+    recovered.behind(&read, submitted.ticket.entry, deadline_us);
     drop(read);
+    gate.open();
     gate.passed(8);
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The count is read while the polling thread waits in its hook, so each turn's reclaim stands ahead of the thread's wait. Inside the reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, another thread takes the get's completion from the table: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none more. The transport's reclaim comes in two halves, as the port's burst's, and the case counts each: one service a turn, behind the publication, and one cleanup a turn, which the poll's ask makes.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the get's caller is parked in its wait, the client takes the get's DATA in a turn whose reclaim then holds the polling thread, and that hold ends only once the caller has reported that it read `Complete` with the object's bytes and the runtime's clock has crossed the get's deadline. The publication of that turn woke the parked caller. No result is counted late.
 ///
-/// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two; one that reclaims ahead of its publication, whose reclaim finds the get pending; one that reclaims under the table's lock, where the take does not return inside its bound; and one that reclaims behind the thread's wait or at the next turn's first call, whose count stands one short at each step; and one whose reclaim behind the turn makes the whole reclaim again, which counts two cleanups a turn.
+/// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the parked caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the recovery is dropped and counted late. It rejects a publication that wakes no parked caller and a reclaim that holds the table's lock, as the put's case does.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_wait() {
+    get_answered_in_a_recovering_turn(false);
+}
+
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, where the recovering turn sends behind its poll's ask: the turn that takes the get's DATA also starts an invalidate, whose INVALIDATE its offers send behind the poll's ask, and the parked caller still reads its hit while the recovery holds the polling thread.
+///
+/// The case rejects a loan that makes the reclaim a poll asked for from a later send of the same turn: the recovery then runs inside that turn's offers, ahead of its publication, and the parked caller reads `Expired` at its deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_answered_in_a_recovering_turn_that_sends_behind_its_poll_s_ask_reads_its_hit_through_its_wait()
+ {
+    get_answered_in_a_recovering_turn(true);
+}
+
+/// ONE RECLAIM A TURN, BEHIND THE TURN'S PUBLICATION: over a transport that counts its reclaims, the body's loop makes one behind each of sixteen turns the case steps, with a get outstanding, in the turn that decides it and with none. The count is read while the polling thread waits in its hook, so each turn's reclaim stands ahead of the thread's wait. Inside the reclaim behind the turn whose receive hands in the owner's answer to that get, a miss, another thread takes the get's completion from the table: the turn had published it, and the reclaim holds no lock of the table's. The table refused no report. Behind the stop the transport counts as many reclaims as the runtime's turns that returned a time: the turn that found admission closed made none more. The transport's reclaim comes in two halves, as the port's burst's, and the case counts each: one recovery half a turn, behind the publication, and one cleanup half a turn, which the poll's ask makes.
+///
+/// The case rejects a turn that reclaims inside its poll and again behind its publication, which counts two; one that reclaims ahead of its publication, whose reclaim finds the get pending; one that reclaims under the table's lock, where the take does not return inside its bound; and one that reclaims behind the thread's wait or at the next turn's first call, whose count stands one short at each step; and one whose reclaim behind the turn makes the whole reclaim again, which counts two cleanup halves a turn; and one that reclaims once a turn and receives twice, whose receives stand ahead of its turns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4528,7 +4838,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     let ticket = get(&handle, KEY);
     let (tell, told) = mpsc::channel();
     let taker = handle.clone();
-    gate.arm(Kind::Error, move || {
+    gate.arm(Kind::Error, move |_| {
         // The take runs on a thread of its own, and the reclaim waits for it inside a bound: a reclaim that held the table's lock fails the case and does not hang it. The thread's handle goes to the case, which joins it.
         let (took, taken) = mpsc::channel();
         let taking = thread::spawn(move || {
@@ -4541,6 +4851,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
         let _ = tell.send((taken.recv_timeout(PROMPT / 2), taking));
     });
     let turns = gate.passes.load(Ordering::SeqCst);
+    let received = gate.receives.load(Ordering::SeqCst);
     for turn in 1..=16 {
         gate.step();
         // All three are read while the polling thread waits in its hook, behind the turn's reclaim and ahead of its wait.
@@ -4550,7 +4861,12 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
         assert_eq!(
             (made, returned, passed),
             (turns + turn, turns + turn, turns + turn),
-            "the services, the cleanups and the turns behind step {turn}"
+            "the recovery halves, the cleanup halves and the turns behind step {turn}"
+        );
+        assert_eq!(
+            gate.receives.load(Ordering::SeqCst) - received,
+            turn,
+            "the receives behind step {turn}, one a turn beside the one reclaim"
         );
     }
     let (read, taking) =
@@ -4564,7 +4880,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     assert_eq!(runtime.refused_reports(), 0);
     gate.open();
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
-    // The runtime's whole life: as many services as turns that returned a time, so none more behind the turn that found admission closed, and as many cleanups, one by each turn's poll and none by the reclaim behind it.
+    // The runtime's whole life: as many recovery halves as turns that returned a time, so none more behind the turn that found admission closed, and as many cleanup halves, one by each turn's poll and none by the call behind it.
     let passes = gate.passes.load(Ordering::SeqCst);
     assert_eq!(
         (
@@ -4572,18 +4888,22 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
             gate.returns.load(Ordering::SeqCst)
         ),
         (passes, passes),
-        "the services and the cleanups beside the turns that returned a time"
+        "the recovery halves and the cleanup halves beside the turns that returned a time"
     );
 }
 
-/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and takes nothing of the second at its offer, which it answers as a poisoned burst does, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
-fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
-    // Both invalidates wait in their entries while the gate is shut, so one turn starts both.
+/// Two invalidates of two keys that one turn starts, over a link whose session stands, each with a key and an interval of its own: the transport answers the first INVALIDATE it is offered with an uncertain post and takes nothing of the second at its offer, which it answers as a poisoned burst does, while that frame stands set aside. Returns the key and the interval of each, once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
+fn two_invalidates_meet_a_frame_set_aside(
+    gate: &Gate,
+    handle: &Handle,
+) -> [([u8; 32], u64, u64); 2] {
+    // Both invalidates wait in their entries while the gate is shut, so one turn starts both. Each names a key and an interval of its own.
     let shut = gate.stall();
     gate.uncertain.store(true, Ordering::SeqCst);
     let deadline_us = handle.now_us() + FAR_US;
-    let tickets = [KEY, [0x52; 32]].map(|key| {
-        let submitted = handle.invalidate(key, 5, 5, 0, deadline_us);
+    let asked = [(KEY, 5, 5), ([0x52; 32], 7, 9)];
+    let tickets = asked.map(|(key, low, high)| {
+        let submitted = handle.invalidate(key, low, high, 0, deadline_us);
         submitted.expect("the table takes the invalidate").ticket
     });
     drop(shut);
@@ -4595,11 +4915,12 @@ fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
         0,
         "the premise: an INVALIDATE was refused behind the frame set aside"
     );
+    asked
 }
 
-/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan hands the driver the first as taken and the second as refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan hands the driver the first as taken and the second as refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link. The two invalidates name different keys and intervals, and the frame that the later turn sends carries the key and the interval of the frame that was refused.
 ///
-/// The case rejects a loan that hands the driver a refused send as a taken one: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
+/// The case rejects a loan that hands the driver a refused send as a taken one: the second INVALIDATE then reaches no link, and its ticket ends at its deadline. It rejects a retry that sends another key or another interval for the refused ticket.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4611,11 +4932,29 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
     let handle = runtime.handle();
     // A session stands once a get of the link's owner has its answer.
     assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
-    two_invalidates_meet_a_frame_set_aside(&gate, &handle);
+    let asked = two_invalidates_meet_a_frame_set_aside(&gate, &handle);
     assert_eq!(
         gate.invalidates.load(Ordering::SeqCst),
         2,
         "each ticket puts one INVALIDATE on the link"
+    );
+    // The frame a later turn sent for the refused ticket carries the key and the interval of the frame that was refused.
+    let purges = gate.purges.lock().unwrap().clone();
+    let frames = |taken: bool| -> Vec<_> {
+        let of = |purge: &&Purge| purge.0 == taken;
+        let frame = |purge: &Purge| (purge.1, purge.2, purge.3);
+        purges.iter().filter(of).map(frame).collect()
+    };
+    let (sent, refused) = (frames(true), frames(false));
+    let mut left = sent.clone();
+    left.sort_unstable();
+    assert_eq!(
+        left, asked,
+        "the key and the interval of each INVALIDATE the link took"
+    );
+    assert!(
+        !refused.is_empty() && refused.iter().all(|frame| *frame == sent[1]),
+        "the frames refused behind the frame set aside, {refused:?}, beside the two the link took, {sent:?}"
     );
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
@@ -4678,9 +5017,63 @@ fn the_loan_hands_the_driver_the_burst_s_count_behind_a_frame_set_aside() {
     );
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask still makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer.
+/// NO RECOVERY BEHIND A CLOSED ADMISSION: the transport answers an INVALIDATE with an uncertain post and holds that send, inside its turn, until a stop has closed admission. The turn then publishes, and the recovery half behind it finds a frame set aside and admission closed, so it settles nothing: the transport goes back with its frame set aside, as the port's burst goes back to the one stop of its hand-back. The stop returns its report, and the invalidate, whose one frame the link took, ends `Stopped`. A get is in flight through it all, the owner silent from ahead of its GET: the body's close of the driver hands the transport that get's CANCEL, which meets the frame set aside and is refused as a poisoned burst refuses it, so the link takes no CANCEL and the get ends `Stopped`.
 ///
-/// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends.
+/// The case rejects a loop whose call behind such a turn recovers the port: the test transport's recovery half then settles the frame, where the port's burst would run a restart that the stop waits out, and the close behind it finds the frame settled, so the link takes the get's CANCEL.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_recovery() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // A session stands once a get of the link's owner has its answer.
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    // A get in flight at the stop, whose CANCEL the body's close hands the transport: the gate is shut from ahead of its submit until the INVALIDATE is submitted, so one turn starts the INVALIDATE behind it.
+    let shut = gate.stall();
+    let held = contained::get_in_flight(&handle, &gate);
+    let (tell, told) = mpsc::channel();
+    let probe = handle.clone();
+    *gate.posted.lock().unwrap() = Some(Box::new(move || {
+        let _ = tell.send(());
+        // The send holds its turn until the stop has closed admission, from where a lend is refused `Stopped`.
+        let began = Instant::now();
+        while !matches!(probe.lend(), Err(refused) if refused.cause == Refusal::Stopped) {
+            assert!(began.elapsed() < PROMPT, "the stop closes admission");
+            thread::sleep(Duration::from_micros(200));
+        }
+    }));
+    gate.uncertain.store(true, Ordering::SeqCst);
+    let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + FAR_US);
+    let ticket = submitted.expect("the table takes the invalidate").ticket;
+    drop(shut);
+    (told.recv_timeout(PROMPT)).expect("the INVALIDATE met the uncertain post");
+    // The polling thread stands inside the turn that made the post, so this stop closes admission inside that turn.
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    assert_eq!(
+        gate.cancels.load(Ordering::SeqCst),
+        0,
+        "the CANCELs the link took from the close of the driver behind the frame set aside"
+    );
+    assert_eq!(done(handle.take(held)).outcome(), Outcome::Stopped);
+    assert_eq!(
+        gate.invalidates.load(Ordering::SeqCst),
+        1,
+        "the link took the one INVALIDATE"
+    );
+    assert_eq!(
+        gate.settled.load(Ordering::SeqCst),
+        0,
+        "the frames set aside that a recovery half settled behind a turn whose admission the stop had closed"
+    );
+    assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
+}
+
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer. The one step that sends the INVALIDATE is read by its trail: the link took the put's frame, the cleanup ran, and the link took the INVALIDATE, in that order and inside that one turn.
+///
+/// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends. It rejects a purge that leaves in a later turn whose poll used no header, whose trail holds no frame of the put ahead of the cleanup.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4720,16 +5113,27 @@ fn an_invalidate_offered_behind_a_poll_that_took_the_one_header_leaves_while_the
     }
     let purge = handle.invalidate(KEY, 5, 5, 0, deadline_us);
     let purge = purge.expect("the table takes the invalidate").ticket;
+    // The trail of each step alone: what the transport did in that one turn, in order.
     let mut turns = 0;
-    while purges() == 0 {
+    let sending = loop {
         assert!(
             turns < 8,
             "no INVALIDATE left in eight turns behind its submit, with {} of {FRAGMENTS} PUT DATA frames on the link",
             carried()
         );
+        *gate.trail.lock().unwrap() = Some(Vec::new());
         gate.step();
         turns += 1;
-    }
+        let did = gate.trail.lock().unwrap().take();
+        if purges() != 0 {
+            break did;
+        }
+    };
+    assert_eq!(
+        sending.as_deref(),
+        Some(&[Did::Data, Did::Cleanup, Did::Purge][..]),
+        "what the transport did inside the one step that sent the INVALIDATE: the put's frame took the header, the cleanup returned it, and the INVALIDATE took it"
+    );
     assert!(
         carried() < FRAGMENTS,
         "the INVALIDATE left while the put still had frames to send: {} of {FRAGMENTS} were on the link",
@@ -4782,16 +5186,18 @@ fn a_loan_makes_one_reclaim_behind_a_turn_whatever_the_count_of_polls_that_asked
     let reclaims = std::cell::Cell::new(0);
     let mut counting = Counting(&reclaims);
     let loan = OnLoan::new(&mut counting);
-    loan.reclaim_owed();
+    // A loan whose reclaim comes whole asks nothing of admission.
+    let unasked = || -> bool { unreachable!("the loan asked whether admission is closed") };
+    loan.reclaim_owed(unasked);
     assert_eq!(reclaims.get(), 0, "no poll asked");
     let mut polled = &loan;
     for _ in 0..3 {
         Datagrams::reclaim(&mut polled);
     }
     assert_eq!(reclaims.get(), 0, "the polls of a turn make none");
-    loan.reclaim_owed();
+    loan.reclaim_owed(unasked);
     assert_eq!(reclaims.get(), 1, "the body's call behind the turn");
-    loan.reclaim_owed();
+    loan.reclaim_owed(unasked);
     assert_eq!(reclaims.get(), 1, "a second call with none owed");
 }
 
@@ -4937,6 +5343,7 @@ fn a_start_s_polling_thread_blocks_the_three_write_signals_ahead_of_its_stages_a
     let _live = Live::enter();
     let bound = Bound::new("write-signals");
     let config = bound.config();
+    let (ends, ended) = mpsc::channel();
     let starter = thread::spawn(move || {
         for signal in WRITE_SIGNALS {
             let open = crate::net::serving::only(signal);
@@ -4962,10 +5369,13 @@ fn a_start_s_polling_thread_blocks_the_three_write_signals_ahead_of_its_stages_a
         let serving = turned.recv_timeout(PROMPT);
         let release = runtime.stop().release;
         let behind = write_signals_masked();
-        (given, built.try_recv(), serving, release, behind)
+        let _ = ends.send((given, built.try_recv(), serving, release, behind));
     });
+    // The starter waits one prompt time for its first turn at the most, and its stop is its last call ahead of the send.
+    let ended = ended.recv_timeout(2 * PROMPT);
     let (given, at_the_rig, between_turns, release, behind) =
-        starter.join().expect("the starter's thread returned");
+        ended.expect("the starter's stop returns, and the starter tells what it read");
+    starter.join().expect("the starter's thread returned");
     assert_eq!(
         given, [false; 3],
         "the premise: the starter's mask holds none of the three"
@@ -5032,6 +5442,425 @@ fn a_start_whose_polling_thread_cannot_block_the_write_signals_is_refused_at_its
     let release = release.expect("the stop joined its polling thread");
     let release = release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
+}
+
+/// The sentence that says which program writes a mappings file, behind each line of a file the linked start could read no inventory from.
+const BIND_WRITES: &str =
+    "`kestrike-bind` writes this file when it binds this host's network device";
+
+/// The printed line of a start refused as the configuration's own under the kind of its mappings: what a service's log holds of the refusal.
+fn mappings_line(started: Result<Runtime, StartError>) -> String {
+    match started.err() {
+        Some(refused @ StartError::Config(ConfigError::Mappings(_))) => refused.to_string(),
+        other => panic!("refused as the mappings': {other:?}"),
+    }
+}
+
+/// A mappings path the linked start refuses reads as a sentence that names the path, in four rows: a directory that does not stand, a directory with no `mappings` file, a file that holds no line of a format this build reads, empty or of other text, and a file whose one `format=` line names a format this build does not read, the record of an earlier build. Each is refused as `Config` naming `mappings`, and its text is what a service's log holds of it. The first three files' lines end with the sentence that `kestrike-bind` writes the file; the line of a record of a format this build does not read names that format and the formats the build reads and writes, says that no release and no bind of this host follows on this boot, and has no word of the binder behind it.
+///
+/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a directory that does not stand says anything but that it names no entry, one that names the path of none of the rows, and one that tells the reader of a record of another format that `kestrike-bind` writes the file.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("refused-path");
+    let scene = Scripted::new();
+    let said = |mappings: &Path| {
+        let mut config = bound.config();
+        config.mappings = mappings.to_owned();
+        mappings_line(scene.public(config).0)
+    };
+    let absent = bound.root.join("absent");
+    let empty = bound.root.join("empty");
+    // The rule of owner judges the directory's mode and the file's ahead of the file's text, so the case sets each behind its creation, where the process's umask no longer applies.
+    std::fs::create_dir(&empty).expect("the case's own directory");
+    let private = std::fs::set_permissions(&empty, Permissions::from_mode(0o700));
+    private.expect("the case's own directory");
+    let file = empty.join("mappings");
+    // The system's own words for a file that is not there, read by the case's own open of it.
+    let no_file = std::fs::File::open(&file).expect_err("the directory holds no file");
+    let mut read = vec![said(&absent.join("mappings")), said(&file)];
+    for text in [
+        "",
+        "no inventory\n",
+        "format=3\nan earlier build's record\n",
+    ] {
+        std::fs::write(&file, text).expect("the case's own file");
+        let closed = std::fs::set_permissions(&file, Permissions::from_mode(0o600));
+        closed.expect("the case's own file");
+        read.push(said(&file));
+    }
+    let other_format = format!(
+        "mappings: {file:?}: the file holds no line of a format this build reads; {BIND_WRITES}"
+    );
+    let rows = [
+        format!("mappings: the mappings' directory: {absent:?} names no entry"),
+        format!("mappings: {file:?}: the file cannot be read: {no_file}; {BIND_WRITES}"),
+        other_format.clone(),
+        other_format,
+        format!(
+            "mappings: {file:?}: the file holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it"
+        ),
+    ];
+    assert_eq!(
+        read, rows,
+        "a directory that does not stand, a directory with no file, an empty file, a file of other text, a record of another format"
+    );
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "a refused start reaches no stage"
+    );
+}
+
+/// A refusal of an inventory by the check of the running host reads as a sentence behind the file's path, in each of its three states: a file written on another instance, a file whose record names another boot identity than the host reads now, and a running host whose own boot ID cannot be read. The first names the program that writes the file; the second says that the line clears no release and no bind and names no program; the third stands alone. The claim of the recorded function adds a state over a record of mappings format 5, which states the mark of the function it bound: a function at the recorded address that does not show that mark reads as a sentence of its own, with the way on and no word that a bind writes the file. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage.
+///
+/// The case rejects a start that prints the check's error by its `Debug` form, for a function of another mark as for the three states, one that reads an unreadable host as a file of another boot, one that tells the reader of a file of another boot that `kestrike-bind` writes the file, and one that names the file in none of the three.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_inventory_of_another_host_or_boot_and_an_unread_host_each_read_as_a_sentence_behind_the_path()
+{
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("stale");
+    let scene = Scripted::new();
+    let file = bound.root.join("mappings");
+    let mut other = mappings(false);
+    other.instance = "i-0fffffffffffffff0".into();
+    let mut earlier = mappings(false);
+    earlier.boot = "earlier".into();
+    // A record that states a mark the scratch host's function does not show: the scripted claim is the production one over that host.
+    let mut exchanged = mappings(false);
+    exchanged.marks.eni = Some(crate::bind::InstanceMark::of(u64::MAX));
+    let stale = [
+        (
+            other,
+            format!("the file was written on another instance; {BIND_WRITES}"),
+        ),
+        (
+            earlier,
+            "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them".to_owned(),
+        ),
+        (
+            exchanged,
+            "the record states the inode number of the bound function's directory under /sys/bus/pci/devices, and the function at the recorded address does not show it: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read; the way on is a reboot and a bind behind it, since this start bars every release and bind on this boot".to_owned(),
+        ),
+    ];
+    for (inventory, sentence) in stale {
+        let written = inventory.write(&file);
+        written.expect("the case writes its own inventory");
+        assert_eq!(
+            mappings_line(scene.public(bound.config()).0),
+            format!("mappings: {file:?}: {sentence}")
+        );
+    }
+    let written = mappings(false).write(&file);
+    written.expect("the case writes its own inventory");
+    let unread = hosted_public_start(bound.config(), scene.latch, |script, _| {
+        script.plant.set(Some(bringup_tests::Plant::Unidentified));
+        Box::new(|_| {})
+    });
+    assert_eq!(
+        mappings_line(unread),
+        format!(
+            "mappings: {file:?}: the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot"
+        ),
+        "a state of the host, which a new bind does not correct, names no bind"
+    );
+}
+
+/// The times of a start whose bring-up completed every stage.
+fn came_up() -> Vec<(bringup::Stage, u64)> {
+    bringup_tests::UP.iter().map(|stage| (*stage, 1)).collect()
+}
+
+/// A release held at `stage` behind the release stages `ran`. The cause is formed here, `Expired` at every stage, and is not the cause that stage returns: the arena's release, the registration's undo and an environment's finish over a live registration each return a cause of their own. The lines these rows hold read no cause.
+fn held_at(stage: ReleaseStage, ran: &[ReleaseStage]) -> bringup::Release<Infallible> {
+    Err(bringup::Held {
+        stage,
+        cause: bringup::Cause::Expired,
+        ran: ran.to_vec(),
+    })
+}
+
+/// The ending of a held release's line, behind the stage it is held at: a refused stage or a report that holds a release leaves the network function stopped or never probed, so the hold keeps its memory and the call leaves the process free to end.
+const KEPT: &str = ": the process keeps the memory that release kept for its life, and this call leaves it free to end";
+
+/// A refused stage's line names its stage and its cause and ends by how its release ended: a release that ran to its end; or a release held at a stage, where the process keeps the memory that release kept for its life and the call leaves it free to end, since a refusal that returns leaves the network function stopped or never probed. The rows are refusals formed here: a hold behind the port's stop stage and short of the registration's undo, the same with the stages' times taken, a hold at the undo, a hold behind the undo, a hold at the undo behind a refused attach, a hold behind the undo of a refused attach that took no lease, and two holds behind a start refused ahead of the attach each end in the one held line, by the stage the release is held at alone.
+///
+/// The case rejects a line that leaves out the stage's cause, a line whose ending turns on the stages that ran ahead of the hold or on the stages' times, which a caller may take, a line that tells a process to stay alive behind a refusal that returned, and a start that names the stage's refusal as its source, which a printer of the chain would print twice.
+#[test]
+fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_how_its_release_ended() {
+    let pool = Failure::Driver(DriverError::Client(ClientError::Pool {
+        data_cap: 24,
+        boxes: 16,
+        reserve: 9,
+        ring: 12,
+        batch: 8,
+        data_room: 16_048,
+    }));
+    let short = "the stage Driver refused: the engine client refused its build: the reserve of 9 buffers, `dataplane.reserve`, is below the transport's receive ring of 12 plus one batch, `clients.batch`, of 8";
+    let attach = bringup::Stage::PortAttach;
+    let no_interface = bringup::StartError::PortAttach(DataplaneError::NoEni);
+    let initialization = bringup::StartError::Environment(EnvError::Init(-1));
+    let kept = RegistrationError {
+        step: RegistrationStep::SpdkRegister,
+        code: Some(-12),
+        page: None,
+        retained: true,
+    };
+    let behind_the_driver = |release| StageRefusal {
+        stage: Stage::Driver,
+        cause: pool.clone(),
+        release,
+        times: came_up(),
+    };
+    let behind_the_bring_up = |cause| StageRefusal {
+        stage: Stage::Memory,
+        cause,
+        release: Ok(ReleaseReport {
+            stages: RELEASE.to_vec(),
+        }),
+        times: came_up(),
+    };
+    let no_thread = std::io::ErrorKind::WouldBlock;
+    let rows = [
+        (
+            behind_the_driver(Ok(ReleaseReport {
+                stages: RELEASE.to_vec(),
+            })),
+            format!("{short}; the release ran to its end"),
+        ),
+        (
+            behind_the_driver(held_at(ReleaseStage::ReceivePool, &RELEASE[..2])),
+            format!("{short}; the release is held at ReceivePool{KEPT}"),
+        ),
+        (
+            behind_the_driver(held_at(ReleaseStage::Undo, &RELEASE[..5])),
+            format!("{short}; the release is held at Undo{KEPT}"),
+        ),
+        (
+            StageRefusal {
+                times: Vec::new(),
+                ..behind_the_driver(held_at(ReleaseStage::ReceivePool, &RELEASE[..2]))
+            },
+            format!("{short}; the release is held at ReceivePool{KEPT}"),
+        ),
+        (
+            behind_the_driver(held_at(ReleaseStage::PortClose, &RELEASE[..6])),
+            format!("{short}; the release is held at PortClose{KEPT}"),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Dataplane(attach),
+                cause: Failure::Dataplane(no_interface),
+                release: held_at(
+                    ReleaseStage::Undo,
+                    &[ReleaseStage::CallerStop, ReleaseStage::PortStop],
+                ),
+                times: came_up()[..4].to_vec(),
+            },
+            format!(
+                "the stage Dataplane(PortAttach) refused: PortAttach(NoEni); the release is held at Undo{KEPT}"
+            ),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Dataplane(attach),
+                cause: Failure::Dataplane(bringup::StartError::PortAttach(DataplaneError::NoEni)),
+                release: held_at(
+                    ReleaseStage::EnvironmentFinish,
+                    &[
+                        ReleaseStage::CallerStop,
+                        ReleaseStage::PortStop,
+                        ReleaseStage::Undo,
+                        ReleaseStage::CallerDetach,
+                    ],
+                ),
+                times: came_up()[..4].to_vec(),
+            },
+            format!(
+                "the stage Dataplane(PortAttach) refused: PortAttach(NoEni); the release is held at EnvironmentFinish{KEPT}"
+            ),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Dataplane(bringup::Stage::Registration),
+                cause: Failure::Dataplane(bringup::StartError::Registration(kept)),
+                release: held_at(ReleaseStage::EnvironmentFinish, &[ReleaseStage::PortStop]),
+                times: came_up()[..2].to_vec(),
+            },
+            format!(
+                "the stage Dataplane(Registration) refused: Registration({kept:?}); the release is held at EnvironmentFinish{KEPT}"
+            ),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Dataplane(bringup::Stage::Environment),
+                cause: Failure::Dataplane(initialization),
+                release: held_at(ReleaseStage::ArenaRelease, &[]),
+                times: came_up()[..1].to_vec(),
+            },
+            format!(
+                "the stage Dataplane(Environment) refused: Environment(Init(-1)); the release is held at ArenaRelease{KEPT}"
+            ),
+        ),
+        (
+            behind_the_bring_up(Failure::Budget(EngineBudgetExceeded {
+                limit: 100,
+                used: 60,
+                requested: 50,
+            })),
+            "the stage Memory refused: the budget, `dataplane.engine_bytes`, does not hold the clients' memory: 110 bytes are needed, 60 charged and 50 more, and the limit is 100; the release ran to its end".to_owned(),
+        ),
+        (
+            behind_the_bring_up(Failure::Sources(SourcesError::Capacity)),
+            format!(
+                "the stage Memory refused: a `ReadResponse` buffer is shorter than one fragment, {FRAGMENT_LEN} bytes; the release ran to its end"
+            ),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Thread,
+                cause: Failure::Spawn(no_thread),
+                release: Ok(ReleaseReport::default()),
+                times: Vec::new(),
+            },
+            format!(
+                "the stage Thread refused: the operating system refused the polling thread: {no_thread}; the release ran to its end"
+            ),
+        ),
+    ];
+    let (read, held): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .map(|(refusal, line)| {
+            let read = refusal.to_string();
+            let handed: Box<dyn std::error::Error> = Box::new(refusal.clone());
+            assert_eq!(handed.to_string(), read, "the refusal is an error");
+            let start: Box<dyn std::error::Error> = Box::new(StartError::Stage(Box::new(refusal)));
+            assert!(
+                start.source().is_none(),
+                "a start prints the stage's line as its own and names no source"
+            );
+            assert_eq!(
+                start.to_string(),
+                read,
+                "a start's line of a stage is the stage's"
+            );
+            (read, line)
+        })
+        .unzip();
+    assert_eq!(read, held);
+}
+
+/// A start whose polling thread cannot block its three write signals prints the line of a refused polling thread: the thread's stage, the cause in the words that hold for a creation the operating system refused and for a block it refused alike, with the kind the start gives it, and a release that ran to its end. The refusal is the start's own, through the seam `UNBLOCKED`.
+///
+/// The case rejects a line that says the operating system gave no polling thread, which is false of a thread that ran and was refused its block, and a line that leaves out the kind.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_block_of_the_write_signals_reads_as_a_refused_polling_thread() {
+    let scene = Scripted::new();
+    UNBLOCKED.set(true);
+    let refused = match scene.start(config(), None, None) {
+        Err(refused) => refused,
+        other => panic!(
+            "a thread that cannot block the three refuses its start: {:?}",
+            other.map(drop)
+        ),
+    };
+    let kind = std::io::ErrorKind::Other;
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the stage Thread refused: the operating system refused the polling thread: {kind}; the release ran to its end"
+        )
+    );
+}
+
+/// A stop's report that holds a release prints how that release ended, in the words a refused stage's line ends with: a release that ran to its end, one held at the port's own stop, one held at a pool behind the port's stop stage and short of the registration's undo, one held behind the undo, and a release that ran to its end under a report whose outcome is `Contained`. A report that holds no release, the one a stop gives that returned on a containment's notice, prints the one line of a stop that tells a process to stay alive: the row's report is the containment's cases' own fixture of such a stop.
+///
+/// The case rejects a line that turns on the report's outcome, one that words a held release by the stages that ran ahead of the hold, one that tells a process to stay alive behind a report that holds a release, and one that prints a contained stop's report as a release that ran to its end.
+#[test]
+fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
+    let report = |outcome, release| StopReport {
+        outcome,
+        release: Some(release),
+    };
+    let whole = Ok(ReleaseReport {
+        stages: RELEASE.to_vec(),
+    });
+    let unproven = Outcome::Contained;
+    let rows = [
+        (
+            report(Outcome::Stopped, whole),
+            "the stop's release ran to its end".to_owned(),
+        ),
+        (
+            report(unproven, held_at(ReleaseStage::PortStop, &RELEASE[..1])),
+            format!("the stop's release is held at PortStop{KEPT}"),
+        ),
+        (
+            report(unproven, held_at(ReleaseStage::ReceivePool, &RELEASE[..2])),
+            format!("the stop's release is held at ReceivePool{KEPT}"),
+        ),
+        (
+            report(
+                Outcome::Stopped,
+                held_at(ReleaseStage::ArenaRelease, &RELEASE[..10]),
+            ),
+            format!("the stop's release is held at ArenaRelease{KEPT}"),
+        ),
+        (
+            report(unproven, Ok(ReleaseReport::default())),
+            "the stop's release ran to its end".to_owned(),
+        ),
+        (
+            contained::on_the_notice(),
+            "the stop returned on a containment's notice and joined no thread: every stage the start completed counts as held, and the process and that memory are to stay alive until the host or the device is confirmed contained from outside".to_owned(),
+        ),
+    ];
+    for (report, line) in rows {
+        assert_eq!(report.to_string(), line);
+    }
+}
+
+/// The already-started line says which earlier starts leave a process so, a contained start among them, a refused configuration's line under a start is the configuration's own, which opens with its field, and a contained start's line names the stages the start had completed and tells the process to stay alive, in the words of the kind's own text.
+///
+/// The case rejects an already-started line that names a runtime that ran alone, one that leaves out a contained start, behind which a later start reads this line while the process is to stay alive, a start's line that puts words ahead of a refused configuration's field, a start that names the configuration's refusal as its source, which a printer of the chain would print twice, and a contained start that prints by its `Debug` form, which names the stages and says nothing of what the process is to do.
+#[test]
+fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configuration_keeps_its_own_line()
+ {
+    assert_eq!(
+        StartError::Started.to_string(),
+        "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, a start that was contained, or a start under way; this call took no native step"
+    );
+    let refused = StartError::Config(ConfigError::Recovery);
+    assert_eq!(
+        refused.to_string(),
+        "dataplane.recovery: the deadline of an in-place recovery of the port is zero, and a watched deadline is above zero"
+    );
+    assert!(
+        std::error::Error::source(&refused).is_none(),
+        "a start prints the configuration's line as its own and names no source"
+    );
+    // The value is the one the containment's cases hold a contained start to: the stages ahead of the refusing one.
+    let contained = StartError::Contained {
+        held: bringup_tests::UP[..2].to_vec(),
+    };
+    assert_eq!(
+        contained.to_string(),
+        "the start was contained with the bring-up's stages [Arena, Environment] completed: the call joined nothing, the polling thread may be held for the life of the process, and the process is to stay alive until the host or the device is confirmed contained from outside"
+    );
 }
 
 /// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
@@ -5199,6 +6028,70 @@ fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_star
     });
 }
 
+/// A start that was told a refusal returns that refusal where its polling thread then unwound: the join behind the told refusal forgets the payload of that panic, so a payload whose destructor panics costs the start nothing and its record stays empty.
+///
+/// The case rejects a join that drops the payload, under which the start unwinds with the destructor's panic and `bomb` stands in the record.
+#[test]
+fn a_start_told_a_refusal_forgets_the_payload_of_a_panic_that_ended_its_polling_thread() {
+    let (cause, release) = (
+        Failure::Spawn(std::io::ErrorKind::Other),
+        Ok(ReleaseReport::default()),
+    );
+    let refusal = StartError::stage(Stage::Thread, cause, release, Vec::new());
+    let dropped = Dropped::default();
+    let (tells, bomb) = (refusal.clone(), Bomb(Arc::clone(&dropped)));
+    let start = move || {
+        spawn(Shell::new(Table::new(1, WORD_ONLY), 1), move |_, tell| {
+            tell.send(Err(tells));
+            std::panic::panic_any(bomb)
+        })
+    };
+    let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start)).ok();
+    let returned = started.map(|started| started.err());
+    assert_eq!(
+        (returned, dropped.lock().unwrap().clone()),
+        (Some(Some(refusal)), Vec::new()),
+        "the start returns the refusal it was told and runs no destructor of the payload"
+    );
+}
+
+/// A dropped runtime forgets the payload of a panic that ended its polling thread: over a polling thread that tells its start and then unwinds with a payload whose destructor panics, the drop returns in a body that returns, and in a body that unwinds the body's own panic reaches its catch with its own payload. Neither drop runs the payload's destructor, so each record stays empty. The drop's steps wait for the polling thread's end themselves.
+///
+/// The case runs in a child, since a drop that drops the payload on a thread that unwinds aborts the process: that drop fails the case at the child's end. The first row rejects a drop that forgets the payload only on a thread that unwinds, and both rows reject a drop that drops it inside a catch, which leaves `bomb` in the record.
+#[test]
+fn a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_thread() {
+    const ID: &str = "native::hosted::runtime_tests::a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_thread";
+    const WORDS: &str = "the case's body unwinds with its runtime";
+    crate::exact_child::run(ID, Duration::from_secs(60), || {
+        let row = |unwinds: bool| {
+            let ends = if unwinds { "panics" } else { "returns" };
+            eprintln!("row: the runtime's drop in a body that {ends}");
+            let dropped = Dropped::default();
+            let bomb = Bomb(Arc::clone(&dropped));
+            let started = spawn(Shell::new(Table::new(1, WORD_ONLY), 1), move |_, tell| {
+                tell.send(Ok(Vec::new()));
+                std::panic::panic_any(bomb)
+            });
+            let runtime = started.expect("a polling thread that tells times starts");
+            let body = move || {
+                let _owned = runtime;
+                if unwinds {
+                    std::panic::panic_any(WORDS);
+                }
+            };
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err();
+            let ended =
+                ended.map(|panic| *panic.downcast_ref::<&str>().unwrap_or(&"another payload"));
+            (ended, dropped.lock().unwrap().clone())
+        };
+        assert_eq!(
+            [row(false), row(true)],
+            [(None, Vec::new()), (Some(WORDS), Vec::new())],
+            "each row: the panic its body ended with, the destructors that ran"
+        );
+    });
+}
+
 /// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.
 ///
 /// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds.
@@ -5339,10 +6232,16 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     let kept = text.lines().filter(|line| !line.starts_with("eni."));
     let bytes: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, bytes).expect("the case's own entry");
-    refused("neither device", "Format(\"device\")");
-    for (from, to, field) in REFUSED_VALUES {
+    // A file refused for a field reads as the mappings' own sentence of that field, with the sentence on the program that writes the file: a file that records no device, and each well-formed value the read refuses.
+    let field = |field: &str| {
+        format!(
+            "the file's `{field}` is missing, repeated, unknown or malformed, or holds a value this read refuses; {BIND_WRITES}"
+        )
+    };
+    refused("neither device", &field("device"));
+    for (from, to, named) in REFUSED_VALUES {
         written_with(&entry, from, to);
-        refused(field, &format!("Format({field:?})"));
+        refused(named, &field(named));
     }
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
@@ -5362,6 +6261,33 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
         .expect("the stop joined its polling thread")
         .expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
+}
+
+#[test]
+fn the_public_start_refuses_the_record_of_an_owner_s_interface_ahead_of_every_stage() {
+    let _live = Live::enter();
+    let bound = Bound::new("owners-root");
+    let scene = Scripted::new();
+    let drive = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    drive.write(&bound.root.join("mappings")).unwrap();
+    let owner = bound.root.join("owner.1");
+    std::fs::create_dir(&owner).unwrap();
+    std::fs::set_permissions(&owner, Permissions::from_mode(0o700)).unwrap();
+    let entry = owner.join("mappings");
+    mappings(false).write(&entry).unwrap();
+    let mut config = bound.config();
+    config.mappings = entry.clone();
+    match scene.public(config).0.err() {
+        Some(StartError::Config(ConfigError::Mappings(cause))) => {
+            let line = format!("{entry:?}: the record stands in an owner's directory of the drive");
+            assert!(cause.starts_with(&line), "{cause}");
+        }
+        other => panic!("refused as the configuration's: {other:?}"),
+    }
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 0);
 }
 
 /// The polling thread's core is one the native environment can name. A thread that is allowed a CPU at or above the environment's limit is bound to one CPU below it, the lowest it is allowed where it runs on none below; a thread whose allowed CPUs all lie below the limit keeps them; and a thread with no allowed CPU below the limit is refused at the thread's stage, with an unreadable core's cause and nothing to release. The limit is the case's own: the higher of two CPUs the kernel allows its thread, so the case needs no host of more CPUs than the environment's limit, and the kernel's own reading of the thread's affinity and CPU is what it holds each outcome to.
@@ -5459,4 +6385,84 @@ fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_nam
             "the initialization binds its thread to core {core}; ahead of it the thread was allowed {before:?}"
         );
     });
+}
+
+/// THE FUNCTION IS STOPPED WHERE A START ENDS, for a start that its
+/// environment's stage refused, by what the release shows. A refusal ahead
+/// of the native initialization probed nothing, and the function is not
+/// asked. A refusal behind it whose release stopped nothing owes the ask,
+/// and the start is in reach exactly where that ask fails. An environment
+/// that a refused page hold left live and not ready is released as a start
+/// that attached no port: its release asked the claim's stop at the port's
+/// stop stage, so the function is not asked a second time, and a release
+/// held at that stage is in reach with no ask.
+///
+/// The case rejects a reading that asks the function again behind a
+/// release that asked it, and one that takes a pin refused ahead of the
+/// initialization as probed.
+#[test]
+fn an_environment_s_refusal_asks_the_function_s_stop_once_and_only_behind_its_probe() {
+    use super::super::env::EnvError;
+    use super::super::pin::{PinError, PinStep};
+    use super::runtime::in_reach;
+
+    type Refused = bringup::StartError<String>;
+    let at = |step, code| Refused::Environment(EnvError::Pin(PinError { step, code }));
+    let whole = |stages: &[ReleaseStage]| {
+        Ok(ReleaseReport {
+            stages: stages.to_vec(),
+        })
+    };
+    let (arena, finish) = (ReleaseStage::ArenaRelease, ReleaseStage::EnvironmentFinish);
+    let stopped = whole(&[ReleaseStage::PortStop, finish, arena]);
+    let held = Err(bringup::Held {
+        stage: ReleaseStage::PortStop,
+        cause: bringup::Cause::Unproven,
+        ran: Vec::new(),
+    });
+    let page = || at(PinStep::Page, libc::ENOMEM);
+    // Each row: the refusal, its release, the answer of a stop that fails, and whether the stop was asked.
+    let rows = [
+        (at(PinStep::Posture, 0), whole(&[arena]), false, false),
+        (
+            at(PinStep::Library, libc::ENOSYS),
+            whole(&[arena]),
+            false,
+            false,
+        ),
+        (
+            Refused::Environment(EnvError::Init(-1)),
+            whole(&[arena]),
+            true,
+            true,
+        ),
+        (page(), whole(&[arena]), true, true),
+        (page(), stopped, false, false),
+        (page(), held, true, false),
+    ];
+    for (refused, release, reach, asks) in rows {
+        let asked = std::cell::Cell::new(false);
+        let failing = || {
+            asked.set(true);
+            Err(std::io::Error::other("the function's stop is not shown"))
+        };
+        assert_eq!(
+            (in_reach(Some(&refused), &release, failing), asked.get()),
+            (reach, asks),
+            "{refused:?} behind {release:?}"
+        );
+    }
+}
+
+#[test]
+fn the_loan_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let mut counts = Counts::default();
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    let sent = (&OnLoan::new(&mut counts)).send_counted(&[datagram; 2], &[0, 3]);
+    assert_eq!(sent, Ok(2));
+    assert_eq!(counts.0, [(PeerId(0), 0), (PeerId(0), 3)]);
 }

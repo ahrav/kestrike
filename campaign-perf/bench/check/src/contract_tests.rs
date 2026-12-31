@@ -114,6 +114,16 @@ fn each_kill_bound_holds_the_run_s_limit_the_gate_s_wait_and_the_teardown() {
 }
 
 #[test]
+fn each_retry_budget_is_0_so_a_request_that_a_provider_s_stop_ended_is_not_sent_again() {
+    for contract in CONTRACTS {
+        let rule =
+            "a request that a provider's filter or a safety classifier stopped is not sent again";
+        let retries = number(&project(contract), "retries");
+        assert_eq!(retries, 0, "{contract}/project.toml: {rule}");
+    }
+}
+
+#[test]
 fn the_policy_holds_the_driver_to_each_admission_rule_of_verify() {
     let policy = fs::read_to_string(repository().join("campaign-perf/policy.md")).expect("reads");
     let bullets: Vec<String> = policy

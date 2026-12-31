@@ -167,7 +167,7 @@ fn retired_behind_the_turns(
         epoch: 1,
         put: &[],
     };
-    let (_client_end, owner_end, net) = network(64, 8384, 30, [Faults::default(); 2]);
+    let (_client_end, owner_end, net) = network(64, 8400, 30, [Faults::default(); 2]);
     let bundle = Bundle {
         cache,
         registration,

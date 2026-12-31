@@ -3,12 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use super::evict::{Victim, room_beside};
+use super::extent::PARTS;
 use super::held::{DIRECT_UNITS, Held};
 use super::owner::Pool;
 use super::place::{PlaceLists, REGION_UNITS};
+use super::runs::Ahead;
 use super::slot::Record;
 use super::tables::{SlotState, Tables};
-use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
+use super::word::{self, ABANDONED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
 const SPAN: usize = 2 * DIRECT_UNITS as usize;
 
@@ -81,6 +83,10 @@ fn standing(current: u64, incarnation: u32) -> Standing {
     }
 }
 
+fn returns(current: u64) -> bool {
+    current & STATE != SlotState::Retired.bits() || current & EVICTED != 0
+}
+
 #[derive(Debug)]
 pub(super) struct Window {
     phase: Phase,
@@ -98,10 +104,19 @@ pub(super) struct Window {
     chosen: u128,
     tried: u32,
     rotor: u64,
+    turn: u32,
+    part: Option<u32>,
+    places: [u64; PARTS as usize],
+    opened: Option<u64>,
     rest: u32,
     origin: (u32, u32),
     spared: bool,
     yielding: bool,
+    begun: bool,
+    barren: u64,
+    goes: bool,
+    names: bool,
+    pub(super) ahead: Ahead,
 }
 
 impl Window {
@@ -125,19 +140,43 @@ impl Window {
             chosen: 0,
             tried: 0,
             rotor: 0,
+            turn: 0,
+            part: None,
+            places: [0; PARTS as usize],
+            opened: None,
             rest: 0,
             origin: (0, 0),
             spared: false,
             yielding: false,
+            begun: false,
+            barren: 0,
+            goes: false,
+            names: false,
+            ahead: Ahead::none(),
         }
+    }
+
+    pub(super) fn begun(&self) -> bool {
+        self.phase == Phase::Commit && self.begun
     }
 
     pub(super) fn chosen(&self) -> bool {
         matches!(self.phase, Phase::Commit | Phase::Wait)
     }
 
+    pub(super) fn names_runs(&mut self, names: bool) {
+        self.names = names;
+    }
+
     pub(super) fn resting(&self) -> bool {
         self.phase == Phase::Rest
+    }
+
+    pub(super) fn rested(&mut self) {
+        self.rest = self.rest.saturating_sub(1);
+        if self.rest == 0 {
+            self.end();
+        }
     }
 
     pub(super) fn end(&mut self) {
@@ -176,6 +215,7 @@ impl Window {
     fn span(&mut self, start: u64, len: u32) {
         (self.start, self.len) = (start, len);
         self.origin = (0, 0);
+        self.begun = false;
         self.class = [UNNAMED; SPAN];
         (self.count, self.cursor, self.listed) = (0, 0, 0);
         self.phase = Phase::Pass;
@@ -186,10 +226,11 @@ impl Window {
         self.tried = 0;
         (self.spared, self.yielding) = (false, false);
         self.rest = REST_CALLS;
+        self.barren = 0;
     }
 
-    fn open(&mut self, tables: &mut Tables<'_>, slots: usize, units: u32) {
-        let extents = tables.extents();
+    fn open(&mut self, tables: &mut Tables<'_>, slots: usize, units: u32, again: bool) {
+        let mut extents = tables.extents();
         let payload = extents.payload_units();
         let wide = u64::from(units);
         (self.units, self.payload, self.tried) = (units, payload, 0);
@@ -197,25 +238,102 @@ impl Window {
             self.rest();
             return;
         }
-        let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
-        let (start, len) = span_around(at, run, wide, extents.part_of(at));
+        self.goes = self.ahead.lacks() > 0;
+        if self.goes {
+            (self.part, self.opened) = (None, None);
+            self.forward(tables);
+            return;
+        }
+        let Some(turned) = extents.turn_part(self.turn as usize) else {
+            let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
+            self.part = None;
+            self.opened = None;
+            self.beside((at, run), wide, extents.part_of(at));
+            return;
+        };
+        let part = match self.part {
+            Some(part) if again => part,
+            _ => turned as u32,
+        };
+        let (range, longest) = extents.part_longest(u64::from(part));
+        let opened = self.opened.filter(|_| again && self.part == Some(part));
+        (self.part, self.turn) = (Some(part), part + 1);
+        if let Some((at, run)) = longest
+            && run > 1
+        {
+            self.opened = None;
+            self.beside((at, run), wide, range);
+            return;
+        }
+        let start = match opened {
+            Some(start) => start,
+            None => self.place(part, wide, range),
+        };
+        self.opened = Some(start);
+        self.span(start, units);
+    }
+
+    fn place(&mut self, part: u32, wide: u64, (low, high): (u64, u64)) -> u64 {
+        let place = &mut self.places[part as usize];
+        if *place < low || *place + wide > high {
+            *place = low;
+        }
+        let start = *place;
+        *place = start + wide;
+        start
+    }
+
+    fn beside(&mut self, (at, run): (u64, u64), wide: u64, part: (u64, u64)) {
+        let (start, len) = span_around(at, run, wide, part);
         self.span(start, len);
         let low = (at - start) as u32;
         self.origin = (low, low + run.min(wide) as u32);
     }
 
+    fn forward(&mut self, tables: &mut Tables<'_>) {
+        let wide = u64::from(self.units);
+        if self.rotor.saturating_add(wide) > self.payload {
+            self.rotor = 0;
+        }
+        let extents = tables.extents();
+        let mut start = rotor_span(self.rotor, wide, extents.part_of(self.rotor).1);
+        if start + wide > self.payload {
+            start = 0;
+        }
+        let high = extents.part_of(start).1;
+        let len = (2 * wide - 1).min(high - start) as u32;
+        self.rotor = start + wide;
+        self.span(start, len);
+    }
+
     fn pass_over(&mut self, tables: &mut Tables<'_>, slots: usize) {
         self.tried += 1;
+        if self.goes {
+            self.barren += u64::from(self.units);
+            if self.barren >= self.payload {
+                self.rest();
+                return;
+            }
+            self.yielding |= self.spared && self.tried >= ROUND;
+            self.forward(tables);
+            return;
+        }
         if self.tried >= ROUND {
             if self.spared && !self.yielding {
                 (self.spared, self.yielding) = (false, true);
-                self.open(tables, slots, self.units);
+                self.open(tables, slots, self.units, true);
                 return;
             }
             self.rest();
             return;
         }
         let wide = u64::from(self.units);
+        if let Some(part) = self.part {
+            let range = tables.extents().part_of(self.start);
+            let start = self.place(part, wide, range);
+            self.span(start, self.units);
+            return;
+        }
         if self.rotor.saturating_add(wide) > self.payload {
             self.rotor = 0;
         }
@@ -361,14 +479,15 @@ impl Window {
                     }
                 }
                 Standing::Evictable => evictable |= 1 << index,
-                Standing::InFlight => in_flight |= 1 << index,
-                Standing::Held | Standing::Gone => {}
+                Standing::InFlight if returns(current) => in_flight |= 1 << index,
+                Standing::InFlight | Standing::Held | Standing::Gone => {}
             }
             if current & VISITED != 0 {
                 read |= 1 << index;
             }
         }
         self.spared |= spared;
+        let ahead = self.goes;
         let wide = self.units as usize;
         let mut best: Option<((u64, u32, u32, usize), u128)> = None;
         for position in 0..=self.len as usize - wide {
@@ -384,7 +503,7 @@ impl Window {
                 holders |= 1 << class;
                 false
             });
-            if fixed {
+            if fixed || (ahead && holders == 0) {
                 continue;
             }
             let victims = holders & evictable;
@@ -403,11 +522,15 @@ impl Window {
                 best = Some((cost, holders));
             }
         }
-        let Some((_, holders)) = best else {
+        let Some((cost, holders)) = best else {
             self.pass_over(tables, records.len());
             return;
         };
         (self.chosen, self.victims, self.tried) = (holders, holders & evictable, 0);
+        if ahead {
+            self.rotor = self.start + (cost.3 + wide) as u64;
+            self.barren = 0;
+        }
         self.phase = if self.victims == 0 {
             Phase::Wait
         } else {
@@ -451,6 +574,7 @@ impl Window {
                     if room.is_none_or(|room| u64::from(units) > room) {
                         return Some((Stepped::Allowance, None));
                     }
+                    self.begun = true;
                     let victim = Victim::read(live, slot, holder.incarnation);
                     return Some((Stepped::Named, Some((victim, units))));
                 }
@@ -489,10 +613,13 @@ impl Window {
         let mut scanned = 0;
         loop {
             match self.phase {
-                Phase::Idle => self.open(tables, slots, units),
+                Phase::Idle => self.open(tables, slots, units, false),
                 Phase::Pass => {
+                    if self.goes && scanned >= steps {
+                        return (Stepped::Passing, scanned, None);
+                    }
                     let (read, passed) = self.pass(live, steps - scanned);
-                    scanned += read;
+                    scanned += read.max(usize::from(self.goes));
                     match passed {
                         Passed::Paused => return (Stepped::Passing, scanned, None),
                         Passed::Whole => self.decide(tables, live, held),
@@ -505,6 +632,15 @@ impl Window {
                     }
                 }
                 Phase::Wait => {
+                    let tail = live.suffix_tail.load(Ordering::Acquire);
+                    if (self.goes || self.names || self.ahead.lacks() > 0) && tail > 0 {
+                        self.ahead.named(tail);
+                        self.end();
+                        if self.ahead.lacks() == 0 {
+                            return (Stepped::Waiting, scanned, None);
+                        }
+                        continue;
+                    }
                     if self.in_flight(live) || scanned == steps {
                         return (Stepped::Waiting, scanned, None);
                     }
@@ -516,10 +652,7 @@ impl Window {
                     }
                 }
                 Phase::Rest => {
-                    self.rest = self.rest.saturating_sub(1);
-                    if self.rest == 0 {
-                        self.end();
-                    }
+                    self.rested();
                     return (Stepped::Resting, scanned, None);
                 }
             }

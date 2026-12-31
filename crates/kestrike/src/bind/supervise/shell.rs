@@ -1,7 +1,9 @@
 //! The supervisor's shell: the loop of the parent process that runs the supervisor core of one volume. It
 //! gives the core the events it reads, the clock's readings, each child's end and a stop request, and carries
 //! out each output the core answers with: it starts the next incarnation as its child, forwards a stop to
-//! the running child and exits. It writes the two record files of its state directory as it goes.
+//! the running child and exits. It writes the two record files of its state directory as it goes, and gives
+//! the host agent it built behind its one read a turn in each of its own, which leaves the latest sealed
+//! report in the state directory's report file.
 //!
 //! Invariants owned by this module:
 //!
@@ -45,9 +47,18 @@
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
 //!   status, for each change of its phase and for a `Withdrawn` status under another withdrawal label than
 //!   the child's last line, gives the core the status and keeps of it what the child's
-//!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
+//!   end reads: its phase, and the status itself only where the cell refused it. The withdrawal label of
+//!   a line is that of an entry that is the status's own, by the host agent's rule (`Agent::own_entry` of
+//!   `host::agent`): the link's decoder holds an entry's fields to their tables and not to its status, so a
+//!   status can carry an entry of another volume, shard or tenure, whose label reaches no line and is no
+//!   label of the child's. Such a status is published as it came, and the agent that takes it leaves
+//!   its entry out of each report it seals while the status is fresh and counts it there, at the seal and
+//!   not at the receipt (`entries_refused`). A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
-//!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. A
+//!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. The first
+//!   frame of a child that is refused for its link version is told to the supervision's agent as well, by
+//!   the supervised volume and the incarnation the child was started as (LATEST-INSTALLED of `agent`). A
+//!   status of another shard than the lab store's is dropped as one of another volume is. A
 //!   publication the cell refuses is dropped while the child runs: the child's next status replaces it.
 //! - HAND-OVER-BY-THE-KEEPER: behind an exit by status that the wait returned, the shell gives the keeper,
 //!   as the final status the core's hand-over publishes, the child's newest status only where the cell
@@ -58,12 +69,87 @@
 //!   that count again for a process that has ended. A refused status of such a phase is dropped with its
 //!   child, a final status the owner built under one among them, and the next child's first status states
 //!   the end by its label. A death by signal leaves no status, so no hand-over opens and the cell keeps the
-//!   status it held. For each publish the core asks for, the shell publishes the status the keeper hands
-//!   out for that incarnation, unchanged, and answers with what the cell said. It compares no status with
+//!   status it held. That status is what the child's frames of that turn published; it stands in the cell
+//!   at the wait, and the supervision's agent, where it has one, takes it behind the wait and the reading of
+//!   the end's time. For each
+//!   publish the core asks for, the
+//!   shell publishes the status the keeper hands out for that incarnation, unchanged, and answers with what
+//!   the cell said. It compares no status with
 //!   an exit label: the label of an end is the one the caller's table gives the exit code. Behind an end
 //!   whose label and whose final status differ, an owner whose last status says held and whose exit names
-//!   a fault among them, the cell reads the final status until the next child's first status replaces it,
-//!   and that status carries the end's label.
+//!   a fault among them, the cell reads the final status until the agent's take or the next child's first
+//!   status, and that status carries the end's label.
+//! - AGENT-TURN: where the supervision built an agent (`agent`), the shell gives it a turn behind each
+//!   `poll` of the loop, in a turn with a child behind that child's frames, and a turn ahead of every
+//!   start, once the tick that asks the core for it is due. In the turn that reaps a child the agent's turn
+//!   stands behind the wait and the reading of the end's time and ahead of the end's handing to the core:
+//!   at the wait the cell holds what that turn's frames published, and the time that turn's install takes
+//!   is no part of the child's run as the core reads it. The turn ahead of a start stands ahead of the one
+//!   reading of the clock that the core takes for the start's spacing and for the tick that dates it, so
+//!   the time that turn's install takes is no part of that start's run either. An install of a turn with a
+//!   child that reaps nothing stands inside the reading of a run: it delays the reading of the child's end
+//!   by the time it takes, as every other write of a turn
+//!   does. So such an install can move, by its own length, what the core reads from a run's length
+//!   (`Core::end` of `host::supervise`): its answer to a planned end at the roll's least period of 50 s,
+//!   which backs off nothing behind a run of that length and the first backoff behind a shorter one, and
+//!   its count of ends, which starts over behind a run longer than the restart grace of 60 s. An install of
+//!   a turn with no child, in the loop's rest, stands in no run: behind the reading of the last end's time
+//!   and ahead of the tick that dates the next start. It changes neither run's length nor the backoff the
+//!   core chose. Where an install behind a `poll` runs past the backoff's end it delays that tick by as
+//!   long, and a stop asked meanwhile is read ahead of the tick, so that the successor is not started; an
+//!   install of a due tick's own turn delays the start by as long, and a stop asked meanwhile is read
+//!   behind the start. A wait's error that
+//!   ends the supervision is
+//!   returned behind the agent's turn as well. A turn is the two takes of the cell and, where
+//!   they gave a status, a notice of a child whose statuses are not read stands or the agent's work is
+//!   due, the agent's own turn over what they gave and the notice, and the install of a report it sealed
+//!   (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
+//!   holds when a start falls due, a final status the keeper handed over among them, reaches the
+//!   agent ahead of the successor's first status, which replaces an untaken one in the cell, and the turn
+//!   ahead of the start seals it where a seal is due. A due tick's start comes back from the loop's rest
+//!   with no `poll`, so the due tick's turn is the one take between a hand-over that closed at the
+//!   backoff's end and the successor. That order is the shell's and not the cell's, and the agent rests on
+//!   it: a child's final status reaches the agent ahead of each status of its successor and of the notice of
+//!   a successor whose frames are refused. The turn is the shell's scheduling and gives the core no event: it
+//!   changes no hand-over, and a start, the reading of a stop and a backoff only by the time an install
+//!   takes, as stated above, and what a turn left undone is one line on the error
+//!   stream, said where a seal or an install first fails and again only behind an install that succeeded
+//!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell, and its due
+//!   tick reads the clock once.
+//! - IMAGE-OFF-LOOP: the digest that a child's `start` line states is read on a thread of its own, the one
+//!   worker of the shell's set of helper threads (`kept_threads::Workers`, a set of one), and no open, no
+//!   read of a file's type and no read of the image runs on the thread of the loop. The shell reserves
+//!   that worker once, at the supervision's start, ahead of the record's open and of the first launch
+//!   (`Workers::reserve`): the worker's thread starts with no child running and with the directory's lock
+//!   not yet taken, no job runs to warm it, and where the reserve fails no start tries it again. A start
+//!   makes one attempt at the most. It computes one deadline, [`IMAGE_WAIT`] behind the spawn's return on
+//!   the monotonic clock, and offers the read of its child's image to the worker (`Workers::offer`). The
+//!   offer starts no thread, joins none and waits for none: it takes the set's lock, which no thread but
+//!   the loop's takes, reads the worker's flag and, where the worker stands idle, sends the read on the
+//!   worker's channel, which has no bound. A start that finds the worker inside an earlier start's read,
+//!   that finds no worker since the reserve failed, or that comes to its offer behind its deadline hands
+//!   over no read and states `unread`: one read is outstanding at the most, and none waits behind
+//!   another. A start whose read the worker took waits for the answer up to its deadline, an absolute
+//!   cutoff: the line states the digest only where the shell holds the answer ahead of that instant, and
+//!   `unread` where it does not, a digest that stands ready behind the deadline among them. The answer
+//!   comes over a channel that the start makes and drops at its return, so a read that ends late, an
+//!   earlier start's among them, finds no receiver and reaches no line. The line is the child's first:
+//!   the shell takes no line, no frame and no end of a child ahead of it. While a start waits, the loop
+//!   reads no stop flag, drains neither pipe of its child, takes no status frame and reaps nothing;
+//!   [`IMAGE_WAIT`] states what the child meets meanwhile. The shell
+//!   joins no worker that is inside a read: at the supervision's end such a worker's handle goes to the
+//!   process's list of kept threads, and its thread ends with the process. So a read that never returns
+//!   costs each later start its digest and holds nothing else: the directory's lock, the record, the
+//!   pipes, the cell, the stop and the wait stay with the loop, which a start holds up to its deadline at
+//!   the most. The child's descriptor stays on the loop's thread, as DESCRIPTOR-ONLY asks: the worker is
+//!   given the child's process ID, which names that child while the shell holds it unreaped, and the
+//!   shell reaps no child while it waits.
+//! - UNPLANNED-END-SHOWS-FAULT: behind a child that a signal ended, and behind one that served a tenure and
+//!   ended as a rerun that the caller's table reads as no planned end, the next start's words carry the
+//!   label `fault`. Each later start keeps it behind a start that made no child and behind an exit code that
+//!   keeps its start's label. The core reads the label of the caller's table, so its backoff, its kept
+//!   takeover and the record's `end` line follow that table, and a label `takeover` that the core keeps
+//!   stands in the words.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -73,15 +159,21 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use kept_threads::Workers;
 
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
-use super::child::{Child, LINE_BYTES, Launch, launch};
+use super::agent::Sealer;
+use super::child::{Child, LINE_BYTES, Launch, image, launch};
+use super::keyed;
 use super::record::{Record, Waited};
+use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
-use crate::host::agent::RESTART_GRACE_US;
+use crate::host::agent::{Agent, RESTART_GRACE_US};
 use crate::host::incarnation::OPEN;
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
@@ -89,6 +181,7 @@ use crate::host::supervise::{
     Unpublished,
 };
 use crate::host::time_namespace::{Refused, Source};
+use crate::soak::store::SHARD;
 use crate::storage::{BootClock, ServingClock};
 
 /// The shell's policy sets a 42 s bound on `Terms::run_behind_us`.
@@ -124,6 +217,21 @@ pub const POLICY: Policy = {
 const TURN: Duration = Duration::from_millis(50);
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
+/// The bound on a start's wait for the digest of its child's image: 1 s on the monotonic clock from the
+/// spawn's return, an absolute cutoff (IMAGE-OFF-LOOP). A start takes a digest only where the shell holds
+/// it ahead of that instant: a pass that ends inside the bound gives the digest, and every other leaves
+/// the line `unread`. While a start waits, the loop reads no stop flag, drains neither pipe of the child,
+/// takes no status frame and reaps nothing, and the child runs. Its standard output is a pipe whose read
+/// end alone does not wait, so a child that fills that pipe meanwhile is held in its write until the loop
+/// reads again. Its status pipe waits at neither end and takes a frame whole or refuses it: a frame the
+/// child sends meanwhile stands in the pipe until the loop takes it, and a frame that a full pipe refuses
+/// is not offered again by the owner's relay (ONE-FRAME-A-WRITE of `frames`). A stop request that comes
+/// during the wait is read behind it, as much later, a fortieth of the 40 s behind which the supervisor's
+/// unit ends a supervisor that has not stopped. The wait stands inside the start bound of the policy
+/// ([`START_US`], 10 s up to the receipt of a start's first status), of which it takes a tenth at the most,
+/// and it is as long as the policy's first backoff, so a read that stays out lengthens a restart by no
+/// more than one such backoff.
+pub const IMAGE_WAIT: Duration = Duration::from_secs(1);
 /// The reads of a child's standard output, and of its status pipe, in one turn of the loop.
 const READS: usize = 4;
 /// The reads of a child's standard output behind its end, which take what the child left in the pipe: 256
@@ -164,22 +272,33 @@ pub struct Program<'p> {
 
 /// What one supervision runs over.
 pub struct Supervision<'s> {
-    /// The state directory, which holds the two record files.
+    /// The state directory, which holds the two record files and the report file.
     pub state: &'s Path,
     /// The volume the directory's owner serves, which every line of the record names.
     pub volume: VolumeId,
+    /// The instance of the owner's attachment, as the owner's configuration names it. The shell's one read
+    /// holds the state directory's assignment to it (`keyed`).
+    pub instance: InstanceId,
     pub program: Program<'s>,
     pub policy: Policy,
     /// `Core::new` checks this time namespace source before `Record::open`.
     pub time: &'s Source<'s>,
-    /// The volume's status cell, which takes each status of the running child and each hand-over.
+    /// The volume's status cell, which takes each status of the running child and each hand-over, and from
+    /// which the supervision's agent takes, where it built one (AGENT-TURN). The caller hands it empty: with
+    /// no status in either of its two slots and no count of the statuses refused for their link version. A
+    /// `take` that returns nothing shows the first and not the second, which `take_other_version` reads.
+    /// While the supervision runs the shell alone publishes to the cell and, where the shell built an agent,
+    /// the shell alone takes from it: a status the cell held at the call would be sealed into the report, a
+    /// count it held would be stated as this writer boot's, and a status another taker removed would be
+    /// kept from the report.
     pub cell: &'s StatusCell,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
-    /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
-    /// it, so a writer that takes a line whole or refuses it serves. A line it refuses is dropped. A write
-    /// that blocks holds the loop from its stop flag and from its child for as long, so the caller hands a
-    /// stream that does not.
+    /// The stream that takes the shell's own lines, each offered once and whole in one `write` call, its line
+    /// feed with it, so a writer that takes a line whole or refuses it serves. A line that it refuses, that
+    /// it takes a part of or that it answers as interrupted is dropped: the shell offers no line a second
+    /// time. A write that blocks holds the loop from its stop flag and from its child for as long, so the
+    /// caller hands a stream that does not.
     pub err: &'s mut dyn Write,
 }
 
@@ -242,6 +361,12 @@ pub(super) enum Plant {
     ExitsAheadOfTheEnd,
     /// Launches a child whose hook leaves out the request for a signal at its starter's end.
     AsksNoSignal,
+    /// Keeps the owner lock's guard of the shell's one read across the starts.
+    KeepsTheGuard,
+    /// Builds its agent over the fixture's key and assignment, whatever the shell's one read answered.
+    BuildsUnverified,
+    /// Leaves out the agent's turn of a due tick, ahead of the start that tick asks for.
+    StartsUntaken,
 }
 
 #[cfg(test)]
@@ -250,18 +375,37 @@ thread_local! {
     /// The descriptors of the children a planted shell left unreaped, for its control to reap.
     pub(super) static LEFT: std::cell::RefCell<Vec<std::os::fd::OwnedFd>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// What the reader answered each read that a shell of the calling thread offered it, in the offers'
+    /// order: `Ok` for a read it took, and the kind of its refusal.
+    pub(super) static OFFERS: std::cell::RefCell<Vec<Result<(), io::ErrorKind>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Runs the supervision of one volume to its end: a stop request carried out, or the volume's last end
 /// under this supervisor, each with every child reaped.
 ///
-/// The calling process owes the shell three things. It calls from the thread it runs on to its end, since
+/// Behind the supervisor's lock and ahead of its first start, the shell makes its one read of the state
+/// directory's host key and assignment under the owner lock (`keyed`) and builds its host agent from them
+/// (`agent`). A refusal of the read or of the construction leaves the supervision with no agent and is
+/// said in one line on the error stream; the supervision then runs as it does with one, and seals nothing.
+///
+/// The calling process owes the shell five things. It calls from the thread it runs on to its end, since
 /// the kernel's signal to a child at its starter's end is tied to that thread. It leaves `SIGCHLD` neither
 /// ignored nor set with `SA_NOCLDWAIT`, and reaps no child of its own but through this call: the shell opens
 /// a child's descriptor by the process ID the spawn returned, which names that child only while nothing
 /// else has reaped it, and under either setting the kernel releases a process's children at their ends, so
-/// that the shell could not read them. And it hands an error stream that does not block
-/// ([`Supervision::err`]).
+/// that the shell could not read them. It hands an error stream that does not block
+/// ([`Supervision::err`]). It hands the volume's cell with no status in either slot and no count of
+/// refused statuses, and leaves it to the shell
+/// ([`Supervision::cell`]). And it ignores or blocks `SIGXFSZ` ahead of the call, as
+/// `native::ignore_write_signals` does for a process: the shell appends to its record, replaces the open
+/// file and installs the report on the calling thread, and under the signal's default action a write at
+/// the process's file size limit ends the process where the shell would say the write's error. A caller
+/// that blocks the signal and does not ignore it keeps the block for the calling thread's life, or takes
+/// the pending signal ahead of its unblock: a write at the limit under a blocked signal leaves the signal
+/// pending on that thread, and at the unblock its default action ends the process in place of the caller's
+/// own exit status. The shell
+/// sets no action of that signal, and a child it starts inherits an ignored one.
 ///
 /// # Errors
 ///
@@ -275,6 +419,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
     let Supervision {
         state,
         volume,
+        instance,
         program,
         policy,
         time,
@@ -283,12 +428,17 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         err,
     } = supervision;
     let core = Core::new(policy, None, time).map_err(Failed::TimeNamespace)?;
+    // IMAGE-OFF-LOOP: the reader's one thread starts here, ahead of the record's open and of the first
+    // launch, so that no start starts a thread. A reserve that fails leaves the set empty: each start then
+    // finds no idle worker and states `unread`, and none tries the reserve again.
+    let reader = Workers::new("supervisor-image", 1);
+    let _ = reader.reserve();
     let record = match Record::open(state, volume) {
         Ok(Some(record)) => record,
         Ok(None) => return Err(Failed::Supervised),
         Err(error) => return Err(Failed::Record(error)),
     };
-    let shell = Shell {
+    let mut shell = Shell {
         core,
         keeper: Unpublished::new(),
         record,
@@ -298,12 +448,28 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         err,
         clock: BootClock::default(),
         read_us: 0,
+        reader,
         child: None,
         wake: None,
         spaced: false,
         forward: false,
+        faulted: false,
         last: None,
+        sealer: None,
     };
+    // The one read of `keyed`, behind the supervisor's lock and ahead of the first start, and the agent's
+    // construction behind it. A refusal of either is said in one line and changes no start, backoff or
+    // stop.
+    let read = keyed::read(shell.record.state(), state, (instance, volume));
+    #[cfg(test)]
+    let read = match PLANT.get() {
+        Some(Plant::BuildsUnverified) => Ok(super::tests::fixture_pair()),
+        _ => read,
+    };
+    match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time)) {
+        Ok(sealer) => shell.sealer = Some(sealer),
+        Err(refused) => shell.say(format_args!("agent none: {refused}")),
+    }
     shell.run(stop)
 }
 
@@ -332,6 +498,8 @@ struct Shell<'s> {
     clock: BootClock,
     /// The clock's last reading, which a refused read repeats.
     read_us: u64,
+    /// The one thread that reads a child's image (IMAGE-OFF-LOOP).
+    reader: Workers,
     /// The child that runs.
     child: Option<Child>,
     /// The time of the tick the core asked for.
@@ -340,8 +508,11 @@ struct Shell<'s> {
     spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
+    faulted: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
+    /// The supervision's agent, where its one read and the agent's construction passed (AGENT-TURN).
+    sealer: Option<Sealer>,
 }
 
 impl Shell<'_> {
@@ -412,9 +583,28 @@ impl Shell<'_> {
         self.read_us
     }
 
-    /// Hands `line` to the shell's error stream whole, its line feed with it, in one call.
+    /// Offers `line` to the shell's error stream once, whole and with its line feed, in one `write` call,
+    /// and drops the stream's answer: an error, `Interrupted` among them, and a part taken offer the line
+    /// no second time, where `write_all` would offer it again for as long as the stream answers
+    /// `Interrupted` and would hold the turn that said the line.
     fn say(&mut self, line: impl fmt::Display) {
-        let _ = self.err.write_all(format!("{SAID}{line}\n").as_bytes());
+        let _ = self.err.write(format!("{SAID}{line}\n").as_bytes());
+    }
+
+    /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
+    /// agent's question to the record whether a reset emptied it (ERASED-ON-RESET of `agent`), the agent's
+    /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
+    /// left undone is said and changes nothing else.
+    fn turn(&mut self) {
+        if self.sealer.is_none() {
+            return;
+        }
+        let now_us = self.now_us();
+        let (cell, record) = (self.cell, &mut self.record);
+        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(cell, record, now_us));
+        if let Some(Err(unsealed)) = turned {
+            self.say(unsealed);
+        }
     }
 
     /// Reports a line of the record that the record refused or did not take whole.
@@ -444,9 +634,15 @@ impl Shell<'_> {
         }
     }
 
-    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child and writes
-    /// the record's `start` line, or answers a launch that made no child with that start's end
-    /// (ONE-END-A-START).
+    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child, takes the
+    /// digest of the image it runs from the shell's reader ([`Shell::image`]) and writes the record's `start`
+    /// line, or answers a launch that made no child with that start's end (ONE-END-A-START). A child whose
+    /// digest the shell did not hold inside [`IMAGE_WAIT`] of its spawn's return is supervised as every
+    /// other: its line states `unread` in the digest's place. The spawn is not held back for the digest,
+    /// and the start makes one attempt at it at the most, which ends at that bound's cutoff. The order is
+    /// the spawn, the attempt with its wait, the clock's reading for the line's `at_us`, the lookup of the
+    /// tick the child's process started in, and the append. So the line's time is read behind the wait
+    /// and ahead of that lookup and of the write, and the wait counts inside the policy's start bound.
     ///
     /// # Errors
     ///
@@ -457,15 +653,20 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
+        let shown = match ended {
+            None | Some(Ended::Rerun) if self.faulted => Some(Ended::Fault),
+            ended => ended,
+        };
+        let words = |status: RawFd| (self.program.words)(incarnation, shown, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
+                let image = self.image(&child);
                 let at_us = self.now_us();
                 let started = leader_start_tick(Path::new("/proc"), child.pid);
                 let mut command = vec![self.program.path.as_os_str().to_owned()];
                 command.extend(child.words.iter().cloned());
-                let written =
-                    (self.record).started(incarnation, at_us, (child.pid, started), &command);
+                let process = (child.pid, started, image);
+                let written = (self.record).started(incarnation, at_us, process, &command);
                 self.noted(written, "start");
                 self.child = Some(child);
                 Ok(None)
@@ -475,11 +676,39 @@ impl Shell<'_> {
                     "incarnation {} did not start, and no child stands: {error}",
                     incarnation.get()
                 ));
+                self.cell.start_ended_unsent();
                 let now_us = self.now_us();
                 Ok(self.end(incarnation, now_us, (ended, false), None))
             }
             Launch::Partial { pid, error } => Err(Failed::Partial { pid, error }),
         }
+    }
+
+    /// The digest of `child`'s image for its `start` line (IMAGE-OFF-LOOP). The call computes one deadline,
+    /// [`IMAGE_WAIT`] behind the child's spawn, and makes one attempt at the most. Where the deadline has
+    /// passed it offers no read. Otherwise it offers the read to the reader's one worker, by a call that
+    /// starts no thread and waits for none (`Workers::offer`), and takes the answer only where it holds
+    /// it ahead of the deadline ([`taken`]). `None` where the deadline had passed at the offer; where no
+    /// worker stood idle, the worker being inside an earlier start's read or its thread not having started
+    /// at the supervision's start; where the read gave no digest; and where the shell held no answer ahead
+    /// of the deadline: an answer that comes later finds its channel closed and is dropped.
+    fn image(&self, child: &Child) -> Option<[u8; 32]> {
+        let deadline = child.spawned + IMAGE_WAIT;
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let (answer, answered) = mpsc::sync_channel(1);
+        let pid = child.pid;
+        let read = move || {
+            let _ = answer.send(image(pid));
+        };
+        let offered = self.reader.offer(read);
+        #[cfg(test)]
+        OFFERS.with_borrow_mut(|offers| {
+            offers.push(offered.as_ref().map(|_| ()).map_err(io::Error::kind))
+        });
+        offered.ok()?;
+        taken(&answered, deadline)
     }
 
     /// Sends the running child the core's forwarded stop through its descriptor (DESCRIPTOR-ONLY). A child
@@ -498,7 +727,11 @@ impl Shell<'_> {
     }
 
     /// One turn with no child: the tick the core asked for once its time has come, or the first tick of an
-    /// idle core, and otherwise a sleep to that time, a turn at most.
+    /// idle core, each behind the agent's turn, and otherwise a sleep to that time, a turn at most, and the
+    /// agent's turn behind it (AGENT-TURN). The core gets the clock's reading behind the agent's turn, for
+    /// the spacing of the start and for the tick that dates it, so the time that turn's install takes is no
+    /// part of the child's run. A supervision with no agent has no such turn, and its tick takes the reading
+    /// the rest began with.
     fn rest(&mut self) -> Result<Option<Output>, Failed> {
         let now_us = self.now_us();
         let due = match self.wake {
@@ -507,6 +740,15 @@ impl Shell<'_> {
         };
         if due {
             self.wake = None;
+            #[cfg(test)]
+            let untaken = PLANT.get() == Some(Plant::StartsUntaken);
+            #[cfg(not(test))]
+            let untaken = false;
+            if !untaken {
+                self.turn();
+            }
+            let agent = self.sealer.is_some();
+            let now_us = if agent { self.now_us() } else { now_us };
             self.spaced = self.core.spaced(now_us);
             if let Some(output) = self.core.step(Event::Tick { now_us }) {
                 return Ok(Some(output));
@@ -516,11 +758,14 @@ impl Shell<'_> {
             Duration::from_micros(at_us.saturating_sub(now_us)).min(TURN)
         });
         descriptor::poll::<0>([], left).map_err(Failed::Poll)?;
+        self.turn();
         Ok(None)
     }
 
     /// One turn with `child` running: a forward that is still owed, a `poll` of its descriptor, its
-    /// standard output and its status pipe for a turn at most, its lines and its frames, and its end once
+    /// standard output and its status pipe for a turn at most, its lines and its frames, the agent's turn
+    /// behind them (AGENT-TURN), which in the turn that reaps the child stands behind the wait and the
+    /// reading of the end's time, and the child's end once
     /// the wait through its descriptor returns its status (REAPED-BEFORE-NEXT). A child whose descriptor
     /// reads ended writes no further frame, so the frames it left are taken ahead of that wait, [`DRAIN`]
     /// reads at most. Behind the wait the shell takes what the child left in its standard output,
@@ -537,7 +782,9 @@ impl Shell<'_> {
         );
         let [ended, _, _] = polled.map_err(Failed::Poll)?;
         self.heard(&mut child, READS);
-        if let Some(output) = self.framed(&mut child, if ended { DRAIN } else { READS }) {
+        let framed = self.framed(&mut child, if ended { DRAIN } else { READS });
+        if let Some(output) = framed {
+            self.turn();
             self.child = Some(child);
             return Ok(Some(output));
         }
@@ -551,11 +798,13 @@ impl Shell<'_> {
             true => match descriptor::wait(&child.descriptor, false) {
                 // An interrupted wait that does not block read nothing: the turn pauses and waits again.
                 Err(interrupted) if interrupted.kind() == io::ErrorKind::Interrupted => None,
-                waited => waited.map_err(Failed::Wait)?,
+                // Any other error ends the supervision, behind the agent's turn over this turn's frames.
+                waited => waited.inspect_err(|_| self.turn()).map_err(Failed::Wait)?,
             },
             false => None,
         };
         let Some(status) = status else {
+            self.turn();
             if ended {
                 descriptor::poll::<0>([], PAUSE).map_err(Failed::Poll)?;
             }
@@ -565,9 +814,10 @@ impl Shell<'_> {
             }
             return Ok(None);
         };
-        // The end's time is the reading right behind the wait: what the drain writes is no part of the
-        // child's run, and the core counts its backoff from this time.
+        // The end's time is the reading right behind the wait: what the agent's turn installs and what the
+        // drain writes is no part of the child's run, and the core counts its backoff from this time.
         let ended_us = self.now_us();
+        self.turn();
         if self.heard(&mut child, DRAIN) {
             let at_us = self.now_us();
             let bound = DRAIN * LINE_BYTES;
@@ -592,6 +842,13 @@ impl Shell<'_> {
                     ));
                     continue;
                 }
+                Ok(status) if status.shard.get() != SHARD => {
+                    self.say(format_args!(
+                        "a status of shard {} is dropped: the lab store's shard is {SHARD}",
+                        status.shard.get()
+                    ));
+                    continue;
+                }
                 Ok(status) if status.incarnation != running => {
                     self.say(format_args!(
                         "a status of incarnation {} is dropped: the child runs as incarnation {}",
@@ -605,8 +862,12 @@ impl Shell<'_> {
                     let versioned = refused == LinkError::Version;
                     if versioned {
                         self.cell.count_other_version();
+                        self.cell.start_sent();
                         if std::mem::replace(&mut child.versioned, true) {
                             continue;
+                        }
+                        if let Some(sealer) = &mut self.sealer {
+                            sealer.unread(volume, running);
                         }
                     }
                     let counted = match versioned {
@@ -624,8 +885,11 @@ impl Shell<'_> {
             };
             // The cell takes the status ahead of the record's line, so a reader that finds the line knows
             // the publication was tried.
+            self.cell.start_sent();
             let taken = self.cell.publish(*status);
-            let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
+            // The record states a cause only where the entry is the status's own: the cell holds the
+            // status as it came, and the agent that takes it judges the entry by the same rule.
+            let withdrawal = Agent::own_entry(&status).and_then(|entry| entry.withdrawal);
             // A later retirement trigger replaces a withdrawn tenure's cause while its phase stays
             // `Withdrawn`, so a status of that phase under another label than the record's last line is a
             // line of its own.
@@ -638,6 +902,9 @@ impl Shell<'_> {
                 child.withdrawal = withdrawal.filter(|_| status.phase == Phase::Withdrawn);
             }
             child.phase = Some(status.phase);
+            if let Some(own) = Agent::own_entry(&status) {
+                child.reports_late = own.reports_late;
+            }
             let output = self.core.step(Event::status(&status));
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);
@@ -674,13 +941,21 @@ impl Shell<'_> {
     /// the record's `end` line and gives the core the end. An exit code names the label the caller's table
     /// gives it and leaves the child's newest status as its final one where the cell refused that status
     /// and its phase ends an incarnation's publications; a death by signal names no label and leaves no
-    /// status (HAND-OVER-BY-THE-KEEPER).
+    /// status (HAND-OVER-BY-THE-KEEPER). What the next start's words show is UNPLANNED-END-SHOWS-FAULT's.
     fn ended(&mut self, mut child: Child, status: ExitStatus, now_us: u64) -> Option<Output> {
+        if child.phase.is_none() && !child.versioned {
+            self.cell.start_ended_unsent();
+        }
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
+                let served = matches!(self.core.state(), State::Running { served: true, .. });
+                let unplanned = exited.label == Some(Ended::Rerun) && !exited.planned && served;
+                let kept = (self.program.exited)(code, Some(Ended::Fault)).label;
+                self.faulted = unplanned || self.faulted && kept == Some(Ended::Fault);
                 if exited.last {
                     self.last = Some(code);
+                    self.cell.starts_rest();
                 }
                 let left = child.unpublished.take();
                 let handed = left.filter(|left| ends_publications(left.phase));
@@ -688,9 +963,13 @@ impl Shell<'_> {
             }
             None => {
                 let signal = status.signal().unwrap_or_default();
+                self.faulted = true;
                 (Waited::Signal(signal), (None, false), None)
             }
         };
+        let at_us = self.now_us();
+        let written = (self.record).counts(child.incarnation, at_us, child.reports_late);
+        self.noted(written, "counts");
         let written = self
             .record
             .ended(child.incarnation, now_us, waited, ended.0);
@@ -698,6 +977,24 @@ impl Shell<'_> {
         self.forward = false;
         self.end(child.incarnation, now_us, ended, unpublished)
     }
+}
+
+/// The answer of a read of a child's image, taken from `answered` only where the calling thread holds it
+/// ahead of `deadline`, an absolute cutoff on the monotonic clock. The call waits for the answer for what
+/// is left up to that instant and reads the clock again behind the answer's receipt. `None` where the read
+/// gave no digest, where no answer came by the deadline, and where the deadline had passed when the call
+/// came or when the call held the answer: a digest that stands ready in the channel behind the deadline
+/// is not taken from it, and one that the call received behind the deadline is discarded.
+pub(super) fn taken(
+    answered: &mpsc::Receiver<Option<[u8; 32]>>,
+    deadline: Instant,
+) -> Option<[u8; 32]> {
+    let left = deadline.checked_duration_since(Instant::now())?;
+    if left.is_zero() {
+        return None;
+    }
+    let digest = answered.recv_timeout(left).ok().flatten()?;
+    (Instant::now() < deadline).then_some(digest)
 }
 
 /// Whether a status of `phase` is one behind which its incarnation publishes no sample of a running owner:

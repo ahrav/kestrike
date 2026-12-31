@@ -14,6 +14,8 @@ use std::mem::{offset_of, size_of};
 
 use spdk_sys as sys;
 
+use super::parts::Shares;
+
 /// Bytes in one Identify data structure.
 pub const IDENTIFY_LEN: usize = 4096;
 
@@ -433,6 +435,7 @@ pub struct QueueGrant {
     /// Commands one queue pair holds accepted at once.
     pub commands: u32,
     pub pairs: u32,
+    pub part: u32,
 }
 
 /// The device a driver attached, as the binding recorded it and attach
@@ -461,6 +464,24 @@ pub struct AttachFacts {
     pub block_write: BlockWrite,
     /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.
     pub read_share: ReadShare,
+}
+
+impl AttachFacts {
+    pub fn part_grant(&self) -> Option<((u32, u32), u32)> {
+        super::shape::AttachShape::part_bytes(self.kind)?;
+        let queue = self.identify.queue()?;
+        let write = match self.identify.shares {
+            Some(_) => self.identify.transfer.command,
+            None => queue.part,
+        };
+        Some(((queue.part, write), queue.commands))
+    }
+
+    pub(crate) fn open_writes(&self) -> u32 {
+        self.identify
+            .shares
+            .map_or(u32::MAX, |shares| shares.writes)
+    }
 }
 
 /// `ReadShare` determines whether fill writes may borrow idle read slots.
@@ -498,6 +519,7 @@ pub struct IdentifySnapshot {
     decoded: Result<IdentifyFacts, IdentifyMalformed>,
     transfer: TransferLimits,
     queue: Option<QueueGrant>,
+    shares: Option<Shares>,
 }
 
 impl IdentifySnapshot {
@@ -509,6 +531,7 @@ impl IdentifySnapshot {
             decoded,
             transfer,
             queue: None,
+            shares: None,
         }
     }
 
@@ -518,6 +541,14 @@ impl IdentifySnapshot {
 
     pub fn queue(&self) -> Option<QueueGrant> {
         self.queue
+    }
+
+    pub(crate) fn share(&mut self, shares: Option<Shares>) {
+        self.shares = shares;
+    }
+
+    pub(crate) fn shares(&self) -> Option<Shares> {
+        self.shares
     }
 
     pub fn raw(&self) -> &IdentifyRaw {

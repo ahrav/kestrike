@@ -25,10 +25,39 @@ use super::Duties;
 use crate::failover::report::{Ended, Observed, Phase, RecoveryStatus};
 use crate::failover::serving::{Event, State};
 use crate::net::{Datagrams, Owner};
-use crate::storage::store::{Store, WatermarkLog};
+use crate::storage::store::{CallTimes, SLOW_CALL_US, Store, WatermarkLog};
 use crate::storage::{Disk, Platform};
 
 pub const STATUS_US: u64 = 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorePace {
+    /// `silent` counts asks that reached the short deadline without an answer.
+    pub silent: u64,
+    pub calls: Option<CallTimes>,
+}
+
+impl std::fmt::Display for StorePace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let silent = self.silent;
+        write!(
+            f,
+            "store calls: asks with no answer at the short deadline {silent}, "
+        )?;
+        let slow_ms = SLOW_CALL_US / 1_000;
+        match self.calls {
+            Some(CallTimes { slow, longest_us }) => write!(
+                f,
+                "calls over {slow_ms} ms {slow}, longest call of the last hour {} ms",
+                longest_us / 1_000
+            ),
+            None => write!(
+                f,
+                "calls over {slow_ms} ms unread, longest call of the last hour unread"
+            ),
+        }
+    }
+}
 
 /// The link an owner process publishes its status to and drains its inbox from.
 pub struct Linked<'l> {
@@ -129,7 +158,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// neither a foreign nor a duplicate record: a clean result would claim that no other record is listed. `alarm`
     /// is the client's alarm after the last adopted lane job, and `store` that copy's tally gain over the baseline
     /// taken when the tenure open started; each is unavailable before its sources exist. `roll_due` is unavailable
-    /// until a suffix step sampled the signals, unless a capture refusal set it. `publication_due` reads true while
+    /// until a suffix step sampled the signals, unless [`Duties::roll_due`] returns true. `publication_due` reads true while
     /// the capture holds a publication due and otherwise the publication bit of the last step's signal, so it is
     /// unavailable while the capture holds none due and the last step sampled no signal.
     pub fn observed(&self) -> Observed {
@@ -138,7 +167,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             enumeration: self.enumeration,
             alarm: monitors.map(|monitors| monitors.alarm),
             store: (self.baseline.zip(monitors))
-                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline)),
+                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline.outcomes)),
+            store_silent: (self.baseline.zip(monitors))
+                .map(|(baseline, monitors)| monitors.silent.saturating_sub(baseline.silent)),
             recovery: (self.linking.as_ref()).and_then(|linking| linking.linked.recovery),
             captures: self.captures(),
             quarantine: self.quarantine(),
@@ -168,6 +199,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             true => Some(true),
             false => self.due.map(|due| due.publication),
         }
+    }
+
+    /// `None` before the lane has adopted a completion that carries its monitors.
+    pub fn store_pace(&self) -> Option<StorePace> {
+        let monitors = self.lane.monitors()?;
+        Some(StorePace {
+            silent: monitors.silent,
+            calls: monitors.calls,
+        })
     }
 
     /// The latest `Request` the inbox delivered and no call took yet; a later delivery replaces an untaken one. Duties
@@ -246,7 +286,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// tenure when the owner's state names an exit ([`serve::ended`](super::super::serve::ended)), as the serving
     /// loop reads it after the duties. The period, phase and exit test reads the turn's time, the serving machine's
     /// state and the owner's loss, poison and closed-transport flags and its volume's metadata outcome, so a turn
-    /// between statuses returns from it. A turn that builds a
+    /// between statuses returns from it. The period is due on the turn's sample, and a status of the period can
+    /// come one turn late (TURN-SAMPLE in `duties.rs`). A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].

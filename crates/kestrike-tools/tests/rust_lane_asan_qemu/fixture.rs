@@ -11,7 +11,7 @@ use kestrike_tools::python::hexdigest;
 use super::*;
 use crate::pre_push_checks::push::Run;
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{cancel::cancel, receipt::credit_command};
+use crate::rust_lane::{ASKED_OVER, asked_over, cancel::cancel, receipt::credit_command};
 use crate::rust_lane_hosts::uname;
 use crate::rust_lane_workflows::workflow::job_lane_commands;
 
@@ -209,7 +209,7 @@ impl Fixture {
         let stub = format!(
             concat!(
                 "#!/usr/bin/env bash\n",
-                "[ \"$PKG_CONFIG_LIBDIR\" = \"$SPDK_PKG_CONFIG_PATH\" ] || exit 1\n",
+                "{5}",
                 "case \" $* \" in\n",
                 "  *' --variable=includedir spdk_nvme '*) ;;\n",
                 "  *' --variable=includedir libdpdk '*) echo {0} ;;\n",
@@ -223,8 +223,12 @@ impl Fixture {
             asan,
             first,
             core,
+            ASKED_OVER,
         );
         executable(&lane.bin().join("pkg-config"), &stub);
+        // Every step but `qemu` asks over the lane's own `SPDK_PKG_CONFIG_PATH`, also a step that
+        // another fixture starts over this install.
+        asked_over(lane, &lane.path("pkgconfig"));
         // The lane takes an install as an ASan install by the words of the answer alone. This
         // `grep` fails the lookup of `-lasan` as a whole line, with status 2, and hands every
         // other search to the program behind its own directory, so a lane that asked a `grep`
@@ -312,7 +316,19 @@ impl Fixture {
         success(&self.lane.run(ar));
     }
 
+    /// Names to the stand-in `pkg-config` the metadata directory that the step `step` asks over:
+    /// the `qemu` step asks over the install its artifact reference names, and every other step
+    /// over the lane's `SPDK_PKG_CONFIG_PATH`.
+    fn asked(&self, step: &str) {
+        let over = match step {
+            "qemu" => "install/lib/pkgconfig",
+            _ => "pkgconfig",
+        };
+        asked_over(&self.lane, &self.lane.path(over));
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
+        self.asked(args[0]);
         let mut command = self.lane.lane(&self.root, Path::new(SCRIPT), args);
         command
             .env("HOME", self.lane.path("home"))
@@ -342,6 +358,7 @@ impl Fixture {
     }
 
     pub fn cancel(&self, job: &str, env: &[(&str, OsString)]) -> String {
+        self.asked(job);
         let workflow = read(WORKFLOW);
         let commands = job_lane_commands(&workflow, job)
             .unwrap_or_else(|refusal| panic!("the workflow's lane steps: {refusal}"));

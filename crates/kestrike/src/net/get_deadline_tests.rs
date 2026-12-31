@@ -2,7 +2,7 @@
 //!
 //! One peer sends [`GETS`] GETs for the same [`OBJECT`]-byte extent, all with the same wait.
 //!
-//! The object uses 31 DATA frames (261,206 wire bytes). The owner budgets for [`RECORD`] bytes, including sector rounding: 32 frames (261,952 wire bytes). At [`Shaper::FLOOR`], 20 ms fits 38 GETs under either calculation; 100 ms fits all [`GETS`].
+//! The object uses 31 DATA frames (261,206 wire bytes). The owner budgets for [`RECORD`] bytes, including sector rounding: 32 frames (261,952 wire bytes). A GET's header states the client's wait rounded up to a whole millisecond, and the admission counts 1.6 ms less than the header states. At [`Shaper::FLOOR`], the 18.4 ms counted of 20 fit 35 GETs under either calculation; the 98.4 counted of 100 fit all [`GETS`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,6 +27,7 @@ use super::packet::PacketPool;
 use super::parked_tests::{NAME, drive, open_upload};
 use super::put_tests::Scene;
 use super::requests::{RequestId, RequestTable};
+use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig};
 use super::serve_tests::{CONFIG, Core, get, payload as serve_bytes, session};
 use super::served::Request;
@@ -45,13 +46,13 @@ const fn wire(payload: u64) -> u64 {
     payload + payload.div_ceil(FRAGMENT_LEN as u64) * FRAME
 }
 
-/// `fit` counts whole GETs at [`Shaper::FLOOR`] using the owner's record-size wire bound.
+/// `fit` counts whole GETs at [`Shaper::FLOOR`] in 1.6 ms less than `wait_us`, using the owner's record-size wire bound.
 const fn fit(wait_us: u64) -> u64 {
-    Shaper::FLOOR * wait_us / 1_000_000 / wire(RECORD)
+    Shaper::FLOOR * (wait_us - 1_600) / 1_000_000 / wire(RECORD)
 }
 
 const _: () = assert!(wire(OBJECT as u64) == 261_206 && wire(RECORD) == 261_952);
-const _: () = assert!(fit(20_000) == 38 && fit(100_000) >= GETS as u64);
+const _: () = assert!(fit(20_000) == 35 && fit(100_000) >= GETS as u64);
 
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
@@ -70,11 +71,11 @@ struct Seen {
     late: u32,
 }
 
-fn owner_config(maintain_work: usize) -> OwnerConfig {
+fn owner_config(maintain_work: usize, window: u32) -> OwnerConfig {
     OwnerConfig {
         caps: Caps {
             slots: GETS,
-            ..OWNER.caps
+            window,
         },
         serve: ServeConfig {
             slots: GETS,
@@ -120,14 +121,39 @@ fn began(owner: &Served<'_, '_, '_>) -> u64 {
     volume.reads_submitted + volume.reads_waited
 }
 
-fn load(shaped: bool, wait_us: u64) -> Seen {
+#[derive(Clone, Copy)]
+struct Load {
+    shaped: bool,
+    object: usize,
+    wait_us: u64,
+    window: u32,
+    /// The time each datagram spends on the link, in each direction.
+    link_us: u64,
+}
+
+const FLOOR: Load = Load {
+    shaped: true,
+    object: OBJECT,
+    wait_us: 20_000,
+    window: 4,
+    link_us: 0,
+};
+
+fn load(load: Load) -> Seen {
+    let Load {
+        shaped,
+        object,
+        wait_us,
+        window,
+        link_us,
+    } = load;
     let shape = AttachShape {
         read_ops: GETS,
         read_commands: GETS,
         ..AttachShape::EBS
     };
     let storage = storage_of_extents(shape);
-    let config = owner_config(storage.maintain_minimum());
+    let config = owner_config(storage.maintain_minimum(), window);
     let fills: usize = storage
         .index_geometry()
         .map_or(0, |index| index.fills().iter().sum());
@@ -141,21 +167,25 @@ fn load(shaped: bool, wait_us: u64) -> Seen {
     let (volume, control) =
         attach_shaped(&storage, &buffers, 4 * GETS as u16, shape.buffer_bytes).unwrap();
     let mut device = Device { volume, control };
-    publish(&storage, &mut device, &key(1), 0, &payload(OBJECT, 11));
+    publish(&storage, &mut device, &key(1), 0, &payload(object, 11));
     let Device { volume, control } = device;
 
     let client_config = ClientConfig {
         caps: config.caps,
         fetch: FetchConfig {
-            boxes: 4 * GETS,
+            window,
+            boxes: window * GETS,
             ..client_config(0).fetch
         },
         ..client_config(0)
     };
-    let packets = super::packet::test_arena(4 * GETS + 64, 16384);
+    let packets = super::packet::test_arena(window * GETS + 64, 16384);
     let fragments = PacketPool::new(&packets, PoolKind::PacketReceive, 8).unwrap();
     let releases = Releases::new(GETS, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(256, 8384, 40, [Faults::default(); 2]);
+    let delay = Rule::new(Selector::Any, Effect::Delay(link_us / STEP_US));
+    let delay = Chain::new(vec![delay], &[], &MANIFEST).expect("one rule");
+    net.borrow_mut().set_rules(delay);
     let memory = ClientMemory {
         receive: &fragments,
         releases: &releases,
@@ -263,45 +293,92 @@ fn load(shaped: bool, wait_us: u64) -> Seen {
     seen
 }
 
+/// What a floor-shaped owner shows where it admits the GETs of `complete` and each of them ends with its body.
+fn served(complete: Vec<u32>) -> Seen {
+    let admitted = complete.len() as u32;
+    Seen {
+        rate: Shaper::FLOOR,
+        pressure: (0..GETS).filter(|at| !complete.contains(at)).collect(),
+        complete,
+        other: 0,
+        reads: u64::from(admitted),
+        active: admitted,
+        refused: u64::from(GETS - admitted),
+        late: 0,
+    }
+}
+
+/// The 35 GETs that fit 18.4 ms are asked in the first 50 us. For a 36th, 204,162 of their bytes have to leave first, the burst's 131,072 and 146 us of the rate, and the last GETs are asked at 150 us, 130 us behind the first fragment.
+fn twenty_milliseconds() -> Vec<u32> {
+    (0..fit(20_000) as u32).collect()
+}
+
 #[test]
 fn a_floor_shaped_owner_refuses_the_gets_whose_bytes_cannot_leave_in_twenty_milliseconds() {
-    let admitted = fit(20_000) as u32;
+    assert_eq!(load(FLOOR), served(twenty_milliseconds()));
+}
+
+/// Each wait leaves its client as 20 ms in the first 40 GETs, sent within 50 us. At 19,160 us over the slow link the rounding, both ways and the turns of both ends take 1,570 us.
+#[test]
+fn every_get_a_floor_shaped_owner_admits_ends_with_its_body_over_a_rounded_wait_or_a_slow_link() {
+    let rows = [(19_050, 0), (20_000, 250), (19_160, 250)];
+    let seen = rows.map(|(wait_us, link_us)| {
+        [4, 32].map(|window| {
+            load(Load {
+                wait_us,
+                window,
+                link_us,
+                ..FLOOR
+            })
+        })
+    });
+    let ended = || served(twenty_milliseconds());
+    assert_eq!(seen, rows.map(|_| [ended(), ended()]));
+}
+
+/// 128 frames of 1,234 bytes are 157,952 of the 200,000 that the 400 us counted of 2 ms carry.
+#[test]
+fn a_floor_shaped_owner_serves_a_burst_of_small_hits_of_two_milliseconds_over_a_slow_link() {
+    let seen = load(Load {
+        object: 1_000,
+        wait_us: 2_000,
+        link_us: 250,
+        ..FLOOR
+    });
+    let active = seen.active;
+    let every = served((0..GETS).collect());
+    assert_eq!(seen, Seen { active, ..every });
+}
+
+#[test]
+fn a_floor_shaped_owner_refuses_a_get_of_one_millisecond_by_name_with_no_read() {
     assert_eq!(
-        load(true, 20_000),
-        Seen {
-            rate: Shaper::FLOOR,
-            complete: (0..admitted).collect(),
-            pressure: (admitted..GETS).collect(),
-            other: 0,
-            reads: u64::from(admitted),
-            active: admitted,
-            refused: u64::from(GETS - admitted),
-            late: 0,
-        }
+        load(Load {
+            wait_us: 1_000,
+            ..FLOOR
+        }),
+        served(Vec::new())
     );
 }
 
 #[test]
 fn a_floor_shaped_owner_serves_every_get_whose_bytes_leave_in_a_hundred_milliseconds() {
     assert_eq!(
-        load(true, 100_000),
-        Seen {
-            rate: Shaper::FLOOR,
-            complete: (0..GETS).collect(),
-            pressure: Vec::new(),
-            other: 0,
-            reads: u64::from(GETS),
-            active: GETS,
-            refused: 0,
-            late: 0,
-        }
+        load(Load {
+            wait_us: 100_000,
+            ..FLOOR
+        }),
+        served((0..GETS).collect())
     );
 }
 
 #[test]
 fn an_unshaped_owner_refuses_no_get_for_its_deadline() {
     assert_eq!(
-        load(false, 20_000),
+        load(Load {
+            shaped: false,
+            ..FLOOR
+        }),
         Seen {
             rate: Shaper::UNSHAPED,
             complete: (0..GETS).collect(),
@@ -343,14 +420,15 @@ fn asked(core: &mut Core<Chunk>, at: (u16, u16), ask: (u64, u32)) -> (RequestId,
     asked_within(core, at, ask, (1 << 10, 1 << 20))
 }
 
+/// The header states 2 ms more than `counted_ms`, and the admission is asked 400 us behind the GET's arrival, so `counted_ms` is what it counts behind the 1.6 ms it reserves.
 fn asked_within(
     core: &mut Core<Chunk>,
     (peer, slot): (u16, u16),
-    (payload, wait_ms): (u64, u32),
+    (payload, counted_ms): (u64, u32),
     (metadata_len, body_len): (u32, u32),
 ) -> (RequestId, Header, bool) {
     let header = Header {
-        remaining_ms: wait_ms,
+        remaining_ms: counted_ms + 2,
         metadata_len,
         body_len,
         ..get(slot, 1, 4)
@@ -368,7 +446,7 @@ fn asked_within(
     };
     let fits = core
         .serve
-        .admit_bytes(&mut core.requests, id, |_| payload, AT);
+        .admit_bytes(&mut core.requests, id, |_| payload, AT + 400);
     if !fits {
         core.read_refused(id, Status::RequestPressure, AT);
     }
@@ -464,6 +542,46 @@ fn a_small_get_with_a_long_deadline_is_admitted_behind_large_ones_that_fill_a_sh
 }
 
 #[test]
+fn a_get_that_states_one_millisecond_is_refused_whatever_its_bytes_and_a_small_one_of_two_is_admitted()
+ {
+    let mut core = floor_core();
+    let mut ask = |slot, stated_ms, caps: (u32, u32), payload| {
+        let header = Header {
+            remaining_ms: stated_ms,
+            metadata_len: caps.0,
+            body_len: caps.1,
+            ..get(slot, 1, 4)
+        };
+        let GetOutcome::Read { id, .. } = core.get(session(4), &header, AT) else {
+            panic!("a fresh GET");
+        };
+        let fits = (core.serve).admit_bytes(&mut core.requests, id, |_| payload, AT);
+        (fits, core.report().refused_deadline)
+    };
+    assert_eq!(
+        ask(0, 1, (0, 1_000), 1_000),
+        (false, 1),
+        "1.6 ms are more than the header's one"
+    );
+    assert_eq!(
+        ask(1, 1, (0, 0), 1_000),
+        (false, 2),
+        "a GET whose caps are zero asks for no byte and has no time either"
+    );
+    assert_eq!(
+        ask(2, 2, (0, 1 << 20), 200_000),
+        (false, 3),
+        "200,000 bytes in 25 frames are 205,850 of the 200,000 that 400 us carry"
+    );
+    assert_eq!(
+        ask(3, 2, (0, 1_000), 1_000),
+        (true, 3),
+        "one frame of 1,234 bytes fits them"
+    );
+    core.check_indexes();
+}
+
+#[test]
 fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
     let mut core = floor_core();
     let extents = 2 * 253_952;
@@ -488,8 +606,12 @@ fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
 }
 
 fn sent(core: &mut Core<Chunk>, now_us: u64) -> Vec<(u16, Kind, u32)> {
+    batch(core, now_us, 128)
+}
+
+fn batch(core: &mut Core<Chunk>, now_us: u64, most: usize) -> Vec<(u16, Kind, u32)> {
     let mut frames = Vec::new();
-    core.poll(now_us, 128, |out| {
+    core.poll(now_us, most, |out| {
         frames.extend(out.map(|frame| (frame.peer.0, frame.header.kind, frame.header.index)));
         frames.len()
     });
@@ -527,8 +649,8 @@ fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_it
             first.len(),
             first.iter().filter(|frame| frame.0 == 0).count()
         ),
-        (19, 19),
-        "four STARTs and 15 granted fragments are 127,326 of the bucket's 131,072 bytes"
+        (15, 15),
+        "15 granted fragments are 126,390 of the bucket's 131,072 bytes, and a 16th makes 134,816"
     );
     let manifest = Manifest {
         allocation: 7,
@@ -541,8 +663,185 @@ fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_it
     core.read_done(small, ReadEnd::Complete(manifest), AT);
     assert_eq!(
         sent(&mut core, AT),
-        [(1, Kind::Start, 0), (1, Kind::Data, 0)],
-        "the short read's frames leave in the poll its read ends, ahead of the 16th fragment"
+        [(1, Kind::Data, 0)],
+        "the short read's frame leaves in the poll its read ends, ahead of the 16th fragment"
+    );
+    core.check_indexes();
+}
+
+/// The floor replenishes 67,500 bytes in 135 microseconds, enough for eight full frames (67,408 bytes).
+#[test]
+fn a_get_of_one_fragment_leads_the_batch_behind_its_read_where_the_shaper_admits_every_batch() {
+    let mut core = floor_core_of(256);
+    let longer: Vec<RequestId> = (0..GETS as u16)
+        .map(|slot| {
+            let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+            assert!(fits, "128 reads' 33,434,368 bytes leave in 66.9 ms");
+            id
+        })
+        .collect();
+    let (small, _, fits) = asked(&mut core, (1, 0), (1_000, 1));
+    assert!(
+        fits,
+        "1,234 bytes behind one frame of 8,426 are 9,660 of the 500,000 that 1 ms carries"
+    );
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    for id in &longer[..16] {
+        core.read_started(*id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(*id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    let first = batch(&mut core, AT, 8);
+    assert_eq!(
+        (
+            first.len(),
+            first.iter().filter(|frame| frame.0 == 0).count()
+        ),
+        (8, 8),
+        "eight fragments are 67,408 of the bucket's 131,072 bytes"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    core.read_started(small);
+    let bytes = serve_bytes(1_000).into();
+    assert!(core.chunk(small, manifest, 0..1_000, bytes, &[], AT));
+    core.read_done(small, ReadEnd::Complete(manifest), AT);
+    let mut second = vec![(1, Kind::Data, 0)];
+    second.extend((0..4).chain(0..3).map(|index| (0, Kind::Data, index)));
+    assert_eq!(
+        batch(&mut core, AT + 135, 8),
+        second,
+        "the short read's frame leads the batch, the third longer read's four follow, and the fourth's take the last three places"
+    );
+    core.check_indexes();
+}
+
+/// Each 200-microsecond interval replenishes 100,000 bytes, more than any of the first five batches spends. The final 127,624-byte batch therefore starts with the full 131,072-byte budget.
+#[test]
+fn eight_short_reads_frames_stand_behind_each_frame_of_a_longer_read_to_the_batch_s_end() {
+    let mut core = floor_core_of(256);
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    for slot in 0..36 {
+        let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+        assert!(fits, "36 reads' 9,403,416 bytes leave in 18.8 ms");
+        core.read_started(id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    for slot in 0..72 {
+        let (id, _, fits) = asked(&mut core, (1, slot), (1_000, 2));
+        assert!(
+            fits,
+            "72 frames of 1,234 bytes behind nine of 8,426 are 164,682 of the 1,000,000 that 2 ms carry"
+        );
+        core.read_started(id);
+        let bytes = serve_bytes(1_000).into();
+        assert!(core.chunk(id, manifest, 0..1_000, bytes, &[], AT));
+        core.read_done(id, ReadEnd::Complete(manifest), AT);
+    }
+    let peers = |frames: Vec<(u16, Kind, u32)>| -> Vec<u16> {
+        frames.iter().map(|frame| frame.0).collect()
+    };
+    let (short, longer) = (|count: usize| vec![1u16; count], vec![0u16]);
+    let batches = [
+        [longer.clone(), short(8), longer.clone(), short(6)].concat(),
+        [short(2), longer.clone(), short(8), longer.clone(), short(4)].concat(),
+        [short(4), longer.clone(), short(8), longer.clone(), short(2)].concat(),
+        [short(6), longer.clone(), short(8), longer.clone()].concat(),
+        [short(8), longer.clone(), short(7)].concat(),
+        [short(1), vec![0; 15]].concat(),
+    ];
+    for (poll, expected) in batches.iter().enumerate() {
+        assert_eq!(
+            &peers(batch(&mut core, AT + 200 * poll as u64, 16)),
+            expected,
+            "batch {poll}: one frame of a longer read, then eight short reads' fragments, to the batch's sixteenth frame"
+        );
+    }
+    core.check_indexes();
+}
+
+/// The first batch leaves 4,682 bytes in the bucket, and each 10-microsecond interval replenishes 5,000. Eight 1,234-byte frames and one 8,426-byte frame are 18,298 bytes, 36.6 microseconds at the floor.
+#[test]
+fn every_short_get_admitted_behind_longer_reads_leaves_inside_its_millisecond() {
+    let mut core = floor_core_of(256);
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    for slot in 0..36 {
+        let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+        assert!(fits, "36 reads' 9,403,416 bytes leave in 18.8 ms");
+        core.read_started(id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    assert_eq!(
+        batch(&mut core, AT, 16).len(),
+        15,
+        "15 fragments are 126,390 of the bucket's 131,072 bytes"
+    );
+    let mut admitted = 0;
+    for slot in 0..250 {
+        let (id, _, fits) = asked(&mut core, (1, slot), (1_000, 1));
+        if fits {
+            admitted += 1;
+            core.read_started(id);
+            let bytes = serve_bytes(1_000).into();
+            assert!(core.chunk(id, manifest, 0..1_000, bytes, &[], AT));
+            core.read_done(id, ReadEnd::Complete(manifest), AT);
+        }
+    }
+    let mut left: Vec<(u64, u16)> = Vec::new();
+    for poll in 1..=150 {
+        let at = STEP_US * poll;
+        let frames = batch(&mut core, AT + at, 16);
+        let data = frames.iter().filter(|frame| frame.1 == Kind::Data);
+        left.extend(data.map(|frame| (at, frame.0)));
+    }
+    let last = (left.iter().rposition(|frame| frame.1 == 1)).expect("a short read sent its frame");
+    let short: Vec<u64> = (left.iter().filter(|frame| frame.1 == 1))
+        .map(|frame| frame.0)
+        .collect();
+    let late = short.iter().filter(|at| **at > 1_000).count();
+    assert_eq!(
+        (short.len(), late),
+        (admitted, 0),
+        "each admitted short GET's fragment leaves inside its millisecond; the last left at {:?}",
+        short.last()
+    );
+    assert_eq!(
+        (admitted, core.report().refused_deadline),
+        (216, 34),
+        "the 216th's 266,544 bytes of short frames stand behind 27 longer frames' 227,502, 494,046 of the 500,000 that 1 ms carries; the 217th's 267,778 behind 28 frames' 235,928 pass it"
+    );
+    let runs = left[..=last].split(|frame| frame.1 == 0);
+    assert_eq!(
+        (runs.clone().count() - 1, runs.map(<[_]>::len).max()),
+        (26, Some(8)),
+        "a longer read's frame left behind each eight of the 216 short reads' frames but the last eight"
     );
     core.check_indexes();
 }
@@ -597,7 +896,7 @@ fn a_longer_get_is_asked_against_every_unsent_byte_and_a_short_one_against_the_s
     );
     assert!(
         asked(&mut core, (1, 2), (fragment, 2)).2,
-        "a 51st short read stands behind 421,300 bytes and one longer frame: 438,152 with its own"
+        "a 51st short read stands behind 421,300 bytes and seven longer frames: 488,708 with its own"
     );
     assert!(
         !asked(&mut core, (1, 3), (2 * fragment, 2)).2,
@@ -630,10 +929,13 @@ fn a_bound_of_two_fragments_whose_manifest_counts_one_enters_the_short_sum_at_it
         .map(|slot| asked(&mut core, (0, slot), (fragment, 1)).2)
         .collect();
     assert!(
-        fits[..57].iter().all(|fits| *fits),
-        "the 57th stands behind the bound read's frame, 56 short frames and one longer frame: 497,134 with its own"
+        fits[..51].iter().all(|fits| *fits),
+        "the 51st stands behind the bound read's frame, 50 short frames and seven longer frames: 497,134 with its own"
     );
-    assert!(!fits[57], "the 58th would make 505,560");
+    assert!(
+        fits[51..].iter().all(|fits| !*fits),
+        "the 52nd stands behind 52 short frames and seven longer frames: 505,560 with its own"
+    );
     let (short, _, fits) = asked(&mut core, (1, 2), (1_000, 100));
     assert!(fits);
     let two = Manifest {
@@ -685,7 +987,7 @@ fn instant(scene: &mut Scene<'_, '_>, now_us: u64) {
     scene.turn += 1;
 }
 
-/// `gets` GETs with 1 ms to their deadline park behind an upload of two fragments at a floor-shaped owner, all in one owner turn. The upload then ends, and the owner wakes them `left_us` ahead of their deadline.
+/// `gets` GETs with 2 ms to their deadline park behind an upload of two fragments at a floor-shaped owner, all in one owner turn. The upload then ends, and the owner wakes them with `left_us` to count, 1.6 ms and `left_us` ahead of their deadline.
 ///
 /// The object's record ends at 16,896 bytes, three DATA frames of 17,598 wire bytes, and the floor carries 500 bytes each microsecond.
 fn woken(gets: usize, left_us: u64) -> Woken {
@@ -703,7 +1005,7 @@ fn woken(gets: usize, left_us: u64) -> Woken {
         let ids: Vec<RequestId> = (0..gets)
             .map(|_| {
                 let reader = &mut scene.clients[1];
-                reader.get(key(NAME), 0, 1 << 20, asked_us, 1_000).unwrap()
+                reader.get(key(NAME), 0, 1 << 20, asked_us, 2_000).unwrap()
             })
             .collect();
         for _ in 0..400 {
@@ -721,7 +1023,7 @@ fn woken(gets: usize, left_us: u64) -> Woken {
             if outcomes.iter().all(Option::is_some) {
                 break;
             }
-            instant(&mut scene, asked_us + 1_000 - left_us);
+            instant(&mut scene, asked_us + 400 - left_us);
             for (id, outcome) in ids.iter().zip(&mut outcomes) {
                 while scene.clients[1].take(*id).is_some() {}
                 *outcome = scene.clients[1].outcome(*id);
@@ -787,7 +1089,7 @@ fn an_unshaped_core_charges_a_read_s_bound_with_no_look_and_a_shaped_one_looks()
     let mut looks = Vec::new();
     let mut ask = |core: &mut Core<Chunk>, slot| {
         let header = Header {
-            remaining_ms: 2,
+            remaining_ms: 3,
             metadata_len: 1 << 10,
             body_len: 1 << 20,
             ..get(slot, 1, 4)
@@ -807,8 +1109,88 @@ fn an_unshaped_core_charges_a_read_s_bound_with_no_look_and_a_shaped_one_looks()
     assert_eq!(core.report().shaped_bytes_per_s, Shaper::FLOOR);
     assert!(
         !ask(&mut core, 1),
-        "the unshaped read's 539,264 bytes stand in the sum, so a second read's pass 2 ms"
+        "the unshaped read's 539,264 bytes stand in the sum, so a second read's pass the 700,000 that 1.4 ms carry"
     );
     assert_eq!(looks, [false, true]);
     core.check_indexes();
+}
+
+#[test]
+fn a_get_that_ends_at_its_deadline_under_a_rewrite_that_never_ends_leaves_no_later_get_waiting() {
+    use super::owner_tests::{client, open, pool, start_on};
+    use crate::bind::DeviceKind;
+    use crate::storage::device::Operation;
+    use crate::storage::owner_fixture::{arena, storage};
+    use crate::storage::volume_fixture::OfKind;
+    const WAIT_US: u64 = 5_000;
+    const BEHIND: u64 = 10;
+    let storage = storage(8);
+    let buffers = arena(8);
+    let _kind = OfKind::hold(|facts| {
+        let shape = AttachShape::facts(DeviceKind::Nvme);
+        (facts.kind, facts.read_share) = (DeviceKind::Nvme, shape.read_share);
+    });
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (metadata, body) = (10, 9_000);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    let on = (device.volume).rewrite_in_place(true, &mut EngineBudget::new(1 << 20));
+    assert_eq!(on, Ok(true));
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let laid = control.accepted(Operation::Write);
+    let mut held_write = None;
+    let mut ask = |held_write: &mut Option<_>| {
+        let id = client
+            .get(key(1), metadata as u32, body as u32, turn * 100, WAIT_US)
+            .unwrap();
+        let mut ended = None;
+        loop {
+            turn += 1;
+            nets[0].borrow_mut().advance(turn);
+            let _ = client.poll(turn * 100);
+            while client.take(id).is_some() {}
+            owner.poll(turn * 100);
+            if held_write.is_none() && control.accepted(Operation::Write) > laid {
+                let token = control.held()[0].token;
+                control.hold(token);
+                *held_write = Some(token);
+            }
+            control.tick(64);
+            if ended.is_none()
+                && let Some(outcome) = client.outcome(id)
+            {
+                assert!(client.retire(id), "an ended GET's record goes back");
+                ended = Some((outcome, turn + BEHIND));
+            }
+            if let Some((outcome, until)) = ended
+                && (outcome == Outcome::Complete || turn == until)
+            {
+                return (outcome, owner.read_count().expect("nvme counts"));
+            }
+        }
+    };
+    let ended = (0..200).find_map(|_| {
+        let (outcome, count) = ask(&mut held_write);
+        (outcome != Outcome::Complete).then_some((outcome, count.rewrites_abandoned))
+    });
+    assert_eq!(
+        ended,
+        Some((Outcome::Failed(Status::TimedOut), 1)),
+        "the GET that asked for the rewrite ends at its deadline, and the write is given up there"
+    );
+    for later in 0..3 {
+        assert_eq!(
+            ask(&mut held_write).0,
+            Outcome::Missing,
+            "GET {later} behind the write that never ends"
+        );
+    }
 }

@@ -285,6 +285,61 @@ fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
     }
 }
 
+#[test]
+fn digest_with_crc_into_copies_the_body_and_returns_the_copy_s_digest_and_checksum() {
+    let mut rng = SplitMix64::new(0x00DA_7A03);
+    let key: [u8; 16] = bytes(&mut rng);
+    let source: Vec<u8> = (0..FRAGMENT).map(|_| rng.next_u64() as u8).collect();
+    let expected = references(key, &source);
+    let hashes = [DataHash::new(key), DataHash::portable(key)];
+    let mut buffer = vec![0xA5u8; FRAGMENT + 4 * 64];
+    let aligned = buffer.as_ptr().align_offset(64) + 64;
+    let mut target = vec![0x5Au8; FRAGMENT + 4 * 64];
+    let target_aligned = target.as_ptr().align_offset(64) + 64;
+    let vector = [0, 1, 7, 8, 15, 16, 31, 33, 63].map(|alignment| (&hashes[0], alignment));
+    let portable = [0, 33].map(|alignment| (&hashes[1], alignment));
+    for (hash, alignment) in vector.into_iter().chain(portable) {
+        let start = aligned + alignment;
+        buffer.fill(0xA5);
+        buffer[start..start + FRAGMENT].copy_from_slice(&source);
+        let to = target_aligned + (alignment * 5 + 3) % 64;
+        for len in 1..=FRAGMENT {
+            let body = &buffer[start..start + len];
+            let (digest, checksum) = expected[len];
+            assert_eq!(
+                hash.digest_with_crc_into(body, &mut target[to..to + len]),
+                (digest, checksum),
+                "length {len} alignment {alignment}"
+            );
+            let (before, rest) = target.split_at(to);
+            let (written, after) = rest.split_at(len);
+            let kept = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0x5A);
+            assert!(
+                written == body,
+                "length {len} alignment {alignment}: the target"
+            );
+            assert!(
+                kept(before) && kept(after),
+                "length {len} alignment {alignment}: the bytes beside the target"
+            );
+            target[to..to + len].fill(0x5A);
+        }
+    }
+}
+
+#[test]
+fn the_copying_loop_runs_and_matches_the_references() {
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    let mut copy = detected!(aarch64: "neon", "aes", "sha3", "crc");
+    copy.present &= cfg!(target_endian = "little");
+    witness(
+        "polyval-copy",
+        copy,
+        || runs(Kernel::PolyvalCopy),
+        digest_with_crc_into_copies_the_body_and_returns_the_copy_s_digest_and_checksum,
+    );
+}
+
 /// The mutation loop covers 30 leading blocks, three whole steps and a last step of 1,013 bytes. At byte `at` it flips bit `at % 8`, and the digest and, when present, the checksum must each differ from the original's.
 #[test]
 fn a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc() {
@@ -312,7 +367,7 @@ fn a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc() {
     }
 }
 
-/// `digest_with_crc` returns the references for each body from 1 to 8,192 bytes that ends at the start of an inaccessible page, and for each that starts at the end of one. A load past that edge of the body faults and ends the test process.
+/// An inaccessible page borders the body or copy target at the edge under test. A load or store across that edge faults and terminates the test process.
 #[cfg(not(miri))]
 #[test]
 fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
@@ -350,6 +405,7 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
             let (digest, checksum) = expected[len];
             (digest, folds.then_some(checksum))
         };
+        let mut copy = vec![0u8; FRAGMENT];
         for len in 1..=FRAGMENT {
             let body = &mut readable[span - len..];
             body.copy_from_slice(&source[..len]);
@@ -358,6 +414,12 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
                 want(len),
                 "length {len} at the end"
             );
+            assert_eq!(
+                hash.digest_with_crc_into(body, &mut copy[..len]),
+                expected[len],
+                "length {len} copied from the end"
+            );
+            assert!(copy[..len] == source[..len], "length {len}");
         }
         readable[..FRAGMENT].copy_from_slice(&source);
         for len in 1..=FRAGMENT {
@@ -367,6 +429,23 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
                 want(len),
                 "length {len} at the start"
             );
+            assert_eq!(
+                hash.digest_with_crc_into(body, &mut copy[..len]),
+                expected[len],
+                "length {len} copied from the start"
+            );
+        }
+        for len in 1..=FRAGMENT {
+            for at in [span - len, 0] {
+                let to = &mut readable[at..at + len];
+                to.fill(0);
+                assert_eq!(
+                    hash.digest_with_crc_into(&source[..len], to),
+                    expected[len],
+                    "length {len} copied to {at}"
+                );
+                assert!(*to == source[..len], "length {len} at {at}");
+            }
         }
     }
     // SAFETY: `base..base + total` is the whole mapping, and no reference into it is live.

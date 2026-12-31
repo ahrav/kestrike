@@ -74,7 +74,8 @@ impl fmt::Display for OpenRoad {
         let unread = "lift that cause and start where the kernel's own";
         let why = |error| match error {
             io::ErrorKind::Other => {
-                "a mount covers its file, or that file or the mount table does not read whole"
+                "a mount covers its file, or that file or the mount table cannot be read, or the \
+                 table fails its check"
                     .to_owned()
             }
             io::ErrorKind::InvalidData => "its text is malformed or past its bound".to_owned(),
@@ -200,6 +201,34 @@ impl DmaObserved {
         }
     }
 
+    pub fn of_host() -> Self {
+        Self::read(&NativeDma)
+    }
+
+    /// `contained` returns `true` for a guest IOMMU unit with VFIO in its IOMMU mode, and `false` where either
+    /// observation is unreadable.
+    pub(crate) fn contained(self) -> bool {
+        (self.guest_iommu, self.vfio_no_iommu) == (Some(true), Some(false))
+    }
+
+    pub fn listed(self, policy: DmaPolicy) -> bool {
+        policy.allow_no_iommu && !self.contained()
+    }
+
+    /// Whether a registration on this posture can give a device a page's
+    /// frame as its address, by the rule's one no-IOMMU row: `Some(true)`
+    /// for no guest IOMMU unit with VFIO in its no-IOMMU mode, on which the
+    /// environment and a start pin device memory. `Some(false)` where one
+    /// reading alone rules that row out, a guest IOMMU unit or VFIO in
+    /// another mode. `None` where a reading that would decide is missing.
+    pub(crate) fn frames(self) -> Option<bool> {
+        match (self.guest_iommu, self.vfio_no_iommu) {
+            (Some(true), _) | (_, Some(false)) => Some(false),
+            (Some(false), Some(true)) => Some(true),
+            (None, _) | (Some(false), None) => None,
+        }
+    }
+
     /// Whether [`DmaMode::select`] admits a decided address mode, VA or PA,
     /// for these observations under `policy`. An unreadable IOMMU class
     /// admits nothing, as at the registration's mode step, and neither does a
@@ -288,6 +317,13 @@ pub(crate) trait DmaPort: PosturePort {
     /// by the calling thread is charged against; memory the process already
     /// locked counts against the same ceiling.
     fn memlock_limit(&self) -> u64;
+    /// Pins every page of `va..va + len` at its frame in the process's
+    /// table, where the table does not hold the range already, and tells
+    /// whether this call pinned it. An error holds the error number.
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32>;
+    /// Ends the pin of `va..va + len`, for the caller whose own
+    /// [`pin`](Self::pin) made it.
+    fn unpin(&mut self, va: usize, len: usize);
     /// The physical address backing each of `pages` addresses `page` bytes
     /// apart from `va`. An error holds the index of the first address
     /// without one, or 0 when the lookup cannot start.
@@ -544,6 +580,14 @@ impl DmaPort for NativeDma {
         let initial_user_ns =
             fs::metadata("/proc/thread-self/ns/user").is_ok_and(|ns| ns.ino() == 0xEFFF_FFFD);
         lock_limit(soft, &status, initial_user_ns)
+    }
+
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+        super::pin::arena(va, len)
+    }
+
+    fn unpin(&mut self, va: usize, len: usize) {
+        super::pin::release(va, len);
     }
 
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {
@@ -815,6 +859,45 @@ mod tests {
         assert_eq!(spdk_status(0), Ok(()));
         assert_eq!(spdk_status(-libc::ENOMEM), Err(libc::ENOMEM));
         assert_eq!(spdk_status(-libc::EBUSY), Err(libc::EBUSY));
+    }
+
+    /// A registration gives a device frames on one posture alone, by the
+    /// rule's one no-IOMMU row: no guest IOMMU unit, with VFIO in its
+    /// no-IOMMU mode. A guest IOMMU unit rules the row out whatever VFIO
+    /// reads, and so does VFIO in another mode whatever the class reads.
+    /// Every other posture lacks a reading that would decide, and reads as
+    /// unread: the three in which the missing reading could be the row's.
+    #[test]
+    fn a_posture_gives_frames_gives_none_or_is_unread_by_the_rule_s_one_no_iommu_row() {
+        let rows = [
+            (Some(false), Some(true), Some(true)),
+            (Some(false), Some(false), Some(false)),
+            (Some(true), Some(true), Some(false)),
+            (Some(true), Some(false), Some(false)),
+            (Some(true), None, Some(false)),
+            (None, Some(false), Some(false)),
+            (Some(false), None, None),
+            (None, Some(true), None),
+            (None, None, None),
+        ];
+        for (guest_iommu, vfio_no_iommu, frames) in rows {
+            let observed = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+                movable: None,
+            };
+            assert_eq!(observed.frames(), frames, "{observed:?}");
+            let admits = DmaMode::select(
+                IovaMode::Pa,
+                guest_iommu.unwrap_or(false),
+                vfio_no_iommu,
+                DmaPolicy {
+                    allow_no_iommu: true,
+                },
+            );
+            let row = guest_iommu == Some(false) && admits == Some(DmaMode::NoIommu);
+            assert_eq!(frames == Some(true), row, "{observed:?}");
+        }
     }
 
     const BASE_PAGE: usize = 4096;

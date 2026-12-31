@@ -21,7 +21,15 @@
 //! `SPDK_PKG_CONFIG_PATH`, default `/usr/local/lib/pkgconfig`, and fails,
 //! naming this prerequisite, when the metadata, an archive, the pinned
 //! version or the headers the bindings were generated from are missing or
-//! differ. The pinned install is SPDK tag `v25.05.1` (commit
+//! differ; the headers differ where their digest, which this section states
+//! below, is not the selected record's. The `cc` that `PATH` names must be GCC
+//! for the build, for `native/install.sh record`, and so for the last step of
+//! `native/install.sh build`, and for `regenerate.sh`: the header digest
+//! reads GCC's form of a listing and refuses, by row L1 of the table in
+//! `native/header-digest.sh`, a driver whose probe fails or answers otherwise
+//! than GCC's does. The row proves no more of the driver. `CC` selects the
+//! compiler of SPDK
+//! alone and does not meet this. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`.
@@ -62,7 +70,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for seven of the nine patches of
+//! The build checks the install for eight of the twelve patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -85,15 +93,21 @@
 //!   `nvme_ctrlr_set_doorbell_buffer_config_done`.
 //! - `0007-nvme-keep-what-a-controller-holds.patch`: the symbols of
 //!   `libspdk_nvme.a`, with a definition of `spdk_nvme_kept_ctrlr_count`.
+//! - `0012-nvme-reap-completions-with-no-submission-doorbell.patch`: the
+//!   symbols of `libspdk_nvme.a`, with a definition of
+//!   `spdk_nvme_qpair_reap_completions`.
 //!
-//! It reads the symbols of `librte_net_ena.a` for the marks of the other
-//! two, `0008-ena-return-failed-statistics-command.patch` on the driver's
+//! It reads the symbols of `librte_net_ena.a` for the marks of
+//! `0008-ena-return-failed-statistics-command.patch` on the driver's
 //! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
-//! on its failed probe, and refuses no install for either:
+//! on its failed probe:
 //! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
+//! The build checks the linked ENA driver archive for the mark of
+//! `0010-ena-keep-queues-of-a-failed-start.patch`. [`ENA_START_MARKED`]
+//! records whether the archive contains the mark.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
-//! `COMMIT_PATCHES` when all seven patch checks pass.
+//! `COMMIT_PATCHES`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -101,12 +115,15 @@
 //! flags do not open with its include root, and with that flag forced in,
 //! the C library's headers under the root would enter the digest, which no
 //! record holds. The other is a prefix outside the closed form in which the
-//! build reads `pkg-config`'s answers, which `native/answer.rs` states as a
+//! build reads `pkg-config`'s answers, which the reader, the tools crate's
+//! `src/tools/native_install/reader.rs`, states as a
 //! table: an answer is at most 65,536 bytes, words of the bytes 0x21 to 0x7E
 //! without the backslash, parted by spaces and ended by its one line feed,
-//! and a variable's answer is one word. The build refuses every other answer
-//! by its query and the row, so an install stands under a path of plain
-//! ASCII that holds no space. pkgconf 1.8.0, the `pkg-config` this was
+//! a variable's answer is one word, and the answer of a directory variable,
+//! the library directory and the include root, opens with a slash. The build
+//! refuses every other answer by its query and the row, so an install stands
+//! under a path of plain ASCII that holds no space.
+//! pkgconf 1.8.0, the `pkg-config` this was
 //! measured on, prints
 //! a variable's value as the metadata file holds it, and in the flags it
 //! writes a backslash ahead of a
@@ -127,8 +144,10 @@
 //! prefix, the `prefix` variable of its libdpdk metadata, read at the prefix
 //! of the record the install selects. An install whose headers differ from
 //! that record's in their prefix alone has the record's digest and passes the
-//! header check, and one whose headers differ in a byte outside the quoted
-//! lead of a path at its prefix is refused.
+//! header check. The digest is the SHA-256 of the stream of each header's
+//! name, a NUL byte and the header's bytes, in byte order of the names, with
+//! no length of a header in it. The check holds an install to that stream and
+//! claims no more: two sets of headers that give one stream pass alike.
 //! The record's prefix is its include root without the final `/include`;
 //! where the install's include root is another path than its prefix and
 //! `/include`, or the record's does not end in `/include`, the build compares
@@ -322,13 +341,115 @@ mod bindings {
 
 pub use bindings::*;
 
+use core::ffi::{c_int, c_void};
+
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_reset_sgl_cb =
+    Option<unsafe extern "C" fn(cb_arg: *mut core::ffi::c_void, offset: u32)>;
+
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_next_sge_cb = Option<
+    unsafe extern "C" fn(
+        cb_arg: *mut core::ffi::c_void,
+        address: *mut *mut core::ffi::c_void,
+        length: *mut u32,
+    ) -> core::ffi::c_int,
+>;
+
+/// `spdk/nvme.h` defines the corresponding C enumerator of `spdk_nvme_ctrlr_flags`.
+pub const SPDK_NVME_CTRLR_SGL_SUPPORTED: u64 = 1 << 0;
+
+pub const SPDK_MALLOC_DMA: u32 = 1;
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
+
+    /// The completion poll of `spdk_nvme_qpair_process_completions` that releases no submission on an I/O queue
+    /// pair made with delayed submission (`delay_cmd_submit`), live through the call and polled by one thread,
+    /// whose callbacks neither free the pair nor poll it again. The poll reaps the completion queue, runs the
+    /// callbacks and writes the completion queue's head doorbell as any poll does, and it writes no submission
+    /// doorbell: every entry written since the last ring stays unrung until the next call of
+    /// `spdk_nvme_qpair_process_completions`, one the poll writes again for a completion the library retries
+    /// among them. The library retries under a controller's `transport_retry_count`, and every connect of the
+    /// shipped driver sets that count to 0, so on a controller the product connects no poll writes a command
+    /// again. On a queue pair made without delayed submission each submit rings its own entry, a retry's
+    /// inside this call among them, and the call does what `spdk_nvme_qpair_process_completions` does.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`. `qpair` stays live through
+    /// the call and is polled by one thread, and no completion callback the poll runs frees `qpair` or polls it
+    /// again: the call sets a bit on the queue pair ahead of its poll and clears it behind, a write to freed
+    /// memory where a callback freed the pair, and a call inside a callback clears the bit of the call around
+    /// it.
+    pub fn spdk_nvme_qpair_reap_completions(
+        qpair: *mut spdk_nvme_qpair,
+        max_completions: u32,
+    ) -> i32;
 
     /// # Safety
     ///
     /// The caller must keep `dev` valid for the duration of the call.
     pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ns_cmd_writev`.
+    pub fn spdk_nvme_ns_cmd_writev(
+        ns: *mut spdk_nvme_ns,
+        qpair: *mut spdk_nvme_qpair,
+        lba: u64,
+        lba_count: u32,
+        cb_fn: spdk_nvme_cmd_cb,
+        cb_arg: *mut core::ffi::c_void,
+        io_flags: u32,
+        reset_sgl_fn: spdk_nvme_req_reset_sgl_cb,
+        next_sge_fn: spdk_nvme_req_next_sge_cb,
+    ) -> core::ffi::c_int;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_flags`.
+    pub fn spdk_nvme_ctrlr_get_flags(ctrlr: *mut spdk_nvme_ctrlr) -> u64;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_max_sges`.
+    pub fn spdk_nvme_ctrlr_get_max_sges(ctrlr: *const spdk_nvme_ctrlr) -> u16;
+
+    pub fn rte_thread_register() -> c_int;
+
+    pub fn rte_thread_unregister();
+
+    pub fn spdk_nvme_ctrlr_get_numa_id(ctrlr: *mut spdk_nvme_ctrlr) -> i32;
+
+    pub fn spdk_zmalloc(
+        size: usize,
+        align: usize,
+        unused: *mut u64,
+        numa_id: c_int,
+        flags: u32,
+    ) -> *mut c_void;
+
+    pub fn spdk_free(buf: *mut c_void);
+
+    pub fn spdk_sys_page_hold_set(
+        hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,
+        release: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize)>,
+    ) -> c_int;
+
+    /// # Safety
+    ///
+    /// The caller must keep `value` valid for a write for the duration of the call.
+    pub fn spdk_sys_eth_register_read(port_id: u16, offset: u64, value: *mut u32) -> c_int;
+
+    pub fn spdk_sys_eth_register_write(port_id: u16, offset: u64, value: u32) -> c_int;
+
+    pub fn spdk_sys_eth_receive_completions(port_id: u16, len: usize) -> *mut c_void;
+
+    pub safe fn spdk_sys_keep_pages() -> c_int;
 }
 
 /// The native build this crate links: the SPDK and bundled DPDK versions
@@ -414,8 +535,8 @@ pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
 /// Whether the ENA driver this build linked defines [`ENA_STATISTICS_MARK`]:
 /// the build read the symbols of the linked `librte_net_ena.a` for it.
 /// `false` for an install built from a patch set that lacks the mark and for
-/// a bindings-only build, which reads no install. The build refuses no install
-/// for it. A driver without the mark that was built from a patch set of this
+/// a bindings-only build, which reads no install. A driver without the mark
+/// that was built from a patch set of this
 /// repository is one of an earlier set: behind a failed admin command its
 /// read of every statistic at once answers with values the device did not
 /// send, and its read by ID counts no metric, since the build refuses an
@@ -437,7 +558,7 @@ pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
 
 /// Whether the ENA driver this build linked defines [`ENA_PROBE_MARK`], read
 /// as [`ENA_STATISTICS_MARKED`] is and `false` in the same two cases. The
-/// build refuses no install for it. The driver's probe of an allowed device
+/// driver's probe of an allowed device
 /// runs inside the environment's initialization, ahead of every read of this
 /// constant by a port: over a driver without the mark, a probe that fails
 /// may free memory whose address the device still holds. A start that
@@ -445,6 +566,12 @@ pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
 /// refused; a start that attaches no port, one whose probe failed among
 /// them, notes nothing.
 pub const ENA_PROBE_MARKED: bool = !env!("SPDK_SYS_ENA_PROBE_MARKED").is_empty();
+
+/// The build checks the linked ENA driver archive for this symbol.
+pub const ENA_START_MARK: &str = env!("SPDK_SYS_ENA_START_MARK");
+
+/// `true` when the build finds [`ENA_START_MARK`] in the linked ENA driver archive.
+pub const ENA_START_MARKED: bool = !env!("SPDK_SYS_ENA_START_MARKED").is_empty();
 
 #[cfg(test)]
 extern crate std;
@@ -463,11 +590,19 @@ mod doorbell_tests;
 #[cfg(all(test, spdk_sys_ena_probe_marked))]
 mod ena_probe_tests;
 
+#[cfg(all(test, spdk_sys_ena_start_marked))]
+mod ena_start_tests;
+#[cfg(test)]
+mod ena_stop_tests;
+
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
 
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod reap_tests;
+
 #[cfg(test)]
-#[path = "../native/answer.rs"]
+#[path = "../../kestrike-tools/src/tools/native_install/reader.rs"]
 mod answer;
 
 #[cfg(test)]
