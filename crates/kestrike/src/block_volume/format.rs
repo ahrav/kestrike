@@ -31,8 +31,6 @@ pub enum Object {
 pub enum Misfit {
     /// This field, by its name in the object's table, holds what no such page holds at this place and under this name. The seal is a field, and so are the length and the zeros between the fields.
     Field(Object, &'static str),
-    /// A kind of record or of child that this build does not read.
-    Kind(Object, u64),
 }
 
 pub(crate) fn fit(fits: bool, object: Object, field: &'static str) -> Result<(), Misfit> {
