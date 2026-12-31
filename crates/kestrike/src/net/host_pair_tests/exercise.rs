@@ -6433,7 +6433,9 @@ fn bind_device<'b>(bind: &[&'b str]) -> Option<crate::bind::DeviceRequest<'b>> {
 /// the count of those bytes to the device's size, and gives that count with the seconds the read took.
 /// `end` is the end of the opened device and `capacity` the capacity that the device's resolution
 /// gave: the two are held equal ahead of the read, and a size of 0 is no volume. `elapsed`
-/// gives the seconds since the read began, and the read ends where they pass [`CLEARED_SECONDS`].
+/// gives the seconds since the read began, and the read ends where they pass [`CLEARED_SECONDS`]. The
+/// bound is tested between pieces and once more behind the last: no read of a piece is ended by it,
+/// and a read whose last piece outran it is refused all the same.
 ///
 /// # Errors
 ///
@@ -6456,12 +6458,13 @@ fn cleared(
         return Err("the device holds no byte: a capacity of 0 is no volume".to_owned());
     }
     let zeros = vec![0_u8; piece.len()];
+    let passed = |read: u64| {
+        format!("the read passed its bound of {CLEARED_SECONDS} s at byte {read} of {size}")
+    };
     let mut read = 0_u64;
     loop {
         if elapsed() > CLEARED_SECONDS {
-            return Err(format!(
-                "the read passed its bound of {CLEARED_SECONDS} s at byte {read} of {size}"
-            ));
+            return Err(passed(read));
         }
         let got = match source.read(piece) {
             Ok(0) => break,
@@ -6479,7 +6482,11 @@ fn cleared(
     if read != size {
         return Err(format!("the read ended at byte {read} of {size}"));
     }
-    Ok((read, elapsed()))
+    let seconds = elapsed();
+    if seconds > CLEARED_SECONDS {
+        return Err(passed(read));
+    }
+    Ok((read, seconds))
 }
 
 /// What a kill form's read of its whole volume showed ahead of its `start`: the volume's ID in its
@@ -9701,6 +9708,12 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
     assert_eq!(
         read(&zeros, 10_000, &[0, 1_500, 1_501]),
         Err("the read passed its bound of 1500 s at byte 8192 of 10000".to_owned())
+    );
+    // The bound is held once more behind the last piece: a read that came to its end and took
+    // longer than the bound is no read inside it.
+    assert_eq!(
+        read(&zeros, 10_000, &[0, 1, 2, 1_500, 1_501]),
+        Err("the read passed its bound of 1500 s at byte 10000 of 10000".to_owned())
     );
     // A device of no byte is no volume that was read: an empty file passes every other holding.
     assert_eq!(
