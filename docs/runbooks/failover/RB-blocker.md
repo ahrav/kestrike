@@ -5824,7 +5824,9 @@ no veto, no fresh declared reading and no return from a silent suspicion (a heal
 nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). The
 shards it stands by for keep their owners, but for a shard whose takeover fence has started: the loop goes on with
 a fence that ended the owner's attach, and this host's process takes that shard over once the fence has marked
-every displaced host, which reads no detector (`stand_by` in `host/recover.rs`). A failed owner whose fence has not started gets no takeover
+every displaced host, which reads no detector (`stand_by` in `host/recover.rs`). A nomination that its report stated
+ahead of the suspicion can still start that fence while the loop reads it as current (`nominated` in
+`failover/zone_loop/plan.rs`). A failed owner whose fence has not started, and for which no such nomination stands, gets no takeover
 from this host while the suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a shard.
 
 Where most hosts of a zone page at once, they have one cause: their peers fell silent together. In a simulated zone
