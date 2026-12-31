@@ -486,7 +486,7 @@
   {"case": "a_committed_history_stop_holds_on_a_retained_shard_record_of_format_4",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "1", "field": "Expected invariant"}],
-   "in": ["The target reads shard record format 4 where a build that declares writes of it has run against `{store_table}`, and it reads the format of every shard record the zone stores: the gate reads no list of such builds, its format check reads no stored record"]},
+   "in": ["The target reads shard record format 4 where a build that declares writes of it has run against `{store_table}`, and it reads the format of every shard record the zone stores: the gate's format check reads no stored record"]},
   {"case": "a_committed_history_stop_holds_on_a_retained_shard_record_of_format_4",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "2", "field": "Action"}],
