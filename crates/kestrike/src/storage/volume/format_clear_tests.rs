@@ -29,6 +29,7 @@ use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Block};
+use crate::storage::store::sim::Shared;
 use crate::storage::recovery::{next_session, session_at};
 use crate::storage::store_tests::client;
 use crate::storage::store_tests::format_fixture;
@@ -1174,18 +1175,22 @@ fn loaded_behind_a_held_clear(certified: u64, lands: bool) -> Loaded {
         let unit = &store.borrow()[first..first + UNIT as usize];
         assert!(unit.iter().all(|&byte| byte == 0), "the held clear landed");
     }
+    loaded_by_a_successor(&records, &store, &warm::object_key(REMOVED))
+}
 
+/// `loaded_by_a_successor` takes the shard of `records` over on the standby, drives its warm load from `store` and looks up `sought` where the load opens.
+fn loaded_by_a_successor(records: &Shared, store: &Media, sought: &[u8; 32]) -> Loaded {
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
-    fence_owner(&records);
-    let taken = takeover_of(&records, c_host())
-        .run(&mut client(&records), &stored_c(), &mut card)
+    fence_owner(records);
+    let taken = takeover_of(records, c_host())
+        .run(&mut client(records), &stored_c(), &mut card)
         .expect("the takeover");
     let own = taken.fenced().own();
     let (authority, _fencing) =
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
     let (storage, buffers) = (warm::storage(1), super::gate_fixture::arena_with(4, 9));
     let (mut volume, control, _) =
-        warm::attach_successor(&storage, &buffers, &store, authority, own);
+        warm::attach_successor(&storage, &buffers, store, authority, own);
     PARK.with(|park| park.set(true));
     for _ in 0..128 {
         if !volume.readiness().initializing() {
@@ -1207,7 +1212,7 @@ fn loaded_behind_a_held_clear(certified: u64, lands: bool) -> Loaded {
         };
         assert!(live, "the warm volume reaches Live");
         let mut reader = storage.register().expect("a registration");
-        lookup(&mut reader, &warm::object_key(REMOVED), 4).map(drop)
+        lookup(&mut reader, sought, 4).map(drop)
     });
     Loaded {
         refused,
