@@ -1024,6 +1024,16 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         staging.is_some_and(|staging| volume.holds_places(staging.set))
     }
 
+    /// Whether the volume has fewer write commands for this fill than its next submit asks for: both of its last two at once, and one at every other.
+    pub(crate) fn lacks_commands<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
+        let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage));
+        let room = staging.map_or_else(
+            || volume.room_beside_pair(),
+            |staging| volume.room_of(staging.set),
+        );
+        room < 1 + u32::from(self.writes_a_pair(volume))
+    }
+
     pub(crate) fn hold_places<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>) {
         if let Some(set) = self.pair_due(volume) {
             volume.hold_places(set);

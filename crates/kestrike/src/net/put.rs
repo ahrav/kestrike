@@ -8,7 +8,7 @@
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
 //! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the volume's READ-ORDER holds its write back, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
 //! - Suffix log: a PUT's first PREPARE, the one that gives the PUT its shape, reads the tenure's suffix log once, ahead of any claim of the storage, under one try of the capture mutex ([`Storage::admits_prepare`](crate::storage::Storage::admits_prepare)). The read first holds the one verdict of the log on the widest record for the PUT's count of extents, a REPLACE, that no store step and no wait of the tenure clears, the tenure's bound: a record that would end at or past it ends the PUT in that turn `ObjectPressure`, before its READY and before any payload write. A required log that never opened, the capacity the log holds and a reserved or certified end below it refuse nothing there: the log's open clears the first and a store step raises the others, and the journal's room, below, reads each of them as short and waits for it. The read then gives that room. A placement of several extents asks the storage again ahead of its shard hold, which grants the upload ([`Storage::admits_fill_record`](crate::storage::Storage::admits_fill_record)): there each of those states refuses as the bound does, a required log that never opened and a reserved or certified end below the capacity `Contended` and the capacity `ObjectPressure`, and the refused placement returns what it placed. The record asked about is the widest for the count of extents, so a PUT whose narrower record would fit can be refused. Neither question reads anything else of the log: a full queue, a stalled block, a membership whose projected replay bound exceeds the log's entry cap and a record whose body the log refuses stay with the publication, which refuses such a PUT behind its payload write, also where the cause stood at the PREPARE. A log closed behind its open leaves the journal short of room at a PREPARE, as one that never opened does, and the shard hold asks nothing of it: a placement whose log closed behind its PREPARE is granted and refused at its publication. The answer reserves nothing. Where the log is required and has never opened, as one that came to be required behind the answer or one that a lost try left unread, and where the log is open and short of room that can still come, the PUT keeps its place at its publication, as the point on the journal's room states. A PUT whose wait ends under a log that never opened ends `Contended`, as a PUT that the reservation turns back under that log ends. In every other state in which the log does not take the record, the publication refuses the fill and the PUT ends `ObjectPressure` (`SuffixLog::shortage`). A PUT of one extent whose claim waits is asked for the journal's room again at each claim that asks for it. Where the log closed behind its open or stands at its bound with less than one widest record left, that claim ends the PUT `ObjectPressure`. A volume that is closed or withdrawn ends the PUT `Closed` at that read, ahead of the bound and of the journal's room, and at each claim of a progress pass, where the claim refuses it with no room asked ([`Storage::closed_to_fills`](crate::storage::Storage::closed_to_fills)). A volume still coming up is not asked for the bound: where the journal has room, the claim or the hold behind the read refuses the PUT `Contended`, so that cause outranks the bound. A pressure cause does not: the claim alone reads it, so at the bound the PUT ends under the log's cause whatever the claim would have found. The read is one try of the capture mutex at that first PREPARE, each claim that asks for the journal's room takes one and each shard hold takes one, and a PREPARE sent again asks nothing; each try is a fixed allowance beside the reservation's work bound, which it does not debit, and a lost try refuses nothing.
-//! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only the ranks of waiting and stalled PUTs and of the journal's line and visits those PUTs in rank order, a stalled PUT only while the volume's write room is above zero, and a PUT of the line only until the journal refuses one. Behind the pass, [`PutCore::join_stalled`] visits stalled PUTs by place at any write room. One pass grants at most [`GRANTS`] uploads, and the uploads it leaves come first in the next pass. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A one-extent PREPARE that arrives while `report.run_waiters` is at least one and below `config.run_waiters` registers as a run waiter instead, and claims on later progress passes. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
+//! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only the ranks of waiting and stalled PUTs and of the journal's line and visits those PUTs in rank order, a stalled PUT only while the volume has a write command for it ([`PutCore::commands_for_stalled`]), and a PUT of the line only until the journal refuses one. Behind the pass, [`PutCore::join_stalled`] visits stalled PUTs by place at any write room. One pass grants at most [`GRANTS`] uploads, and the uploads it leaves come first in the next pass. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A one-extent PREPARE that arrives while `report.run_waiters` is at least one and below `config.run_waiters` registers as a run waiter instead, and claims on later progress passes. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Journal room: At PREPARE, the read of the suffix log above, and at each claim in a progress pass, [`journal_admits`], check for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT, beside the blocks that the suffix keeps for INVALIDATEs. At its first claim the pass reads how many PUTs hold a grant, and it adds one for each grant it makes. After a journal refusal, a single-extent PUT leaves the waiting set for the journal's line, and that refusal answers every later claim until the journal can have gained room: `journal_word` changes, or a grant-holding PUT ends. The next pass then asks for the line's PUTs in rank order, up to the first refusal. A multi-extent PUT ends at PREPARE; a single-extent waiter ends `run_wait_us` behind its client's last PREPARE if the journal's latest answer was a shortage, and 3 ms ahead of its own deadline at the latest, and the wait for a free run behind that room is `run_wait_us` long. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes. A publication first calls [`Storage::suffix_short`](crate::storage::Storage::suffix_short). While that call returns a room stamp, the PUT keeps `Filling::Ready` and its fill, leaves the waiting set, and counts in [`PutReport::record_waiters`]. When [`Storage::suffix_room`](crate::storage::Storage::suffix_room) changes, `record` calls `publish` for each such PUT in rank order and stops at the first that still waits. A PUT that reaches `publish` while `record_waiters` is nonzero joins them. `tick` ends a waiting PUT [`ANSWER_WAY_US`] ahead of its deadline, with `Contended` while the log has never opened and with `ObjectPressure` otherwise.
 //! - Run waiters: `report.run_waiters` counts the PUTs whose claim or builder waits for a free run. `start_run_wait` admits a waiter only while the count is below `config.run_waiters`, and otherwise ends the PUT in the same turn. A waiter's retry that clears the wait and `end` on an admitted waiter each lower the count once.
@@ -977,6 +977,8 @@ pub(super) struct PutCore<'m> {
     work: usize,
     write_cap: u64,
     pair_peer: Option<PeerId>,
+    /// The table slot of the upload that last held places for its last two write commands.
+    pair_slot: Option<u16>,
     live: u32,
     granting: u32,
     peers: Box<[u32]>,
@@ -1211,6 +1213,7 @@ impl<'m> PutCore<'m> {
             work: limits.work,
             write_cap: limits.write_cap,
             pair_peer: None,
+            pair_slot: None,
             live: 0,
             granting: 0,
             peers: vec![0; usize::from(peers)].into_boxed_slice(),
@@ -1946,10 +1949,15 @@ impl<'m> PutCore<'m> {
             let journal = next_set(&self.ranked_journal[..held], from);
             waiting = waiting.into_iter().chain(journal).min();
         }
-        if self.stalled == 0 || volume.write_room() == 0 {
+        if self.stalled == 0 {
             return waiting;
         }
-        let Some(stalled) = next_set(&self.ranked_stalled[..held], from) else {
+        let stalled = match self.commands_for_stalled(volume) {
+            Commands::None => None,
+            Commands::OfPair(rank) => Some(rank).filter(|rank| *rank >= from),
+            Commands::Any => next_set(&self.ranked_stalled[..held], from),
+        };
+        let Some(stalled) = stalled else {
             return waiting;
         };
         if waiting.is_some_and(|waiting| waiting < stalled) {
@@ -1957,6 +1965,21 @@ impl<'m> PutCore<'m> {
         }
         self.wait(self.ranked[stalled as usize] as u16);
         Some(stalled)
+    }
+
+    /// The stalled uploads that the volume has write commands for: the holder of its last places from two free ones on, since its last two commands leave together, and every other from the first beyond those two.
+    fn commands_for_stalled<P: Platform, D: Disk>(
+        &self,
+        volume: &Volume<'_, '_, P, D>,
+    ) -> Commands {
+        if volume.room_beside_pair() != 0 {
+            return Commands::Any;
+        }
+        let holder = self.pair_slot.filter(|slot| self.is_stalled(*slot));
+        match holder.filter(|_| volume.write_room() > 1) {
+            Some(slot) => Commands::OfPair(self.rank[usize::from(slot)]),
+            None => Commands::None,
+        }
     }
 
     fn settle(&mut self, slot: u16) {
@@ -3943,7 +3966,7 @@ impl<'m> PutCore<'m> {
             volume.storage().fills_wait(waits);
         }
         let woken = waits && (std::mem::take(&mut self.room_again) || volume.storage().take_room());
-        let stalled_due = self.stalled != 0 && volume.write_room() != 0;
+        let stalled_due = self.stalled != 0 && self.commands_for_stalled(volume) != Commands::None;
         let waiters = self.journal_waiters + self.report.record_waiters;
         if std::mem::take(&mut self.revoked) && waiters != 0 {
             self.end_revoked_waiters(requests, serve, now_us);
@@ -4047,7 +4070,7 @@ impl<'m> PutCore<'m> {
         let all_marked = (self.marked_waiters.iter())
             .zip(self.waiting.iter())
             .all(|(marked, waiting)| marked == waiting);
-        let stalled_due = self.stalled != 0 && volume.write_room() != 0;
+        let stalled_due = self.stalled != 0 && self.commands_for_stalled(volume) != Commands::None;
         let idle = !woken && !asked && !stalled_due;
         if idle && all_marked && storage.proves_no_run(self.wait_floor) {
             #[cfg(test)]
@@ -4481,7 +4504,7 @@ impl<'m> PutCore<'m> {
         self.report.order_waits += kept;
         self.report.receive_waits += u64::from(waits && kept == 0);
         if fill.holds_places(volume) {
-            self.pair_peer = Some(put.peer);
+            (self.pair_peer, self.pair_slot) = (Some(put.peer), Some(slot));
         }
         let submit_refused = result.is_ok() && fill.submit_refused();
         let refused = submit_refused;
@@ -4575,7 +4598,7 @@ impl<'m> PutCore<'m> {
                     if takes && put.consumed + put.held == put.count() {
                         fill.hold_places(volume);
                         if fill.holds_places(volume) {
-                            self.pair_peer = Some(put.peer);
+                            (self.pair_peer, self.pair_slot) = (Some(put.peer), Some(table.slot()));
                         }
                     }
                     let (peer, place) = (put.peer, fill.place());
@@ -4779,11 +4802,23 @@ impl<'m> PutCore<'m> {
                 }
             }
         }
-        if moved && let Some(put) = requests.put_mut(table) {
+        let Some(put) = requests.put_mut(table) else {
+            return;
+        };
+        if moved {
             self.whole |= put.consumed == put.count();
             if put.base < put.count() {
                 self.owe_ack(table.slot());
             }
+        }
+        // The submit was tried here, so an open run that takes the segment has it. What is left needs a command that the volume keeps for its pair or lacks, and a later turn looks at this upload once there is one.
+        if put.staged
+            && let Some(Stage::Filling(Filling::Ready, fill)) = &put.stage
+            && fill.lacks_commands(volume)
+        {
+            fill.tag_writes(volume, u32::from(table.slot()));
+            let (peer, place) = (put.peer, fill.place());
+            self.stall(table.slot(), peer, place);
         }
     }
 
@@ -5638,6 +5673,15 @@ enum LiveCause {
     PeerShare,
     GetBacklog,
     LaneGuard,
+}
+
+/// The stalled uploads that the volume has write commands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Commands {
+    None,
+    /// The one at this rank, which holds places for its last two commands.
+    OfPair(u32),
+    Any,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

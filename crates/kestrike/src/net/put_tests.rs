@@ -15408,6 +15408,136 @@ fn a_peer_below_its_share_takes_the_free_place_while_a_borrower_s_last_two_comma
     }
 }
 
+/// What ends the wait of two uploads that ask for write commands while the volume keeps its last places for a pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairWake {
+    /// Writes of the pair's holder end, one a turn.
+    Ends,
+    /// The holder is cancelled, and its writes end.
+    HolderLeaves,
+    /// The upload that waits behind it is cancelled.
+    WaiterLeaves,
+    /// The tenure ends.
+    Withdrawal,
+}
+
+/// Peer 1's large upload has two commands to send and one free place, so it holds the volume's last places. Its other
+/// upload is whole and asks for one command. Both ask once and are then left alone for as long as no command is there
+/// for them, the large one from two free places on and the other from the first beyond those two. A form that looks at
+/// what waits wherever a place is free visits both in every turn. One that leaves out a wake holds its upload for good.
+#[test]
+fn uploads_that_a_held_pair_keeps_from_the_last_place_are_looked_at_once_a_command_is_theirs() {
+    use crate::failover::serving::{Cause, Event};
+    for wake in [
+        PairWake::Ends,
+        PairWake::HolderLeaves,
+        PairWake::WaiterLeaves,
+        PairWake::Withdrawal,
+    ] {
+        let config = OwnerConfig {
+            request_slots: 6,
+            peer_requests: 3,
+            serve: ServeConfig {
+                slots: 6,
+                ..OWNER.serve
+            },
+            put: PutConfig {
+                puts: 4,
+                peer_puts: 2,
+                ..OWNER.put
+            },
+            ..OWNER
+        };
+        scene_over(
+            lending_storage(6, 4, 7),
+            config,
+            &PRINCIPALS,
+            |mut scene| {
+                let (at, beside) = (request(1, 1), request(0, 1));
+                let room = scene.owner.volume_write_room();
+                let large = payload((2 * room + 1) * FRAGMENT_LEN as usize, 43);
+                let small = payload(FRAGMENT_LEN as usize, 44);
+                let holder = ready_upload_from(&mut scene, 1, at, 5, &large);
+                let waiter = ready_upload_from(&mut scene, 1, beside, 6, &small);
+                let mut feeding = Feeding::new(1, at, (holder, 5), &large);
+                feeding.fill_to(&mut scene, room - 1);
+                feeding.feed(&mut scene, 6);
+                let sent = |scene: &Scene<'_, '_>| {
+                    [holder, waiter].map(|serial| written_by(scene, serial).len())
+                };
+                let own = room - 1;
+                for command in written_by(&scene, holder) {
+                    (scene.control).hold(CommandToken::from_raw(command.token));
+                }
+                let (header, body) = scene.fragment_from(1, beside, waiter, 6, &small, 0);
+                scene.inject_edited(1, &header, &body, |_| {});
+                scene.turns(2);
+                take_progress_visits();
+                scene.turns(5);
+                assert_eq!(
+                    (
+                        take_progress_visits(),
+                        sent(&scene),
+                        scene.owner.volume_write_room()
+                    ),
+                    (0, [own, 0], 1),
+                    "{wake:?}: five turns beside one free place"
+                );
+                let held: Vec<u64> = (written_by(&scene, holder).iter())
+                    .map(|command| command.token)
+                    .collect();
+                let end = |scene: &mut Scene<'_, '_>, token: u64| {
+                    scene.control.release(CommandToken::from_raw(token));
+                    scene.turns(1);
+                };
+                match wake {
+                    PairWake::Ends => {
+                        end(&mut scene, held[0]);
+                        assert_eq!(sent(&scene), [own + 2, 0], "two free places are the pair's");
+                        end(&mut scene, held[1]);
+                        assert_eq!(sent(&scene), [own + 2, 1], "the next is the other upload's");
+                    }
+                    PairWake::HolderLeaves => {
+                        let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(holder));
+                        scene.inject(1, &stop);
+                        scene.turns(1);
+                        for token in held {
+                            (scene.control).release(CommandToken::from_raw(token));
+                        }
+                        scene.turns(2);
+                        assert_eq!(sent(&scene), [own, 1], "the pair is nobody's now");
+                    }
+                    PairWake::WaiterLeaves => {
+                        let stop = scene.frame(1, Kind::PutCancel, beside, 6, cancel(waiter));
+                        scene.inject(1, &stop);
+                        scene.turns(1);
+                        let replies = scene.replies(1);
+                        let ended = replies.iter().filter_map(error).next();
+                        assert_eq!(ended, Some(Status::Cancelled), "the refused upload ends");
+                        end(&mut scene, held[0]);
+                        assert_eq!((sent(&scene), scene.live()), ([own + 2, 0], 1));
+                    }
+                    PairWake::Withdrawal => {
+                        let planned = Event::Withdraw(Cause::Planned);
+                        (scene.owner).authority_event(planned, scene.turn * 100);
+                        scene.turns(1);
+                        assert_eq!(
+                            scene.live(),
+                            1,
+                            "the refused upload ends, the holder drains"
+                        );
+                        for token in held {
+                            (scene.control).release(CommandToken::from_raw(token));
+                        }
+                        scene.turns(2);
+                        assert_eq!((sent(&scene), scene.live()), ([own, 0], 0));
+                    }
+                }
+            },
+        );
+    }
+}
+
 #[test]
 fn a_borrower_s_last_two_commands_leave_beside_a_peer_that_sends_without_a_pause() {
     let at = request(1, 1);

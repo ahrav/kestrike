@@ -1187,11 +1187,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.pair_rests = rests;
     }
 
-    pub(super) fn room_of(&self, set: WriteSet) -> u32 {
+    pub(crate) fn room_of(&self, set: WriteSet) -> u32 {
+        match self.holding() == Some(set) {
+            true => self.write_room(),
+            false => self.room_beside_pair(),
+        }
+    }
+
+    /// The write commands left to every set but the one that holds places for its last two.
+    pub(crate) fn room_beside_pair(&self) -> u32 {
         match self.holding() {
-            Some(holder) if holder != set && !self.pair_rests => {
-                self.write_room().saturating_sub(2)
-            }
+            Some(_) if !self.pair_rests => self.write_room().saturating_sub(2),
             _ => self.write_room(),
         }
     }
