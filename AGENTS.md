@@ -292,9 +292,9 @@ Beside the section, three rules hold:
 - Before pushing a change to the tool `suite-with-selection`, its cases, a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them) or a
-  workspace member's manifest, run on Linux
+  member's manifest, run on Linux
   `cargo test -p kestrike-tools --lib --test tools -- suite_with_selection::`.
-  The pre-push hook's row runs the `tools` cases alone, and a manifest does not start it.
+  Its hook row runs `tools` alone, for no manifest.
 - Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
   `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
 - Before pushing a change to the step-record checker under

@@ -589,7 +589,8 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
 /// Whether this process is a second start of the test executable for the case `name` alone, as its
 /// arguments show. In the first start it makes that second one and waits for its pass. A case that changes
 /// signal settings, or the descriptor 2, of its whole process runs in a process of its own; a filter that
-/// refuses a setting stays on the thread.
+/// refuses a setting stays on the thread. So does a case of a wait that can have no end: the thread that
+/// waits ends with that process.
 fn alone(name: &str) -> bool {
     const ROLE: &str = "KESTRIKE_SUITE_ALONE";
     let id = crate::restart::case_id(module_path!(), name);
@@ -705,17 +706,12 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
         held += count;
     }
     drop(filler);
-    // SAFETY: `dup2` takes two descriptor numbers. The process runs this one case, whose panics
-    // libtest captures, so nothing else of it writes to descriptor 2.
-    let turned = unsafe { libc::dup2(writer.as_raw_fd(), 2) };
-    assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    turned(writer.as_fd(), 2);
     let own = io::stdout()
         .as_fd()
         .try_clone_to_owned()
         .expect("standard output is duplicated");
-    // SAFETY: `writer` keeps the source descriptor open throughout `dup2`.
-    let turned = unsafe { libc::dup2(writer.as_raw_fd(), 1) };
-    assert_eq!(turned, 1, "{}", io::Error::last_os_error());
+    turned(writer.as_fd(), 1);
     crate::process::INTERRUPT.record(libc::SIGTERM);
     let absent = Scratch::new("suite-no-reader").0.join("absent");
     let (done, ended) = mpsc::channel();
@@ -725,9 +721,7 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
         let _ = done.send((status, polls.recv().is_ok()));
     });
     let ended = ended.recv_timeout(Duration::from_secs(20));
-    // SAFETY: `own` keeps the source descriptor open throughout `dup2`.
-    let turned = unsafe { libc::dup2(own.as_raw_fd(), 1) };
-    assert_eq!(turned, 1, "{}", io::Error::last_os_error());
+    turned(own.as_fd(), 1);
     assert_eq!(
         ended,
         Ok((1, true)),
