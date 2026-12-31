@@ -14,7 +14,7 @@ use std::os::unix::fs::{
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{staged, write_at_mode, write_receipt};
+use super::{sibling, staged, write_at_mode, write_receipt};
 use crate::fixtures::fits;
 use crate::hit_gate::Refusal;
 use crate::hit_gate::run_support::as_object as object;
@@ -803,6 +803,23 @@ fn a_name_of_the_most_bytes_is_written_through_a_sibling_of_no_more() {
     assert_eq!(names_in(&scratch.0), [name]);
 }
 
+/// A name of 247 dots and eight letters is what its own sibling is drawn as where the draw gives these
+/// letters. That draw is passed over while no entry stands at the name, and the next one is taken.
+#[test]
+fn a_drawn_name_that_is_the_target_s_own_is_drawn_again() {
+    let scratch = Scratch::new("write");
+    let dots = ".".repeat(247);
+    let target = scratch.0.join(format!("{dots}absentee"));
+    let mut draws = [b"absentee", b"followup"].into_iter();
+    let letters = |drawn: &mut [u8]| {
+        drawn.copy_from_slice(draws.next().expect("two draws"));
+        Ok(())
+    };
+    let (made, _) = sibling(&target, letters).expect("the second draw is free");
+    assert_eq!(made, scratch.0.join(format!("{dots}followup")));
+    assert_eq!(names_in(&scratch.0), [format!("{dots}followup")]);
+}
+
 /// A file that takes the place of another one at a stated mode has that mode before it has the name:
 /// the open sibling holds it ahead of the rename, and the umask takes nothing of it. No later change
 /// by the file's name is due, which another entry put there would take.
@@ -829,8 +846,8 @@ fn a_stated_mode_stands_on_the_sibling_ahead_of_the_rename() {
 
 /// If the length check returns `EFBIG`, `staged` reports a write fault before writing any bytes,
 /// removes the sibling and leaves the earlier receipt; the same call with a check that passes writes
-/// the receipt. The check receives the UTF-8 byte count (three for `é\n`) after `staged` sets the
-/// sibling's final mode.
+/// the receipt. The check receives the UTF-8 byte count (three for `é\n`) while the sibling is empty and
+/// the caller's alone.
 #[test]
 fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
     let scratch = Scratch::new("write");
@@ -846,8 +863,8 @@ fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
         assert_eq!(found.len(), 0, "the check runs ahead of the first byte");
         assert_eq!(
             found.permissions().mode() & 0o7777,
-            0o644,
-            "the mode is set first"
+            0o600,
+            "the mode follows the bytes"
         );
         Err(io::Error::from_raw_os_error(libc::EFBIG))
     };
