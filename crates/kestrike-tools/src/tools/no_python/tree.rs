@@ -1082,9 +1082,10 @@ pub fn started(
 /// # Errors
 ///
 /// `started_of` returns an error in each case that [`read_within`] lists, with [`STALL`] as
-/// `limit`, where the files read are those at `paths` alone, the error of [`output_of`] where
-/// the listing takes more than `most` bytes or the memory for it is refused and where the
-/// second read of a file fails, and [`full`] where `spare` does not hold the lines or the
+/// `limit`, where the files read are those at `paths` alone, the error of [`entered_of`] where
+/// the listing takes more than `most` bytes or the memory for it, which grows with what Git
+/// writes, is refused, the error of [`output_of`] where the second read of a file fails, and
+/// [`full`] where `spare` does not hold the lines or the
 /// allocator refuses the copy of one, or of an entry at an asked path: the read is handed a
 /// copy of those entries, made behind reservations that can fail, and the listing's own stay
 /// here for their ids. Where [`forms`] does not hold the pieces of a source it returns the
@@ -1097,10 +1098,7 @@ pub fn started_of(
     most: u64,
     spare: &mut usize,
 ) -> Result<Vec<Line>, String> {
-    let args = listing(tree)?;
-    let records = held_within(start, &args, STALL, Bound::Whole(most))?;
-    let listed = entries(&records, tree);
-    let mut listed = listed.map_err(|sentence| format!("{}: {sentence}", command(&args)))?;
+    let mut listed = entered_of(start, tree, most)?;
     listed.retain(|(path, _)| paths.binary_search(&path.as_slice()).is_ok());
     let spent = || full(Spent::Listed);
     let copy = |bytes: &[u8]| copied(bytes).map_err(|_| spent());
@@ -1144,7 +1142,7 @@ pub fn started_of(
                 preview(path, SHOWN)
             ));
         };
-        let bytes = held_within(start, &["cat-file", "blob", id], STALL, Bound::Whole(WHOLE))?;
+        let bytes = output_of(start, &["cat-file", "blob", id], WHOLE)?;
         let answer = forms(path, &bytes).ok_or_else(|| {
             format!(
                 "{}: the pieces of the Rust source and the lists read from them take more than the \
@@ -1781,6 +1779,29 @@ mod tests {
         let refused = crate::heap::limited(limit, || faults(&found, &left));
         assert_eq!(refused, Err(Spent::Listed));
         assert_eq!(faults(&found, &left).map(|lines| lines.len()), Ok(2));
+    }
+
+    /// Both bounded reads of a child's output stand behind a reservation that can fail. The
+    /// stream here holds 65,536 bytes, and the thread's allocator refuses a request above
+    /// 65,535: `ceiled` asks for the 65,536 bytes of its first read, and `capped` for its cap
+    /// of 65,535 bytes and one more. Each gives the error of a refused reservation, from which
+    /// `held_within` writes one sentence for both, and with no limit each gives the stream's
+    /// bytes. A read that takes the refusal for the end of the stream gives an empty listing,
+    /// which reads as a tree with no entry. A read that reserves by an allocation that aborts
+    /// ends the test executable.
+    #[test]
+    fn a_refused_reservation_for_a_child_s_output_is_an_error_under_both_bounds() {
+        use super::{capped, ceiled};
+
+        let stream = vec![b'a'; 65_536];
+        let read = || [ceiled(&stream[..], 65_535), capped(&stream[..], 65_535)];
+        let refused = crate::heap::limited(65_535, read);
+        let kinds = refused.map(|held| held.map_err(|error| error.kind()));
+        let memory = io::ErrorKind::OutOfMemory;
+        assert_eq!(kinds, [Err(memory), Err(memory)]);
+        for held in read() {
+            assert!(held.expect("the memory is given") == stream);
+        }
     }
 
     /// The copy of a line that the second read of a first parent's file gives stands behind a
