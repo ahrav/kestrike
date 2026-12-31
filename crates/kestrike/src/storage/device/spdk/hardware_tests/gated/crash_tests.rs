@@ -8546,7 +8546,12 @@ fn met_record(ranges: u64, covered: u64, key: u64) -> Reused {
 fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     let (payload, suffix) = ("payload-write-outstanding", "suffix-write-outstanding");
     let stream = [(Op::Fill, 0, 1, SESSION); 16];
-    let cut = |word: &str, record: Option<Record>, reused: Option<Reused>, rows: usize| {
+    // Each reuse record of the case is of start 2, whose open stands under a session of its own.
+    let recovery = SESSION + 1;
+    let judge = |word: &str,
+                 record: Option<Record>,
+                 reused: Option<Reused>,
+                 rows: &[(Op, u64, u64, u64)]| {
         let interrupted = Interrupted {
             ordinal: 1,
             session: Some(SESSION),
@@ -8562,9 +8567,13 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
                 refilled: 3,
                 written: 10,
             },
-            &rows_of(&stream[..rows]),
+            &rows_of(rows),
+            &[(1, SESSION), (2, recovery)],
         );
         why.unwrap_or_default()
+    };
+    let cut = |word: &str, record: Option<Record>, reused: Option<Reused>, rows: usize| {
+        judge(word, record, reused, &stream[..rows])
     };
     let two = [[4096, 8192], [12288, 16384]];
     assert_eq!(cut("", None, None, 16), "", "a start with no instant");
@@ -8585,23 +8594,38 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         ""
     );
     let ranged = || Some(held_record(payload, (1, 0), &two));
+    // The pass of start 2 refilled key 0, and the row of that refill stands under the session of start 2.
+    let refilled = [(Op::Fill, 0, 1, SESSION), (Op::Fill, 0, 1, recovery)];
+    let covering = |reused: Reused| judge(payload, ranged(), Some(reused), &refilled);
     assert!(cut(payload, ranged(), None, 0).contains("covers 0 of the 2 ranges"));
-    let partly = cut(payload, ranged(), Some(reuse_record(2, 1)), 1);
+    let partly = covering(reuse_record(2, 1));
     assert!(partly.contains("covers 1 of the 2 ranges"), "{partly}");
-    let other = cut(payload, ranged(), Some(reuse_record(1, 1)), 1);
+    let unbacked = cut(payload, ranged(), Some(reuse_record(2, 1)), 1);
+    assert!(
+        unbacked.contains("covers 0 of the 2 ranges"),
+        "a range covered behind no fill under the session of the record's start: {unbacked}"
+    );
+    let other = covering(reuse_record(1, 1));
     assert!(
         other.contains("covers 0 of the 2 ranges"),
         "another start's ranges: {other}"
     );
-    assert_eq!(cut(payload, ranged(), Some(reuse_record(2, 2)), 1), "");
+    assert_eq!(covering(reuse_record(2, 2)), "");
     assert!(
-        cut(payload, ranged(), Some(reuse_record(2, 2)), 0).contains("covers 0 of the 2 ranges"),
+        cut(payload, ranged(), Some(reuse_record(2, 2)), 1).contains("covers 0 of the 2 ranges"),
+        "every range covered behind no fill under the session of the record's start"
+    );
+    // The refill's row stands, and an invalidation behind it leaves the ledger no filled key.
+    let emptied = [(Op::Fill, 0, 1, recovery), (Op::Invalidate, 0, 1, recovery)];
+    assert!(
+        judge(payload, ranged(), Some(reuse_record(2, 2)), &emptied)
+            .contains("covers 0 of the 2 ranges"),
         "a reuse record that lists a key read over a ledger that holds no filled key covers nothing"
     );
     let mut foreign = reuse_record(2, 2);
     foreign.earlier = Some(3);
     assert!(
-        cut(payload, ranged(), Some(foreign), 1).contains("covers 0 of the 2 ranges"),
+        covering(foreign).contains("covers 0 of the 2 ranges"),
         "a reuse record of another interrupted start covers nothing of this one"
     );
     let mut elsewhere = met_record(2, 0, 0);
@@ -8611,7 +8635,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         "a hit with other bytes that a reuse behind another interrupted start read ends no reuse of this one"
     );
     assert!(
-        cut(payload, ranged(), Some(reuse_record(2, 3)), 1).contains("covers 0 of the 2 ranges"),
+        covering(reuse_record(2, 3)).contains("covers 0 of the 2 ranges"),
         "a reuse record that states 3 of its 2 ranges covered covers nothing"
     );
     let changed = met_record(2, 0, 0);
@@ -8640,13 +8664,109 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
                 refilled: 3,
                 written: 10,
             },
-            &rows_of(&mixed)
+            &rows_of(&mixed),
+            &[]
         ),
         None,
         "a later session's row is no act of the stream"
     );
     let sent = cut("streaming", Some(asked), None, 16);
     assert!(sent.contains("the stream's last act"), "{sent}");
+}
+
+/// A reuse record earns its coverage by the ledger's fills under the session of its own start. Start 1 held
+/// with two ranges recorded and wrote the pattern's four fills; the pass of start 2 states its coverage. One
+/// tally that states both ranges covered behind one exact hit, of key 0, is judged over four ledgers: with no
+/// row of start 2's session the cycle is no result; with the refill of key 0 under that session it passes,
+/// one row for two ranges; with that fill under the interrupted session alone, and with a fill of another key
+/// under start 2's session, it is no result. A tally of two exact hits that states both ranges covered needs
+/// the row of each, and with one row reads as not covered; the same tally with one range covered is of a
+/// pass that ended on its second refill, and keeps that range behind one row. A tally that counts its
+/// acknowledged refills needs the rows of those keys alone. The report's `covered` is the count that the
+/// rule reads.
+#[test]
+fn a_reuse_record_s_coverage_counts_only_behind_the_fills_of_its_exact_hits_under_its_own_start_s_session()
+ {
+    let (payload, recovery) = ("payload-write-outstanding", SESSION + (1 << 32));
+    let two = [[4096, 8192], [12288, 16384]];
+    let pattern = [0, 3, 4, 5].map(|key| (Op::Fill, key, 1, SESSION));
+    let rule = |reused: &Reused, refills: &[(Op, u64, u64, u64)]| {
+        let rows: Vec<_> = pattern.iter().chain(refills).copied().collect();
+        // The hold counts each row of its session, so the rows of each ledger are placed against it.
+        let mut hold = held_record(payload, (1, 0), &two);
+        hold.acked = rows.iter().filter(|row| row.3 == SESSION).count() as u64;
+        let interrupted = [Interrupted {
+            ordinal: 1,
+            session: Some(SESSION),
+            armed: Some(armed(payload, None)),
+            record: Some(hold),
+            settled: None,
+        }];
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let whole = Stream {
+            acts: 4,
+            refilled: 1,
+            written: 4,
+        };
+        let (report, verdict) = ruled(
+            (&interrupted, &[(1, SESSION), (2, recovery)]),
+            Some(reused),
+            (&rows_of(&rows), whole, None),
+            &BTreeSet::new(),
+            (result, report),
+        );
+        let verdict = verdict.map(|result| result["reason_code"].clone());
+        (verdict, report["covered"].clone())
+    };
+    let passes = (Ok(json!("opened warm")), json!(2));
+    let uncovered = |(verdict, covered): (Result<Value, String>, Value), covers: u64, row: &str| {
+        let why = match verdict {
+            Err(why) => why,
+            Ok(result) => panic!("{row}: the cycle reads {result}"),
+        };
+        let wanted = format!("the reuse covers {covers} of the 2 ranges");
+        assert!(why.contains(&wanted), "{row}: {why}");
+        assert_eq!(covered, json!(covers), "{row}: the report's count");
+    };
+    let refill = |key: u64, session: u64| (Op::Fill, key, 1, session);
+    let once = reuse_record(2, 2);
+    uncovered(rule(&once, &[]), 0, "no fill under the session of start 2");
+    assert_eq!(
+        rule(&once, &[refill(0, recovery)]),
+        passes,
+        "the refill of the credited key under the session of the record's start: one row earns both ranges"
+    );
+    let interrupted = "a fill of the credited key under the interrupted session alone";
+    uncovered(rule(&once, &[refill(0, SESSION)]), 0, interrupted);
+    let another = "a fill of key 3, which the record does not credit, under the session of start 2";
+    uncovered(rule(&once, &[refill(3, recovery)]), 0, another);
+    let mut twice = reuse_record(2, 2);
+    (twice.read, twice.keys, twice.exact) = (2, vec![0, 3], 2);
+    assert_eq!(
+        rule(&twice, &[refill(0, recovery), refill(3, recovery)]),
+        passes,
+        "every range covered behind the row of each exact hit"
+    );
+    let short = "every range covered behind the row of one exact hit of two";
+    uncovered(rule(&twice, &[refill(0, recovery)]), 0, short);
+    // The pass ended on its second refill, which the owner did not acknowledge: one row, one range.
+    twice.covered = 1;
+    let ended = "one range covered by a pass that ended on its second refill";
+    uncovered(rule(&twice, &[refill(0, recovery)]), 1, ended);
+    uncovered(rule(&twice, &[]), 0, "one range covered behind no row");
+    // A pass behind `late` went on past the refill of key 3, which the owner left with no acknowledgment, and
+    // ended behind the acknowledged refill of key 0: that record credits key 0 alone.
+    let mut counted = reuse_record(2, 2);
+    (counted.read, counted.keys, counted.exact) = (2, vec![3, 0], 2);
+    (counted.unacked, counted.acked) = (vec![3], Some(1));
+    assert_eq!(
+        rule(&counted, &[refill(0, recovery)]),
+        passes,
+        "a record that counts one refill acknowledged needs the row of that key alone"
+    );
+    let unacked = "a fill of the key whose refill the record names as left with no acknowledgment";
+    uncovered(rule(&counted, &[refill(3, recovery)]), 0, unacked);
 }
 
 #[test]

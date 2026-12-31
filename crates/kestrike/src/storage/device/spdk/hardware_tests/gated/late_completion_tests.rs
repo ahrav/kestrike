@@ -2849,7 +2849,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     let refilled = reuse_record(0..3, &[]);
     let cut = |record: Option<Record>, settled: Option<(Form, u64)>| {
         let interrupted = interrupted(record, settled);
-        let why = unreached(&interrupted, Some(&refilled), STREAM, &ledger);
+        let why = unreached(&interrupted, Some(&refilled), STREAM, &ledger, &[]);
         why.unwrap_or_default()
     };
     let record =
@@ -2983,7 +2983,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     ];
     for (record, form) in unmet {
         let interrupted = interrupted(record, form);
-        let why = unreached(&interrupted, Some(&changed), STREAM, &ledger);
+        let why = unreached(&interrupted, Some(&changed), STREAM, &ledger, &[]);
         assert!(
             why.as_deref().is_some_and(|why| why.contains("counts 0 ")),
             "a missed precondition and a hit with other bytes: {why:?}"
@@ -3007,7 +3007,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             armed: None,
             ..interrupted(record(1, kept), form)
         };
-        let why = unreached(&unarmed, Some(&refilled), STREAM, &ledger);
+        let why = unreached(&unarmed, Some(&refilled), STREAM, &ledger, &[]);
         assert!(
             why.as_deref()
                 .is_some_and(|why| why.contains("left no armed record")),
@@ -3023,7 +3023,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             armed: Some(serde_json::from_value(armed).unwrap()),
             ..interrupted(record(1, kept), form)
         };
-        let why = unreached(&other, Some(&refilled), STREAM, &ledger);
+        let why = unreached(&other, Some(&refilled), STREAM, &ledger, &[]);
         let wanted = format!("was armed with {word}, and its owner kept the counts of late");
         assert!(
             why.as_deref().is_some_and(|why| why.contains(&wanted)),
@@ -3049,7 +3049,10 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
         settled: None,
         ..interrupted(Some(asked_record(Some(2), 1, None)), None)
     };
-    assert_eq!(unreached(&plain, Some(&refilled), STREAM, &ledger), None);
+    assert_eq!(
+        unreached(&plain, Some(&refilled), STREAM, &ledger, &[]),
+        None
+    );
 }
 
 #[test]
@@ -3577,7 +3580,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
     };
     let idle = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
     let late = interrupted(Some(idle), Some((Form::Settled, 2)));
-    let event = unreached(&late, Some(&refilled), sent, &ledger);
+    let event = unreached(&late, Some(&refilled), sent, &ledger, &[]);
     assert!(
         event.is_some_and(|why| why.contains("counts 0 late writes and reads")),
         "premise: the late cycle did not reach its event"

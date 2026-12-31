@@ -86,7 +86,8 @@
 //!   verdict that holds stands ahead of that refusal; where an interrupted start of the cycle was armed at an
 //!   instant of the capture pass; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
-//!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
+//!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered, or
+//!   states a coverage that no refill row of its own start's session backs; where
 //!   the reuse record or an owner's record is refused or is not the judged cycle's own; where the hold's
 //!   record of the start that wrote the pattern's rows names another act in flight than the pattern's first
 //!   act with no ledger row, an invalidation; where that hold's record names no act in flight and counts more
@@ -2135,10 +2136,64 @@ impl<C: Call> Call for Tap<'_, C> {
 /// acknowledged refills to the ledger's rows of these keys, and [`ruled`] fails a late cycle whose standing
 /// check missed one of them.
 fn credited(reused: &Reused) -> BTreeSet<u64> {
+    exact(reused, reused.acked.unwrap_or(0))
+}
+
+/// The first `count` keys of a reuse record's list that it names neither missed nor unanswered nor left with no
+/// acknowledgment: the exact hits, in the order of the pass, whose refill the record names in no list. The
+/// key that ended a pass, at a read's error or at a hit with other bytes, stands last in the list, behind
+/// each of them.
+fn exact(reused: &Reused, count: u64) -> BTreeSet<u64> {
     let aside = [&reused.missed, &reused.unanswered, &reused.unacked];
     let credited = (reused.keys.iter()).filter(|key| aside.iter().all(|keys| !keys.contains(key)));
-    let count = usize::try_from(reused.acked.unwrap_or(0)).unwrap_or(usize::MAX);
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
     credited.take(count).copied().collect()
+}
+
+/// The count of the keys of `credited` of which `ledger` holds a fill under the session of the record's own
+/// start: the session that `opens`, the accepted opens of the cycle, names for the start of `reused`.
+/// [`refill`] appends a fill's row under the session of its start's open behind each acknowledgment, ahead of
+/// the tally's count of it, so the ledger holds such a row for each refill that a pass had acknowledged. A
+/// fill under another session, the interrupted start's among them, is no row of a refill of this pass, and a
+/// fill of another key stands in for no credited key's row: under the same session it is the standing check's
+/// own refill of that key. The count is a lower bound of what the pass refilled: the standing check's refill
+/// of a credited key appends its row under the same session. [`unfilled`] and [`earned`] read it.
+fn backed(reused: &Reused, credited: &BTreeSet<u64>, ledger: &Ledger, opens: &[(u64, u64)]) -> u64 {
+    let start = reused.ordinal;
+    let session =
+        (opens.iter()).find_map(|&(ordinal, session)| (ordinal == start).then_some(session));
+    let rows =
+        (ledger.lines.iter()).filter(|line| line.op == Op::Fill && Some(line.session) == session);
+    let held: BTreeSet<u64> = (rows.map(|line| line.key))
+        .filter(|key| credited.contains(key))
+        .collect();
+    held.len() as u64
+}
+
+/// The count of ranges that `reused` states covered, where the ledger holds the refills that earned it, and 0
+/// where it does not. [`tried`] takes a coverage answer only behind an acknowledged refill, whose row
+/// [`refill`] has appended by then, so a record with a range covered that a pass wrote has a fill of a key it
+/// credits as an exact hit under the session of its own start, as [`backed`] counts those rows. With no such
+/// row the record's coverage is one that no pass obtained beside that ledger, and counts as 0. A record that
+/// states every range covered is of a pass that ended right behind an acknowledged refill, so each of its
+/// exact hits holds such a row, and with one short it counts as 0 too. A pass that ended on a failed refill
+/// behind a part of its ranges holds one exact hit more than it has rows: that record keeps its count. The
+/// keys are those whose refill the record counts as acknowledged, as [`credited`] reads them, and for a record
+/// that counts none, of a start that was not armed with `late`, each of its exact hits. The rule is a lower
+/// bound, as [`backed`] states: it does not show that a refill covered the extent of a recorded range.
+fn earned(reused: &Reused, ledger: &Ledger, opens: &[(u64, u64)]) -> u64 {
+    if reused.covered == 0 {
+        return 0;
+    }
+    let credited = exact(reused, reused.acked.unwrap_or(reused.exact));
+    let needed = match reused.covered >= reused.ranges {
+        true => (credited.len() as u64).max(1),
+        false => 1,
+    };
+    match backed(reused, &credited, ledger, opens) >= needed {
+        true => reused.covered,
+        false => 0,
+    }
 }
 
 /// `unfilled` names a cycle behind `late` no result where its last `reuse` had no refill acknowledged: no refill
@@ -2150,16 +2205,11 @@ fn credited(reused: &Reused) -> BTreeSet<u64> {
 /// bytes is judged, whatever it refilled. One acknowledged refill is a lower bound: the count names no extent,
 /// so it does not show that a refill covered the extent of a write the interrupted tenure held.
 ///
-/// The record's count is held to `ledger`. [`refill`] appends a fill's row under the session of its start's
-/// open behind each acknowledgment, ahead of the count's rise, so the ledger holds such a row for each refill
-/// that a `reuse` counts. `opens` names that session for the record's start, the judged one. A credit is bound
-/// to its own key, one of those that [`credited`] reads from the record. A fill under
-/// another session, the interrupted start's among them, is no row of a refill of this pass, and a fill of
-/// another key stands in for no credited key's row: under the judged start's session it is the standing
-/// check's own refill of that key. Where fewer of the credited keys hold a fill under that session than the
+/// The record's count is held to `ledger`, as [`backed`] counts the fills of the keys that [`credited`] reads
+/// from the record under the session that `opens` names for the record's start, the judged one. Where fewer
+/// of the credited keys hold a fill under that session than the
 /// record counts refills acknowledged, the count is one that no `reuse` wrote beside that ledger, and the
-/// cycle is no result. The bound is a lower one here too: the standing check's refill of a credited key
-/// appends its row under the same session.
+/// cycle is no result. The bound is a lower one here too, as [`backed`] states it.
 fn unfilled(reused: Option<&Reused>, ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
     let Some(reused) = reused else {
         return Some("no reuse ran behind the cycle's last start".to_owned());
@@ -2176,15 +2226,7 @@ fn unfilled(reused: Option<&Reused>, ledger: &Ledger, opens: &[(u64, u64)]) -> O
         }
     };
     let start = reused.ordinal;
-    let session =
-        (opens.iter()).find_map(|&(ordinal, session)| (ordinal == start).then_some(session));
-    let credited = credited(reused);
-    let rows =
-        (ledger.lines.iter()).filter(|line| line.op == Op::Fill && Some(line.session) == session);
-    let held: BTreeSet<u64> = (rows.map(|line| line.key))
-        .filter(|key| credited.contains(key))
-        .collect();
-    let held = held.len() as u64;
+    let held = backed(reused, &credited(reused), ledger, opens);
     (held < acked).then(|| {
         format!(
             "the cycle's last reuse counts {acked} refills acknowledged, and the ledger holds a fill of {held} \
@@ -2454,7 +2496,10 @@ pub(super) struct Stream {
 /// device operations of the instant's kind; the instant is `streaming` and the record does not read asked with
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
-/// a reuse ends; or the instant is `streaming` and the interrupted session's rows behind the stream's `acts`
+/// a reuse ends, where the record's coverage counts as [`earned`] reads it against the ledger's fills under
+/// the session that `opens` names for the record's own start, so a coverage that no refill row of that
+/// session backs counts as none; or the instant is `streaming` and the interrupted session's rows behind the
+/// stream's `acts`
 /// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill. Behind `late` the
 /// reasons are those of [`late_completion::unreached`]: the ones [`unrecorded`] names, and behind them the precondition of
 /// the cycle's form. [`ruled`] places them in the order of its late branch, with the rule on the cycle's last
@@ -2466,6 +2511,7 @@ pub(super) fn unreached(
     reused: Option<&Reused>,
     Stream { acts, refilled, .. }: Stream,
     ledger: &Ledger,
+    opens: &[(u64, u64)],
 ) -> Option<String> {
     let start = interrupted.ordinal;
     let Some(instant) = interrupted.instant() else {
@@ -2510,7 +2556,7 @@ pub(super) fn unreached(
     // Only reuse records that `admitted` accepts can contribute coverage or a hit with other bytes.
     let filled = domain(ledger);
     let reused = admitted(interrupted, reused, Some(&filled)).ok().flatten();
-    let covered = reused.map_or(0, |reused| reused.covered);
+    let covered = reused.map_or(0, |reused| earned(reused, ledger, opens));
     let other = reused.is_some_and(|reused| !reused.other.is_empty());
     if instant.held() && covered < ranges && !other {
         return Some(format!(
@@ -4013,7 +4059,7 @@ fn withheld(
     reused: Option<&Reused>,
     (ledger, stream): (&Ledger, Stream),
 ) -> Option<String> {
-    let event = |latest: &Interrupted| unreached(latest, reused, stream, ledger);
+    let event = |latest: &Interrupted| unreached(latest, reused, stream, ledger, opens);
     withheld_by((interrupted, opens), (ledger, stream), event)
 }
 
@@ -4164,7 +4210,9 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// rows and its debt cannot be told apart between them; where a ledger row stands under a session that no
 /// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where an interrupted start was
 /// armed at an instant of the capture pass; where
-/// `unreached` names a reason; where an interrupted session holds ledger rows and its owner left no record, so
+/// `unreached` names a reason, a coverage that the ledger's fills do not back among them: the report's
+/// `covered` is the admitted record's coverage as [`earned`] counts it; where an interrupted session holds
+/// ledger rows and its owner left no record, so
 /// what that session owes is unknown; where an interrupted session's rows cannot be placed against its record's
 /// acknowledged acts; and where the count of filled keys among `missed` is another than the report's
 /// `missed_fills`: the two are one count taken twice, so a difference is a fault of the harness's own account.
@@ -4312,7 +4360,7 @@ pub(super) fn ruled(
             .or_else(|| {
                 let fails = result["ok"].as_bool() != Some(true) || failing > 0;
                 let event = || {
-                    unreached(latest, reused, stream, ledger)
+                    unreached(latest, reused, stream, ledger, opens)
                         .or_else(|| unfilled(reused, ledger, opens))
                 };
                 (!fails).then(event).flatten()
@@ -4334,6 +4382,12 @@ pub(super) fn ruled(
         None => result.clone(),
         Some(_) => Value::Null,
     };
+    // The report states the coverage that the ledger's fills back, as `unreached` counts it.
+    let backed = reused.map(|reused| Reused {
+        covered: earned(reused, ledger, opens),
+        ..reused.clone()
+    });
+    let reused = backed.as_ref();
     let members = json!({
         "interrupted": latest.ordinal,
         "interruptions": interrupted.len(),
