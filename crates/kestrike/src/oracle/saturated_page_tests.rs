@@ -7,7 +7,7 @@
 //! recorded damage does not excuse it. The row accounts for no other member.
 
 use super::checker::check;
-use super::evidence::{DurableFact, Evidence};
+use super::evidence::{DurableFact, Evidence, Qualified};
 use super::golden::*;
 use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
@@ -447,6 +447,43 @@ fn a_row_of_a_loads_end_counts_for_its_own_activation_alone() {
         let first = activated_on_saturated_pages(&mut s);
         rows(&mut s);
         assert_lost(&s.finish(), lost, first, what);
+    }
+}
+
+/// A page row counts as a use of the cut under the hypothesis of the row that activated its tenure alone. `T1` drops
+/// an empty cut and `T2` activates it again, which fails unless `T1` used the cut: a page row of `T1` under another
+/// hypothesis, or one of qualified evidence, does not keep the drop from retiring the cut.
+#[test]
+fn a_saturated_page_row_of_another_hypothesis_is_no_use_of_the_cut() {
+    let retired = "host loss activated a cut no capture recorded";
+    let submitted = Qualified {
+        boundary: "submission",
+        ..qualified(1, None, 0)
+    };
+    let cases: [(Option<Evidence>, bool); 4] = [
+        (None, false),
+        (Some(RECOVERED.into()), true),
+        (Some(B_OR_MISS.into()), false),
+        (Some(submitted.into()), false),
+    ];
+    for (page, used) in cases {
+        let mut s = Script::new();
+        s.cut_recorded(RECOVERED, CUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if let Some(page) = page {
+            s.page_saturated(page, T1, K);
+        }
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        let verdict = check(&s.finish());
+        match used {
+            true => assert!(matches!(verdict, Verdict::Pass(_)), "{page:?}: {verdict:?}"),
+            false => assert_eq!(
+                verdict.violated(),
+                Some((Obligation::Restart, retired)),
+                "{page:?}"
+            ),
+        }
     }
 }
 
