@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{Unwritten, piece, put_all, second_open};
 use crate::process_support::{answering, polls_refused, value};
@@ -117,37 +117,38 @@ fn a_stop_that_is_recorded_in_the_pause_ends_the_text_ahead_of_the_next_try() {
 }
 
 /// A stop that stands behind a write which took a part of its piece, or which a signal ended, ends the text
-/// ahead of the next write. The case answers each `write` of the text's thread, the first with one byte or with
+/// ahead of the next write, through a second open and without one. The case answers each `write` of the text's
+/// thread, the first with one byte or with
 /// `EINTR` and a later one with the rest of the line: a loop that asks no check there writes the line whole.
 #[test]
 fn a_stop_behind_a_write_that_took_a_part_or_was_interrupted_ends_the_text_ahead_of_the_next_write()
 {
-    for (first, rest) in [
-        (value(1), 6),
-        (
-            libc::seccomp_notif_resp {
-                error: -libc::EINTR,
-                ..value(0)
-            },
-            7,
-        ),
-    ] {
+    let interrupted = || libc::seccomp_notif_resp {
+        error: -libc::EINTR,
+        ..value(0)
+    };
+    for (short, twice) in [(true, true), (true, false), (false, true), (false, false)] {
         let (_reader, writer) = io::pipe().expect("the pipe is made");
         let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
-        let error = first.error;
+        let count = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::clone(&count);
         let put = std::thread::spawn(move || {
-            let writes = answering(libc::SYS_write, move |index| match index {
-                0 => first,
-                _ => value(rest),
+            let _writes = answering(libc::SYS_write, move |index| {
+                writes.fetch_add(1, Ordering::Relaxed);
+                match (index, short) {
+                    (0, true) => value(1),
+                    (0, false) => interrupted(),
+                    (_, true) => value(6),
+                    (_, false) => value(7),
+                }
             });
-            let put = put_all(writer.as_fd(), Some(&second), b"a line\n", || Err(()));
-            let stopped = matches!(put, Err(Unwritten::Stopped(())));
-            let within = std::time::Duration::from_secs(20);
-            let one = writes.recv_timeout(within).is_ok();
-            (stopped, one, writes.try_recv().is_err())
+            let second = twice.then_some(&second);
+            put_all(writer.as_fd(), second, b"a line\n", || Err(()))
         });
-        let ended = put.join().expect("the text's thread returns");
-        assert_eq!(ended, (true, true, true), "behind the error {error}");
+        let put = put.join().expect("the text's thread returns");
+        let stopped = matches!(put, Err(Unwritten::Stopped(())));
+        let seen = (stopped, count.load(Ordering::Relaxed));
+        assert_eq!(seen, (true, 1), "short {short}, second open {twice}");
     }
 }
 

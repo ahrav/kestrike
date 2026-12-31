@@ -41,8 +41,8 @@ use super::runner::{
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
 use crate::process_support::{
-    Pinned, answering, argument_answered, call_answered, no_room_reports, polls_refused, raw,
-    room_reported, value, waiting_polls_refused,
+    POLL, Pinned, answering, argument_answered, call_answered, continued, no_killable_wait,
+    polls_refused, raw, value, waiting_polls_refused,
 };
 use crate::restart::not_run;
 use crate::selector;
@@ -706,9 +706,7 @@ fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
 /// that makes no second open in either state sleeps in its write.
 #[test]
 fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() {
-    if no_room_reports()
-        || !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll")
-    {
+    if !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll") {
         return;
     }
     let (mut reader, writer) = io::pipe().expect("a pipe is made");
@@ -726,9 +724,7 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
 /// or for the slot, leaves the pipe as it was.
 #[test]
 fn a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room() {
-    if no_room_reports()
-        || !alone("a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room")
-    {
+    if !alone("a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room") {
         return;
     }
     let (mut reader, mut writer) = io::pipe().expect("a pipe is made");
@@ -771,7 +767,7 @@ fn a_run_with_no_second_open_drops_its_one_line_where_the_poll_is_refused() {
 /// that refusal and sleeps in the write.
 #[test]
 fn a_run_with_no_second_open_drops_the_rest_of_a_line_whose_first_piece_filled_the_pipe() {
-    if no_room_reports()
+    if no_killable_wait()
         || !alone(
             "a_run_with_no_second_open_drops_the_rest_of_a_line_whose_first_piece_filled_the_pipe",
         )
@@ -830,8 +826,9 @@ fn polls_counted() -> (Arc<AtomicUsize>, impl FnOnce() + Send) {
     let polled = Arc::new(AtomicUsize::new(0));
     let polls = Arc::clone(&polled);
     let step = move || {
-        room_reported(move |_| {
+        answering(POLL, move |_| {
             polls.fetch_add(1, Ordering::Relaxed);
+            value(1)
         });
     };
     (polled, step)
@@ -880,7 +877,8 @@ fn one_line_on(
 
 /// The copy of the markers into the judge's text ends at a recorded stop, ahead of its next piece, and so it
 /// does for a file with no byte: the tool starts its first listing behind that copy. A copy that asks for no
-/// stop hands the markers over, whatever their size, and the listing starts.
+/// stop hands the markers over, whatever their size, and the listing starts. The stop is recorded at the first
+/// write of a copy of two pieces, whose first piece then stands alone, and ahead of the two later copies.
 #[test]
 fn a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listing() {
     if !alone("a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listing") {
@@ -888,16 +886,31 @@ fn a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listin
     }
     let scratch = Scratch::new("suite-carried");
     let [spool, judged] = ["markers.txt", "run.txt"].map(|name| scratch.0.join(name));
-    let copied = |held: &str| {
+    let opened = |held: &str| {
         fs::write(&spool, held).expect("the markers' file is written");
-        let mut spool = File::open(&spool).expect("the markers' file opens");
-        let mut judged = File::create(&judged).expect("the judge's text is made");
+        let spool = File::open(&spool).expect("the markers' file opens");
+        let judged = File::create(&judged).expect("the judge's text is made");
+        (spool, judged)
+    };
+    let copied = |held: &str| {
+        let (mut spool, mut judged) = opened(held);
         carried(&mut spool, &mut judged)
     };
     let stands = || fs::read_to_string(&judged).expect("the judge's text is read");
     copied("\nKilled\n").expect("no stop is recorded");
     assert_eq!(stands(), "\nKilled\n");
-    crate::process::INTERRUPT.record(libc::SIGTERM);
+    let piece = "\nKilled\n".repeat((1 << 16) / 8);
+    let (mut spool, mut judged) = opened(&format!("{piece}\nKilled\n"));
+    let copy = aside(move || {
+        let _writes = answering(libc::SYS_write, |_| {
+            crate::process::INTERRUPT.record(libc::SIGTERM);
+            continued()
+        });
+        carried(&mut spool, &mut judged)
+    });
+    let ended = returned(&copy, "the copy of two pieces");
+    assert!(matches!(ended, Err(End::Stop(libc::SIGTERM))), "{ended:?}");
+    assert!(stands() == piece, "{} bytes", stands().len());
     for held in ["\nKilled\n", ""] {
         let ended = copied(held);
         assert!(matches!(ended, Err(End::Stop(libc::SIGTERM))), "{ended:?}");

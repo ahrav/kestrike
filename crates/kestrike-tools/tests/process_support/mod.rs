@@ -1686,63 +1686,39 @@ pub(crate) fn answering(
     answering_notice(call, 0, move |index, _| answer(index))
 }
 
-/// The flags of the filter that [`room_reported`] installs.
-const ROOM_FLAGS: libc::c_ulong =
+/// The flags of a filter whose listener reads the memory of the thread that made the call. No signal but a fatal
+/// one ends the call ahead of its answer once the listener has taken it, so what the call names stands until then.
+const KILLABLE_FLAGS: libc::c_ulong =
     libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
 
-/// Whether the kernel takes a filter with [`ROOM_FLAGS`], as Linux does since 5.19. The question names no
-/// filter, so none is installed: a kernel that knows the flags fails to read it, and another refuses them
-/// ahead of that.
-fn takes_room_flags() -> bool {
-    let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
-    let flags = libc::c_long::try_from(ROOM_FLAGS).expect("the flags");
+/// Whether the kernel takes a filter with [`KILLABLE_FLAGS`], as Linux does since 5.19. The question names no
+/// filter, so none is installed: a kernel that knows the flags fails to read it, with `EFAULT`, and another
+/// refuses them ahead of that, with `EINVAL`.
+///
+/// # Panics
+///
+/// The kernel gives another answer, which says nothing of the flags.
+fn takes_killable_wait() -> bool {
+    let mode = u64::from(libc::SECCOMP_SET_MODE_FILTER);
+    let mode = libc::c_long::try_from(mode).expect("the mode fits");
+    let flags = libc::c_long::try_from(KILLABLE_FLAGS).expect("the flags");
     // SAFETY: `seccomp` with a null program reads nothing and installs nothing.
     let answer = unsafe { raw(libc::SYS_seccomp, [mode, flags, 0, 0, 0, 0]) };
-    answer < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EFAULT) if answer < 0 => true,
+        Some(libc::EINVAL) if answer < 0 => false,
+        _ => panic!("premise: the kernel answers on the flags of a filter: {answer}, {error}"),
+    }
 }
 
-/// Whether [`room_reported`] has no kernel to ask: the case that calls it ends as not run then.
-pub(crate) fn no_room_reports() -> bool {
-    let known = takes_room_flags();
+/// Whether the kernel lacks the wait of [`KILLABLE_FLAGS`]: the case that asks ends as not run then.
+pub(crate) fn no_killable_wait() -> bool {
+    let known = takes_killable_wait();
     if !known {
         crate::restart::not_run("the kernel has no SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV");
     }
     !known
-}
-
-/// Has each `poll` of the calling thread report room at once, whatever its descriptors hold: `POLLOUT`
-/// stands in the `revents` of each entry that asks for it, and the call returns the count of those.
-/// `ahead` runs ahead of each report and gets the call's index. The returned receiver gets one unit for
-/// each call, as [`answering`]'s does.
-///
-/// No signal but a fatal one ends such a `poll` ahead of its report once the listener has taken it, so the
-/// entries that the report is written to stand until then.
-///
-/// # Panics
-///
-/// The kernel refuses the filter, as one before Linux 5.19 does, which knows no such wait. A case asks
-/// [`no_room_reports`] first.
-pub(crate) fn room_reported(
-    mut ahead: impl FnMut(usize) + Send + 'static,
-) -> std::sync::mpsc::Receiver<()> {
-    let waits = libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
-    answering_notice(POLL, waits, move |index, notice| {
-        ahead(index);
-        let place = usize::try_from(notice.data.args[0]).expect("an address");
-        let count = usize::try_from(notice.data.args[1]).expect("a count of entries");
-        let entries = std::ptr::with_exposed_provenance_mut::<libc::pollfd>(place);
-        let mut room = 0;
-        for at in 0..count {
-            // SAFETY: the thread that called `poll` is one of this process, and under
-            // `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` it waits for this answer until a signal ends the
-            // whole process, so the `count` entries that it named stand, and nothing else reads or
-            // writes them meanwhile.
-            let entry = unsafe { &mut *entries.add(at) };
-            entry.revents = entry.events & libc::POLLOUT;
-            room += i64::from(entry.revents != 0);
-        }
-        value(room)
-    })
 }
 
 /// Has the kernel refuse each `poll` of the calling thread that states a wait, and run each that states none.
@@ -1750,7 +1726,8 @@ pub(crate) fn room_reported(
 ///
 /// # Panics
 ///
-/// As [`room_reported`], whose wait of the thread for its answer this needs as well.
+/// The kernel refuses the filter, as one before Linux 5.19 does, which knows no such wait. A case asks
+/// [`no_killable_wait`] first.
 pub(crate) fn waiting_polls_refused() -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let refused = std::sync::Arc::new(AtomicUsize::new(0));
@@ -1926,7 +1903,7 @@ fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
 /// a wait, with or without an end, is refused and counted.
 #[test]
 fn a_poll_that_states_a_wait_is_refused_and_counted_and_another_runs() {
-    if no_room_reports() {
+    if no_killable_wait() {
         return;
     }
     let asked = std::thread::spawn(|| {
@@ -1943,78 +1920,35 @@ fn a_poll_that_states_a_wait_is_refused_and_counted_and_another_runs() {
     assert_eq!(asked.join().expect("the asking thread ends"), expected);
 }
 
-/// A kernel that refuses the flags of [`room_reported`]'s filter is told ahead of the filter. The case has the
-/// kernel refuse them on a thread of its own, as one that does not know them.
+/// The question on [`KILLABLE_FLAGS`] agrees with an installation under them, on a thread that ends with its
+/// filter: on the case's kernel, and on one that the case has refuse the flags, as one that does not know them.
 #[test]
-fn a_kernel_without_the_wait_of_a_reported_poll_is_told_ahead_of_its_filter() {
-    let told = std::thread::spawn(|| {
-        let flags = u32::try_from(ROOM_FLAGS).expect("the flags");
-        argument_answered(libc::SYS_seccomp, 1, flags, libc::EINVAL)
-            .expect("premise: the kernel takes the filter");
-        takes_room_flags()
-    });
-    assert!(!told.join().expect("the asking thread ends"));
-}
-
-/// A `poll` that is reported to have room returns the count of the entries that ask for room and names
-/// `POLLOUT` in each of them and in no other. The entries name the read end of an empty pipe, for which
-/// the kernel reports neither room nor data. A signal reaches the polling thread behind the listener's
-/// notice and ahead of its answer: under a filter that lets it end the call, `poll` returns `EINTR` and its
-/// entries are gone when the report is written. The case runs in a process of its own, whose handler of that
-/// signal no other case meets, with the signal unblocked, whatever the test runner blocks.
-#[test]
-fn a_poll_that_is_reported_to_have_room_names_it_in_each_entry_that_asks() {
-    extern "C" fn nothing(_: libc::c_int) {}
-    if no_room_reports()
-        || leg(
-            "a_poll_that_is_reported_to_have_room_names_it_in_each_entry_that_asks",
-            &["signalled"],
-        )
-        .is_none()
-    {
-        return;
-    }
-    let handler = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler touches nothing, and this process runs the one case.
-    let earlier = unsafe { libc::signal(libc::SIGWINCH, handler) };
-    assert_ne!(earlier, libc::SIG_ERR, "{}", io::Error::last_os_error());
-    // SAFETY: `sigemptyset` initializes the set, `sigaddset` adds one signal to it, and `pthread_sigmask`
-    // reads it; a null old set makes it write nothing back. The polling thread below inherits the mask.
-    let unblocked = unsafe {
-        let mut set = std::mem::zeroed();
-        libc::sigemptyset(&raw mut set);
-        libc::sigaddset(&raw mut set, libc::SIGWINCH);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut())
+fn a_kernel_without_the_killable_wait_is_told_ahead_of_a_filter_that_needs_it() {
+    let asked = |refused: bool| {
+        std::thread::spawn(move || {
+            if refused {
+                let flags = u32::try_from(KILLABLE_FLAGS).expect("the flags");
+                argument_answered(libc::SYS_seccomp, 1, flags, libc::EINVAL)
+                    .expect("premise: the kernel takes the filter");
+            }
+            let told = takes_killable_wait();
+            let flags = libc::c_long::try_from(KILLABLE_FLAGS).expect("the flags");
+            let listener = filtered(libc::SYS_getpgid, libc::SECCOMP_RET_USER_NOTIF, flags);
+            if let Ok(Ok(listener)) = listener
+                .as_ref()
+                .map(|number| libc::c_int::try_from(*number))
+            {
+                // SAFETY: the kernel gave this thread the listener's new descriptor, which nothing else names.
+                drop(unsafe { OwnedFd::from_raw_fd(listener) });
+            }
+            (told, listener.is_ok())
+        })
+        .join()
+        .expect("the asking thread ends")
     };
-    assert_eq!(unblocked, 0, "premise: the signal is unblocked");
-    let (output, _input) = io::pipe().expect("a pipe is made");
-    let polled = || {
-        let mut entries = [libc::POLLOUT, libc::POLLIN].map(|events| libc::pollfd {
-            fd: output.as_raw_fd(),
-            events,
-            revents: 0,
-        });
-        // SAFETY: `entries` holds two initialized `pollfd`s that outlive the call, and the count is 2.
-        let count = unsafe { libc::poll(entries.as_mut_ptr(), 2, 0) };
-        (count, entries.map(|entry| entry.revents))
-    };
-    assert_eq!(polled(), (0, [0, 0]), "premise: the kernel's own report");
-    let reported = std::thread::scope(|scope| {
-        let answered = scope.spawn(|| {
-            // SAFETY: `pthread_self` takes no argument and always succeeds.
-            let polling = unsafe { libc::pthread_self() } as usize;
-            let _told = room_reported(move |_| {
-                // SAFETY: the thread waits in its `poll` for this answer, so its handle names it.
-                let sent =
-                    unsafe { libc::pthread_kill(polling as libc::pthread_t, libc::SIGWINCH) };
-                assert_eq!(sent, 0, "premise: the signal is sent");
-                std::thread::sleep(Duration::from_millis(100));
-            });
-            polled()
-        });
-        answered.join().expect("the polling thread ends")
-    });
-    assert_eq!(reported, (1, [libc::POLLOUT, 0]));
+    let (told, installed) = asked(false);
+    assert_eq!(told, installed);
+    assert_eq!(asked(true), (false, false));
 }
 
 /// A listener answers the open of `/proc`, or of a record, with the number of a pipe the case

@@ -409,9 +409,6 @@ fn a_progress_line_whose_pipe_fills_behind_the_poll_ends_on_a_recorded_signal() 
 fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() {
     use std::io::Read;
     const REFUSED: usize = 5;
-    if crate::process_support::no_room_reports() {
-        return;
-    }
     let scratch = crate::paths::tests::Scratch::new("progress-refilled");
     let (mut pipe, path) = Pipe::at(&scratch, libc::O_WRONLY);
     let mut expected = vec![b'x'; Pipe::filled(&path)];
@@ -421,11 +418,12 @@ fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() 
     let mut reader = pipe.held.try_clone().expect("the read end is duplicated");
     let (sent, received) = std::sync::mpsc::channel();
     let said = pipe.said_behind(&line, &crate::process::Interrupt::new(), || {
-        crate::process_support::room_reported(move |index| {
+        crate::process_support::answering(crate::process_support::POLL, move |index| {
             let asked = std::time::Instant::now();
             let mut page = vec![0; if index < REFUSED { 0 } else { libc::PIPE_BUF }];
             let count = reader.read(&mut page).unwrap_or(0);
             let _ = sent.send((asked, page[..count].to_vec()));
+            crate::process_support::value(1)
         });
     });
     assert_eq!(said, Some(Ok(())));
