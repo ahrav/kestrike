@@ -120,6 +120,7 @@ use super::super::client::{GetRefused, SessionState};
 use super::super::fetch::{Decider, Outcome as Fetched};
 use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
+use super::deposed_commands::slot_units_read;
 use super::{
     FleetDuties, GetEnd, GetRecord, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW,
     World, accepted_by, activate, closed, commands_step, content, first, honest, release_clock,
@@ -1622,7 +1623,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later";
+    b"fleet-v128-a-shard-s-report-names-the-checkpoint-slot-units-that-each-recovery-s-load-read";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1695,6 +1696,10 @@ pub(crate) struct ShardReport {
     pub(crate) owner: Host,
     pub(crate) standby: Host,
     pub(crate) recoveries: Vec<Recovered>,
+    /// For each of `recoveries`, in their order, the units of the checkpoint slots that the reads of the tenure's load
+    /// touched, by its device double's own capture from the attach to the start of the sweep ([`device_reads`]).
+    /// `None` stands for a capture that overflowed: it can lack a read, so it tells no set of units.
+    pub(crate) slot_reads: Vec<Option<BTreeSet<u32>>>,
     pub(crate) blockers: Vec<String>,
     pub(crate) attempts: u32,
     pub(crate) neighbour: Neighbour,
@@ -3025,6 +3030,11 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
+    /// [`ShardReport::slot_reads`].
+    slot_reads: Vec<Option<BTreeSet<u32>>>,
+    /// The device unit that each device double built for a process of the cell reads once where it is built, ahead of
+    /// every command of that process (`owners::device`): a control's read. A seeded cell holds none.
+    stray_read: Option<u32>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     looks: Vec<(Tenure, crate::failover::records::VolumeId, u64)>,
@@ -3122,9 +3132,10 @@ struct Cell {
     /// start ([`volumes::VolumeLog::cold`]), whichever sequence acquired that tenure.
     cold_start_due: bool,
     fresh_refused: bool,
-    /// The round, the replacement volume and the owner member of a fresh activation whose role read failed or whose
-    /// incarnation ended with an exit that names a rerun; the activation retries from a later round while the record
-    /// still names that volume active and that member's host owner.
+    /// A marker for a possible retry of a fresh activation: the round that must pass, the replacement volume and the
+    /// owner member. A failed role read or an exit that names a rerun sets the marker. So does queuing the
+    /// activation's hold as a retry ([`Fleet::queue_held`]) or a crash ending that hold. A retry requires the marked
+    /// volume to be active and the marked member's host to have remained owner since the marker's ownership boundary.
     fresh_unread: Option<(u64, crate::failover::records::VolumeId, usize)>,
     /// The count of the shard record's committed versions when the activation `fresh_unread` names last ended: at
     /// its hold, or at the mark of an activation that holds nothing. The retry stands while every later version
@@ -3136,6 +3147,12 @@ struct Cell {
     /// Each member whose restart or takeover of the shard holds, with the recovery its reports state.
     held: Vec<(usize, volumes::Held)>,
     handed: Vec<(usize, volumes::Held)>,
+    /// Each incarnation of the production composition that ended `Exit::Held` on the cell, in the order they ended: its
+    /// host, the run its statuses carry and the hold it left ([`Fleet::held_as_marked`]).
+    held_ends: Vec<(Host, crate::host::Incarnation, volumes::Held)>,
+    /// The rounds since the hosts started in which the end of a stall gave the device of the cell's volume back
+    /// ([`Fleet::unstall`]).
+    given_back: Vec<u64>,
     /// Each member's recovery attempts on the cell's volume since the member's host booted ([`Cell::attempt`]).
     attempts: Vec<(usize, u32)>,
     /// The recovery status of each host's owner process on the cell's volume since that host booted, as
@@ -3343,6 +3360,8 @@ impl Cell {
             lost_at: None,
             pages: record.pages.get(),
             recoveries: Vec::new(),
+            slot_reads: Vec::new(),
+            stray_read: None,
             unserved: Vec::new(),
             looks: Vec::new(),
             charges: Vec::new(),
@@ -3387,6 +3406,8 @@ impl Cell {
             planned: Vec::new(),
             held: Vec::new(),
             handed: Vec::new(),
+            held_ends: Vec::new(),
+            given_back: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
             unheld: std::cell::RefCell::default(),
@@ -4524,9 +4545,11 @@ struct Fleet<'c> {
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
     /// The fleet's rerun arm: the rounds behind the round a process ended `Exit::Held` after which its next
-    /// incarnation is due, with no event of the script. `None`, which every standing history keeps, queues nothing
-    /// for a hold, and a script's event reruns one ([`faults::Action::Rerun`]). With `Some(rounds)`, each place
-    /// that records the hold of an incarnation the production composition ran ([`Fleet::held_as_marked`]) queues
+    /// incarnation is due, with no event of the script. `None` queues nothing for a hold, and a script's event
+    /// reruns one ([`faults::Action::Rerun`]). The scenario (`Scenario::held_rerun`) or the case's row of the
+    /// ended-attach table (`ended::rerun`) states the rounds of a history, and a case can set the field itself; most
+    /// state none. With `Some(rounds)`, each place that records the hold of an incarnation the production composition
+    /// ran ([`Fleet::held_as_marked`]) queues
     /// the process's next incarnation as [`Fleet::rerun_held`] does, with its entry due `rounds` rounds behind the
     /// round the incarnation ended, and leaves the device of the cell's volume as it is; the due round is the
     /// earliest the entry runs: the host loop gives it its turn at its first pass at or behind that round in which
@@ -4545,12 +4568,27 @@ struct Fleet<'c> {
     /// keeps the host loop open to its rerun's turn as [`Fleet::refused_first`]
     /// and [`Fleet::fresh_first`] state. A held entry that its turn put back for want of a free tenure slot
     /// stays what it was: one marked as a refusal that recurred keeps the mark and keeps no host loop open, and
-    /// a first refusal stays one. An activation's retry is no entry of that queue: from its due round it keeps
-    /// the host loop open while its owner holds no free tenure slot, whether or not its refusal is marked, and
-    /// each pass of the loop that comes to the due activations and finds no owner of one with a free slot
-    /// counts it unslotted ([`Fleet::run_hosts`]). A stated zero reads as one: an entry is due no earlier than
-    /// the round behind the one its incarnation ended in. A count past the last round saturates there, and its
-    /// entry never comes due. The queueing reads no state of the volume, so the arm reruns every process whose
+    /// a first refusal stays one. An activation's retry is no entry of that queue. From its due round on it is due,
+    /// is counted and keeps the host loop open only while its owner's host runs, the record bears its marker out
+    /// ([`Fleet::fresh_stands`]) and the store holds more flips than the activations that served cold or were refused
+    /// for good ([`Fleet::fresh_dues`]). While its owner holds no free tenure slot it keeps the loop open whether or
+    /// not its refusal is marked, and each pass of the loop that comes to the due activations and finds no owner of
+    /// one with a free slot counts every due activation unslotted, once each ([`Fleet::run_hosts`]). A pass is no
+    /// round: the loop can take several passes in one.
+    ///
+    /// Under the arm alone, five states of a held process are told apart. While its entry is queued the process
+    /// runs no period of a wait, neither an idle one nor one that carries a witness ([`Fleet::awaits_rerun`]). A held
+    /// activation whose shard leaves its host runs again as a restart, in the round its retry was due in
+    /// ([`Fleet::queue_disowned`]), or in the script's round where an event of the script reruns the hold ahead of it. A
+    /// restart's entry carries whether the held incarnation followed a loss and the round its recovery counts from
+    /// ([`Fleet::queue_held`]). A second fault of the cell's volume ends the holder's hold, drops its queued entry, which
+    /// is counted, and ends an activation's pending retry; a returned host's open return passes on to the entry of the
+    /// fault's incarnation ([`Fleet::fail_volume`]). And the restart behind a stall's heal starts nothing over an
+    /// activation that stands for a retry ([`Fleet::restart_named`]).
+    ///
+    /// A stated zero reads as one: an entry is due no earlier than the round behind the one its incarnation ended
+    /// in. A count past the last round saturates there, and its entry never comes due. The queueing reads no state
+    /// of the volume, so the arm reruns every process whose
     /// hold those places record, whatever held it. The rounds are the harness's own scale and state no seconds:
     /// one backoff of the production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against
     /// a horizon of [`hosts::HORIZON_ROUNDS`].
@@ -4694,21 +4732,22 @@ impl<'w> Slots<'w> {
     }
 }
 
-/// `device_reads` returns two sums of the read bytes the tenure's device double accepted since its attach: the
-/// load's reads, then the read-backs of a capture pass. A read-back is a read of a range that one earlier write
-/// of the same attach covers whole.
-fn device_reads(serving: &Serving<'_>) -> (u64, u64) {
+/// `device_reads` returns two sums of the read bytes the tenure's device double accepted since its attach, the
+/// load's reads and then the read-backs of a capture pass, and the units of the checkpoint slots that the load's
+/// reads touch ([`slot_units_read`]), `None` where the double's capture overflowed. A read-back is a read of a range
+/// that one earlier write of the same attach covers whole.
+fn device_reads(serving: &Serving<'_>) -> (u64, u64, Option<BTreeSet<u32>>) {
     use crate::storage::Operation;
     use crate::storage::device::sim::Captured;
-    let capture = serving.control.capture();
+    let mut capture = serving.control.capture();
     let mut written = Vec::new();
     let (mut load, mut back) = (0_u64, 0_u64);
-    for event in &capture.events {
+    capture.events.retain(|event| {
         let Captured::Submitted {
             operation, device, ..
         } = event
         else {
-            continue;
+            return true;
         };
         let bytes = u64::from(device.byte_len());
         let within = |write: &crate::storage::DeviceRange| {
@@ -4716,11 +4755,16 @@ fn device_reads(serving: &Serving<'_>) -> (u64, u64) {
         };
         match operation {
             Operation::Write => written.push(*device),
-            Operation::Read if written.iter().any(within) => back = back.saturating_add(bytes),
+            Operation::Read if written.iter().any(within) => {
+                back = back.saturating_add(bytes);
+                return false;
+            }
             Operation::Read => load = load.saturating_add(bytes),
         }
-    }
-    (load, back)
+        true
+    });
+    let slots = (!capture.overflow).then(|| slot_units_read(&capture));
+    (load, back, slots)
 }
 
 type Live<'w> = Vec<Option<Serving<'w>>>;
@@ -6325,7 +6369,7 @@ impl<'c> Fleet<'c> {
         if outcome != MetadataOutcome::Open || short.is_some() {
             let serving = live[at].take().expect("the recovered tenure");
             let cell = &mut self.cells[at];
-            let (read, pass) = device_reads(&serving);
+            let (read, pass, _) = device_reads(&serving);
             let charge = Charge {
                 host,
                 share: share_of(serving.storage),
@@ -7355,6 +7399,7 @@ impl<'c> Fleet<'c> {
                     owner: cell.owner,
                     standby: cell.standby,
                     recoveries: cell.recoveries.clone(),
+                    slot_reads: cell.slot_reads.clone(),
                     blockers: cell.blockers.clone(),
                     attempts: history.last().map_or(0, |record| record.attempts),
                     neighbour: Neighbour {

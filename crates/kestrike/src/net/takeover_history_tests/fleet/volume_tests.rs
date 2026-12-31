@@ -12,6 +12,7 @@ use crate::failover::zone_loop::MOVES_UNCOUNTED;
 use crate::failover::zone_loop::evidence::FORMAT_HOLD_UNKEPT;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
+use crate::host::link::{Incarnation, Status as LinkStatus};
 
 const H0: u64 = 1001;
 const H1: u64 = 1002;
@@ -943,22 +944,251 @@ fn holders(report: &Report, shard: u32) -> Vec<u64> {
     hosts
 }
 
+/// A stall under the 8-round rerun arm, its heal `heal` rounds behind its firing, with what the agents of the stalled
+/// volume's hosts were handed in that run.
+struct Stalled {
+    report: Report,
+    /// The rounds since the hosts started in which the stall fired and healed.
+    fired: u64,
+    healed: u64,
+    /// Each host the stalled shard's records place, its seeded owner and then its standby, with every status of the
+    /// stalled volume its agent received (`HostActor::watched`).
+    received: [(u64, Vec<(u64, LinkStatus)>); 2],
+    /// Each incarnation that ended `Exit::Held` on the cell, with its run and its hold (`Cell::held_ends`).
+    held: Vec<(Host, Incarnation, volumes::Held)>,
+}
+
+/// Plays `config`'s stall script on the volume of cell `at` under the 8-round rerun arm with its heal `heal` rounds
+/// behind its firing. The device came back in that round, by the fleet's own record of it (`Cell::given_back`).
+fn stalled_under_reruns(config: &Config, at: usize, heal: u64) -> Stalled {
+    let mut script = config.scenario.episodes(false);
+    let [stall] = &mut script[..] else {
+        panic!("the scenario plays one episode");
+    };
+    stall.heal = Some(heal);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = super::faults::Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    fleet.held_rerun_rounds = Some(hosts::HELD_RERUN_ROUNDS);
+    let placement = fleet.cells[at].placement;
+    let placed = [placement.owner, placement.standby];
+    let mut received = placed.map(|member| (fleet.topology.members[member].host.get(), Vec::new()));
+    let _guards = super::guards(config);
+    let (mut held, mut back) = (Vec::new(), Vec::new());
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for member in placed {
+            fleet.hosts[member].watch = Some(placement.volume);
+        }
+        fleet.run_hosts(live, slots)?;
+        for (member, (_, statuses)) in placed.into_iter().zip(&mut received) {
+            statuses.clone_from(&fleet.hosts[member].watched);
+        }
+        held.clone_from(&fleet.cells[at].held_ends);
+        back.clone_from(&fleet.cells[at].given_back);
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let fired = report.hosts.fired[0].expect("the stall fired");
+    let [healed] = back[..] else {
+        panic!("one end of the stall: {back:?}");
+    };
+    assert_eq!(healed - fired, heal, "the rounds the device was gone");
+    Stalled {
+        report,
+        fired,
+        healed,
+        received,
+        held,
+    }
+}
+
+/// What a stall under the rerun arm shows of the one takeover of its shard, cell `at`'s, beside the shard's owners.
+///
+/// The rule on a stalled shard passes by its own count: one owner change inside the stall's window. The run's
+/// scenario asks for a stall with no takeover, so its outcome and its credit read that witness missing and no
+/// other rule: every verdict passes, and the outcome's witnesses read `witnesses`.
+///
+/// The host that made the change held nothing ahead of it. Its takeover's period ran under the first start of its
+/// process and ended with the exit that names a takeover's rerun; each of its held ends belongs to a later
+/// incarnation. Behind the change the arm runs that process again inside the stall: its first start behind a held end
+/// follows the takeover's round, and the agent of its host reads that start's `Starting` status, labelled `held`,
+/// ahead of the heal.
+///
+/// On both hosts of the volume each held end hands the agent what the production composition does. The ends are the
+/// incarnations that returned `Exit::Held`, and the supervisor's log labels the same ones. Each is the end of a restart
+/// that held at its first Report behind its bump, for which the composition builds one final status: no takeover's
+/// period held. The agent receives that status once, as the last of its run, with the target, the recovery kind and the
+/// refused check of that hold, and directly behind it the `Starting` status of a higher incarnation, with no entry and
+/// the label `held`. A fleet that built a hold's status again at every turn fails the count of one.
+fn the_successor_reruns_in_place(play: &Stalled, at: usize, witnesses: &[(bool, &'static str)]) {
+    use super::supervised::Supervised;
+    use crate::failover::report::{Ended, Phase, Recovery, RecoveryCheck, RecoveryKind};
+    let Stalled {
+        report,
+        fired,
+        healed,
+        received,
+        held,
+    } = play;
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(*verdict, Verdict::Pass, "{name}: {}", report.summary());
+    }
+    let unrun = Verdict::Unrun(hosts::NO_TAKEOVER);
+    assert_eq!(
+        (hosts::expected(report), report.credit()),
+        (unrun.clone(), unrun)
+    );
+    assert_eq!(hosts::situations(report), witnesses);
+    let [window] = report.volumes.stall_versions[..] else {
+        panic!("one stall: {:?}", report.volumes.stall_versions);
+    };
+    let shard = at as u32 + 1;
+    assert_eq!(
+        (window.0, hosts::moved_in_stall(report, window)),
+        (shard, Some(1))
+    );
+    assert!(report.hosts.refused_reruns >= 1);
+
+    let log = &report.shards[at].supervised;
+    let ends = |of: u64, label: Ended| {
+        let ended = log.iter().filter_map(move |entry| match entry {
+            Supervised::End {
+                host,
+                incarnation,
+                label: Some(read),
+                ..
+            } if host.get() == of && *read == label => Some(*incarnation),
+            _ => None,
+        });
+        ended.collect::<Vec<_>>()
+    };
+    let successor = received[1].0;
+    let took: Vec<_> = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.refused.as_deref() != Some("Stopped"))
+        .collect();
+    let [took] = took[..] else {
+        panic!("one takeover: {took:?}");
+    };
+    let ended = (took.shard, took.host, took.refused.as_deref());
+    assert_eq!(ended, (shard, successor, Some("FirstReport")));
+    let taken = took.round;
+    let [taker] = ends(successor, Ended::Takeover)[..] else {
+        panic!("one takeover's end: {log:?}");
+    };
+    let mut own = held.iter().filter(|(of, ..)| of.get() == successor);
+    let first = own.next().map(|&(_, run, _)| (run, Some(Ended::Takeover)));
+    let mut starts = log.iter().filter_map(|entry| match entry {
+        Supervised::Start {
+            host,
+            incarnation,
+            ended,
+        } if host.get() == successor => Some((*incarnation, *ended)),
+        _ => None,
+    });
+    assert_eq!(
+        [starts.next(), starts.next()],
+        [Some((taker, None)), first],
+        "the taker's process had not ended, and it holds in its next run"
+    );
+    let behind = super::host_tests::starts_behind_a_hold(&report.shards[at]);
+    let mut starts = behind.iter().filter(|(host, ..)| *host == successor);
+    let &(_, _, again) = starts.next().expect("the successor's process ran again");
+    let read = received[1].1.iter().find(|(_, status)| {
+        (status.phase, status.ended) == (Phase::Starting, Some(Ended::Held))
+            && status.incarnation.get() / super::super::ROUND_US == again
+    });
+    let read = read
+        .expect("the agent reads the first start behind a held end")
+        .0;
+    assert!(
+        *fired < taken && taken < read && read < *healed,
+        "{taken} {read}"
+    );
+
+    let read = |of: &Recovery| (of.kind, of.outcome, of.check, of.next, of.store);
+    for (host, statuses) in received {
+        let held: Vec<_> = held.iter().filter(|(of, ..)| of.get() == *host).collect();
+        assert!(!held.is_empty(), "host {host} held");
+        let runs: Vec<_> = held.iter().map(|(_, run, _)| *run).collect();
+        assert_eq!(ends(*host, Ended::Held), runs, "host {host}");
+        for &(_, run, hold) in held {
+            let kept = hold.status().recovery(0);
+            let restart = (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryCheck::FirstReport),
+            );
+            assert_eq!((kept.kind, kept.check), restart, "{host}: {run:?}");
+            let own = |(_, status): &(u64, LinkStatus)| status.incarnation == run;
+            let last = statuses
+                .iter()
+                .rposition(own)
+                .expect("a status of the held run");
+            assert_eq!(statuses[last].1.phase, Phase::Held, "{host}: {run:?}");
+            let finals: Vec<_> = (statuses.iter())
+                .filter(|status| own(status) && status.1.phase == Phase::Held)
+                .map(|(_, status)| {
+                    (
+                        status.target,
+                        status.entry.map(|entry| read(&entry.recovery)),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                finals,
+                [(hold.target, Some(read(&kept)))],
+                "{host}: {run:?}"
+            );
+            let next = statuses.get(last + 1).map(|(_, status)| status);
+            assert!(
+                next.is_some_and(|next| (next.phase, next.ended, next.entry.is_none())
+                    == (Phase::Starting, Some(Ended::Held), true)
+                    && next.incarnation > run),
+                "{host}: {next:?} behind {run:?}"
+            );
+        }
+    }
+}
+
+/// The rounds of a stall that outlasts [`hosts::STALL_ROUNDS`] and the settle bound, for the twins of the two
+/// histories below.
+const LONG_STALL: u64 = 1_000;
+
 /// The 8-round rerun arm restarts H3's held process during the stall.
 #[test]
 fn under_the_rerun_arm_a_stalled_shard_moves_once_and_its_held_successor_keeps_it_under_the_page() {
-    let report = rerunning(&Config::stall(1));
+    a_stalled_shard_moves_once_and_its_held_successor_keeps_it(hosts::STALL_ROUNDS);
+}
+
+/// The history above with a stall of [`LONG_STALL`] rounds.
+#[test]
+fn under_the_rerun_arm_a_shard_moves_once_in_a_stall_of_a_thousand_rounds_and_its_held_successor_keeps_it()
+ {
+    a_stalled_shard_moves_once_and_its_held_successor_keeps_it(LONG_STALL);
+}
+
+fn a_stalled_shard_moves_once_and_its_held_successor_keeps_it(heal: u64) {
+    let play = stalled_under_reruns(&Config::stall(1), FAULTED, heal);
+    let (report, healed) = (&play.report, play.healed);
     assert!(!report.planted);
-    assert_eq!(owners(&report, S3), [H3, H0]);
-    assert_eq!((moves(&report, S3), report.takeovers), (1, 1));
-    assert_eq!(holders(&report, S3), [H3, H0]);
-    others_keep_serving(&report, &[S3]);
-    let healed = report.hosts.fired[0].expect("the stall fired") + hosts::STALL_ROUNDS;
+    assert_eq!(owners(report, S3), [H3, H0]);
+    assert_eq!((moves(report, S3), report.takeovers), (1, 1));
+    assert_eq!(holders(report, S3), [H3, H0]);
+    others_keep_serving(report, &[S3]);
     let early: Vec<_> = (report.recon.designations.iter())
         .filter(|designation| designation.shard == S3 && designation.round < healed)
         .collect();
     assert_eq!(early, Vec::<&super::reconcile::Designation>::new());
-    let fired = fired(&report);
+    let fired = fired(report);
     assert!(fired.contains("moved-unserved"), "{fired:?}");
+    let witnesses = [
+        (true, hosts::VOLUME_STALLED),
+        (false, hosts::NO_TAKEOVER),
+        (true, hosts::DEVICE_HOLD),
+        (true, hosts::WARM_AFTER_STALL),
+    ];
+    the_successor_reruns_in_place(&play, FAULTED, &witnesses);
 }
 
 #[test]
@@ -981,21 +1211,41 @@ fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_st
 #[test]
 fn under_the_rerun_arm_a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_alone_once()
 {
+    a_stall_beside_other_shards_moves_the_stalled_shard_alone_once(hosts::STALL_ROUNDS);
+}
+
+/// The history above with a stall of [`LONG_STALL`] rounds.
+#[test]
+fn under_the_rerun_arm_a_stall_of_a_thousand_rounds_on_a_host_that_owns_other_shards_moves_that_shard_alone_once()
+ {
+    a_stall_beside_other_shards_moves_the_stalled_shard_alone_once(LONG_STALL);
+}
+
+fn a_stall_beside_other_shards_moves_the_stalled_shard_alone_once(heal: u64) {
     const S0: u32 = hosts::SHARED as u32 + 1;
-    let report = rerunning(&Config::shared_stall(1));
+    let play = stalled_under_reruns(&Config::shared_stall(1), hosts::SHARED, heal);
+    let report = &play.report;
     assert!(!report.planted);
     assert_eq!(report.volumes.stalled, [S0]);
     assert_eq!(report.hosts.exempt, BTreeSet::from([S0]));
-    assert_eq!(owners(&report, S0), [H0, H3]);
-    assert_eq!((moves(&report, S0), report.takeovers), (1, 1));
-    assert_eq!(holders(&report, S0), [H0, H3]);
+    assert_eq!(owners(report, S0), [H0, H3]);
+    assert_eq!((moves(report, S0), report.takeovers), (1, 1));
+    assert_eq!(holders(report, S0), [H0, H3]);
     assert_eq!(
-        (owners(&report, S0 + 1), owners(&report, S0 + 2)),
+        (owners(report, S0 + 1), owners(report, S0 + 2)),
         (vec![H0], vec![H0])
     );
-    others_keep_serving(&report, &[S0]);
-    let fired = fired(&report);
+    others_keep_serving(report, &[S0]);
+    let fired = fired(report);
     assert!(fired.contains("moved-unserved"), "{fired:?}");
+    let witnesses = [
+        (true, hosts::VOLUME_STALLED),
+        (false, hosts::NO_TAKEOVER),
+        (true, hosts::DEVICE_HOLD),
+        (true, hosts::WARM_AFTER_STALL),
+        (true, hosts::KEPT_NEIGHBOURS),
+    ];
+    the_successor_reruns_in_place(&play, hosts::SHARED, &witnesses);
 }
 
 #[test]

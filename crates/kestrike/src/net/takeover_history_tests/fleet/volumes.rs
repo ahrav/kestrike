@@ -41,6 +41,7 @@ use crate::storage::store::Key;
 use super::super::Event;
 use super::hosts::{REPORT_ROUNDS, Up};
 use super::reconcile::{Aim, Ending, RESTART_ROUNDS};
+use super::supervised::Supervised;
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
@@ -212,6 +213,12 @@ pub(crate) struct Held {
     pub(crate) target: Option<Target>,
     /// The round since the hosts started in which [`Fleet::held`] recorded the hold, and zero until then.
     pub(crate) since: u64,
+    /// Whether the held incarnation followed a loss of its shard's tenure, and the round its recovery counted from
+    /// ([`Fleet::rerun_starts`]), none for one that counts from its own start. The rerun arm hands both to the entry
+    /// of the process's next incarnation ([`Fleet::queue_held`]), as an exit that names a rerun hands them on
+    /// ([`Fleet::queue_rerun`]).
+    pub(crate) after_loss: bool,
+    pub(crate) rerun_from: Option<u64>,
 }
 
 impl Held {
@@ -226,6 +233,8 @@ impl Held {
             activation: false,
             target: None,
             since: 0,
+            after_loss: true,
+            rerun_from: None,
         }
     }
 
@@ -510,6 +519,9 @@ impl Fleet<'_> {
             .expect("the holder's local record");
         // A park that ended in a turn of the drains above frees its slot before this incarnation takes one.
         self.free_unparked(slots);
+        // Under the rerun arm a hold of the process can stand with its next incarnation queued. This incarnation
+        // replaces both, as a restart's does, and takes over what is open of them.
+        let returns = self.held_rerun_rounds.is_some() && self.replace_held(at, member);
         let ground = slots.take(member);
         let mut client = self.client(member);
         let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
@@ -550,6 +562,9 @@ impl Fleet<'_> {
                     "a restart over a device that completes no reservation command acquired a tenure"
                 )
             }
+        }
+        if returns && self.refused.contains_key(&(at, member)) {
+            self.returning.insert((at, member));
         }
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)
     }
@@ -654,6 +669,8 @@ impl Fleet<'_> {
     /// The stall of cell `at`'s volume cleared: the host the shard record names owner is due its restart.
     pub(super) fn unstall(&mut self, at: usize) {
         self.cells[at].device = Device::Up;
+        let round = self.round - self.host_start;
+        self.cells[at].given_back.push(round);
         self.restarts.push_back(at);
     }
 
@@ -858,6 +875,7 @@ impl Fleet<'_> {
             attempts,
             target: Some(target),
             since: self.round - self.host_start,
+            rerun_from: cell.rerun_from,
             ..recovery
         };
         cell.held.push((member, recovery));
@@ -911,6 +929,17 @@ impl Fleet<'_> {
         let kept = cell.held.iter().find(|(of, _)| *of == member).copied();
         cell.handed.retain(|(of, _)| *of != member);
         cell.handed.extend(kept);
+        let last = (cell.supervised.borrow().iter().rev()).find_map(|entry| match entry {
+            Supervised::Start {
+                host: of,
+                incarnation,
+                ..
+            } if *of == host => Some(*incarnation),
+            _ => None,
+        });
+        let ended = last.zip(kept.map(|(_, held)| held));
+        cell.held_ends
+            .extend(ended.map(|(run, held)| (host, run, held)));
         if let Some(rounds) = self.held_rerun_rounds {
             // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`). A count
             // past the last round saturates there, and the entry never comes due.
@@ -948,6 +977,11 @@ impl Fleet<'_> {
         // A parked process is the owner's running process for the shard: it starts no second incarnation, and its
         // own view periods end the park.
         if self.parked_on(at).contains(&member) {
+            return Ok(());
+        }
+        // Under the rerun arm an activation that stands for a retry is the owner's process for the shard: the retry
+        // starts at the round its marker carries, and a restart here would end its hold and leave the marker.
+        if self.held_rerun_rounds.is_some() && self.fresh_stands(at, &record) {
             return Ok(());
         }
         let held = self.held_returns.remove(&(at, member));
@@ -1150,13 +1184,7 @@ impl Fleet<'_> {
             self.free_unparked(slots);
         }
         // A hold belongs to the incarnation that returned `Exit::Held` and ends as the next one starts.
-        let cell = &mut self.cells[at];
-        cell.held.retain(|(of, _)| *of != member);
-        cell.device_holds.remove(&member);
-        // The incarnation replaces what is still queued for its process, a next incarnation or the rerun of an
-        // ended tenure, so an entry of the process that stands in a queue once it returned is the one it queued
-        // itself. An incarnation that parks therefore leaves no entry that would start a second one beside its park.
-        self.drop_queued(|cell, of| (cell, of) == (at, member));
+        self.end_earlier(at, member);
         let of = self.topology.members[member];
         let cell = &self.cells[at];
         let (pair, local) = cell.local_of(member).expect("the owner's local record");
@@ -1299,7 +1327,11 @@ impl Fleet<'_> {
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { recovery } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal), recovery);
+                    let held = Held {
+                        after_loss,
+                        ..Held::of_role(role, refusal)
+                    };
+                    self.held_as_marked(at, member, held, recovery);
                 }
                 return Ok(Restarted::Held);
             }
@@ -1347,6 +1379,35 @@ impl Fleet<'_> {
         };
         self.queue_rise(live, at, risen, then)?;
         Ok(Restarted::Rising)
+    }
+
+    /// Ends what an earlier incarnation of `member`'s process for cell `at` left, as the next one starts: its hold
+    /// with its device hold, and what is still queued for the process, a next incarnation or the rerun of an ended
+    /// tenure, counted among the dropped reruns ([`Fleet::drop_queued`]). An entry of the process that stands in a
+    /// queue once the incarnation returned is then the one it queued itself, so an incarnation that parks leaves no
+    /// entry that would start a second one beside its park.
+    fn end_earlier(&mut self, at: usize, member: usize) {
+        let cell = &mut self.cells[at];
+        cell.held.retain(|(of, _)| *of != member);
+        cell.device_holds.remove(&member);
+        self.drop_queued(|cell, of| (cell, of) == (at, member));
+    }
+
+    /// [`Fleet::end_earlier`] for the incarnation that a volume fault starts under the rerun arm, which replaces the
+    /// process of an activation as well: the marker of that activation's pending retry ends with its hold. Returns
+    /// whether the entry it dropped carried a returned host's open return ([`Fleet::returning`]), which the entry of the
+    /// fault's incarnation then carries on.
+    fn replace_held(&mut self, at: usize, member: usize) -> bool {
+        let returns = self.returning.contains(&(at, member));
+        self.end_earlier(at, member);
+        self.end_retry(at, member);
+        returns
+    }
+
+    /// Ends the pending retry of `member`'s activation on cell `at`: its marker (`Cell::fresh_unread`) is cleared.
+    pub(super) fn end_retry(&mut self, at: usize, member: usize) {
+        let marker = &mut self.cells[at].fresh_unread;
+        marker.take_if(|(.., of)| *of == member);
     }
 
     /// Moves a live tenure of cell `at` that another member holds to the deposed slots, as `Fleet::take_over` does
@@ -1405,11 +1466,11 @@ impl Fleet<'_> {
     }
 
     /// The first cell whose record names a volume other than the one its cell runs, at `E = 0` with its owner
-    /// running: a flip made the replacement active and its owner has not activated. A cell whose fresh activation's
-    /// role read failed, or whose activation ended with an exit that names a rerun, in an earlier round is due again
-    /// over its installed replacement while the record's owner is the member that began the activation. That exit
-    /// can follow the activation's own bump, so the retry is due at any `E`, and its role read finds the record's
-    /// current one.
+    /// running: a flip made the replacement active and its owner has not activated. A cell may retry its fresh
+    /// activation over the installed replacement after the round in its marker (`Cell::fresh_unread`) has passed. The
+    /// marked volume must still be active, and the marked member's host must have remained owner since the marker's
+    /// boundary. That member must hold the cell and its host must be running. The activation may already have bumped
+    /// the record, so the retry can be due at any `E`, and its role read finds the record's current one.
     pub(super) fn fresh_due(&self) -> Option<usize> {
         self.fresh_dues().next()
     }
@@ -1424,8 +1485,9 @@ impl Fleet<'_> {
             }
             let record = self.record_now(at);
             let owner = self.member_of(record.owner);
-            // An activation whose role read failed, or that ended with an exit that names a rerun, stays due over
-            // its installed replacement, from a later round.
+            // For a retry over the installed replacement, `fresh_retries` checks that the marker's round has passed,
+            // its volume is active and its member's host has remained owner since the marker's boundary. That member
+            // must hold the cell and its host must be running.
             let cell = &self.cells[at];
             let retry = self.fresh_retries(at, &record) && owner == Some(cell.holder);
             let pending = record.active != cell.placement.volume
@@ -1435,9 +1497,10 @@ impl Fleet<'_> {
         })
     }
 
-    /// Whether cell `at`'s fresh activation retries over its installed replacement: its role read failed, or its
-    /// incarnation ended with an exit that names a rerun, in an earlier round over the replacement that `record`
-    /// still names active, for the member `record` still names owner and every version committed since names.
+    /// Whether cell `at`'s fresh activation retries over its installed replacement: the round in its marker
+    /// (`Cell::fresh_unread`) is earlier than the current round, `record` names the marked replacement active and the
+    /// marked member's host owner, and every version committed since the marker's ownership boundary
+    /// (`Cell::fresh_from`) names that host owner.
     pub(super) fn fresh_retries(
         &self,
         at: usize,
