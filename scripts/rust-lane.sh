@@ -3081,6 +3081,7 @@ tlc_install() {
     || fail "the lane could not read the declared URLs of the TLC tools"
   [[ $jar == https://api.github.com/* ]] \
     || fail "the declared TLA+ tools jar stands at $jar, and the lane sends GH_TOKEN to https://api.github.com/ alone"
+  unmounted "$prefix" "$staging"
   rm -rf --one-file-system --preserve-root=all -- "$prefix" "$staging" \
     || fail "the lane could not remove the tool cache entry $prefix ahead of its install"
   mkdir -p "$staging/jdk" || fail "the lane could not make $staging/jdk"
@@ -3187,6 +3188,7 @@ quint_install() {
   local prefix=$1 apalache=$2 staging=$1.partial name sha url archives
   archives=$(bash scripts/tool.sh lane-read quint-archives verification/quint/expected.json) \
     || fail "the lane could not read the declared Quint tool archives"
+  unmounted "$prefix" "$staging"
   rm -rf --one-file-system --preserve-root=all -- "$prefix" "$staging" \
     || fail "the lane could not remove the tool cache entry $prefix ahead of its install"
   mkdir -p "$staging/jdk" "$staging/node" "$staging/home/$apalache" "$staging/npm" || fail "the lane could not make $staging"
@@ -3317,7 +3319,8 @@ quint() {
   rm -f -- "${old[@]}"
   started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
-  rm -rf --one-file-system "$resolved/quint"
+  unmounted "$resolved/quint"
+  rm -rf --one-file-system --preserve-root=all -- "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.

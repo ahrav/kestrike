@@ -912,10 +912,11 @@ fn an_apalache_version_that_is_no_directory_name_or_no_text_leaves_the_quint_cac
 #[test]
 fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_command() {
     let removal = "the lane could not remove the tool cache entry ";
+    let mounted = " is a mount point, and the lane removes ";
     let staged = "the lane could not stage the Quint package in ";
     for (program, on, fetched, reason) in [
-        ("mount", "/mounted", 0, removal),
-        ("mount", "", 0, removal),
+        ("mount", "/mounted", 0, mounted),
+        ("mount", "", 0, mounted),
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk*", 0, "the lane could not make "),
         ("cp", "verification/*", 4, staged),
@@ -954,7 +955,12 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         let row = format!("{program} {on}: {}", shown(&step));
         assert_eq!(step.code, Some(1), "{row}");
         let failure = kept.lane.read("evidence/failure.txt");
-        assert!(failure.starts_with(reason), "{row}: {failure}");
+        let found = if program == "mount" {
+            failure.contains(reason)
+        } else {
+            failure.starts_with(reason)
+        };
+        assert!(found, "{row}: {failure}");
         assert!(
             failure.contains("; the lane starts nothing of the cached Quint install, "),
             "{row}: {failure}"
@@ -962,6 +968,122 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         assert_eq!(calls(&kept.lane), "curl\n".repeat(fetched), "{row}");
         if startup.is_some() {
             assert_eq!(read(&kept.root.join("kept")), "mounted\n", "{row}");
+        }
+    }
+}
+
+/// The TLC tool cache entry that [`TLC_DECLARATION`] names, below the scratch directory.
+const TLC_ENTRY: &str = "home/.cache/kestrike-tlc/0000000000000000-1111111111111111";
+
+/// `removing` gives a shard's lane that reaches the removal of one of the three trees the Quint lane
+/// names: `0` the runner's earlier output under the evidence, `1` the Quint tool cache entry of a
+/// lane that finds no install, and `2` the TLC tool cache entry of a lane that finds no jar. It
+/// returns the tree below the scratch directory, the tree as the lane names it, what the stand-ins
+/// record ahead of the removal, and the lane's command.
+fn removing(lane: &Lane, tree: usize) -> (String, PathBuf, &'static str, Command) {
+    let root = rooted(lane, tree != 1);
+    let mut command = quint(lane, &root, &["quint", "1"]);
+    match tree {
+        0 => {
+            let evidence = fs::canonicalize(lane.path("evidence")).expect("the evidence resolves");
+            (
+                "evidence/quint".to_owned(),
+                evidence.join("quint"),
+                "",
+                command,
+            )
+        }
+        1 => {
+            let below = format!("home/.cache/kestrike-quint/{PREFIX}");
+            let named = lane.path(&below);
+            (below, named, "", command)
+        }
+        _ => {
+            fs::remove_file(lane.path(JAR)).expect("the jar is removed");
+            command.env("GH_TOKEN", "token");
+            (
+                TLC_ENTRY.to_owned(),
+                lane.path(TLC_ENTRY),
+                "identity\n",
+                command,
+            )
+        }
+    }
+}
+
+/// The lane checks each tree it removes by name for a mount ahead of the removal. The stand-in
+/// `realpath` answers the check's question for the tree with `/proc`, which is a mount point
+/// wherever the mount list reads, so the check finds a mount at the tree on a host that makes no
+/// mount namespace. The lane ends at the mount's line, the entry under the tree stands, and the
+/// stand-in `rm`, which records its words, is started for no such tree.
+#[test]
+fn a_quint_lane_ends_at_a_mount_its_check_finds_ahead_of_each_removal_of_a_tree() {
+    for tree in 0..3 {
+        let lane = Lane::new();
+        let (below, named, reached, mut command) = removing(&lane, tree);
+        let kept = lane.path(&format!("{below}/kept"));
+        written(&kept, "kept\n");
+        let real = shell_word(&which("realpath"));
+        let answers = format!(
+            "#!/bin/bash\n[ \"$*\" != \"-m -- $STUB_MOUNTED\" ] || {{ echo /proc; exit 0; }}\n\
+             exec {real} \"$@\"\n"
+        );
+        executable(&lane.bin().join("realpath"), &answers);
+        let real = shell_word(&which("rm"));
+        let records = format!(
+            "#!/bin/bash\nprintf '%s\\n' \"$@\" >> \"$STUB_REMOVALS\"\nexec {real} \"$@\"\n"
+        );
+        executable(&lane.bin().join("rm"), &records);
+        command
+            .env("STUB_MOUNTED", &named)
+            .env("STUB_REMOVALS", lane.path("removals"));
+        let step = lane.run(command);
+        let row = format!("{below}: {}", shown(&step));
+        assert_eq!(step.code, Some(1), "{row}");
+        assert_eq!(read(&kept), "kept\n", "{row}");
+        assert_eq!(calls(&lane), reached, "{row}");
+        let failure = lane.read("evidence/failure.txt");
+        let removes = format!(
+            " is a mount point, and the lane removes {}\n",
+            named.display()
+        );
+        assert!(
+            failure.starts_with("/proc") && failure.ends_with(&removes),
+            "{row}: {failure}"
+        );
+        let removals = if absent(&lane.path("removals")) {
+            String::new()
+        } else {
+            lane.read("removals")
+        };
+        let named = named.to_str().expect("a scratch path is UTF-8");
+        assert!(removals.lines().all(|word| word != named), "{row}");
+    }
+}
+
+/// `rm --one-file-system` enters a bind mount of the tree's own file system and empties it. The lane
+/// ends at such a mount below each tree it removes by name, and the file behind the mount keeps
+/// its bytes. A host on which `unshare` makes no user and mount namespace runs no row.
+#[test]
+fn a_quint_lane_ends_ahead_of_the_removal_of_a_tree_that_holds_a_mount() {
+    for tree in 0..3 {
+        let lane = Lane::new();
+        let mut probe = lane.command("unshare");
+        probe.args(["--user", "--map-root-user", "--mount", "true"]);
+        let probe = lane.run(probe);
+        if probe.code != Some(0) {
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {probe:?}"
+            );
+            eprintln!("not run: `unshare` makes no user and mount namespace here: {probe:?}");
+            return;
+        }
+        let (below, named, _, command) = removing(&lane, tree);
+        let held = format!("{below}/held");
+        let step = lane.run(lane.over_mount(&command, &held));
+        if !lane.mount_kept(&step, "evidence", &held, &named) {
+            return;
         }
     }
 }

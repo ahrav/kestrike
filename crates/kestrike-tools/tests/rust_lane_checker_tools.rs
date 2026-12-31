@@ -938,13 +938,14 @@ pub(crate) fn mounting(lane: &Lane, below: &str) -> Option<String> {
 #[test]
 fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_command() {
     let removal = "the lane could not remove the tool cache entry ";
+    let mounted = " is a mount point, and the lane removes ";
     let fails = |on: &str, program: &str| {
         let real = shell_word(&which(program));
         format!("#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n")
     };
     for (program, on, fetched, reason) in [
-        ("mount", "/mounted", 0, removal),
-        ("mount", "", 0, removal),
+        ("mount", "/mounted", 0, mounted),
+        ("mount", "", 0, mounted),
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk", 0, "the lane could not make "),
         (
@@ -990,10 +991,13 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
         );
         let row = format!("{program} {on}: {}", shown(&lane, &ran.step));
         assert_eq!(ran.step.code, Some(1), "{row}");
-        assert!(
-            lane.read("evidence/failure.txt").starts_with(reason),
-            "{row}"
-        );
+        let failure = lane.read("evidence/failure.txt");
+        let found = if program == "mount" {
+            failure.contains(reason)
+        } else {
+            failure.starts_with(reason)
+        };
+        assert!(found, "{row}");
         assert_eq!(ran.calls.len(), fetched, "{row}");
         if program == "mount" {
             assert_eq!(lane.read("root/kept"), "mounted\n", "{row}");
