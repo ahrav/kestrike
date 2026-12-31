@@ -125,6 +125,7 @@ fn two_banks_trade_their_bytes_and_the_held_part_goes_with_them() {
     let mut own = Receive::open(3 * (HEADER + 8)).unwrap();
     let mut other = Receive::open(2 * HEADER + 8).unwrap();
     own.reset(&part[..HEAD + 1]);
+    own.coming = Some(at);
     let mut stream = Script::default();
     stream.0.borrow_mut().sent.extend(&whole);
     let mut clock = [at, at + ms].into_iter();
@@ -136,6 +137,7 @@ fn two_banks_trade_their_bytes_and_the_held_part_goes_with_them() {
     assert_eq!((own.all(), own.due()), (&whole[..], &[][..]));
     assert_eq!((other.all(), other.due()), (&part[..48], &part[..48]));
     assert_eq!((own.seen, other.seen), (Some(at + ms), None));
+    assert_eq!((own.coming, other.coming), (None, None));
     own.release(at + 2 * ms);
     assert_eq!(own.due(), whole);
 }
