@@ -212,9 +212,32 @@ fn nominated_taking<S: Store>(
     store: &Shared,
     over: S,
     traced: Option<&Recorder>,
-    mut at: impl FnMut(&'static str),
+    at: impl FnMut(&'static str),
     took: (u64, u64),
 ) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
+    nominated_failing(store, over, traced, at, took, None)
+}
+
+/// [`nominated_taking`] with one call of one callback that fails. `fails` names the callback, `clock`,
+/// `wait`, `listing` or `witness`, and the count of its calls that pass ahead of the one that fails: the
+/// clock gives no reading, the wait and the witness's write give an error, and the listing is not
+/// stated. The call that fails does nothing else: no time passes in it, the fixture's standby does not
+/// enroll in it, and it is counted among no waits, listings or witnesses. Each later call passes.
+fn nominated_failing<S: Store>(
+    store: &Shared,
+    over: S,
+    traced: Option<&Recorder>,
+    mut at: impl FnMut(&'static str),
+    took: (u64, u64),
+    fails: Option<(&'static str, usize)>,
+) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
+    let called = Cell::new(0_usize);
+    let fail = |callback: &'static str| {
+        let counted =
+            |(failing, ahead)| failing == callback && called.replace(called.get() + 1) == ahead;
+        fails.is_some_and(counted)
+    };
+    let failed = || std::io::Error::other("the fixture fails this call");
     let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
     let (now, ended) = (Cell::new(START_US), Cell::new(false));
     let wrote = || {
@@ -235,8 +258,11 @@ fn nominated_taking<S: Store>(
         &mut reconciler,
         &standby(&bounds),
         Beside {
-            now_us: &mut || Some(now.get()),
+            now_us: &mut || (!fail("clock")).then(|| now.get()),
             pause: &mut || {
+                if fail("wait") {
+                    return Err(failed());
+                }
                 now.set(now.get() + WAIT_US);
                 beheld.borrow_mut().waits += 1;
                 (*at.borrow_mut())("wait");
@@ -251,6 +277,9 @@ fn nominated_taking<S: Store>(
                 Ok(())
             },
             listed: &mut || {
+                if fail("listing") {
+                    return Err(crate::failover::attachments::Unlisted);
+                }
                 beheld.borrow_mut().listed_us.push(now.get());
                 (*at.borrow_mut())("listing");
                 now.set(now.get() + took.0);
@@ -258,6 +287,9 @@ fn nominated_taking<S: Store>(
                 Ok(vec![instance_of(d_host()).as_str().to_owned()])
             },
             witness: &mut |witness| {
+                if fail("witness") {
+                    return Err(failed());
+                }
                 if let Some(traced) = traced {
                     traced.device("witness");
                 }
@@ -703,6 +735,123 @@ fn a_mark_whose_write_ends_unknown_ends_the_nomination_with_the_fence_s_error_an
         let marked = volume_now(&store).deposed(owner_host());
         assert_eq!(marked.is_some(), commit, "the mark stored");
     }
+}
+
+/// A store over `inner` whose next read gives no value where `fails` is set, which that read clears.
+struct FailsRead<'f, S> {
+    inner: S,
+    fails: &'f Cell<bool>,
+}
+
+impl<S: Store> Store for FailsRead<'_, S> {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        match self.fails.replace(false) {
+            true => Err(Unavailable),
+            false => self.inner.read(key),
+        }
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+}
+
+/// REFUSAL-ENDS beside the store's refusals: a callback that fails, and a read that gives no value,
+/// each end the nomination with the end that names it, with no look for the service and no write
+/// behind the ones that stood ahead of the failure. Each row fails one call and holds the end, how many
+/// of the ten writes of a whole nomination stand, in their order, and how many witnesses. The witness's
+/// write: six writes, through the designation. The clock at the reading that dates the witness: the same
+/// six. The clock at its hundredth reading behind that one, inside the first settle time: nine, through
+/// the end of the owner's entry and its write-back, and no mark. The listing of the end: seven, through
+/// the witness. The first listing of the mark: nine. The first wait for the witness's expiry: seven. And
+/// the wait for the pair's first read of the volume's record behind the standby's enrollment: four, the
+/// attach record and the enrollment, with no slot. A nomination that went on behind one of the seven
+/// reaches its mark and its look in that row.
+#[test]
+fn a_callback_or_a_read_that_fails_ends_the_nomination_with_its_end_and_no_further_write() {
+    type Named = fn(&Unnominated) -> bool;
+    let clock: Named = |end| matches!(end, Unnominated::Clock);
+    let listing: Named = |end| matches!(end, Unnominated::Listing);
+    let rows: [(&str, Option<(&str, usize)>, Named, usize, usize); 7] = [
+        (
+            "the witness's write",
+            Some(("witness", 0)),
+            |end| matches!(end, Unnominated::Witness(_)),
+            6,
+            0,
+        ),
+        (
+            "the clock ahead of the witness",
+            Some(("clock", 0)),
+            clock,
+            6,
+            0,
+        ),
+        (
+            "the clock inside a settle time",
+            Some(("clock", 100)),
+            clock,
+            9,
+            1,
+        ),
+        (
+            "the listing of the end",
+            Some(("listing", 0)),
+            listing,
+            7,
+            1,
+        ),
+        (
+            "the first listing of the mark",
+            Some(("listing", 1)),
+            listing,
+            9,
+            1,
+        ),
+        (
+            "the first wait for the witness's expiry",
+            Some(("wait", 1)),
+            |end| matches!(end, Unnominated::Look(_)),
+            7,
+            1,
+        ),
+        (
+            "a read behind the standby's enrollment",
+            None,
+            |end| matches!(end, Unnominated::Records(StoreError::Unavailable)),
+            4,
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (row, fails, named, stand, witnessed) in rows {
+        let store = served();
+        let traced = Recorder::new(&store);
+        let unread = Cell::new(false);
+        let over = FailsRead {
+            inner: traced.clone(),
+            fails: &unread,
+        };
+        let at = |point: &'static str| unread.set(fails.is_none() && point == "enrolled");
+        let (ended, beheld) = nominated_failing(&store, over, Some(&traced), at, (0, 0), fails);
+        let wrote = writes(&traced);
+        let held = ended.as_ref().is_err_and(named)
+            && wrote == ordered()[..stand]
+            && beheld.witnesses == [witness(ATTEMPTS)][..witnessed]
+            && beheld.looks == 0;
+        if !held {
+            wrong.push((row, format!("{ended:?}"), wrote, beheld));
+        }
+    }
+    assert!(wrong.is_empty(), "(row, end, writes, beside): {wrong:#?}");
 }
 
 /// A nomination ends by name ahead of its first write where the records do not show the pair it is given:
