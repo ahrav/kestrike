@@ -12,6 +12,8 @@
 //! the record of the handoff for the second time, ahead of its line. So the row is the last act that the former
 //! acknowledged ahead of the request, and no `fill` adds one ahead of the withdrawal.
 
+use std::any::Any;
+use std::cell::Cell;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -20,9 +22,7 @@ use serde_json::json;
 
 use super::super::super::cell::binding::{Host, OwnerLock};
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, pinned, told};
-use super::super::super::cell::exercise::{
-    Exercise, ended, ending, last_start, record_name, reserved,
-};
+use super::super::super::cell::exercise::{Exercise, ended, ending, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::Book;
 use super::super::super::cell::measure::{clock_us, inside, tagged};
@@ -73,38 +73,51 @@ pub(super) fn exited(ran: Result<(), Cut>) -> i32 {
     }
 }
 
-/// What `handoff` reads of the host beside the state directory, the cycle's units and the shard record of the store once
-/// no owner holds it, and what it runs behind each look of its wait for the owner's record, which is told whether one
-/// stood. The last read, behind the unit's end, tells it nothing.
+/// What a read of the store gives once no owner holds it: the shard record, and what holds the owner's lock until the
+/// handoff's record is published.
+pub(super) type Stored = (ShardRecord, Box<dyn Any>);
+
+/// What `handoff` reads of the host beside the state directory, the cycle's units and [`Stored`], and what it runs behind
+/// each look of its wait for the owner's record, which is told whether one stood. The last read, behind the unit's end,
+/// tells it nothing.
 pub(super) type Seams<'s> = (
     &'s mut dyn Units,
-    &'s dyn Fn(&Path) -> Result<ShardRecord, String>,
+    &'s dyn Fn(&Path) -> Result<Stored, String>,
     &'s dyn Fn(bool),
 );
 
-/// `stored` reads the shard record of the store in the state directory `dir` under that directory's owner lock.
-fn stored(dir: &Path) -> Result<ShardRecord, String> {
-    let lock =
-        OwnerLock::acquire(dir).map_err(|error| super::super::authority::unlocked(error.kind()))?;
-    let (mut client, shard) = crate::soak::store::reconciler_client(&lock.0)?;
+/// The owner lock of the state directory `dir`, which no owner holds any more.
+fn locked(dir: &Path) -> Result<OwnerLock, String> {
+    OwnerLock::acquire(dir).map_err(|error| super::super::authority::unlocked(error.kind()))
+}
+
+/// `stored` reads the shard record of the store of `lock`. Where the owner was given a fault, `faulted` holds this host's
+/// boot id, and the device has to be handed back ([`resolve::returned`]): a clean end states that by itself, and a faulted
+/// owner's end is never clean.
+pub(super) fn stored(
+    lock: &crate::bind::OwnerLock,
+    faulted: Option<Option<&str>>,
+) -> Result<ShardRecord, String> {
+    if let Some(boot) = faulted {
+        resolve::returned(lock, boot)?;
+    }
+    let (mut client, shard) = crate::soak::store::reconciler_client(lock)?;
     let read = client.read::<ShardRecord>(Key::Shard(shard));
     read.map(|read| *read.value())
         .map_err(|error| format!("the shard record: {error:?}"))
 }
 
-/// The state directory's owner, the standby's instance, and where one is given the fault of the transfer's write with this
-/// host's boot id.
-pub(super) type By<'b> = (u32, &'b str, Option<(Instant, Option<&'b str>)>);
+/// The state directory's owner, the standby's instance, and the fault of the transfer's write where one is given.
+pub(super) type By<'b> = (u32, &'b str, Option<Instant>);
 
 /// `asked` asks the owner of the cycle's last start for the transfer to the instance `standby` and waits for its end: the
 /// landed transfer's clean one, or that of the fault `transfer`.
 fn asked(
     exercise: &Exercise,
-    (owner, standby, faulted): By<'_>,
+    (owner, standby, transfer): By<'_>,
     (units, store, looked): Seams<'_>,
     (clock, pause): Timing<'_>,
 ) -> Result<String, Cut> {
-    let transfer = faulted.map(|(fault, _)| fault);
     let refused = |why: String| (2, why);
     let held = commands::state_held(&exercise.base.state, owner).map_err(refused)?;
     let mut exercise = exercise.clone();
@@ -128,7 +141,9 @@ fn asked(
     let last = ledger.lines.last().filter(|line| line.session == session);
     let last = last.ok_or_else(|| unmet(format!("start {ordinal} acknowledged no act")))?;
     let standing = recorded::<Ask>(dir, ASK, ordinal, base).map_err(unmet)?;
-    if standing.is_some_and(|ask| ask.of == of) {
+    let ended_before = recorded::<Handoff>(dir, HANDOFF, ordinal, base).map_err(unmet)?;
+    let ended_before = ended_before.is_some_and(|own| own.of == of && own.left.is_some());
+    if ended_before || standing.is_some_and(|ask| ask.of == of) {
         return Err(unmet(format!("start {ordinal} was asked before")));
     }
     let limit = base.limit_s.saturating_mul(1_000_000);
@@ -137,6 +152,7 @@ fn asked(
         standby: standby.to_owned(),
         boundary: Row::from(last),
         limit_us: u32::try_from(limit).unwrap_or(u32::MAX),
+        ends_us: limit_us,
         transfer,
     };
     let name = record_name(ASK, ordinal);
@@ -191,7 +207,7 @@ fn asked(
     let mut answer = answered
         .filter(same)
         .ok_or_else(|| unmet(format!("start {ordinal} ended with no request of this ask")))?;
-    if let Some((transfer, boot)) = faulted {
+    if let Some(transfer) = transfer {
         let taken = recorded::<Taken>(dir, TAKEN, ordinal, base).map_err(unmet)?;
         let of = ask.of.clone();
         if taken != Some(Taken { of, transfer }) {
@@ -200,10 +216,9 @@ fn asked(
                 transfer.word()
             )));
         }
-        // A clean end states this by itself, and a faulted owner's end is never clean.
-        resolve::returned(dir, boot).map_err(unmet)?;
     }
-    let record = store(dir).map_err(unmet)?;
+    // No start opens the store between this read and the record that states what the owner left.
+    let (record, _locked) = store(dir).map_err(unmet)?;
     if landed(&record, session).map_err(unmet)? != transfer.is_none_or(Instant::lands) {
         let outcome = transfer.map_or("landed", Instant::word);
         return Err(unmet(format!(
@@ -212,6 +227,7 @@ fn asked(
         )));
     }
     answer.left = Some(Left {
+        transfer,
         store: files(dir).map_err(unmet)?,
         ledger_sha256: rows_sha256(&ledger, ledger.lines.len()),
         workload_sha256: sha256_of(&workload),
@@ -233,6 +249,15 @@ fn asked(
     Ok(line.to_string())
 }
 
+/// The exit of a command that `ran` to the text of its line, which it prints behind `tag` with every lock let go: a stalled
+/// reader of the line then holds no other command up.
+pub(super) fn printed(out: &mut impl Write, tag: &str, ran: Result<String, Cut>) -> i32 {
+    exited(ran.and_then(|line| {
+        let printed = tagged(out, tag, &line);
+        printed.map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
+    }))
+}
+
 /// `transfer` runs [`asked`] for the state directory of `owner` and prints its line.
 pub(super) fn transfer(
     exercise: &Exercise,
@@ -241,10 +266,7 @@ pub(super) fn transfer(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    exited(asked(exercise, by, seams, timing).and_then(|line| {
-        let printed = tagged(out, "HANDOFF", &line);
-        printed.map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
-    }))
+    printed(out, "HANDOFF", asked(exercise, by, seams, timing))
 }
 
 pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
@@ -264,10 +286,15 @@ pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
     let timing: Timing<'_> = (&mut clock_us, &mut |pause: Duration| {
         std::thread::sleep(pause)
     });
-    let seams: Seams<'_> = (&mut units, &stored, &|_| ());
     let boot = resolve::booted();
-    let faulted = fault.map(|fault| (fault, boot.as_deref()));
-    let by = (0, standby.as_str(), faulted);
+    let faulted = fault.map(|_| boot.as_deref());
+    let store = |dir: &Path| {
+        let lock = locked(dir)?;
+        let record = stored(&lock.0, faulted)?;
+        Ok::<Stored, String>((record, Box::new(lock)))
+    };
+    let seams: Seams<'_> = (&mut units, &store, &|_| ());
+    let by = (0, standby.as_str(), fault);
     transfer(&exercise, by, seams, timing, &mut Printed)
 }
 
@@ -287,13 +314,20 @@ pub(super) fn alone(var: Var<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts the gated owner of either host, whose unit runs the ignored case `case`. Behind a refused or an unanswered
-/// transfer the start of the host that does not own has to be refused ([`resolve::judged`]).
+/// Starts the gated owner of either host, whose unit runs the ignored case `case`. Behind a fault the start is held to the
+/// part that its host's records give it ([`resolve::judged`]).
 fn start_of(var: Var<'_>, case: &'static str) -> i32 {
     if let Err(why) = alone(var) {
         return usage(&why);
     }
-    gated::hosted(var, |var, caller, launch| {
+    // The launch states this reading in the record of the start that it makes, and so tells it from another launch's.
+    let first = Cell::new(None);
+    let launched: gated::Launched<'_, Systemd> =
+        &|var, held, binder, inputs, units, clocks, caller| {
+            first.set(clocks.0.0);
+            commands::launched(var, held, binder, inputs, units, clocks, caller)
+        };
+    let start = |var: Var<'_>, caller: (u32, (u32, &Host)), launch: gated::Launch<'_>| {
         let units = |base: &Base| Systemd::new(base.limit_s);
         gated::start_under(
             var,
@@ -304,22 +338,28 @@ fn start_of(var: Var<'_>, case: &'static str) -> i32 {
                     state: pinned(held),
                     ..exercise.base.clone()
                 };
-                let before = match last_start(&base.state) {
-                    Ok(before) => before,
-                    Err(error) => return usage(&format!("the start history: {:?}", error.kind())),
-                };
                 let binder = Succeeding {
                     inner: binder,
                     case,
                     passed: Vec::new(),
                 };
+                let found = files(&base.state);
                 let exit = launch(exercise, held, manifest, units, &binder, workload_sha256);
-                let boot = resolve::booted();
-                let host = (case == SUCCESSOR_CASE, boot.as_deref());
-                resolve::judged(exit, &base, before, host)
+                let returned = || {
+                    let boot = resolve::booted();
+                    resolve::returned(&locked(&base.state)?.0, boot.as_deref())
+                };
+                let start = resolve::Start {
+                    made: resolve::made(&base, first.get()),
+                    second: case == SUCCESSOR_CASE,
+                    found,
+                    returned: &returned,
+                };
+                resolve::judged(exit, &base, &start)
             },
         )
-    })
+    };
+    gated::hosted_over(var, start, launched)
 }
 
 pub(in super::super) fn start_command(var: Var<'_>) -> i32 {

@@ -2446,7 +2446,7 @@ fn handoff_resolve() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, the state directory of a cycle of the exercise planned-handoff-refused and the KESTRIKE_CELL_* variables of the usage text; the step stop of that exercise runs it on each host"]
+#[ignore = "needs a cell: root, the state directory of a cycle of the exercise planned-handoff-refused and the KESTRIKE_CELL_* variables of the usage text; the step stop of that exercise runs it on each host that started, in the sibling on the first alone"]
 fn handoff_stop() {
     commands::run(super::handoff::commands::stop_command);
 }

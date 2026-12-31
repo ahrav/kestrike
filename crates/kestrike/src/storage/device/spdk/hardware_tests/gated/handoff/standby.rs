@@ -4,7 +4,7 @@
 //! product's named standby does until the gated owner ends that wait with a refused open. It takes nothing over: no mark,
 //! no nomination and no fence of a predecessor stand behind it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -15,10 +15,12 @@ use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Opening;
 use super::super::instants::{line, recorded};
+use super::super::owner::PARKING;
 use super::super::successor::{self, CARRIED, Stated, Taking};
 use super::records::{File, files, landed};
 use crate::failover::poll::Holder;
 use crate::failover::records::{AttachmentEvent, ShardRecord, VolumeRecord};
+use crate::soak::store::HOST;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 
 /// The kind of the record's name, and the start that it states.
@@ -26,7 +28,7 @@ pub(super) const KIND: &str = "successor";
 const START: &str = "handoff";
 
 /// The former by its tenure's session, as the carried store's checkpoint names it, and by the instance that the volume's
-/// record binds for the owner ahead of the transfer.
+/// record binds for the first host ahead of the transfer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Former {
@@ -35,7 +37,8 @@ pub(super) struct Former {
 }
 
 /// The record of the second host's start. `carried` lists the store's files as the start found them. `former` is null
-/// where the start refused the store, and where it was admitted to the wait of a named standby.
+/// where the start refused the store, and where it was admitted to the wait of a named standby. `waited` states that the
+/// product's wait of that standby ran: its first view period, at which the gated owner ends it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Succeeded {
@@ -47,6 +50,7 @@ pub(super) struct Succeeded {
     store: String,
     pub(super) carried: Vec<File>,
     pub(super) former: Option<Former>,
+    pub(super) waited: bool,
     host: u64,
     pub(super) instance: String,
     open: String,
@@ -59,6 +63,7 @@ pub(super) struct Succeeded {
 pub(crate) struct Standing {
     carried: RefCell<Vec<File>>,
     former: RefCell<Option<Former>>,
+    waited: Rc<Cell<bool>>,
 }
 
 /// What the second host's owner starts with.
@@ -96,9 +101,13 @@ impl Standing {
             return Err("the volume record enrolls no pair of this host's instance".to_owned());
         }
         if !lands {
+            // The owner calls the hook at a view period of its wait and at one of a park. A named standby stopped ahead of its
+            // wait ends with neither.
+            let waited = Rc::clone(&self.waited);
+            PARKING.with(|hook| *hook.borrow_mut() = Some(Box::new(move || waited.set(true))));
             return Ok(());
         }
-        let other = |event: &&AttachmentEvent| event.host != holder.host;
+        let other = |event: &&AttachmentEvent| event.host.get() == HOST;
         let former = (volume.events.iter().rev().find(other)).and_then(|event| event.instance);
         let former = former.ok_or("the volume record binds no instance of the former")?;
         self.former.replace(Some(Former {
@@ -108,8 +117,9 @@ impl Standing {
         Ok(())
     }
 
-    /// The text of the record of the start that `stated` names.
+    /// The text of the record of the start that `stated` names. The start's owner has ended its wait by then.
     pub(crate) fn line(&self, stated: &Stated<'_>) -> String {
+        PARKING.with(|hook| drop(hook.borrow_mut().take()));
         line(&Succeeded {
             form: FORM,
             run: stated.run.to_owned(),
@@ -119,6 +129,7 @@ impl Standing {
             store: CARRIED.to_owned(),
             carried: self.carried.borrow().clone(),
             former: self.former.borrow().clone(),
+            waited: self.waited.get(),
             host: successor::host().get(),
             instance: stated.instance.to_owned(),
             open: stated.open.to_owned(),

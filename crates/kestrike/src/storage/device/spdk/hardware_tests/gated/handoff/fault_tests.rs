@@ -23,14 +23,16 @@ use super::super::super::cell::units::{Live, Stopped as Ceased, Units, unit_name
 use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Hosting, tagged, tenure_as, untouched};
 use super::super::instants::{Given, line as line_of, recorded};
+use super::super::owner::PARKING;
 use super::super::owner_tests::{Doubled, rig, shape, shard_record};
-use super::super::successor;
+use super::super::successor::{self, Stated};
 use super::acts_tests::{STANDBY, limits};
 use super::check::remote;
+use super::commands::{Stored, stored};
 use super::faults::{Instant, TAKEN, Taken, planted};
-use super::pair_tests::{self, BOOT, again, carried, checked, handed_over, succeeded};
-use super::records::{HANDOFF, Handoff, Left, Of, files};
-use super::resolve::{RESOLVED, judged, resolved, ruled, waits};
+use super::pair_tests::{self, BOOT, again, carried, checked, handed_over, repeated, succeeded};
+use super::records::{ASK, File, HANDOFF, Handoff, Left, Of, files};
+use super::resolve::{RESOLVED, Start, judged, made, resolved, returned, role, ruled};
 use super::standby::{KIND, Standing};
 use super::tenure::arming;
 use crate::failover::attachments::InstanceId;
@@ -159,12 +161,31 @@ fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord)
     let another = |text: &str| Some(text.replace(fault.word(), other.word()));
     assert!(altered(&taken, |_| None, || refused(&end)));
     assert!(altered(&taken, another, || refused(&end)));
+
+    // The command holds the owner lock until its record states what the owner left.
+    struct Held(Base, Rc<Cell<bool>>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let own = recorded::<Handoff>(&self.0.state, HANDOFF, 1, &self.0).unwrap();
+            self.1.set(own.unwrap().left.is_some());
+        }
+    }
+    let published = Rc::new(Cell::new(false));
+    let read = |_: &Path| -> Result<Stored, String> {
+        let record = stored(&cycle.setup.lock, Some(Some(BOOT)))?;
+        let held = Held(base.clone(), Rc::clone(&published));
+        Ok((record, Box::new(held)))
+    };
+    let asks = || again(cycle, Some(&end), Some(fault), &read);
     bound(dir);
-    assert!(refused(&end), "a mappings record stands");
+    assert_eq!(asks(), (1, false), "a mappings record stands");
     std::fs::remove_file(dir.join("mappings")).unwrap();
-    mark(dir, BOOT).unwrap();
-    assert!(refused(&end), "the driver's stop is unproven");
-    std::fs::remove_file(dir.join(UNSTOPPED)).unwrap();
+    // A removal that ended between its rename and its unlink leaves the mark at the second name.
+    for mark in [UNSTOPPED, "cell-unstopped.7.aside"] {
+        std::fs::write(dir.join(mark), BOOT).unwrap();
+        assert_eq!(asks(), (1, false), "{mark}: the driver's stop is unproven");
+        std::fs::remove_file(dir.join(mark)).unwrap();
+    }
     let form = |owner: u64, lands: bool| ShardRecord {
         owner: Host::new(owner).unwrap(),
         attempts: 1 + u32::from(lands),
@@ -173,11 +194,16 @@ fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord)
     };
     assert_eq!(form(1 + u64::from(lands), lands), record);
     for other in [form(2 - u64::from(lands), !lands), form(3, false)] {
-        let ran = again(cycle, Some(&end), Some(fault), &|_| Ok(other));
+        let ran = again(cycle, Some(&end), Some(fault), &|_| {
+            Ok((other, Box::new(())))
+        });
         assert_eq!(ran, (1, false), "{other:?}");
     }
-    let ran = again(cycle, Some(&end), Some(fault), &|_| Ok(record));
-    assert_eq!(ran, (0, true), "the records as they stood");
+    published.set(false);
+    assert_eq!(asks(), (0, true), "the records as they stood");
+    assert!(published.get(), "the lock is let go ahead of the record");
+    let twice = repeated(cycle, Some(fault), &unread);
+    assert_eq!(twice, (1, false), "a handoff that ended is asked no more");
 }
 
 /// A service manager whose census fails, or that lists the unit given until a stop asks it to end.
@@ -229,13 +255,33 @@ fn unformered(text: &str) -> Option<String> {
     Some(format!("{ahead}\"former\":null{behind}"))
 }
 
+/// The exit of the start `ordinal` of `cycle`'s host, which is the second one where `second`. Its launch made that start,
+/// returned `exit`, and found the store of `found`.
+fn starts(cycle: &Cycle, (exit, ordinal, second): (i32, u64, bool), found: &[File]) -> i32 {
+    let start = Start {
+        made: Ok(Some(ordinal)),
+        second,
+        found: Ok(found.to_vec()),
+        returned: &|| returned(&cycle.setup.lock, Some(BOOT)),
+    };
+    judged(exit, cycle.base(), &start)
+}
+
+/// The files of `store` with the digest of the first one turned.
+fn another(store: &[File]) -> Vec<File> {
+    let mut store = store.to_vec();
+    store[0].sha256 = "0".repeat(64);
+    store
+}
+
 /// The start `ordinal`, which was refused with the code of its wait, and its host's `stop` each exit 0 behind the records
-/// that such a start leaves. Each exits 1 beside a record that tells of another end, and `stop` as well where it had to end
-/// the unit, where its census fails, where the device does not come back and while another command holds its lock.
-fn each_record_fails_the_wait(base: &Base, ordinal: u64, code: &str) {
-    let second = code == "Exit::Stopped";
+/// that such a start leaves. Each exits 1 beside a record that tells of another end, the start as well over another store
+/// than `store`, and `stop` as well where it had to end the unit, where its census fails, where the device does not come
+/// back and while another command holds its lock.
+fn each_record_fails_the_wait(cycle: &Cycle, ordinal: u64, code: &str, store: &[File]) {
+    let (base, second) = (cycle.base(), code == "Exit::Stopped");
     let at = |kind: &str| base.state.join(record_name(kind, ordinal));
-    let start = || judged(1, base, ordinal - 1, (second, Some(BOOT)));
+    let start = || starts(cycle, (1, ordinal, second), store);
     let stop = || stops(base, Census::Lists(None), true);
     let both = || (start(), stop());
     assert_eq!(start(), 1, "a mappings record stands");
@@ -244,17 +290,19 @@ fn each_record_fails_the_wait(base: &Base, ordinal: u64, code: &str) {
     let end = end_record(base, ordinal, Ended::Failed);
     state::publish(&base.state, &record_name("end", ordinal), end.as_bytes()).unwrap();
     assert_eq!(both(), (0, 0));
+    let unread = returned(&cycle.setup.lock, None);
+    assert!(unread.unwrap_err().contains("boot id"));
     assert_eq!(
-        judged(1, base, ordinal - 1, (second, None)),
+        starts(cycle, (1, ordinal, second), &another(store)),
         1,
-        "no boot id"
+        "another store"
     );
     mark(&base.state, BOOT).unwrap();
     assert_eq!(both(), (1, 1), "the driver's stop is unproven");
     std::fs::remove_file(base.state.join(UNSTOPPED)).unwrap();
 
-    let another = |text: &str| Some(text.replace(code, "another"));
-    assert_eq!(altered(&at("open"), another, both), (1, 1));
+    let turned = |text: &str| Some(text.replace(code, "another"));
+    assert_eq!(altered(&at("open"), turned, both), (1, 1));
     for end in [
         end_record(base, ordinal, Ended::Clean),
         pending_end_record(base, ordinal),
@@ -272,6 +320,9 @@ fn each_record_fails_the_wait(base: &Base, ordinal: u64, code: &str) {
             Some(text.replace("\"former\":null", former))
         };
         assert_eq!(altered(&at(KIND), owner, both), (1, 1));
+        // The same refusal ahead of the product's wait.
+        let ahead = |text: &str| Some(text.replace("\"waited\":true", "\"waited\":false"));
+        assert_eq!(altered(&at(KIND), ahead, both), (1, 1));
     }
 
     let unit = Some(unit_name(base, ordinal));
@@ -285,7 +336,7 @@ fn each_record_fails_the_wait(base: &Base, ordinal: u64, code: &str) {
 }
 
 /// The store of `second`, which names that host the standby, admits it with the instance and the volume that the store
-/// enrolls and with no other.
+/// enrolls and with no other. The start's record states the wait once the owner's view period ran.
 fn the_standby_s_admission_holds_the_pair(second: &Cycle) {
     let lock = &second.setup.lock;
     let (mut client, _) = crate::soak::store::reconciler_client(lock).unwrap();
@@ -295,15 +346,32 @@ fn the_standby_s_admission_holds_the_pair(second: &Cycle) {
         host: successor::host(),
         instance: InstanceId::new(STANDBY).unwrap(),
     };
-    let mut admits = |holder: Holder| {
+    let mut admits = |holder: Holder, runs: bool| {
         let standing = Standing::default();
-        standing.admitted(&mut client, &record, (&holder, second.dir()))
+        let admitted = standing.admitted(&mut client, &record, (&holder, second.dir()));
+        if runs {
+            PARKING.with(|hook| hook.borrow_mut().as_mut().unwrap()());
+        }
+        let line = standing.line(&Stated {
+            run: &second.base().run,
+            cycle: second.base().cycle,
+            ordinal: 9,
+            instance: STANDBY,
+            pair: successor::pair(),
+            open: Opened::Refused.word(),
+            code: "Exit::Stopped",
+            session: None,
+        });
+        admitted.map(|()| line.contains("\"waited\":true"))
     };
-    assert_eq!(admits(own), Ok(()));
+    assert_eq!(
+        (admits(own, true), admits(own, false)),
+        (Ok(true), Ok(false))
+    );
     let instance = InstanceId::new("i-0ccccccccccccccc0").unwrap();
-    assert!(admits(Holder { instance, ..own }).is_err());
+    assert!(admits(Holder { instance, ..own }, false).is_err());
     let volume = VolumeId::new("vol-0ccccccccccccccc0").unwrap();
-    assert!(admits(Holder { volume, ..own }).is_err());
+    assert!(admits(Holder { volume, ..own }, false).is_err());
 }
 
 /// P-PH-3 and P-PH-4, for each of the two faults. The fault meets the transfer's store write and no other: the four acts
@@ -338,21 +406,34 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
 
         let named = Cell::new(None);
         let ahead = |second: &Cycle| {
-            let resolves = |former| resolved(second.base(), &second.setup.lock, former);
+            let resolves = |former| resolved(second.base(), &second.setup.lock, former, STANDBY);
             // A copy that is not the store which the former left, and a former whose handoff has no end on record.
-            let mut stale = handoff.clone();
-            stale.left.as_mut().unwrap().store[0].sha256 = "0".repeat(64);
+            let stale = Handoff {
+                left: Some(Left {
+                    store: another(&left.store),
+                    ..left.clone()
+                }),
+                ..handoff.clone()
+            };
             let unended = Handoff {
                 left: None,
                 ..handoff.clone()
             };
             assert!(resolves(&stale).is_err() && resolves(&unended).is_err());
+            // The files are compared ahead of the client's opening, which sweeps a staging entry like this one.
+            let stray = format!("{}.tmp", left.store[0].name);
+            let stray = second.dir().join(crate::soak::STORE_DIR).join(stray);
+            std::fs::write(&stray, "").unwrap();
+            assert!(resolves(&handoff).is_err() && stray.exists());
+            std::fs::remove_file(stray).unwrap();
+            let elsewhere = resolved(second.base(), &second.setup.lock, &handoff, "i-0");
+            assert!(elsewhere.unwrap_err().contains("this host is i-0"));
             let last = second.dir().join(record_name("start", u64::MAX));
             std::fs::write(&last, "").unwrap();
             let past = resolves(&handoff).unwrap_err();
             assert!(past.contains("past u64"), "{past}");
             std::fs::remove_file(last).unwrap();
-            assert_eq!(waits(second.base(), 1), Ok(None), "no record of these");
+            assert_eq!(role(second.base(), 1), Ok(None), "no record of these");
             let read = resolves(&handoff).unwrap();
             named.set(Some((read.owner, read.instance)));
         };
@@ -409,6 +490,8 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
             let of = record_name(HANDOFF, 1);
             let mut refused = vec![
                 checked(exercise, Some(&peer)),
+                checked(exercise, None),
+                altered(&at(&of), |_| None, || checked(exercise, None)),
                 altered(&at(&of), |_| None, check),
                 altered(&at(&of), |_| Some(unended), check),
                 altered(&at(PATTERN), |_| None, check),
@@ -437,33 +520,42 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         if !second_owns {
             let result = grown.1.expect("the check beside a later row")["result"].take();
             assert_eq!(result["reason_code"], "check:late-row", "{result}");
+        } else {
+            assert_eq!(checked_a, (2, None), "the second host owns");
         }
 
-        let a = (cycle.base(), 3, on_a, checked_a, by_a);
-        let b = (second.base(), 1, on_b, checked_b, by_b);
+        let a = (cycle, 3, on_a, checked_a, by_a);
+        let b = (&second, 1, on_b, checked_b, by_b);
         let (owns, other) = if second_owns { (b, a) } else { (a, b) };
-        let (base, ordinal, tenured, (exit, report), _) = owns;
+        let (host, ordinal, tenured, (exit, report), _) = owns;
         let of = (tenured.open, tenured.ended.as_deref());
         assert_eq!(of, (Opened::Warm, None), "{fault:?}: {tenured:?}");
-        assert_eq!(waits(base, ordinal), Ok(None));
-        let start = || judged(0, base, ordinal - 1, (second_owns, Some(BOOT)));
+        let base = host.base();
+        assert_eq!(role(base, ordinal).unwrap().unwrap().waits, None);
+        let start = || starts(host, (0, ordinal, second_owns), &left.store);
         let stop = || stops(base, Census::Lists(None), true);
         let end = end_record(base, ordinal, Ended::Clean);
         state::publish(&base.state, &record_name("end", ordinal), end.as_bytes()).unwrap();
         assert_eq!((start(), stop()), (0, 0));
+        let over = starts(host, (0, ordinal, second_owns), &another(&left.store));
+        assert_eq!(over, 1, "it served over another store");
         let at = |kind: &str| base.state.join(record_name(kind, ordinal));
         if second_owns {
-            // Had `resolve` named the first host, this start would have served against it, and so would one whose own
-            // record found no former. A third host is no answer of `resolve`.
+            // Had `resolve` named the first host, this start would have served against it. A third host is no answer of
+            // `resolve`.
             for host in ["1", "3"] {
-                let another =
+                let named =
                     |text: &str| Some(text.replace("\"owner\":2", &format!("\"owner\":{host}")));
-                let ran = altered(&at(RESOLVED), another, || (start(), stop()));
+                let ran = altered(&at(RESOLVED), named, || (start(), stop()));
                 assert_eq!(ran, (1, 1), "{host}");
             }
             let third = |text: &str| Some(text.replace("\"owner\":2", "\"owner\":3"));
-            assert!(altered(&at(RESOLVED), third, || waits(base, ordinal)).is_err());
-            assert_eq!(altered(&at(KIND), unformered, start), 1);
+            assert!(altered(&at(RESOLVED), third, || role(base, ordinal)).is_err());
+            // With no record of `resolve` a start that served is held to its own record, which names a former.
+            let lone = || altered(&at(RESOLVED), |_| None, start);
+            assert_eq!((lone(), altered(&at(KIND), unformered, lone)), (0, 1));
+            let store = |text: &str| Some(text.replacen("\"sha256\":\"", "\"sha256\":\"0", 1));
+            assert_eq!(altered(&at(KIND), store, start), 1, "it opened another");
         }
         let report = report.expect("the owner's check");
         assert_eq!((exit, &report["result"]["ok"]), (0, &true.into()));
@@ -471,29 +563,47 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         assert_eq!(report["membership"]["held"], held, "{report}");
         assert_eq!(report["inside"], rows.len(), "{report}");
 
-        let (base, ordinal, tenured, (_, report), issued) = other;
-        let wait = waits(base, ordinal).unwrap().expect("a start that waits");
+        let (host, ordinal, tenured, (_, report), issued) = other;
+        let base = host.base();
+        let part = role(base, ordinal)
+            .unwrap()
+            .expect("a start behind a fault");
+        let code = part.waits.expect("a start that waits");
         let of = (tenured.open, tenured.code.as_str(), issued);
-        assert_eq!(
-            of,
-            (Opened::Refused, wait.code(), 0),
-            "{fault:?}: {tenured:?}"
-        );
-        each_record_fails_the_wait(base, ordinal, wait.code());
+        assert_eq!(of, (Opened::Refused, code, 0), "{fault:?}: {tenured:?}");
+        each_record_fails_the_wait(host, ordinal, code, &left.store);
         // A start whose bind was refused leaves no record of its own, and the next one keeps the host's part, however far
         // its ordinal stands behind.
-        assert_eq!(waits(base, 1 << 40), Ok(Some(wait)));
-        let report = report.expect("the other host's check");
-        assert_eq!(report["result"]["reason_code"], "check:open", "{report}");
-        // The ask names the fault. Until the command saw its end, no record of the first host tells who owns.
+        assert_eq!(role(base, 1 << 40), Ok(Some(part)));
+        // A launch that made no start answers for none, and the last start of another launch is none of its own.
+        let first = 1_000_000;
+        assert_eq!(made(base, Some(first)), Ok(Some(ordinal)));
+        assert_eq!(made(base, Some(first + 1)), Ok(None));
+        for exit in [1, 2] {
+            let start = Start {
+                made: Ok(None),
+                second: !second_owns,
+                found: Ok(left.store.clone()),
+                returned: &|| Ok(()),
+            };
+            assert_eq!(judged(exit, base, &start), exit);
+            assert_eq!(judged(0, base, &start), 1);
+        }
+        // The record of the handoff tells the fault: the ask is away since the last command that was refused. Until the
+        // command saw the end, no record of the first host tells who owns.
+        assert!(!cycle.dir().join(record_name(ASK, 1)).exists());
+        let own = || role(cycle.base(), 3);
+        assert_eq!(own().unwrap().unwrap().waits.is_some(), second_owns);
         let unended = line_of(&Handoff {
             left: None,
             ..handoff.clone()
         });
         let at = cycle.dir().join(record_name(HANDOFF, 1));
-        let unknown = altered(&at, |_| Some(unended), || waits(cycle.base(), 3));
+        let unknown = altered(&at, |_| Some(unended), own);
         assert!(unknown.unwrap_err().contains("no end on record"));
         if !second_owns {
+            let report = report.expect("the other host's check");
+            assert_eq!(report["result"]["reason_code"], "check:open", "{report}");
             the_standby_s_admission_holds_the_pair(&second);
             // The first host's own start moved its shard record, which is no transfer's any more.
             let store = files(cycle.dir()).unwrap();
@@ -502,6 +612,7 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
                 cycle.base(),
                 &cycle.setup.lock,
                 &Handoff { left, ..handoff },
+                STANDBY,
             );
             assert!(moved.unwrap_err().contains("no landed and no refused"));
         }

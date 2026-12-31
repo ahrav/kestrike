@@ -31,6 +31,9 @@ the owner, the two starts run behind it, and `handoff_stop` ends both hosts.
   of the start history, by one more `cfg(test)` read in the cell's
   `units.rs`. Reason: the cell's exit 1 has other causes, which a rule over
   the exit alone would forgive.
+- The records are trusted as the cell wrote them under its locks. One that
+  was altered or taken away by hand is found only where a check names it.
+  Reason: the caller moves the files that the guide names and no others.
 - The pair that the first host's owner enrolls for the second host states
   that host's storage limits, read off a storage of the same sizing.
   Reason: the product's standby states them in its enrollment, and an owner

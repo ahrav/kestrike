@@ -1,10 +1,12 @@
 //! The check of a planned handoff. On the second host it judges the first tenure behind the transfer against the former's
 //! three records, which the caller copied into one directory: its open record, its ledger and its record of the handoff.
-//! In the sibling, whose former still serves, it judges the first host's owner against the whole of its own ledger. Behind a
-//! refused transfer it judges that host's first warm start against its own ledger up to the boundary.
+//! In the sibling, whose former still serves, it judges the first host's own first tenure against the whole of its own
+//! ledger. Behind a refused transfer it judges that host's first warm start against its own ledger up to the boundary. No
+//! other host, arm and outcome has a membership of its own.
 //!
 //! It exits 0 behind `RESULT`, whatever the verdict, 2 for a word or a record it cannot take, and 1 where the cycle gives
 //! no result. It takes no boundary of a takeover, no pending stream and no fence: the former ended by itself and clean.
+//! It lets the ledger go ahead of that line.
 //!
 //! `RESULT` has the six members of the gated check, with both spans null, and on the second host `inherited` in the form
 //! of a takeover's check. The report `cell-check.<ordinal>` holds that result, and beside it `inside`, the count of the
@@ -41,8 +43,10 @@ use super::super::super::cell::rules::{Arm, Event, Opening};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::{Printed, sha256_of};
 use super::super::commands::usage;
+use super::super::hold::tenures;
 use super::super::instants::recorded;
-use super::commands::{Cut, exited};
+use super::commands::{Cut, printed};
+use super::faults::Instant;
 use super::membership::Membership;
 use super::records::{HANDOFF, Handoff, Row, rows_sha256};
 use super::resolve::faulted;
@@ -151,12 +155,8 @@ pub(super) fn unfilled(dir: &Path) -> Result<(), Cut> {
 pub(super) type Connect<'c> =
     &'c dyn Fn(&Exercise, &Pattern, &Opening) -> Result<Box<dyn Call>, String>;
 
-fn judged(
-    exercise: &Exercise,
-    owner: u32,
-    connect: Connect<'_>,
-    out: &mut impl Write,
-) -> Result<(), Cut> {
+/// The text of the check's `RESULT`, behind its report, with the ledger let go.
+pub(super) fn judged(exercise: &Exercise, owner: u32, connect: Connect<'_>) -> Result<String, Cut> {
     let (refused, unmet) = (|why: String| (2, why), |why: String| (1, why));
     let held = commands::state_held(&exercise.base.state, owner).map_err(refused)?;
     let mut exercise = exercise.clone();
@@ -172,9 +172,15 @@ fn judged(
     };
     let (ordinal, open) = last_open(&plain, &workload).map_err(refused)?;
     let faulted = faulted(base, ordinal).map_err(refused)?;
-    if (exercise.arm == Arm::Control || faulted.is_some()) == exercise.peer.is_some() {
-        let why = "the event arm judges the second host by the peer's two records. The control arm takes none, and \
-                   neither does a first host whose own transfer took a fault";
+    let peered = exercise.peer.is_some();
+    let admitted = match (exercise.arm, peered, &faulted) {
+        (Arm::Event, true, None) | (Arm::Control, false, None) => true,
+        (Arm::Event, false, Some((_, fault))) => *fault == Instant::Refused,
+        _ => false,
+    };
+    if !admitted {
+        let why = "the event arm judges the second host by the peer's two records, and the first one behind its own \
+                   refused transfer with none. The control arm judges the first host with no handoff behind it";
         return Err(refused(why.to_owned()));
     }
 
@@ -205,7 +211,14 @@ fn judged(
                 return Err(refused("the cycle has no record of its fill".to_owned()));
             }
             let inside = match faulted {
-                None => ledger.lines.len(),
+                None => {
+                    let earlier = tenures(dir, ordinal).map_err(refused)?;
+                    if open.open == Opened::Warm || !earlier.is_empty() {
+                        let why = "is no first tenure of the cycle";
+                        return Err(refused(format!("start {ordinal} {why}")));
+                    }
+                    ledger.lines.len()
+                }
                 // This host's faulted tenure ended at the boundary, and its own bump is the one of a first start behind.
                 Some((handoff, _)) => {
                     let first = (Opened::Warm, handoff.of.session.checked_add(2));
@@ -264,18 +277,17 @@ fn judged(
     let name = record_name("check", ordinal);
     state::publish(dir, &name, format!("{report}\n").as_bytes())
         .map_err(|error| unmet(format!("the check report: {:?}", error.kind())))?;
-    tagged(out, "RESULT", &result.to_string())
-        .map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
+    Ok(result.to_string())
 }
 
-/// `check` runs [`judged`] for the state directory of `owner`.
+/// `check` runs [`judged`] for the state directory of `owner` and prints its line.
 pub(super) fn check(
     exercise: &Exercise,
     owner: u32,
     connect: Connect<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    exited(judged(exercise, owner, connect, out))
+    printed(out, "RESULT", judged(exercise, owner, connect))
 }
 
 /// The connection of a command, over the owner's socket.

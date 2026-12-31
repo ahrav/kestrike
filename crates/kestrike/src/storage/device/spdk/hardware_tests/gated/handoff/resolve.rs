@@ -9,17 +9,19 @@
 //! ([`landed`]), or `resolve` names nobody. The word of the fault is no input here.
 //!
 //! LEFT-STORE: the copy is the store that the former left, file for file by the former's record. A copy that was taken
-//! between the designation and the former's drain has the form of a refused transfer as well. The second host's start is held
-//! to the files that `resolve` read.
+//! between the designation and the former's drain has the form of a refused transfer as well. Each host's start is held to
+//! the same files: the first one's to those of its own record, the second one's to those that `resolve` read.
 //!
-//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Wait`]). That start then exits 0,
+//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]). That start then exits 0,
 //! and every other end of it exits 1, a start that serves among them. So does its host's `stop`.
+//!
+//! TRUSTED: the records are taken as the cell wrote them under its locks. One that was altered or taken away by hand is
+//! found only where a check names it.
 //!
 //! Limit: the start's exit does not tell a refused open whose `OPEN` line was not printed, or stood behind the limit, from
 //! one that was printed in time.
 
 use std::io::ErrorKind;
-use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -27,21 +29,20 @@ use serde::{Deserialize, Serialize};
 use super::super::super::cell::binding::{Host as Machine, OwnerLock, WAITS};
 use super::super::super::cell::commands::{self, Var, pinned, told};
 use super::super::super::cell::exercise::{
-    ending, last_start, opening, ordinals, record_name, reserved,
+    ending, last_start, opening, ordinals, record_name, reserved, started,
 };
 use super::super::super::cell::inputs::Base;
-use super::super::super::cell::measure::{marked, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
+use super::super::super::cell::rules::Opening;
 use super::super::super::cell::state;
 use super::super::super::cell::tools::Printed;
 use super::super::super::cell::units::STOP_RULE;
-use super::super::commands::launched_start;
 use super::super::instants::{line, recorded};
 use super::super::successor;
 use super::check::{handed, worded};
-use super::commands::{Cut, exited, unmet};
+use super::commands::{Cut, printed, unmet};
 use super::faults::Instant;
-use super::records::{ASK, Ask, File, HANDOFF, Handoff, files, landed};
+use super::records::{File, HANDOFF, Handoff, files, landed};
 use super::standby;
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::soak::store::HOST;
@@ -67,24 +68,32 @@ pub(super) struct Resolved {
 }
 
 /// `resolved` names the owner of the store of `lock` in the state directory of `base` and publishes its record. `former` is
-/// the former's record of its handoff.
+/// the former's record of its handoff, and `instance` is this host's own. The files are read ahead of the store client's
+/// opening, which can remove a leftover staging entry.
 ///
 /// # Errors
 ///
-/// A store that does not read, one that is not the former's, and one whose shard record no transfer left. The ordinal
-/// `u64::MAX` as the last start's.
+/// A host that is not the standby which the former named. A store that does not read, one that is not the former's, and one
+/// whose shard record no transfer left. The ordinal `u64::MAX` as the last start's.
 pub(super) fn resolved(
     base: &Base,
     lock: &crate::bind::OwnerLock,
     former: &Handoff,
+    instance: &str,
 ) -> Result<Resolved, String> {
+    if former.standby != instance {
+        return Err(format!(
+            "this host is {instance}, and the former named the standby {}",
+            former.standby
+        ));
+    }
     let last = last_start(&base.state).map_err(|error| format!("{:?}", error.kind()))?;
     let ordinal = (last.checked_add(1)).ok_or("the cycle's starts are past u64")?;
-    let (mut client, shard) = crate::soak::store::reconciler_client(lock)?;
     let store = files(&base.state)?;
     if former.left.as_ref().is_none_or(|left| left.store != store) {
         return Err("the copy is another store than the one that the former left".to_owned());
     }
+    let (mut client, shard) = crate::soak::store::reconciler_client(lock)?;
     let read = client.read::<ShardRecord>(Key::Shard(shard));
     let record = *read
         .map_err(|error| format!("the shard record: {error:?}"))?
@@ -112,9 +121,10 @@ pub(super) fn resolved(
     Ok(resolved)
 }
 
-fn resolving(var: Var<'_>) -> Result<(), Cut> {
+fn resolving(var: Var<'_>) -> Result<String, Cut> {
     let refused = |why: String| (2, why);
-    let by = (0, (commands::own_euid(), &Machine::system()));
+    let machine = Machine::system();
+    let by = (0, (commands::own_euid(), &machine));
     let exercise = worded(var, |var| commands::stated_as(var, by)).map_err(refused)?;
     let (open, _) = (exercise.peer.as_ref())
         .ok_or_else(|| refused("resolve takes the peer's records as the check does".to_owned()))?;
@@ -128,13 +138,14 @@ fn resolving(var: Var<'_>) -> Result<(), Cut> {
         .map_err(|error| refused(super::super::authority::unlocked(error.kind())))?;
     // The record and its staging name.
     reserved(&base.state, "handoff_resolve", 2).map_err(refused)?;
-    let resolved = resolved(&base, &lock.0, &former).map_err(unmet)?;
-    tagged(&mut Printed, "RESOLVE", line(&resolved).trim_end())
-        .map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
+    let own = machine.instance_and_boot();
+    let (instance, _) = own.ok_or_else(|| refused("the host's instance is unread".to_owned()))?;
+    let resolved = resolved(&base, &lock.0, &former, &instance).map_err(unmet)?;
+    Ok(line(&resolved).trim_end().to_owned())
 }
 
 pub(in super::super) fn resolve_command(var: Var<'_>) -> i32 {
-    exited(resolving(var))
+    printed(&mut Printed, "RESOLVE", resolving(var))
 }
 
 /// The record of `kind` of the newest start of `base`'s host up to `last` that left one. A start whose bind was refused
@@ -159,71 +170,73 @@ fn newest<T: DeserializeOwned + Serialize>(
     record.map(Some).ok_or_else(gone)
 }
 
-/// The handoff of `base`'s host ahead of the start `ordinal` that was asked for with a fault, with that fault, if one was.
+/// The handoff of `base`'s host ahead of the start `ordinal` whose transfer took a fault, with that fault, if one did. The
+/// record of the handoff states it once the command saw the end.
 ///
 /// # Errors
 ///
-/// A record that does not read, and a handoff that the command did not see to its end: the ask alone does not show that the
-/// transfer took the fault, or which host the store then names.
+/// A record that does not read, and a handoff that the command did not see to its end: that does not show which host the
+/// store then names.
 pub(super) fn faulted(base: &Base, ordinal: u64) -> Result<Option<(Handoff, Instant)>, String> {
-    let ask = newest::<Ask>(base, ASK, ordinal.saturating_sub(1))?;
-    let Some((of, transfer)) = ask.and_then(|ask| Some((ask.of, ask.transfer?))) else {
+    let Some(handoff) = newest::<Handoff>(base, HANDOFF, ordinal.saturating_sub(1))? else {
         return Ok(None);
     };
-    let handoff = recorded::<Handoff>(&base.state, HANDOFF, of.ordinal, base)?;
-    let ended = handoff.filter(|handoff| handoff.of == of && handoff.left.is_some());
-    let unended = || format!("the handoff of start {} has no end on record", of.ordinal);
-    Ok(Some((ended.ok_or_else(unended)?, transfer)))
+    let of = handoff.of.ordinal;
+    let left = handoff.left.as_ref();
+    let left = left.ok_or_else(|| format!("the handoff of start {of} has no end on record"))?;
+    Ok(left.transfer.map(|fault| (handoff, fault)))
 }
 
-/// How the start of a host that does not own has to be refused.
+/// The code of a start that waited as the named standby, whose wait the gated owner ends at its first view period.
+const STANDS_BY: &str = "Exit::Stopped";
+
+/// The part that a host's records give its start behind a fault: the store that it has to find, and the code of its refusal
+/// where the other host owns.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Wait {
-    /// The first host's, whose store names the second host the owner.
-    Former,
-    /// The second host's as the named standby, over the store of these files. The gated owner ends that wait at its first
-    /// view period.
-    Standby(Vec<File>),
+pub(super) struct Role {
+    store: Vec<File>,
+    pub(super) waits: Option<&'static str>,
 }
 
-impl Wait {
-    pub(super) fn code(&self) -> &'static str {
-        match self {
-            Self::Former => WAITS,
-            Self::Standby(_) => "Exit::Stopped",
-        }
-    }
-}
-
-/// How the start `ordinal` of `base`'s host has to be refused, or `None` for a start that has to serve. The first host
-/// waits behind a transfer that committed with no answer, since the store then names the second host. The second host waits
-/// where its `resolve` named the first.
+/// The part of the start `ordinal` of `base`'s host, or `None` for a start behind no fault. The first host waits behind a
+/// transfer that committed with no answer, since the store then names the second host. The second host waits where its
+/// `resolve` named the first.
 ///
 /// # Errors
 ///
 /// A record that does not read, the refusal of [`faulted`], and a record of `resolve` that names neither host.
-pub(super) fn waits(base: &Base, ordinal: u64) -> Result<Option<Wait>, String> {
-    if faulted(base, ordinal)?.is_some_and(|(_, fault)| fault.lands()) {
-        return Ok(Some(Wait::Former));
+pub(super) fn role(base: &Base, ordinal: u64) -> Result<Option<Role>, String> {
+    if let Some((handoff, fault)) = faulted(base, ordinal)? {
+        let store = handoff.left.map(|left| left.store).unwrap_or_default();
+        let waits = fault.lands().then_some(WAITS);
+        return Ok(Some(Role { store, waits }));
     }
-    match newest::<Resolved>(base, RESOLVED, ordinal)? {
-        None => Ok(None),
-        Some(resolved) if resolved.owner == successor::host().get() => Ok(None),
-        Some(resolved) if resolved.owner == HOST => Ok(Some(Wait::Standby(resolved.store))),
-        Some(resolved) => Err(format!("resolve names host {}", resolved.owner)),
-    }
+    let Some(resolved) = newest::<Resolved>(base, RESOLVED, ordinal)? else {
+        return Ok(None);
+    };
+    let waits = match resolved.owner {
+        HOST => Some(STANDS_BY),
+        owner if owner == successor::host().get() => None,
+        owner => return Err(format!("resolve names host {owner}")),
+    };
+    let store = resolved.store;
+    Ok(Some(Role { store, waits }))
 }
 
-/// `waited` holds the start `ordinal` to the refusal of `wait`. The second host's code is also that of an owner which was
-/// stopped ahead of its open, so its start has to have found the store of the wait and named no former.
+fn opened(base: &Base, ordinal: u64) -> Result<Opening, String> {
+    let open = opening(&base.state, ordinal, base)?;
+    open.map(|(open, _)| open)
+        .ok_or_else(|| record_name("open", ordinal) + " is absent")
+}
+
+/// `waited` holds the start `ordinal` to a refusal with the code `code`. The second host's code is also that of an owner
+/// which was stopped ahead of its open, so its own record has to state the product's wait, over `store` and with no former.
 ///
 /// # Errors
 ///
 /// How the start opened.
-fn waited(base: &Base, ordinal: u64, wait: &Wait) -> Result<(), String> {
-    let open = opening(&base.state, ordinal, base)?;
-    let (open, _) = open.ok_or_else(|| record_name("open", ordinal) + " is absent")?;
-    let code = wait.code();
+fn waited(base: &Base, ordinal: u64, (code, store): (&str, &[File])) -> Result<(), String> {
+    let open = opened(base, ordinal)?;
     if (open.open, open.reason_code.as_str()) != (Opened::Refused, code) {
         return Err(format!(
             "start {ordinal} opened {} with {}, where the other host owns and it has to be refused with {code}",
@@ -231,9 +244,9 @@ fn waited(base: &Base, ordinal: u64, wait: &Wait) -> Result<(), String> {
             open.reason_code,
         ));
     }
-    if let Wait::Standby(store) = wait {
+    if code == STANDS_BY {
         let own = standby::stated(base, ordinal, &open)?;
-        if own.former.is_some() || own.carried != *store {
+        if !own.waited || own.former.is_some() || own.carried != store {
             return Err(format!(
                 "start {ordinal} did not wait as the standby over the store that resolve read"
             ));
@@ -242,20 +255,22 @@ fn waited(base: &Base, ordinal: u64, wait: &Wait) -> Result<(), String> {
     Ok(())
 }
 
-/// `returned` finds no mappings record in the state directory `dir`, which the release of the device removes, and no mark of
-/// `boot`, which a stop of the driver that is not proven leaves. It does not show that the kernel's node of the device came
-/// back.
+/// `returned` finds no mappings record in the state directory of `lock`, which the release of the device removes, and no
+/// mark of `boot`, at its own name or set aside, which a stop of the driver that is not proven leaves. It does not show
+/// that the kernel's node of the device came back.
 ///
 /// # Errors
 ///
 /// The record or the mark that stands, and an absent boot id.
-pub(super) fn returned(dir: &Path, boot: Option<&str>) -> Result<(), String> {
-    match dir.join("mappings").symlink_metadata() {
+pub(super) fn returned(lock: &crate::bind::OwnerLock, boot: Option<&str>) -> Result<(), String> {
+    let mappings = lock.directory().anchored().join("mappings");
+    match mappings.symlink_metadata() {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(format!("the mappings record: {:?}", error.kind())),
         Ok(_) => return Err("a mappings record stands".to_owned()),
     }
-    marked(dir, boot.ok_or("the host's boot id is unreadable")?)
+    let boot = boot.ok_or("the host's boot id is unreadable")?;
+    (lock.unmarked_boot(Some(boot))).map_err(|refusal| format!("a custody mark stands: {refusal}"))
 }
 
 /// The boot id of this host.
@@ -264,35 +279,79 @@ pub(super) fn booted() -> Option<String> {
     read.map(|(_, boot)| boot)
 }
 
-/// The exit of the start behind the ordinal `before`, whose launch returned `exit` (OTHER-WAITS). The host is the second one
-/// where `second`, and `boot` is its boot id.
+/// The start of `base`'s cycle that a launch made, which began at the clock's reading `first`, or `None` for a launch that
+/// made none. A launch states that reading in its start's record, so the last start of another launch is none of its own.
+///
+/// # Errors
+///
+/// A start history or a start record that does not read.
+pub(super) fn made(base: &Base, first: Option<u64>) -> Result<Option<u64>, String> {
+    let last = last_start(&base.state).map_err(|error| format!("{:?}", error.kind()))?;
+    if last == 0 {
+        return Ok(None);
+    }
+    let own = Some(started(&base.state, last, base)?.monotonic_us) == first;
+    Ok(own.then_some(last))
+}
+
+/// What a start command knows of its launch: the start that it [`made`], whether its host is the second one, the store as it
+/// stood ahead of the launch, and its look for the device's return, which it takes behind a wait.
+pub(super) struct Start<'s> {
+    pub(super) made: Result<Option<u64>, String>,
+    pub(super) second: bool,
+    pub(super) found: Result<Vec<File>, String>,
+    pub(super) returned: &'s dyn Fn() -> Result<(), String>,
+}
+
+/// The exit of the start `start`, whose launch returned `exit` (LEFT-STORE, OTHER-WAITS).
 ///
 /// A second host that serves is held to its own record of the store that it found, which names a former for a landed
 /// transfer alone. So a start that served as the named standby fails where the record of `resolve` is lost as well.
-pub(super) fn judged(
-    exit: i32,
-    base: &Base,
-    before: u64,
-    (second, boot): (bool, Option<&str>),
-) -> i32 {
-    let ordinal = before.saturating_add(1);
-    let held = match waits(base, ordinal) {
-        Ok(None) if exit != 0 || !second => return exit,
-        Ok(None) => opening(&base.state, ordinal, base)
-            .and_then(|open| open.ok_or_else(|| record_name("open", ordinal) + " is absent"))
-            .and_then(|(open, _)| standby::stated(base, ordinal, &open).map(drop)),
-        Ok(Some(wait)) => launched_start(&base.state, before)
-            .and_then(|ordinal| waited(base, ordinal, &wait))
-            .and_then(|()| returned(&base.state, boot)),
-        Err(why) => Err(why),
+///
+/// # Errors
+///
+/// What stands against the part that the host's records give the start.
+fn held(exit: i32, base: &Base, start: &Start<'_>) -> Result<i32, String> {
+    let Some(ordinal) = start.made.clone()? else {
+        return match exit {
+            0 => Err("the launch left no start of its own".to_owned()),
+            exit => Ok(exit),
+        };
     };
-    match held {
-        Ok(()) => 0,
-        Err(why) => {
-            told(format_args!("the start behind the handoff: {why}"));
-            exit.max(1)
+    let role = role(base, ordinal)?;
+    if role
+        .as_ref()
+        .is_some_and(|role| start.found.as_ref() != Ok(&role.store))
+    {
+        return Err(format!(
+            "start {ordinal} found another store than the former left"
+        ));
+    }
+    if let Some((code, store)) = role
+        .as_ref()
+        .and_then(|role| Some((role.waits?, &role.store)))
+    {
+        waited(base, ordinal, (code, store))?;
+        (start.returned)()?;
+        return Ok(0);
+    }
+    if exit == 0 && start.second {
+        let own = standby::stated(base, ordinal, &opened(base, ordinal)?)?;
+        if role.is_some_and(|role| own.carried != role.store) {
+            return Err(format!(
+                "start {ordinal} opened another store than resolve read"
+            ));
         }
     }
+    Ok(exit)
+}
+
+/// The exit that [`held`] gives, or 1 for a start that it refuses.
+pub(super) fn judged(exit: i32, base: &Base, start: &Start<'_>) -> i32 {
+    held(exit, base, start).unwrap_or_else(|why| {
+        told(format_args!("the start behind the handoff: {why}"));
+        exit.max(1)
+    })
 }
 
 /// The rule of the handoff's `stop` over the cell's own `exit` (OTHER-WAITS). The cell's exits 1 behind a refused start. A
@@ -301,10 +360,14 @@ pub(super) fn judged(
 /// that it had to end itself, a device that did not come back, and a mark of an unproven stop.
 fn stopping(base: &Base, exit: i32, ended_now: bool) -> Result<i32, String> {
     let last = last_start(&base.state).map_err(|error| format!("{:?}", error.kind()))?;
-    let Some(wait) = waits(base, last)? else {
+    let role = role(base, last)?;
+    let Some((code, store)) = role
+        .as_ref()
+        .and_then(|role| Some((role.waits?, &role.store)))
+    else {
         return Ok(exit);
     };
-    waited(base, last, &wait)?;
+    waited(base, last, (code, store))?;
     match ending(&base.state, last, base)? {
         Some((1, false)) => Ok(i32::from(ended_now)),
         _ => Err(format!("start {last} left no failed end record")),

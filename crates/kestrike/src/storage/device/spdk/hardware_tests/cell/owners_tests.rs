@@ -1075,8 +1075,8 @@ fn placed(
     seated_as(drive, (owners, index), turn, threads, Watch::None)
 }
 
-/// The plan of the owner `of` on a made host, whose every processor lies on node 0. The plan reads no node of the host that
-/// runs the case.
+/// The plan of the owner `of` on a made host, whose every processor lies on node 0. The plan asks that host for the node of a
+/// processor, and reads none of the host that runs the case.
 fn seated_as(
     drive: &Simulated,
     of: (u8, u8),
@@ -1100,8 +1100,14 @@ fn seated_as(
         ttl_ms: TTL_MS,
     };
     let at = (setup.state.as_path(), instance);
-    let node_of = |_| Some(0);
-    Plan::of_owner_on(&SIZES, &drive.drive, at, seats, 0, of, &node_of).unwrap()
+    let asked = std::cell::Cell::new(false);
+    let node_of = |_| {
+        asked.set(true);
+        Some(0)
+    };
+    let plan = Plan::of_owner_on(&SIZES, &drive.drive, at, seats, 0, of, &node_of).unwrap();
+    assert!(asked.get(), "the plan read another host's nodes");
+    plan
 }
 
 #[test]
@@ -1123,7 +1129,7 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         ],
     });
     assert_eq!(stated, nine);
-    // No host has the upper three, and each has processor 0: over the host's own nodes the checks would take the lower.
+    // The upper three lie past most hosts' processors, and the made host has them as it has every other.
     let far = [0, 1, 2, 1000, 1001, 1002];
     let far = placed(&ground, 2, 0, 4, (&far, &[11, 12]));
     let stated = seated(&[&far, &two[1]], 22).unwrap();

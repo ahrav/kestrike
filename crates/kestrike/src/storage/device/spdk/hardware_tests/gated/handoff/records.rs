@@ -54,9 +54,10 @@ impl From<&Line> for Row {
     }
 }
 
-/// What `handoff` asks: a transfer to the instance `standby` within `limit_us` of its receipt. `boundary` is the ledger's
-/// last row, which the command read under the ledger's lock and holds that lock behind. `transfer` is the scripted fault of
-/// the transfer's own store write, where the command was given one.
+/// What `handoff` asks: a transfer to the instance `standby` within `limit_us` of its receipt, by a request that leaves
+/// ahead of the reading `ends_us` of the cell's clock. `boundary` is the ledger's last row, which the command read under the
+/// ledger's lock and holds that lock behind. `transfer` is the scripted fault of the transfer's own store write, where the
+/// command was given one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Ask {
     #[serde(flatten)]
@@ -64,6 +65,7 @@ pub(super) struct Ask {
     pub(super) standby: String,
     pub(super) boundary: Row,
     pub(super) limit_us: u32,
+    pub(super) ends_us: u64,
     pub(super) transfer: Option<Instant>,
 }
 
@@ -88,11 +90,14 @@ pub(super) fn rows_sha256(ledger: &Ledger, rows: usize) -> String {
     sha256_of(text.as_bytes())
 }
 
-/// What the command `handoff` found behind the owner's end: the store as the owner left it, the digest of the ledger up to
-/// the boundary ([`rows_sha256`]), and that of the workload which the cycle's `fill` ran under.
+/// What the command `handoff` found behind the owner's end: the fault that the transfer's write took, or none for a landed
+/// one, the store as the owner left it, the digest of the ledger up to the boundary ([`rows_sha256`]), and that of the
+/// workload which the cycle's `fill` ran under. It stands ahead of the command's line, so it does not show that the command
+/// exited 0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Left {
+    pub(super) transfer: Option<Instant>,
     pub(super) store: Vec<File>,
     pub(super) ledger_sha256: String,
     pub(super) workload_sha256: String,

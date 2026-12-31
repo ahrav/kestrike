@@ -13,6 +13,8 @@
 //!   transfer and the cycle with no result.
 //! - STATED-FIRST: the request leaves behind the owner's record of its boundary. An owner whose record did not publish
 //!   sends none.
+//! - EXPIRES: a request leaves ahead of the ask's own end. Behind that end the command that asked has given up, and a `fill`
+//!   can have added a row. The standby can stay named then, and the owner serves on.
 //! - ONE-OWNER: one tenure of the armed thread takes the handoff. A second owner that is set up on the thread while the
 //!   tenure stands armed ends in a panic where its duties are built.
 //! - NO-REENTRY: a turn borrows the slot to its end. So the closure that builds the turn's view, and each callback that the
@@ -26,6 +28,7 @@ use std::sync::Arc;
 use super::super::super::cell::commands::told;
 use super::super::super::cell::exercise::record_name;
 use super::super::super::cell::inputs::Base;
+use super::super::super::cell::measure::{clock_us, inside};
 use super::super::super::cell::owner::FORM;
 use super::super::super::cell::state;
 use super::super::instants::{ASK_PERIOD_US, line, recorded};
@@ -73,7 +76,7 @@ enum Step {
     Names(Ask, Acts),
     /// The standby was designated while the duties had submitted this many views.
     Named(Ask, Acts, u64),
-    Sends(Request),
+    Sends(Ask, Acts, Request),
     Over,
 }
 
@@ -203,7 +206,13 @@ impl Tenure {
     fn turned(&mut self, turn: &Turn<'_>) {
         (self.views, self.exits) = (turn.views, turn.exits);
         self.landed |= turn.transfer == Some(net::Handoff::Committed);
+        let late = |ask: &Ask| !inside(clock_us(), ask.ends_us);
         self.step = match std::mem::replace(&mut self.step, Step::Over) {
+            Step::Names(ask, acts) | Step::Named(ask, acts, _) | Step::Sends(ask, acts, _)
+                if late(&ask) =>
+            {
+                self.refused(&ask, &acts, "the ask's end has passed".to_owned())
+            }
             Step::Waits => self.look(turn),
             Step::Names(ask, mut acts) => match acts.turned(turn.lock) {
                 Ok(false) => Step::Names(ask, acts),
@@ -216,13 +225,15 @@ impl Tenure {
                 Step::Named(ask, acts, at)
             }
             Step::Named(ask, acts, _) => match self.sealed(&ask, &acts, turn) {
-                Ok(request) => Step::Sends(request),
+                Ok(request) => Step::Sends(ask, acts, request),
                 Err(why) => self.refused(&ask, &acts, why),
             },
-            Step::Sends(request) => match turn.link.inbox.deliver(Inbound::Request(request)) {
-                true => Step::Over,
-                false => Step::Sends(request),
-            },
+            Step::Sends(ask, acts, request) => {
+                match turn.link.inbox.deliver(Inbound::Request(request)) {
+                    true => Step::Over,
+                    false => Step::Sends(ask, acts, request),
+                }
+            }
             Step::Over => Step::Over,
         };
     }

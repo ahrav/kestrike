@@ -4017,36 +4017,45 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   to its own inbox. That record stands ahead of the request, so it states no outcome, and its `left` is null. `handoff`
   exits 0 behind one line `HANDOFF`, once A's unit is gone, its end record is final and clean and the shard record names B
   at the next attempt with no standby. It then has published the record again. `left` now holds A's `soak-store` file by
-  file in `store`, the SHA-256 of the ledger's header and rows up to the boundary in `ledger_sha256`, and that of the
-  workload of the `fill` in `workload_sha256`. So the caller copies the record and the store behind that exit alone. The
-  line states `outcome` as `landed`, the start, its session, B's instance, the boundary and the tries, and the owner, the
-  generation and the attempt of the shard record. It exits 2 for a word or a state directory that it cannot take. It exits
-  1 with no line where that state does not come inside the limit, where the owner ended otherwise or refused the ask, for a
-  second ask of one start, and where a `fill` holds the ledger.
+  file in `store`, the SHA-256 of the ledger's header and rows up to the boundary in `ledger_sha256`, that of the workload
+  of the `fill` in `workload_sha256`, and a null `transfer`. It holds A's owner lock from its read of the shard record to
+  that record. The line states `outcome` as `landed`, the start, its session, B's instance, the boundary and the tries, and
+  the owner, the generation and the attempt of the shard record. It exits 2 for a word or a state directory that it cannot
+  take. It exits 1 with no line where that state does not come inside the limit, where the owner ended otherwise or refused
+  the ask, for a second ask of one start, and where a `fill` holds the ledger.
+
+  `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
+  the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that
+  exits 1 ends the use of A's tenure. B can stay named A's standby, and a request that left ahead of the ask's end can
+  still act, so A is stopped ahead of any other step. No request leaves behind that end.
 - **`handoff_successor`** is the gated `start` of B over the copy, the product's restart of the host that the shard record
   names. B's owner refuses with the code `carried`, ahead of every device step, a store that names no transfer of its own
   checkpoint's tenure to B, a store of another volume and one that enrolls no pair of B's instance. A store of B's volume
   and pair that still names A the owner, with B as its standby, enters the standby's wait instead, and its open is refused
   with `Exit::Stopped`: a refused transfer leaves such a store, and so does a copy that was taken between the designation
   and the landing. That start exits 1 unless a record of `resolve` names A ([its section](#a-refused-or-an-unanswered-transfer)).
-  B's start leaves `cell-successor.<ordinal>` with `start` as `handoff`, the copy's files with their digests, and the
-  former's instance and session, which are null behind a refused store and behind such a wait. A start that serves and
-  whose record names no former exits 1. B lists those files behind the opening of its store client. Where that opening
-  removes a leftover staging name that A's list holds, the two lists differ and the cycle gives no result.
+  B's start leaves `cell-successor.<ordinal>` with `start` as `handoff`, the copy's files with their digests, `waited`,
+  which states that the product's wait of a named standby ran, and the former's session with the instance of A's
+  attachment. The last two are null behind a refused store and behind such a wait. A start that serves and whose record
+  names no former exits 1. B lists those files behind the opening of its store client. Where that opening removes a leftover
+  staging name that A's list holds, the two lists differ and the cycle gives no result.
 - **`handoff_check`** under the event arm runs on B. It takes the copied `cell-open.<n>` in `KESTRIKE_CELL_PEER_OPEN` and
   the copied ledger in `KESTRIKE_CELL_PEER_LEDGER`, and finds the record of the handoff beside the first. It exits 2
-  without them, and for a value in `KESTRIKE_CELL_EVENT` or `KESTRIKE_CELL_BOUNDARY`. It exits 2 as well where the three
-  are not of this run and cycle and of the one tenure that B's start names, and where the record's `left` differs from the
-  files that B started over, from the copied ledger's rows up to the boundary or from B's workload: a session does not tell
-  the store of an earlier cycle, whose first tenure has the same one. It
+  without them, and for a value in `KESTRIKE_CELL_EVENT` or `KESTRIKE_CELL_BOUNDARY`. Behind an accepted open of B it exits
+  2 as well where the three are not of this run and cycle and of the one tenure that B's start names, and where the
+  record's `left` differs from the files that B started over, from the copied ledger's rows up to the boundary or from B's
+  workload: a session does not tell the store of an earlier cycle, whose first tenure has the same one. Behind a refused
+  open it leaves out the record of the handoff and every key, and ends `check:open`. It
   asks B for each key of the pattern once. A key whose last row up to the boundary is a fill has to hit with that
   version's exact bytes, and every other key has to miss. An answer that is neither ends the check with exit 1. So does a
   pattern record or a ledger of B's own, ahead of the first read or behind the last, since a `fill` on B can have put B's
-  value in the place of A's. Under the control arm it runs on A, takes neither variable and judges A's owner by its whole
-  ledger. It refuses B there with 2, by the record that B's start left.
+  value in the place of A's. Under the control arm it runs on A, takes neither variable and judges the owner of A's first
+  tenure by its whole ledger. It exits 2 there for A behind a handoff or a restart, and for B, by the record that B's start
+  left. It prints with the ledger let go.
 
   It exits 0 behind `RESULT`, which has the six members of [the gated check](#the-case-check), with both spans null, and
-  on B `inherited` with `owed`, `hit`, `missed` and an empty `excused`. `reason_code` names the first rule that fails:
+  on B behind an accepted open `inherited` with `owed`, `hit`, `missed` and an empty `excused`. `reason_code` names the
+  first rule that fails:
   `check:open`, `check:altered` for other bytes, `check:kept` for a hit of a key that owes a miss, `check:missed-fill`,
   and `check:late-row` for a row of A behind the boundary. The report `cell-check.<ordinal>` holds that result, `inside`,
   the count of rows up to the boundary, and `membership`, which lists the keys that broke each rule.
@@ -4077,27 +4086,33 @@ stops A alone.
 
 - **`handoff`** with a word exits 0 where all of this stands: the record `cell-handoff-fault.<ordinal>`, which the lane's
   thread wrote behind the transfer's return because its store write took the fault, the word's cause in A's end record,
-  A's unit gone, no mappings record and no mark of an unproven stop on A, and the word's shard record. `outcome` is the
-  word. Any other end is exit 1 with no line, a transfer that landed, never left or was refused ahead of its write among
-  them.
-- **`handoff_resolve`** takes A's records in `KESTRIKE_CELL_PEER_OPEN` and `KESTRIKE_CELL_PEER_LEDGER`, as B's
-  `handoff_check` does, and exits 2 without them. It reads the shard record of B's copy under the state directory's lock
-  and starts nothing. It exits 0 behind one line `RESOLVE` with the `owner` as a host number, 1 for A and 2 for B, its
-  `instance`, the `generation`, the `attempts`, the former's `session` and the copy's files in `store`, and leaves the same
-  in `cell-handoff-resolved.<n>`, `n` being B's next start. It takes no word of the fault, so its answer is the shard
-  record's alone. A copy that is not the store which A's record lists names nobody, and neither does a shard record that no
-  transfer of A's tenure leaves. Each is exit 1.
-- **The two starts.** The start of the host that does not own has to be refused as waiting, A with `Recovery::Waits` and B
-  with `Exit::Stopped`, B over the files that `resolve` listed, and then hands the device back. In the simulated cases it
-  issues no reservation command. On a device nothing counts them: that follows from the role which the store gives the
-  start. It exits 0 behind its `OPEN` line, and 1 where it serves or is refused otherwise. Its exit does not tell an `OPEN`
-  line that was not printed or that came behind the limit, so the caller holds the step to that line. A knows its part by
-  its own handoff and the word that it was asked with, and B by the record of `resolve`, each in a start asked again behind
-  a refused bind as well. A start of A behind a handoff with a word that did not exit 0 exits 1. The other host's start is
-  held to its own open as every gated start.
-- **`handoff_check`** on A behind a fault takes no peer under the event arm. It judges the first warm start behind the
-  fault by A's own ledger up to the boundary, and `check:late-row` names a row behind it. It exits 2 for a later tenure and
-  for a ledger whose rows up to the boundary are others than `handoff` read.
+  A's unit gone, no mappings record on A, no mark of an unproven stop there, also at a name that a removal set it aside to,
+  and the word's shard record. `outcome` is the word, and so is `transfer` in `left`, which A's later starts read. Any
+  other end is exit 1 with no line, a transfer that landed, never left or was refused ahead of its write among them.
+- **`handoff_resolve`** takes the paths of A's records in `KESTRIKE_CELL_PEER_OPEN` and `KESTRIKE_CELL_PEER_LEDGER`, as B's
+  `handoff_check` does, and exits 2 without them. It reads `cell-handoff.<n>` beside the first, whose name gives it `n`. It
+  reads neither the open record nor the ledger, which the check holds to that record later. It compares this host's instance
+  with the standby that the record names, and the copy's files with the record's list ahead of any opening of the store. Then
+  it reads the shard record of B's copy under the state directory's lock, and starts nothing. It exits 0 behind one line
+  `RESOLVE` with the `owner` as a host number, 1 for A and 2 for B, its `instance`, the `generation`, the `attempts`, the
+  former's `session` and the copy's files in `store`, and leaves the same in `cell-handoff-resolved.<n>`, `n` being B's next
+  start. It takes no word of the fault, so its answer is the shard record's alone. Another host than that standby, a copy
+  that is not the store which A's record lists and a shard record that no transfer of A's tenure leaves name nobody. Each is
+  exit 1.
+- **The two starts.** Each start compares the store that it finds ahead of its launch with the list that its host was given,
+  A's in its own record of the handoff and B's in the record of `resolve`, and exits 1 over another. The start of the host
+  that does not own has to be refused as waiting, A with `Recovery::Waits` and B with `Exit::Stopped` behind the product's
+  wait, and then hands the device back. In the simulated cases it issues no reservation command. On a device nothing counts
+  them: that follows from the role which the store gives the start. It exits 0 behind its `OPEN` line, and 1 where it serves
+  or is refused otherwise. It answers for the start that its own launch made and for no other. Its exit does not tell an
+  `OPEN` line that was not printed or that came behind the limit, so the caller holds the step to that line. A knows its part
+  by its own record of the handoff, and B by the record of `resolve`, each in a start asked again behind a refused bind as
+  well. A start of A behind a handoff with no end on record exits 1. The other host's start is held to its own open as every
+  gated start.
+- **`handoff_check`** on A runs behind a refused transfer alone, under the event arm and with no peer. It judges the first
+  warm start behind the fault by A's own ledger up to the boundary, and `check:late-row` names a row behind it. It exits 2
+  for a later tenure, for a ledger whose rows up to the boundary are others than `handoff` read, and behind an unanswered
+  transfer, where B owns.
 - **`handoff_stop`** is the cell's `stop` with one rule more over the start history. The cell's exits 1 behind a refused
   start. This one exits 0 there, where that refusal is the one above and its owner left a failed end record. Every other
   cause of the cell's exit 1 stands: a lock that it did not get, a unit that it had to end or could not list, a device that
@@ -4114,6 +4129,10 @@ ledger, the open record and the owner's answers are read by `ledger.rs`, `patter
 `ops.rs`, `channel.rs` and `commands.rs` of `cell`.
 
 ### What a cycle does not show
+
+The records of the two exercises are trusted as the cell wrote them under its locks, and the caller moves the files that
+this section names and no others. A record that was altered or taken away by hand between two steps is found only where a
+check names it.
 
 The definition's limit opens: "The handoff is requested by a command of the test build, since no production command
 reaches it. The store both hosts read is the file store of the first host carried to the second between the withdrawal
