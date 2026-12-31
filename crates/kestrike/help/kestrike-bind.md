@@ -1164,7 +1164,9 @@ stated above, each by its members, with each rule of either family
 attached to a name that no listed
 device holds; an IPv4 rule whose printed line is listed stands there
 once, as that line, and one that its JSON listing alone shows stands
-by its members. The class of rules can list a rule of the kernel's own:
+by its members. Of two IPv4 rules at one priority that print the same
+source, destination, `iif` and `oif`, the class can show one alone,
+as its line; a bind behind that rule's removal shows the other. The class of rules can list a rule of the kernel's own:
 a word of one of the ENI's altnames that such a rule holds names the
 ENI there, as `main` of the altname `up main` stands in
 `32766: from all lookup main`, and a bind refuses with `rules` while

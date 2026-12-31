@@ -898,7 +898,8 @@ impl Listings {
     /// second time. The two listings are two processes, so a rule of this
     /// listing that no listed line shows is listed by its members,
     /// whatever its name: the class then holds each rule that refused the
-    /// capture. Where the
+    /// capture, but for a rule that `shows` cannot tell from the rule of
+    /// a listed line. Where the
     /// listing is outside the closed form or holds a rule outside its
     /// row, no rule is listed; where it holds a link outside its row or
     /// no link at the index, the rules read are listed all the same, by
@@ -3116,30 +3117,55 @@ fn ipv4_rules(output: &str, index: u32, netdev: &str, altnames: &[String]) -> Re
 }
 
 /// Whether `line`, a printed IPv4 rule, shows `rule`, a rule of the JSON
-/// listing of the IPv4 rules: the line leads with the rule's priority,
-/// and for each of `iif` and `oif` that the rule holds, the line holds
-/// that word with the words of the rule's name directly behind it. The
-/// priority and the words of the name a rule selects by are what the
-/// tool prints in both forms. The match is one of words, and several
-/// rules can stand at one priority: the line of one of them shows
-/// another as well where it holds the words of that rule's `iif` and
-/// `oif`, as the lines of two rules that differ in their source or
-/// their table do, and as the line of a name with white space does for
-/// a shorter name that the same words follow. A class that lists one
-/// such rule as its line then lists the other by no members.
+/// listing of the IPv4 rules, by what the tool prints in both forms. The
+/// line leads with the rule's priority. Behind the priority, and behind
+/// a `not`, it holds `from` with the rule's source and, where the rule
+/// holds a destination and only there, `to` with it; an address is
+/// compared ahead of its prefix length, which the JSON form gives in a
+/// member of its own. For each of `iif` and `oif` the line holds that
+/// word with the words of the rule's name directly behind it where the
+/// rule holds the member, and holds the word nowhere where it does not.
+///
+/// The match is one of words, and several rules can stand at one
+/// priority. What still collides: two rules at one priority with the
+/// same source, destination, `iif` and `oif`, which differ in a member
+/// the match does not read, as the table, or in a prefix length; and a
+/// name with white space, whose line holds the words of a shorter name
+/// and of what follows it. A class that lists one such rule as its line
+/// then lists the other by no members. Everywhere else the match errs to
+/// the other side: where the two forms print an address differently, or
+/// the word `iif` or `oif` stands in a line as a name, the line shows no
+/// rule that it should, its own among them, and the class lists that
+/// rule twice, by its line and by its members, and leaves none out.
 fn shows(line: &str, rule: &listing::Rule<'_>) -> bool {
     let words: Vec<&str> = line.split_ascii_whitespace().collect();
-    let leads = (words.first())
-        .and_then(|first| first.strip_suffix(':'))
-        .is_some_and(|digits| digits.parse().ok() == Some(rule.priority));
-    let selected = |selector: &str, name: Option<&str>| {
-        name.is_none_or(|name| {
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    let leads =
+        (first.strip_suffix(':')).is_some_and(|digits| digits.parse().ok() == Some(rule.priority));
+    let rest = rest.strip_prefix(&["not"]).unwrap_or(rest);
+    // An address of the line stands ahead of its prefix length.
+    fn address(word: &str) -> Option<&str> {
+        word.split('/').next()
+    }
+    let placed = match (rest, rule.destination) {
+        (["from", source, "to", destination, ..], Some(held)) => {
+            address(source) == Some(rule.source) && address(destination) == Some(held)
+        }
+        (["from", _, "to", ..], None) => false,
+        (["from", source, ..], None) => address(source) == Some(rule.source),
+        _ => false,
+    };
+    let selected = |selector: &str, name: Option<&str>| match name {
+        Some(name) => {
             let name: Vec<&str> = name.split_ascii_whitespace().collect();
             (words.windows(name.len() + 1))
                 .any(|window| window[0] == selector && window[1..] == name[..])
-        })
+        }
+        None => !words.contains(&selector),
     };
-    leads && selected("iif", rule.incoming) && selected("oif", rule.outgoing)
+    leads && placed && selected("iif", rule.incoming) && selected("oif", rule.outgoing)
 }
 
 /// Whether `rule`, of either family, is attached to a device by a name

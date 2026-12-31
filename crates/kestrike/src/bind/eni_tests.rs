@@ -7052,7 +7052,7 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
-/// own, settled, behind the run of the three `ip` programs, on every
+/// own, settled, behind the run of the four `ip` programs, on every
 /// capture of a host with IPv6: it is the capture's second view of the
 /// ENI's IPv6 routes. Each row is a namespace beside an IPv6 listing that
 /// holds no route of the ENI but one of the kernel's own, whose kernel
@@ -7091,11 +7091,12 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
 /// feeds it, so the row tells the capture's read from one ahead of that
 /// feed, which finds the root entries alone. In the second the fixture's
 /// kernel runs each program at its finish, and the capture finishes the
-/// IPv4 program first, the IPv6 program second and the JSON program of the
-/// address listing last. The route appears while that last program runs,
-/// behind all three feeds and behind the IPv4 and the IPv6 programs' ends:
-/// the row tells the capture's read from one between the IPv6 program's
-/// finish and the JSON program's, and from every earlier one, each of
+/// IPv4 program first, the IPv6 program second, the program of the links
+/// and the IPv4 rules third and the program of the address listing last.
+/// The route appears while that last program runs, behind all four feeds
+/// and behind the three other programs' ends: the row tells the capture's
+/// read from one between the third program's finish and the address
+/// listing's, and from every earlier one, each of
 /// which finds the root entries alone. The row holds the fixture's switch itself as a
 /// premise: a program that the fixture's kernel was fed under it has not
 /// run, and runs at its finish.
@@ -7260,8 +7261,8 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         routes,
-        "a route the ENI gains while the address listing's program finishes, behind the three programs' feeds \
-         and the two other programs' ends"
+        "a route the ENI gains while the address listing's program finishes, behind the four programs' feeds \
+         and the three other programs' ends"
     );
     assert!(
         kernel.during_run.borrow().is_none(),

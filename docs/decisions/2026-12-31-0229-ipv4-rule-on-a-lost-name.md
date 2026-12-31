@@ -56,10 +56,11 @@ The cost: a host that holds such a rule for any device binds no ENI
 until the rule is removed or a device carries the name again; the
 capture cannot tell whose device the name was. The operator reads
 `rules`, finds the rule in the class of rules, and removes it by its
-words or gives a device the name. A capture starts one `ip` process
-more a run, two a capture at the least: 1.2 ms a run from a shell on an
-aarch64 host with Linux 6.12 and iproute2 6.10.0, beside 3.0 ms for one
-run of the three processes of the printed IPv4 listings. Three further
+words or gives a device the name. Of two IPv4 rules at one priority
+that print the same source, destination, `iif` and `oif`, the class
+can show one alone, and the next bind then shows the other. A capture
+starts one `ip` process more a run, two a capture at the least, beside
+the three processes a run of the printed IPv4 listings. Three further
 costs come with listing every link on every host:
 
 - A bind whose check refuses ahead of its feed awaits three killed

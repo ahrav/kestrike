@@ -68,7 +68,8 @@ fn classed(script: impl Fn(&FakeKernel)) -> [EniClass; 2] {
 }
 
 /// The printed IPv4 rule listing of a host that holds `rule`, one line
-/// with no line feed, above the kernel's main and default rules.
+/// or several with a line feed between two and none behind the last,
+/// above the kernel's main and default rules.
 fn printed(rule: &str) -> String {
     format!(
         "0:\tfrom all lookup local\n{rule}\n32766:\tfrom all lookup main\n\
@@ -352,6 +353,39 @@ fn a_rule_from_the_eni_s_address_by_a_name_no_link_holds_stands_in_the_class_of_
         classed(|kernel| hold(kernel, lost)),
         whole(&["32765: from 10.0.1.5 iif uplink0 lookup 7"])
     );
+}
+
+/// Two rules of one priority stand in the class of rules each, where the
+/// printed line of one is listed and both forms print what tells the two
+/// apart. Each row holds a first rule whose line the class lists, for
+/// the ENI's address or its name, and a second by the same lost name
+/// that the JSON listing alone refuses: the class lists the first as its
+/// line and the second by its members. The two differ in their source;
+/// in a destination that the second lacks; and in an `oif` that the
+/// second lacks. A class that matched a rule of the JSON listing to a
+/// listed line by its priority and the words of its `iif` and `oif`
+/// alone lists the first rule alone in each row, and reads whole: an
+/// operator who removes that rule meets the same refusal again.
+#[test]
+fn two_rules_of_one_priority_stand_in_the_class_of_rules_each() {
+    let second = "priority 32765 src all iif uplink0 table 8 protocol 0";
+    for first in [
+        "from 10.0.1.5 iif uplink0 lookup 7",
+        "from all to 10.0.1.5 iif uplink0 lookup 7",
+        "from all iif uplink0 oif ens6 lookup 7",
+    ] {
+        let rules = format!("32765:\t{first}\n32765:\tfrom all iif uplink0 lookup 8");
+        assert_eq!(
+            captured(|kernel| hold(kernel, &rules)),
+            refused("rules"),
+            "{first}"
+        );
+        assert_eq!(
+            classed(|kernel| hold(kernel, &rules)),
+            whole(&[&format!("32765: {first}"), second]),
+            "{first}"
+        );
+    }
 }
 
 /// The listing of the links and the IPv4 rules is held to the closed
