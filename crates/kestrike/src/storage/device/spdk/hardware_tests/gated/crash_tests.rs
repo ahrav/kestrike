@@ -15218,16 +15218,22 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         one(false, counted((1, 0)), &rowless).is_ok(),
         "the control: one acknowledged act that the loss does not owe, with no row, is judged"
     );
-    // The pattern's fourth act is an invalidation of key 0, which the ledger lacks behind three rows of the
-    // session, as the flight rule reads it. The standing result is of a recovery that served the version that
-    // the invalidation covers: the standing rule on a hit reads no row of it, and the flight only excuses a miss.
-    let invalidating = |loss: Option<Lost>| {
-        let ledger = fills(3);
+    // The pattern's act behind the rows of `ledger` is an invalidation of key 0, which the ledger lacks, as the
+    // flight rule reads it: over three rows of the session it is the pattern's fourth act. The standing result is
+    // of a recovery that served the version that the invalidation covers: the standing rule on a hit reads no row
+    // of it, and the flight only excuses a miss.
+    let invalidating = |loss: Option<Lost>, ledger: &Ledger| {
+        let written = ledger.lines.len();
+        let stream = Stream {
+            acts: written as u64 + 1,
+            refilled: 2,
+            written: written as u64,
+        };
         let result = json!({"ok": true, "open": "warm", "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
-        let read = (&ledger, stream(&ledger), Some(Lacking::Flight(3, 0)));
+        let read = (ledger, stream, Some(Lacking::Flight(written, 0)));
         let starts = [behind(false, loss)];
-        let opens = opens_of(&starts, &ledger);
+        let opens = opens_of(&starts, ledger);
         let judged = ruled(
             (&starts, &opens),
             None,
@@ -15238,7 +15244,7 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         judged.1.map(|result| result["reason_code"].clone())
     };
     assert_eq!(
-        invalidating(counted((4, 3))),
+        invalidating(counted((4, 3)), &fills(3)),
         Err(
             "the ledger holds 3 rows of the session of start 1, one below the 4 acts that its loss record \
              counts as acknowledged, and the act that the ledger lacks is an invalidation, which binds \
@@ -15252,9 +15258,23 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         loss
     });
     assert_eq!(
-        invalidating(carried),
+        invalidating(carried, &fills(3)),
         Ok(json!("opened warm")),
         "the control: an invalidation that a frame carried and no acknowledgment ended stays in flight"
+    );
+    // The same loss record over a ledger whose last row of the pattern another session wrote, behind the three
+    // rows of the loss record's session: the invalidation that the ledger lacks follows that other session's row.
+    let other = rows_of(&[
+        (Op::Fill, 0, 1, SESSION),
+        (Op::Fill, 1, 1, SESSION),
+        (Op::Fill, 2, 1, SESSION),
+        (Op::Fill, 3, 1, SESSION + 1),
+    ]);
+    assert_eq!(
+        invalidating(counted((4, 3)), &other),
+        Ok(json!("opened warm")),
+        "the judged session did not write the pattern's last row, so the invalidation that the ledger lacks \
+         is no act that its loss record counts: the cycle is judged and not withheld"
     );
     // An older interrupted start whose loss states no count, behind a later one with no row and no arm.
     let two = |older: Interrupted, missed: &[u64]| {
