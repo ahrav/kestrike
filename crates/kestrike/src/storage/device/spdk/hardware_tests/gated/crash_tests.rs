@@ -8152,6 +8152,78 @@ fn a_reuse_in_the_pattern_s_own_tenure_that_meets_other_bytes_fails_the_check() 
     assert_eq!(*result_of(&report), result, "{report}");
 }
 
+/// A miss in the first tenure's own `reuse` is counted. Start 1 fills, and its `reuse` in the same tenure reads
+/// a miss of one filled key, which no interruption can account for; start 1 is killed, and start 2 opens warm
+/// and serves each key again. The check of start 2 fails the cycle on the miss that the record of start 1
+/// names, and its report counts it. Where that `reuse` met each key, the same cycle passes, as before.
+#[test]
+fn a_miss_in_the_first_tenure_s_own_reuse_fails_the_check_behind_a_restart_that_serves_the_key_again()
+ {
+    for missing in [true, false] {
+        let given = Given::default();
+        let cycle = Cycle::new();
+        let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (_, (sent, key, reused), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let sent = fill(exercise, &given);
+                let key = first_filled(exercise);
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = commands::remote(exercise, acts, opening)?;
+                    Ok(Changing {
+                        call,
+                        miss: missing.then_some(key),
+                        other: None,
+                        sent: None,
+                    })
+                };
+                let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+                kill.store(true, Ordering::Release);
+                (sent, key, reused)
+            });
+        assert_eq!(
+            (sent, reused),
+            ((0, String::new()), 0),
+            "missing: {missing}"
+        );
+        let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+        let named = if missing { vec![key] } else { Vec::new() };
+        assert_eq!(
+            (tally.earlier, &tally.missed),
+            (None, &named),
+            "premise: the record of the first tenure's own reuse: {tally:?}"
+        );
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let (second, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            check_with(exercise, None, 2)
+        });
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        let (exit, result, report) = checked;
+        let verdict = (
+            exit,
+            result["ok"].as_bool(),
+            result["reason_code"].as_str() == Some("check:missed-fill"),
+            report.get("missed_carried"),
+        );
+        match missing {
+            true => assert_eq!(
+                verdict,
+                (0, Some(false), true, Some(&json!(1))),
+                "the miss that the first tenure's own reuse read fails the cycle, though start 2 serves \
+                 each key: {report}"
+            ),
+            false => assert_eq!(
+                verdict,
+                (0, Some(true), false, None),
+                "a first tenure's reuse that met each key leaves the verdict as it reads: {report}"
+            ),
+        }
+    }
+}
+
 /// The other side of the two cases above: a `reuse` behind no interrupted start that meets the pattern's bytes
 /// at every key leaves a record that names no key, and `check` passes the standing check's lines through, in
 /// the pattern's own tenure and behind a clean stop alike.
