@@ -5271,6 +5271,18 @@ family=SuffixBound reads=1-2 writes=2-2
     const CENSUS: &str = "family=Census reads=1-1 writes=1-1";
     const STATUS: &str = "family=Status reads=1-1 writes=1-1";
 
+    /// What the program answers a command line of `formats` that it refuses, written out: the two forms, what
+    /// each word prints and what each exit status says. A usage of the first line alone leaves the verdict
+    /// words, the set a verdict is given for and the statuses to the program's source.
+    const USAGE: &str = "give formats listed <file> or formats compare <listed file> <printed file>
+  each file holds sets as format-set prints them, none, one or several
+  listed prints each entry of its file
+  compare prints one verdict for each set of the printed file, behind that set's digest line: equal where every listed entry of the set's digest holds the set's rows, absent where the listed file holds no entry of that digest, and otherwise differs with the first family that differs and the side that holds it; a listed entry whose digest no printed set states gets no line
+  compare says nothing of whether two builds' sets are compatible, which format-compare answers
+  exit 0: listed printed its file, or compare printed equal for each set of a printed file that holds one or more
+  exit 1: compare printed another verdict, or its printed file holds no set
+  exit 2: an argument, a file that cannot be read as text or that its reader refuses, or a report that cannot be written";
+
     /// `listed` prints each entry of a file of sets as the word `format-set` prints a set, in the file's
     /// order, and ends 0: a whole set, an entry that names a family beyond the 25, an entry that lacks one of
     /// them, and an entry of one row whose last line has no line feed. A file that holds no line holds no
@@ -5755,8 +5767,7 @@ family=SuffixBound reads=1-2 writes=2-2
                 .spawn()
                 .unwrap()
         };
-        let usage =
-            refused("give formats listed <file> or formats compare <listed file> <printed file>");
+        let usage = refused(USAGE);
         assert_eq!(
             files.said(&[]),
             usage,
@@ -5809,8 +5820,7 @@ family=SuffixBound reads=1-2 writes=2-2
     fn a_refused_command_line_and_an_unreadable_file_end_2() {
         let files = Files::new("usage");
         files.write("whole", &print(BUILD_A, ROWS));
-        let usage =
-            refused("give formats listed <file> or formats compare <listed file> <printed file>");
+        let usage = refused(USAGE);
         let lines: [&[&str]; 7] = [
             &[],
             &["listed"],
