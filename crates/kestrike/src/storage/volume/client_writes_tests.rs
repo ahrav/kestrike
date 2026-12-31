@@ -162,34 +162,36 @@ fn drawn(seed: u64, (join, units): (u32, u32), met: &mut Met) {
     assert!(volume.release().is_ok(), "a stopped volume releases");
 }
 
-/// The commands of a set that no upload has named count for no client over a table of 65,536 slots, whose last slot has the number that marks such a set. One command stands out as the count is installed, as where an owner starts over a volume that writes, and one follows it. An entry for the last slot gives the first client the second command, and takes both from it as they end.
+/// The commands of the sets that no upload has named count for no client over a table of 65,536 slots, whose last slot has the number that marks such a set. One command stands out as the count is installed, as where an owner starts over a volume that writes, and one follows it. An entry for the last slot gives the first client the second command, and takes both from it as they end.
 #[test]
 fn a_set_that_no_upload_named_is_charged_to_no_client_over_a_table_of_65_536_slots() {
-    const UNITS: u32 = 2;
     let storage = storage_changed(1, |_| ()).expect("valid");
     let arena = arena_with(1, 6);
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let body = UNITS as usize * IO_UNIT - 1_024;
-    let reservation = (storage.reserve(Some(0), Some(body), &mut WorkBudget::new(64)))
-        .expect("a volume with room");
-    let (id, locator) = (reservation.id(), reservation.locator());
-    let set = volume
-        .begin_fill(id, locator, UNITS, &ATTEMPT, ATTEMPT_SERIAL)
-        .expect("a set");
-    for unit in 0..UNITS {
+    let sets = [true, false].map(|counted_behind| {
+        let reservation =
+            (storage.reserve(Some(0), Some(IO_UNIT - 1_024), &mut WorkBudget::new(64)))
+                .expect("a volume with room");
+        let (id, locator) = (reservation.id(), reservation.locator());
+        let set = volume
+            .begin_fill(id, locator, 1, &ATTEMPT, ATTEMPT_SERIAL)
+            .expect("a set");
         let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("a buffer");
-        volume.write_at(set, buffer, unit).expect("a write command");
-        assert_eq!(volume.write_outstanding(set), Some(unit + 1), "premise");
-        if unit == 0 {
+        volume.write_at(set, buffer, 0).expect("a write command");
+        assert_eq!(volume.write_outstanding(set), Some(1), "premise");
+        if counted_behind {
             volume.count_clients(ClientWrites::new(1, 1 << 16));
         }
         assert_eq!(volume.writes_of(0), 0);
-    }
+        (reservation, set)
+    });
     control.set_quiesce(QuiesceMode::Reset);
     let _ = volume.close();
     let mut out = Vec::with_capacity(8);
     volume.poll_storage(0, &mut out);
-    assert_eq!(volume.write_outstanding(set), Some(0), "premise");
+    for (_, set) in &sets {
+        assert_eq!(volume.write_outstanding(*set), Some(0), "premise");
+    }
     assert_eq!(volume.writes_of(0), 0);
     drop(out);
     assert!(volume.release().is_ok(), "a stopped volume releases");
