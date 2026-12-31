@@ -45,7 +45,7 @@ use super::standby;
 use super::tenure::{arming, next_start, requests, standing, turned, withdrew};
 use crate::bind::DeviceKind;
 use crate::failover::records::{NamedCheckpoint, ShardRecord, StatedLimits};
-use crate::host::lane::{PASS_HOOK, PassHook, Point};
+use crate::host::lane::{LANE_HOOK, LaneHook, PASS_HOOK, PassHook, Point};
 use crate::storage::device::kind_block_write;
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::TestPlatform;
@@ -663,6 +663,10 @@ fn a_tenure_with_no_armed_handoff_takes_nothing_from_the_seams() {
     unwinds(|cycle| drop(arming(cycle.base(), 1, acts_tests::limits(cycle))));
     let left = PASS_HOOK.take().expect("the hook that stood ahead");
     assert!(left(None, None), "a handoff's hook holds no pass here");
+    let told: LaneHook = &|_| ();
+    LANE_HOOK.set(Some(told));
+    unwinds(|cycle| drop(arming(cycle.base(), 1, acts_tests::limits(cycle))));
+    assert!(LANE_HOOK.take().is_some(), "the hook that stood ahead");
     assert_eq!(standing(), None, "nothing armed");
 }
 

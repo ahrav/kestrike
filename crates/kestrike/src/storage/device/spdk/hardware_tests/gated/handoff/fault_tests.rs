@@ -408,6 +408,7 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
             };
             let of = record_name(HANDOFF, 1);
             let mut refused = vec![
+                checked(exercise, Some(&peer)),
                 altered(&at(&of), |_| None, check),
                 altered(&at(&of), |_| Some(unended), check),
                 altered(&at(PATTERN), |_| None, check),
@@ -460,6 +461,8 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
                 let ran = altered(&at(RESOLVED), another, || (start(), stop()));
                 assert_eq!(ran, (1, 1), "{host}");
             }
+            let third = |text: &str| Some(text.replace("\"owner\":2", "\"owner\":3"));
+            assert!(altered(&at(RESOLVED), third, || waits(base, ordinal)).is_err());
             assert_eq!(altered(&at(KIND), unformered, start), 1);
         }
         let report = report.expect("the owner's check");
