@@ -25,8 +25,9 @@
 //! 6. The frontier: the observer log's highest ordinal, or 0, read before the case starts, so every
 //!    event the new case appends lies past it and a `ready` event an earlier run left lies behind it.
 //! 7. The case's start through [`start`]: both streams to `fis-<episode>.case.log` under the resolved
-//!    artifacts directory, opened `O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW` with mode 0644 and
-//!    closed once the start returns; the reservation, where the invocation holds one.
+//!    artifacts directory, opened `O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK |
+//!    O_NOCTTY` with mode 0644, as a regular file alone, and closed once the start returns; the
+//!    reservation, where the invocation holds one.
 //! 8. The run's deadline: one monotonic reading behind the start plus [`run_bound`].
 //! 9. The readiness window of the profile's `ready_seconds`: until a `ready` event of the lane's
 //!    role and profile stands past the frontier, each turn ends the run as `INCONCLUSIVE` where the

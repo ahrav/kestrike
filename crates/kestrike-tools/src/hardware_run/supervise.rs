@@ -845,7 +845,10 @@ impl Sought {
     ///
     /// A turn that reads no byte finds nothing: a stream that [`past`] does not return, one
     /// that holds nothing behind the place, and one that is shorter than the place, as a
-    /// stream cut behind a turn is, which gives nothing until it grows past the place.
+    /// stream cut behind a turn is, which gives nothing until it grows past the place. The
+    /// tail is kept across such a cut, so the bytes ahead of the cut and those written behind
+    /// the place can join to the string; a case that cuts its stream could as well have
+    /// written the string.
     ///
     /// A stream that holds more than [`TRANSCRIPT_BYTES`] gives the search nothing, as it
     /// gives the read of a whole transcript nothing: no part of a transcript past the budget
@@ -855,7 +858,8 @@ impl Sought {
     /// more. A stream of exactly the budget is searched to its end, and no more behind it. So
     /// the search reads at most the budget and one byte of a stream over a case, and its
     /// memory does not follow a stream's length; the read behind the case fails the role of a
-    /// transcript past the budget.
+    /// transcript past the budget. The read checks no close of the stream, where the read of a
+    /// whole transcript gives no text behind a failed close.
     fn holds(&mut self, ready: &Text) -> bool {
         let budget = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
         if self.offset >= budget {

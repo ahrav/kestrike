@@ -22,7 +22,8 @@
 //! launch's identity, and a receipt that names another is inconclusive and disproves nothing. A
 //! receipt that records the launch's first three names and no `revision`, as a role saves it
 //! where it ends ahead of its read of the host's facts, is inconclusive too, and its reason
-//! carries the receipt's own first failure. A
+//! carries the receipt's own first failure. That reason, as each reason of the finish, is the
+//! section's first failure only where none stands there. A
 //! credited receipt goes to the judge, which compares the four itself.
 
 use std::fs::File;
@@ -267,6 +268,14 @@ impl<C: Case> Episode<'_, C> {
                 // revision and its fault as the first failure, so the reason carries that
                 // failure. A receipt that names another launch keeps its sentence alone: its
                 // failure is another run's.
+                //
+                // The reason goes to the section through `Episode::fail`, which keeps a failure
+                // that stands. Such a role ends ahead of its readiness, so a whole run has
+                // recorded `the case ended or stalled before its readiness` in its readiness
+                // window, or its own interruption or fault, ahead of this finish: the section
+                // keeps that failure and names the receipt under `lane_receipt`, in which the
+                // role's own failure is read. The reason is the section's first failure where
+                // the finish runs with none standing.
                 let unrevised = name == "revision" && reading.names[3] == Value::Null;
                 let own = reading.first_failure.as_ref();
                 let reason = match own.filter(|first| unrevised && truthy(first)) {

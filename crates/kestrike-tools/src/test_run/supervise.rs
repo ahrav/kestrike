@@ -365,14 +365,17 @@ pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
 /// The open holds the rule of the crate's opener for an open that writes. `O_NONBLOCK`: a FIFO
 /// with no reader at the name fails the open at once with `ENXIO`, where a plain open waits for
 /// a reader. `O_NOFOLLOW`: a link at the name fails it with `ELOOP`, where a plain open
-/// truncates the file the link names; no caller writes under a name that it or its caller did
-/// not compose, so a link there was put at the name behind the directory's making. `O_NOCTTY`:
-/// a terminal at the name does not become the controlling terminal. The opened descriptor
-/// decides what stands at the name: a FIFO with a reader, a device and a socket are refused.
+/// truncates the file the link names; the function takes its caller's path, and each caller in
+/// the crate hands in a name it composed, in a directory the run made or in the row judge's
+/// scratch copy, so a link there was put at the name behind the directory's making.
+/// `O_NOCTTY`: a terminal at the name does not become the controlling terminal. The opened
+/// descriptor decides what stands at the name: a FIFO with a reader and a device are refused.
+/// A socket at the name fails the open itself, with or without the flags.
 /// `O_NONBLOCK` stays set on the open file description, which a child that gets the file as its
 /// standard output or error inherits; the descriptor names a regular file then, which reads and
 /// writes the same with the flag. An open with `O_NONBLOCK` fails at once with `EWOULDBLOCK`
-/// where another process holds a lease on the file.
+/// where another process holds a lease on the file, where a plain open waits for the lease's
+/// holder.
 ///
 /// # Errors
 ///

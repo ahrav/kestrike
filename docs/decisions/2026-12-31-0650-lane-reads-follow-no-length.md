@@ -40,6 +40,17 @@ What a user of the lane reads differently:
 - An observation behind a line of more than the budget is relayed. No
   part of such a line is one, also where its bytes behind a turn's read
   start with `observe: `.
+- The relay's bound is exact to a byte. Behind a stream's start a turn
+  reads the byte ahead of its offset with its chunk, so its new bytes
+  are the budget less one: a line of exactly the budget's count of
+  bytes with its line feed is relayed at a stream's start and passed
+  over behind it. No observation is that long. A line that has no line
+  feed yet and is shorter than a turn's read is read again from its
+  start at each turn until its line feed comes. An observation behind
+  a passed line is relayed at a later turn than the one that passed
+  the line, so a case that ends ahead of that turn leaves it
+  unrelayed; the read of that transcript behind the case fails the
+  role all the same.
 - A case log of more than 16 MiB ends its episode INCONCLUSIVE by `the
   case wrote no readable lane receipt`, with no receipt named. That
   sentence is the controller's one sentence for a case with no reading:

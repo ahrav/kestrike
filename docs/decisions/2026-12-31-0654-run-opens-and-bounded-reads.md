@@ -23,11 +23,12 @@ A link there sent the lane's truncation and the case's output to the
 file it names. The run's read of a step's output waited the same way
 and took a file of any length whole.
 
-Each name that `output` opens is one the tool composes, in a directory
-the tool made for the run by an exclusive `mkdir`, or in the row
-judge's scratch copy. So an entry at such a name that is no regular
-file, a link among them, was put there behind the directory's making,
-and is refused.
+`truncated` takes its caller's path, and each caller in the crate hands
+in a name it composed, in a directory the run made by an exclusive
+`mkdir` or in the row judge's scratch copy; the save composes the
+record's name in the run directory. So an entry at such a name that is
+no regular file, a link among them, was put there behind the
+directory's making, and is refused.
 
 What a user reads differently, for the hardware lane and for the tool
 `reproduce-test` alike, which share the module:
@@ -37,9 +38,13 @@ What a user reads differently, for the hardware lane and for the tool
   directory refused <path>: No such device or address (os error 6)` as
   a rejected input, `save: <path>: ...` for the record, and the
   controller's system error for its case log.
-- A FIFO with a reader, a device and a socket there are refused by what
-  the descriptor is, where the tool wrote into them.
+- A FIFO with a reader and a device there are refused by what the
+  descriptor is, where the tool wrote into them. A socket there fails
+  the open itself, as it did.
 - A link there is refused, where the tool truncated its target.
+- A file there on which another process holds a lease fails the open
+  at once with `EWOULDBLOCK`, where the open waited for the lease's
+  holder.
 - A step's output that is no regular file when the run reads it, and
   one longer than its bound, is the step's fault, `<step>: <path>: the
   entry is no regular file` and `<step>: <path>: longer than <bound>
@@ -47,6 +52,10 @@ What a user reads differently, for the hardware lane and for the tool
   `reproduce-test` that ends the run as a rejected input; an attempt
   that prints more than 64 MiB to standard output ends it that way,
   where it was judged.
+- An output's path at which the opener finds no entry reads the
+  sentence of a missing file, a link to itself and a path through a
+  file among them, where the plain read gave the kernel's own sentence
+  for each.
 - `O_NONBLOCK` stays set on the open file description that a child
   inherits as its standard output or error. The descriptor names a
   regular file then, which reads and writes the same with the flag.

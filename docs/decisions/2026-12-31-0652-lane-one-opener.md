@@ -10,8 +10,10 @@ their own and stand with it in one row of
 log's, the custody marker's and the fault controller's read of the
 mappings file, and the two opens for writing of
 [the decision on a run's opens](2026-12-31-0654-run-opens-and-bounded-reads.md).
-One helper of the cases states the rule once, and a case holds each of
-those opens to it.
+One helper of the cases states the rule once. A case holds the opener
+and each of those opens to it, but for the controller's open of its
+case log, which stands behind a whole run and is held by a case of its
+own to a FIFO with no reader and to one with a reader.
 
 Reason: ten functions of the lane's modules each stated the same rule
 again, with flags, words and errors of their own, and nothing held one

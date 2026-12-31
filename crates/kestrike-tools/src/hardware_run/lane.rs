@@ -487,6 +487,15 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// them as a line. Behind a turn that moved past whole lines the byte is a line feed, so
     /// the offset alone says where the relay stands.
     ///
+    /// That byte is one of the budget's count, so behind a stream's start a turn's new bytes
+    /// are the budget less one: a line of exactly the budget's count of bytes with its line
+    /// feed is relayed at a stream's start and passed over behind it. No observation is that
+    /// long. A line that holds no line feed yet and is shorter than a turn's read is read
+    /// again from its start at each turn until its line feed comes. An observation behind a
+    /// passed line is relayed at a later turn than the one that passed the line, so a case
+    /// that ends ahead of that turn leaves it unrelayed; the read of that transcript behind
+    /// the case fails the role, since the stream is longer than the budget.
+    ///
     /// # Errors
     ///
     /// `relay` returns [`Error::Observer`] on the first append failure, with the offset already past
