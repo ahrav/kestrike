@@ -2574,6 +2574,14 @@ fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
         Layout { units: 16928, slots: 4, slot_units: 133, entries: 5381 }; \
         a `keys_max` of 5000 plans the recorded layout";
     assert_eq!(more.vet(&recorded(narrow), &shard), Err(words.to_owned()));
+    // A start that plans by the record refuses it as well, whichever of the two has more entries.
+    for (keys_max, record) in [(5_000, wider), (5_001, narrow)] {
+        let config = Config {
+            keys_max,
+            ..configured()
+        };
+        assert!(recorded_on(&config, None, &record).is_err(), "{keys_max}");
+    }
 
     let earlier = recorded(crate::failover::records::Layout {
         units: 1160,
