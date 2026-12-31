@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
 use super::capture::CaptureEntry;
-use super::delta::{Cause, Record, UNIT_LEN, identity_of};
+use super::delta::{Cause, Record, UNIT_LEN, identity_of, name_of};
 use super::delta_replay_oracle::replay;
 use super::delta_tests::{SESSION, remove, shard, wide};
 use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
-use super::suffix_tests::{layout, opened, take};
+use super::suffix_tests::{layout, opened, opened_as, take};
 use crate::storage::record::Crc32c;
 
 const FLUSH_NS: u64 = 2_000_000;
@@ -118,11 +118,26 @@ fn a_block_of_invalidates_alone_waits_past_its_interval_only_while_the_door_is_s
 }
 
 #[test]
-fn the_kept_blocks_take_54_invalidates_each_spread_over_seconds_and_a_replay_of_the_filled_region_reads_each()
+fn the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and_a_replay_reads_each()
  {
+    let rows = [
+        (false, SESSION, 54),
+        (true, SESSION, 158),
+        (true, SESSION - 2, 120),
+    ];
+    for (short_removals, session, a_block) in rows {
+        the_kept_blocks_take(short_removals, session, a_block);
+    }
+}
+
+fn the_kept_blocks_take(short_removals: bool, session: u64, a_block: usize) {
     const J: u64 = 16_387;
-    const RESIDENTS: usize = 2_400;
-    let mut log = short(J, 2_048, 39);
+    const RESIDENTS: usize = 6_400;
+    let resident = |n| CaptureEntry {
+        session,
+        ..resident(n)
+    };
+    let mut log = opened_as(short_removals, (limits(2_048), J), (J - 39, J), 0);
     let start = log.head();
     let mut region = vec![[0_u8; UNIT_LEN]; J as usize];
     let written = |log: &mut SuffixLog, region: &mut [[u8; UNIT_LEN]]| {
@@ -143,7 +158,8 @@ fn the_kept_blocks_take_54_invalidates_each_spread_over_seconds_and_a_replay_of_
     let evictions = next;
     let refused = loop {
         let now = (next as u64) * 2 * FLUSH_NS;
-        if let Err(refused) = invalidated(&mut log, now, next) {
+        let gone = remove(&resident(next), Cause::Invalidate);
+        if let Err(refused) = log.append(now, &gone) {
             break refused;
         }
         log.flush_due(now + FLUSH_NS);
@@ -152,7 +168,7 @@ fn the_kept_blocks_take_54_invalidates_each_spread_over_seconds_and_a_replay_of_
     };
     assert_eq!(refused, SuffixRefusal::Capacity);
     assert!(
-        next - evictions >= 32 * 54,
+        (32 * a_block..=33 * (a_block + 1)).contains(&(next - evictions)),
         "{} INVALIDATEs behind {evictions} evictions",
         next - evictions
     );
@@ -180,8 +196,12 @@ fn the_kept_blocks_take_54_invalidates_each_spread_over_seconds_and_a_replay_of_
     assert!(loaded.installable(), "{:?}", loaded.report);
     let live: HashSet<_> = loaded.entries.iter().map(|entry| entry.key).collect();
     assert_eq!((loaded.entries.len(), live), (RESIDENTS - next, kept));
+    let long = loaded.report.excluded.iter().map(name_of);
+    let read: HashSet<_> = long
+        .chain(loaded.report.short.iter().map(|gone| gone.name))
+        .collect();
     assert!(
-        (base[..next].iter()).all(|gone| loaded.report.excluded.contains(&identity_of(gone))),
+        (base[..next].iter()).all(|gone| read.contains(&name_of(&identity_of(gone)))),
         "each removal is read"
     );
 }
