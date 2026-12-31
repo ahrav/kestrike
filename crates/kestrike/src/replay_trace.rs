@@ -9,6 +9,8 @@
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
 //! `fixture number`.
 
+use std::ops::Range;
+
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -123,22 +125,69 @@ pub(crate) fn edited(json: &str, edit: impl FnOnce(&mut Value)) -> String {
     trace.to_string()
 }
 
-/// The lines of `model` outside comments, without the empty ones and without blanks at their ends.
-fn live_lines(model: &str) -> Vec<String> {
-    let mut parts = model.split("/*");
-    let mut live = parts.next().unwrap_or_default().to_owned();
-    live.extend(parts.filter_map(|part| Some(part.split_once("*/")?.1)));
-    (live.lines())
-        .filter_map(|line| Some(line.split("//").next()?.trim_end().to_owned()))
-        .filter(|line| !line.is_empty())
+/// A line of a model's text that holds text outside comments: that text without the blanks at its
+/// end, and the range of the whole line in the model's text, without its line feed.
+struct Live {
+    text: String,
+    raw: Range<usize>,
+}
+
+/// The lines of `model` that hold text outside comments. The text is read once in order, so a
+/// comment mark inside a comment opens and closes nothing.
+fn live_lines(model: &str) -> Vec<Live> {
+    let mut lines = Vec::new();
+    let mut in_block = false;
+    let mut start = 0;
+    for line in model.split('\n') {
+        let mut text = String::new();
+        let mut rest = line;
+        loop {
+            if in_block {
+                let Some((_, behind)) = rest.split_once("*/") else {
+                    break;
+                };
+                rest = behind;
+            }
+            let marks = rest.find("//").into_iter().chain(rest.find("/*"));
+            let mark = marks.min().unwrap_or(rest.len());
+            text.push_str(&rest[..mark]);
+            in_block = rest[mark..].starts_with("/*");
+            if !in_block {
+                break;
+            }
+            rest = &rest[mark + 2..];
+        }
+        let raw = start..start + line.len();
+        start = raw.end + 1;
+        let text = text.trim_end().to_owned();
+        if !text.is_empty() {
+            lines.push(Live { text, raw });
+        }
+    }
+    lines
+}
+
+/// Each place in `lines` where the lines of `wanted` stand as consecutive whole lines.
+fn runs(lines: &[Live], wanted: &str) -> Vec<usize> {
+    let wanted: Vec<&str> = wanted.lines().collect();
+    let runs = lines.windows(wanted.len()).enumerate();
+    runs.filter(|(_, run)| run.iter().map(|line| &line.text).eq(&wanted))
+        .map(|(at, _)| at)
         .collect()
 }
 
 const OTHER_CHOICES: &str = "the model's step chooses among other actions than the replay drives";
 
+/// The words that open a declaration of a Quint module.
+const DECLARES: [&str; 12] = [
+    "action", "assume", "const", "def", "export", "import", "pure", "run", "temporal", "type",
+    "val", "var",
+];
+
 /// `step_line` requires `step`, the declaration of the model's `step` whose choices a replay
-/// drives, to stand in `model` as consecutive whole lines outside comments, with another action or
-/// the end of the module behind it, and to be the one `action step` there.
+/// drives, to stand in `model` as consecutive whole lines outside comments, with another
+/// declaration at two blanks or the end of the module behind it, and to be the one `action step`
+/// there.
 ///
 /// The count of `action step` ignores whitespace and includes comments. An action whose name goes on
 /// behind `step`, as `stepWaits` does, is another action and does not count.
@@ -147,56 +196,97 @@ const OTHER_CHOICES: &str = "the model's step chooses among other actions than t
 ///
 /// `step_line` returns `Err` for every other `model`.
 pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
+    step_span(model, step).map(drop).ok_or(OTHER_CHOICES)
+}
+
+/// The range in `model` of the lines that [`step_line`] takes for `step`.
+fn step_span(model: &str, step: &str) -> Option<Range<usize>> {
     let lines = live_lines(model);
-    let step: Vec<&str> = step.lines().collect();
-    let at = lines.windows(step.len()).position(|run| *run == *step);
-    let behind = at.and_then(|at| lines.get(at + step.len()));
-    let ends = behind.is_some_and(|line| line == "}" || line.starts_with("  action "));
+    let at = *runs(&lines, step).first()?;
+    let end = at + step.lines().count();
+    let behind = &lines.get(end)?.text;
+    let word = (behind.strip_prefix("  ")).and_then(|line| line.split(' ').next());
+    let ends = behind == "}" || word.is_some_and(|word| DECLARES.contains(&word));
     let dense: String = model.split_whitespace().collect();
     let goes_on = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let named = (dense.match_indices("actionstep"))
         .filter(|(at, name)| !dense[at + name.len()..].starts_with(goes_on));
-    if ends && named.count() == 1 {
-        Ok(())
-    } else {
-        Err(OTHER_CHOICES)
-    }
+    (ends && named.count() == 1).then(|| lines[at].raw.start..lines[end - 1].raw.end)
 }
 
-/// `wrapped_choice` requires `choice`, the lines that an action named by the model's `step` chooses
-/// among or calls, to stand in `model` once as consecutive whole lines outside comments.
+/// `wrapped_choice` requires `choice`, the lines that `action` chooses among or calls, to stand in
+/// `model` outside comments as the last lines in the body of `action`, and once there. `action` is
+/// one that the replay's `step` names, and its body the lines between `  action <action> = {` and
+/// the next `  }`. The same lines in another action count for nothing.
 ///
 /// # Errors
 ///
 /// `wrapped_choice` returns `Err` for every other `model`.
-pub(crate) fn wrapped_choice(model: &str, choice: &str) -> Result<(), &'static str> {
-    let choice: Vec<&str> = choice.lines().collect();
-    let lines = live_lines(model);
-    let found = lines.windows(choice.len()).filter(|run| **run == *choice);
-    if found.count() == 1 {
-        Ok(())
-    } else {
-        Err(OTHER_CHOICES)
-    }
+pub(crate) fn wrapped_choice(
+    model: &str,
+    (action, choice): (&str, &str),
+) -> Result<(), &'static str> {
+    let span = wrapped_span(model, (action, choice));
+    span.map(drop).ok_or(OTHER_CHOICES)
 }
 
-/// `refuses_a_changed_wrapper` is the control of a replay's [`wrapped_choice`]. For each of
-/// `choices` it asserts that `wrapped_choice` refuses the text of `model` that keeps its lines in
-/// line comments or in a block comment alone, and the text that holds them twice.
-pub(crate) fn refuses_a_changed_wrapper(model: &[u8], choices: &[&str]) {
+/// The range in `model` of the lines that [`wrapped_choice`] takes for `choice`.
+fn wrapped_span(model: &str, (action, choice): (&str, &str)) -> Option<Range<usize>> {
+    let lines = live_lines(model);
+    let opens = format!("  action {action} = {{");
+    let body = &lines[lines.iter().position(|line| line.text == opens)? + 1..];
+    let body = &body[..body.iter().position(|line| line.text == "  }")?];
+    let last = body.len().checked_sub(choice.lines().count())?;
+    (runs(body, choice) == [last]).then(|| body[last].raw.start..body[body.len() - 1].raw.end)
+}
+
+/// `model` with `live` in the place of the text at `span`.
+fn replaced(model: &str, span: &Range<usize>, live: &str) -> String {
+    [&model[..span.start], live, &model[span.end..]].concat()
+}
+
+/// The lines of `text`, each in a line comment.
+fn commented(text: &str) -> String {
+    text.lines().map(|line| format!("//{line}\n")).collect()
+}
+
+/// `refuses_a_changed_wrapper` is the control of a replay's [`wrapped_choice`]. For each action and
+/// its lines in `wrapped` it asserts that `wrapped_choice` refuses the text of `model` that keeps
+/// the lines in line comments or in a block comment alone, that holds them twice, that goes on
+/// behind them between two line comments which name the marks of a block, and that keeps them in
+/// another action alone. It asserts that `wrapped_choice` takes the text with a line comment that
+/// names the mark of a block ahead of the lines, and the text with another action that holds the
+/// same lines. Each stands for `model` and for `model` below a comment that holds the lines.
+pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) {
     let model = std::str::from_utf8(model).unwrap();
-    for choice in choices {
-        assert_eq!(wrapped_choice(model, choice), Ok(()), "premise: {choice}");
-        let lines: Vec<String> = choice.lines().map(|line| format!("//{line}\n")).collect();
-        let block = format!("/*\n{choice}\n*/\n    init\n");
-        let twice = format!("{choice}\n{choice}");
-        for changed in [lines.concat() + "    init\n", block, twice] {
-            let text = model.replacen(choice, &changed, 1);
-            assert_eq!(
-                wrapped_choice(&text, choice),
-                Err(OTHER_CHOICES),
-                "{changed}"
-            );
+    for &(action, choice) in wrapped {
+        let other = format!("  action otherWrapper = {{\n{choice}\n  }}\n");
+        let beside = |text: &str| {
+            let end = text.rfind("\n}").expect("premise: the module ends") + 1;
+            replaced(text, &(end..end), &other)
+        };
+        for model in [model.to_owned(), commented(choice) + model] {
+            let span = wrapped_span(&model, (action, choice))
+                .unwrap_or_else(|| panic!("premise: {action} holds {choice}"));
+            let with = |live: &str| replaced(&model, &span, live);
+            let between_marks = format!("{choice}\n// /*\n    .then(init)\n// */");
+            for (what, text) in [
+                ("line comments", with(&(commented(choice) + "    init"))),
+                ("a block", with(&format!("/*\n{choice}\n*/\n    init"))),
+                ("twice", with(&format!("{choice}\n{choice}"))),
+                ("a line between marks", with(&between_marks)),
+                ("another action alone", beside(&with("    init"))),
+            ] {
+                let checked = wrapped_choice(&text, (action, choice));
+                assert_eq!(checked, Err(OTHER_CHOICES), "{action}, {what}");
+            }
+            for (what, text) in [
+                ("a mark in a comment", with(&format!("// /*\n{choice}"))),
+                ("another action as well", beside(&model)),
+            ] {
+                let checked = wrapped_choice(&text, (action, choice));
+                assert_eq!(checked, Ok(()), "{action}, {what}");
+            }
         }
     }
 }
@@ -205,21 +295,19 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], choices: &[&str]) {
 /// refuses each text of `model` whose `step` holds one more choice, the model's own `init` ahead of
 /// its first or behind its last, whatever blanks or comment part the declaration's two words, by
 /// itself and below a copy of `step` in line comments or in a block comment, the text whose `step`
-/// goes on behind its last line, and the text that keeps `step` whole below another `action step`.
-/// It takes the text that keeps `step` below an action whose longer name begins with `step`.
+/// goes on behind its last line, also between two line comments that name the marks of a block, and
+/// the text that keeps `step` whole below another `action step`. It asserts that `step_line` takes
+/// the text that keeps `step` below an action whose longer name begins with `step`, below a line
+/// comment that names the mark of a block, and ahead of a declaration of each kind. Each stands
+/// for `model` and for `model` with a comment inside the declaration.
 pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let model = std::str::from_utf8(model).unwrap();
     assert!(
         model.contains("\n  action init = ") && !step.contains("init"),
         "premise: the model defines `init`, which its step does not choose"
     );
-    let refused = |live: &str| {
-        let text = model.replacen(step, live, 1);
-        assert_ne!(text, model, "premise: the text holds the declaration");
-        assert_eq!(step_line(&text, step), Err(OTHER_CHOICES), "{live}");
-    };
-    let lines: Vec<String> = step.lines().map(|line| format!("//{line}\n")).collect();
-    let copies = [String::new(), lines.concat(), format!("/*\n{step}\n*/\n")];
+    let block = format!("/*\n{step}\n*/\n");
+    let copies = [String::new(), commented(step), block];
     let (ahead, choices) = step.split_once("any {").expect("premise: `step` chooses");
     let mut depth = 1;
     let closes = |c: char| {
@@ -230,22 +318,47 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let (choices, behind) = choices.split_at(end);
     let ends_in_comma = choices.trim_end().ends_with(',');
     let last = if ends_in_comma { "init" } else { ", init" };
-    for grown in [
-        format!("{ahead}any {{init, {choices}{behind}"),
-        format!("{ahead}any {{{choices}{last}{behind}"),
-    ] {
-        for between in [" ", "  ", "\t", "\n  ", " /**/ "] {
-            let live = grown.replacen("action step", &format!("action{between}step"), 1);
-            for copy in &copies {
-                refused(&format!("{copy}{live}"));
+    let noted = step.replacen("action step", "action step/* its choices */", 1);
+    let held = |model: &str| step_span(model, step).expect("premise: the model holds `step`");
+    for model in [model.to_owned(), replaced(model, &held(model), &noted)] {
+        let span = held(&model);
+        let checked = |live: &str| step_line(&replaced(&model, &span, live), step);
+        let refused = |live: &str| assert_eq!(checked(live), Err(OTHER_CHOICES), "{live}");
+        let taken = |live: &str| assert_eq!(checked(live), Ok(()), "{live}");
+        for grown in [
+            format!("{ahead}any {{init, {choices}{behind}"),
+            format!("{ahead}any {{{choices}{last}{behind}"),
+        ] {
+            for between in [" ", "  ", "\t", "\n  ", " /**/ "] {
+                let live = grown.replacen("action step", &format!("action{between}step"), 1);
+                for copy in &copies {
+                    refused(&format!("{copy}{live}"));
+                }
             }
         }
+        refused(&format!("{step}\n    .then(init)"));
+        refused(&format!("{step}\n  .then(init)"));
+        refused(&format!("{step}\n// /*\n    .then(init)\n// */"));
+        refused(&format!("  action step = init\n{step}"));
+        taken(&format!("  action stepped = init\n{step}"));
+        taken(&format!("// /*\n{step}"));
+        for behind in [
+            "action other = init",
+            "assume other = true",
+            "const OTHER: int",
+            "def other(x) = x",
+            "export other.*",
+            "import other.*",
+            "pure val OTHER = 1",
+            "run otherTest = init",
+            "temporal other = always(true)",
+            "type Other = int",
+            "val other = true",
+            "var other: int",
+        ] {
+            taken(&format!("{step}\n  {behind}"));
+        }
     }
-    refused(&format!("{step}\n    .then(init)"));
-    refused(&format!("  action step = init\n{step}"));
-    let longer = format!("  action stepped = init\n{step}");
-    let text = model.replacen(step, &longer, 1);
-    assert_eq!(step_line(&text, step), Ok(()), "{longer}");
 }
 
 /// `refuses_a_partial_trace` is the control of a replay that opens its trace through [`opened`] with
