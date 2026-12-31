@@ -192,6 +192,28 @@ fn a_duplicated_directory_whose_metadata_read_answers_not_found_is_no_absent_one
     );
 }
 
+/// Any other failure of that read passes as it is. A start of the reconciler prints it, and an operator's step
+/// selects its branch by the system's own text.
+#[test]
+fn a_duplicated_directory_whose_metadata_read_fails_otherwise_returns_the_error_unchanged() {
+    use std::os::fd::AsFd;
+    let dir = scratch("duplicate-other");
+    let held = HeldDirectory::open(&dir).unwrap();
+    STAND_IN_READ.set(Some(Box::new(|_, opened| {
+        matches!(opened, Opened::Descriptor(_)).then_some(libc::EIO)
+    })));
+    let refused = HeldDirectory::duplicate(held.as_fd()).map(drop);
+    STAND_IN_READ.set(None);
+    fs::remove_dir_all(dir).unwrap();
+    let seen = refused.map_err(|error| (error.raw_os_error(), BehindOpen::of(&error).is_some()));
+    assert_eq!(
+        seen,
+        Err((Some(libc::EIO), false)),
+        "the duplicate under a stand-in that answers EIO for each read of a descriptor: (the error's number, \
+         whether it carries `BehindOpen`)"
+    );
+}
+
 #[test]
 fn a_record_reader_reports_a_not_found_behind_its_open_with_the_read_and_the_opened_file() {
     use std::os::fd::AsRawFd;

@@ -272,7 +272,10 @@ impl HeldDirectory {
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
     pub fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));
-        match stated(Opened::Descriptor(&held.0), &held.0)?.is_dir() {
+        match Opened::Descriptor(&held.0)
+            .read("fstat", || held.metadata())?
+            .is_dir()
+        {
             true => Ok(held),
             false => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
         }
