@@ -2611,7 +2611,7 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
     );
 }
 
-/// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline.
+/// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline. Each waiter holds the timer still on its own thread, by the lock's script of it, from its read of the clock to the return of its submit: the table takes the get however long the host holds the thread between the two, and the wait behind it runs on the host's clock. The case's thread reads each waiter's result inside the case's time bound, so a wait that its deadline does not bring back fails the case and does not hang it: the unwind opens the gate and drops the runtime, whose stop ends the get and wakes its waiter.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2621,26 +2621,30 @@ fn with_the_polling_side_stalled_waiters_return_at_their_deadlines() {
     let scene = Scripted::new();
     let runtime = dark_start(&scene, None);
     let _shut = scene.gate.stall();
-    let waiters: Vec<_> = (0..4)
-        .map(|_| {
-            let handle = runtime.handle();
-            thread::spawn(move || {
-                let deadline_us = handle.now_us() + 40_000;
-                let submitted = handle.get(KEY, 0, deadline_us).expect("an entry is free");
-                let completion = done(handle.wait(submitted.ticket));
-                assert_eq!(completion.outcome(), Outcome::Expired);
-                assert!(completion.decided_us() >= deadline_us);
-                assert_eq!(completion.decided_us(), completion.end_us());
-                assert_eq!(completion.admitted_us(), None);
-                assert!(
-                    handle.now_us() - deadline_us < 20_000_000,
-                    "the wait is prompt"
-                );
-            })
-        })
-        .collect();
-    for waiter in waiters {
-        waiter.join().expect("the waiter returns at its deadline");
+    let (reads, read) = mpsc::channel();
+    for _ in 0..4 {
+        let (handle, reads) = (runtime.handle(), reads.clone());
+        thread::spawn(move || {
+            let read_us = handle.now_us();
+            super::lock::SIMULATED_US.set(Some(read_us));
+            let deadline_us = read_us + 40_000;
+            let submitted = handle.get(KEY, 0, deadline_us);
+            super::lock::SIMULATED_US.set(None);
+            let waited = submitted.map(|submitted| handle.wait(submitted.ticket));
+            let _ = reads.send((deadline_us, waited, handle.now_us()));
+        });
+    }
+    drop(reads);
+    for _ in 0..4 {
+        let (deadline_us, waited, returned_us) = read
+            .recv_timeout(PROMPT)
+            .expect("each waiter returns at its deadline, inside the case's time bound");
+        let completion = done(waited.expect("an entry is free"));
+        assert_eq!(completion.outcome(), Outcome::Expired);
+        assert!(completion.decided_us() >= deadline_us);
+        assert_eq!(completion.decided_us(), completion.end_us());
+        assert_eq!(completion.admitted_us(), None);
+        assert!(returned_us - deadline_us < 20_000_000, "the wait is prompt");
     }
     scene.gate.open();
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
