@@ -20,6 +20,9 @@ use crate::host::duties::transfer_tests::committed_transfer;
 use crate::host::recover_tests::Identity;
 use crate::host::standby_tests::{Took, takes_over};
 
+#[path = "incarnation_take_back_seconds_tests.rs"]
+mod seconds;
+
 /// What a shard record says of its tenure: the owner, the standby and the attempts.
 type Road = (Host, Option<Host>, u32);
 

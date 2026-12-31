@@ -137,6 +137,18 @@ impl Stood {
         let end = self.marks.get(period).copied().unwrap_or(self.calls.len());
         &self.calls[self.marks[period - 1]..end]
     }
+
+    fn took(self) -> Took {
+        let part = &self.recovery;
+        Took {
+            exit: self.exit,
+            tenure: self.tenure,
+            class: self.class,
+            device: self.device,
+            writes: writes(&self.calls),
+            recovery: (part.kind, part.outcome, part.check, part.next),
+        }
+    }
 }
 
 /// One view period's script: its number, the stop flag, and the nomination to deliver in it.
@@ -5879,16 +5891,31 @@ pub(super) fn takes_over(
         clock: clock.as_ref().map(|clock| clock as &dyn ServingClock),
         ..standby(identity.host, (identity.local)(), registry, &now)
     };
-    let stood = stood(store, &run, &mut |_, _| Some(witness), &no_persist);
-    let part = &stood.recovery;
-    Took {
-        exit: stood.exit,
-        tenure: stood.tenure,
-        class: stood.class,
-        device: stood.device,
-        writes: writes(&stood.calls),
-        recovery: (part.kind, part.outcome, part.check, part.next),
-    }
+    stood(store, &run, &mut |_, _| Some(witness), &no_persist).took()
+}
+
+/// One production wait of the host of `identity` over `store` and `registry` on the seconds of a case. It publishes
+/// to the cell of `link`, takes the nominations its inbox holds, and reads its clock from `now`, which `second`
+/// moves. `second` runs once in each view period, ahead of the period's role read, and answers whether the wait
+/// stops there. The fencer's connect, behind a takeover's acknowledged compare-and-swap, returns the attach error
+/// `refused` where one is given.
+pub(super) fn waits_on(
+    (store, registry): (&Shared, &Control),
+    identity: super::recover_tests::Identity,
+    refused: Option<crate::storage::SpdkAttachError>,
+    (link, now): (&super::Link, &Cell<u64>),
+    second: &mut dyn FnMut() -> bool,
+) -> Took {
+    let run = Standby {
+        refused,
+        link: Some(link),
+        ..standby(identity.host, (identity.local)(), registry, now)
+    };
+    let mut script = |_, stop: &AtomicBool| {
+        stop.store(second(), Ordering::Release);
+        link.inbox.nomination()
+    };
+    stood(store, &run, &mut script, &no_persist).took()
 }
 
 #[path = "standby_listing_tests.rs"]
