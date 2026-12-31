@@ -18,8 +18,8 @@ use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recor
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Gauge, Headroom, Health, HostReport, MAX_ENTRIES, Members,
-    Reader, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry, Writer,
-    held_tenure,
+    Reader, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry,
+    Watermark, Withdrawal, Writer, held_tenure,
 };
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
@@ -153,9 +153,9 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
-pub(super) fn refused_alone(counts: [u64; 4]) -> [u64; 4] {
+pub(super) fn refused_alone(counts: [u64; 5]) -> [u64; 5] {
     match REFUSED_ALONE.with(Cell::get) {
-        true => [counts[0], 0, 0, 0],
+        true => [counts[0], 0, 0, 0, 0],
         false => counts,
     }
 }
@@ -10951,6 +10951,142 @@ fn a_kept_exit_stays_behind_a_refused_seal_until_a_sealed_report_carried_it() {
         assert_eq!(entries.len(), 1, "{entries:?}");
         assert_eq!(entries[0].ended_exit, carried, "report {round}");
     }
+}
+
+/// The last status of the tenure of [`reporting_status`], withdrawn for `withdrawal`, or serving where it is `None`,
+/// beside the store client's mark `watermark`.
+fn ended_under(withdrawal: Option<Withdrawal>, watermark: Watermark) -> Status {
+    let serving = reporting_status(1);
+    let (phase, state) = match withdrawal {
+        Some(_) => (Phase::Withdrawn, State::Withdrawn),
+        None => (Phase::Serving, State::Serving),
+    };
+    Status {
+        phase,
+        entry: serving.entry.map(|entry| VolumeEntry {
+            serving: Some(state),
+            withdrawal,
+            watermark,
+            ..entry
+        }),
+        ..serving
+    }
+}
+
+/// The first status of the volume's start `start`, behind a tenure that ended with a rerun.
+fn starting(start: u32) -> Status {
+    let ended = reporting_status(1);
+    Status {
+        ended: Some(Ended::Rerun),
+        ..Status::idle(ended.shard, ended.volume, run(start), Phase::Starting)
+    }
+}
+
+/// The entry that a report holds of `status`.
+fn reported(status: &Status) -> VolumeEntry {
+    VolumeEntry {
+        phase: Some(status.phase),
+        ended: status.ended,
+        ..status.entry.unwrap()
+    }
+}
+
+/// The entries of the first `count` reports that an agent seals each `period_us` behind its first turn. Each status
+/// of `received` reaches the agent in a turn of its own at its time, and no such turn seals a report.
+fn sealed_reports(period_us: u64, count: u64, received: &[(u64, Status)]) -> Vec<Vec<VolumeEntry>> {
+    let mut agent = agent_reporting_each(period_us);
+    let first = sealed_entries(&mut agent, 0, &[], Some(&[record(1, OWN, None)]));
+    assert_eq!(first, []);
+    let mut received = received.iter().peekable();
+    let mut reports = Vec::new();
+    for due in (1..=count).map(|round| round * period_us) {
+        while let Some((at, status)) = received.next_if(|(at, _)| *at < due) {
+            let inputs = Inputs {
+                statuses: &[*status],
+                clock: clock(*at),
+                ..Inputs::NONE
+            };
+            assert_eq!(agent.turn(*at, inputs).report, None, "at {at}");
+        }
+        reports.push(sealed_entries(&mut agent, due, &[], None));
+    }
+    reports
+}
+
+const MS: u64 = 1_000;
+
+/// The three endings that a store page reads, each with the alarm row that reads it: the coverage fencing's
+/// regression beside a clear mark, the client's own regression, and the client's mark of another store instance.
+const STORE_ENDS: [(Option<Withdrawal>, Watermark, &str); 3] = [
+    (
+        Some(Withdrawal::Regression),
+        Watermark::Clear,
+        "withdrawn-regression",
+    ),
+    (
+        Some(Withdrawal::Regression),
+        Watermark::Regression,
+        "store-regression",
+    ),
+    (None, Watermark::Namespace, "store-instance-change"),
+];
+
+/// A tenure ends for the store between two seals, and the next start's first status takes its row ahead of the
+/// second. The second report holds the ended tenure with its withdrawal and its mark, the third holds it no more,
+/// and the row that reads the ending pages once over the reports.
+#[test]
+fn a_tenure_ended_for_the_store_behind_a_seal_stands_in_the_next_report_alone_and_pages_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let serving = ended_under(None, Watermark::Clear);
+    for (withdrawal, watermark, row) in STORE_ENDS {
+        let ended = ended_under(withdrawal, watermark);
+        let received = [
+            (9_500 * MS, serving),
+            (10_200 * MS, ended),
+            (11_200 * MS, starting(2)),
+        ];
+        let reports = sealed_reports(10_000 * MS, 3, &received);
+        let expected = [vec![reported(&serving)], vec![reported(&ended)], vec![]];
+        assert_eq!(reports, expected, "{row}");
+        assert_eq!(fired_on_entries(row, &reports.concat()), 1, "{row}");
+    }
+}
+
+/// The report of 10 s holds the ended tenure from its row, so the agent keeps nothing of it for the report of 20 s
+/// when the next start's first status takes the row.
+#[test]
+fn a_tenure_ended_for_the_store_that_a_report_carried_stands_in_no_later_report() {
+    let serving = ended_under(None, Watermark::Clear);
+    for (withdrawal, watermark, row) in STORE_ENDS {
+        let ended = ended_under(withdrawal, watermark);
+        let received = [
+            (8_500 * MS, serving),
+            (9_500 * MS, ended),
+            (10_500 * MS, starting(2)),
+        ];
+        let reports = sealed_reports(10_000 * MS, 3, &received);
+        assert_eq!(reports, [vec![reported(&ended)], vec![], vec![]], "{row}");
+    }
+}
+
+/// The `refused-alone` plant keeps a tenure's last status for refused capture starts alone. Under it the store
+/// regression that ends a tenure between two seals stands in no report.
+#[test]
+fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_loses_a_store_regression()
+{
+    let serving = ended_under(None, Watermark::Clear);
+    let received = [
+        (9_500 * MS, serving),
+        (
+            10_200 * MS,
+            ended_under(Some(Withdrawal::Regression), Watermark::Clear),
+        ),
+        (11_200 * MS, starting(2)),
+    ];
+    let reports = planted("refused-alone", || {
+        sealed_reports(10_000 * MS, 3, &received)
+    });
+    assert_eq!(reports, [vec![reported(&serving)], vec![], vec![]]);
 }
 
 fn declared_owner_s_listing_and_nominations(

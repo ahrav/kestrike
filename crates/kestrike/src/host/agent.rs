@@ -156,7 +156,7 @@ use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
     HostState, MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry,
-    Withdrawal, Writer, ended, held_tenure, pending, producer_missing, withdrew,
+    Watermark, Withdrawal, Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{
@@ -338,7 +338,7 @@ struct Received {
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
     held: bool,
-    sealed: [u64; 4],
+    sealed: [u64; 5],
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -1325,7 +1325,7 @@ impl Agent {
                         };
                         entries.iter().find(same).map(Self::kept_counts)
                     });
-                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 4])) {
+                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 5])) {
                         *sealed = (*sealed).max(carried);
                     }
                 }
@@ -1753,7 +1753,7 @@ impl Agent {
                 published_after: self.turned_at,
                 reported: own.or(last),
                 held,
-                sealed: continued.map_or([0; 4], |kept| kept.sealed),
+                sealed: continued.map_or([0; 5], |kept| kept.sealed),
             };
             let ended = standing.filter(|kept| continued.is_none() && Self::counts_unsealed(kept));
             if let Some(last) = ended.map(|kept| kept.status) {
@@ -1791,8 +1791,10 @@ impl Agent {
     }
 
     /// Returns the counts of `entry` that keep a tenure's last status for a sealed report: refused capture starts,
-    /// failed reads, failed writes and unanswered commands, in that order.
-    fn kept_counts(entry: &VolumeEntry) -> [u64; 4] {
+    /// failed reads, failed writes, unanswered commands and store alarms, in that order. The store alarms are the
+    /// store client's mark, where it is neither `Unavailable` nor `Clear`, and the withdrawal `Regression`. A tenure
+    /// keeps its first mark and its first withdrawal, so their count never falls within it.
+    fn kept_counts(entry: &VolumeEntry) -> [u64; 5] {
         let refused = entry.captures.refused.unwrap_or(0);
         let errors = [
             (entry.read_failed, entry.read_errors),
@@ -1801,12 +1803,15 @@ impl Agent {
         let [reads, writes] =
             errors.map(|(wide, byte)| wide.map(u64::from).or(byte.map(u64::from)).unwrap_or(0));
         let unanswered = entry.unanswered.map_or(0, u64::from);
-        [refused, reads, writes, unanswered]
+        let marked = !matches!(entry.watermark, Watermark::Unavailable | Watermark::Clear);
+        let regressed = entry.withdrawal == Some(Withdrawal::Regression);
+        let alarms = u64::from(marked) + u64::from(regressed);
+        [refused, reads, writes, unanswered, alarms]
     }
 
     fn counts_unsealed(kept: &Received) -> bool {
         let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
-        let counts = own.as_ref().map_or([0; 4], Self::kept_counts);
+        let counts = own.as_ref().map_or([0; 5], Self::kept_counts);
         #[cfg(test)]
         let counts = tests::refused_alone(counts);
         (counts.iter().zip(kept.sealed)).any(|(count, sealed)| *count > sealed)
