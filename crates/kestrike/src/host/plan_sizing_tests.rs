@@ -5767,8 +5767,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(rent(whole)),
         grouped(rent(quarters)),
         grouped(quota),
-        quota * paced_s / whole,
-        quota * paced_s / quarters
+        grouped(quota * paced_s / whole),
+        grouped(quota * paced_s / quarters)
     ));
     let sparse = (3 * (coverage_ceiling() / 2_400) / 4) as usize;
     let prices = [6_401, 2_688, sparse].map(|entries| units(1, entries, 1024));
