@@ -383,6 +383,28 @@ fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
 }
 
 #[test]
+fn a_run_of_kind_hdd_takes_the_whole_compare_and_reads_the_rows_of_its_own_kind() {
+    let stated = "{\"kind\": \"hdd\", \"seeds\": [6, 7]}\n";
+    let (seed, kind) = (("CAMPAIGN_SEED", "1"), ("STAND_IN_KIND", "hdd"));
+    let rig = Rig::of("hdd", BENCH, stated);
+    let lines = rig.printed(&[seed, kind]);
+    assert_eq!(lines, wanted_lines("hdd", (1, 7), (BENCH, stated)));
+    assert_eq!(
+        rig.kept("arguments"),
+        "verify\n--inputs\ncampaign-perf/bench\n--bytes\n4096\n--seed\n7\n--limit-s\n60\n"
+    );
+    let edges = ("STAND_IN_COMPARE", "edges");
+    unknown(
+        Rig::of("hdd-edges", BENCH, stated).driven(&[seed, kind, edges]),
+        "cell-record: the record is of another compare than whole",
+    );
+    unknown(
+        Rig::of("hdd-rows", BENCH, stated).driven(&[seed]),
+        "no MEASURE line of hdd.hit-throughput",
+    );
+}
+
+#[test]
 fn the_check_s_status_other_than_0_ends_the_driver_with_that_status_and_no_metric() {
     for status in [1u8, 101, 128] {
         let rig = Rig::new("status");
@@ -804,10 +826,10 @@ fn a_call_with_another_argument_count_run_file_or_state_root_ends_as_unknown() {
     let rig = Rig::new("kind");
     fs::write(
         rig.top.join(BENCH).join(WORKLOAD),
-        "{\"kind\": \"hdd\", \"seeds\": [1]}",
+        "{\"kind\": \"io2\", \"seeds\": [1]}",
     )
     .expect("written");
-    unknown(rig.driven(&[seed]), "the workload's kind is \"hdd\"");
+    unknown(rig.driven(&[seed]), "the workload's kind is \"io2\"");
     let rig = Rig::new("no-check");
     fs::remove_file(rig.top.join(CHECK)).expect("removed");
     unknown(rig.driven(&[seed]), "check cannot start");

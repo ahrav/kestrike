@@ -64,7 +64,7 @@ they stand here:
 its directory of inputs as `inputs`, a path of plain names from the root of the checkout,
 and the correctness command names it as `--inputs`; both read the device kind from the
 workload there. For the kind `ebs` the check starts the measure's word `measure`. The
-driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on either
+driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on each
 kind, and this unit's row reads the first. A change of the shared driver or check makes
 this unit's records stale, since they bind those files.
 

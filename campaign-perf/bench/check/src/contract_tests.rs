@@ -275,7 +275,11 @@ fn the_shape_record_is_the_ceiling_s_shape_at_the_workload_s_depth() {
 fn the_words_that_the_check_takes_from_other_programs_stand_in_their_sources() {
     let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
     let words = tracked(&format!("{cell}/subcommands.rs"));
-    for (name, kind) in [("Measure", Kind::Ebs), ("KindsMeasure", Kind::Nvme)] {
+    for (name, kind) in [
+        ("Measure", Kind::Ebs),
+        ("KindsMeasure", Kind::Nvme),
+        ("KindsMeasure", Kind::Hdd),
+    ] {
         let word = measure_word(kind);
         assert!(
             words.contains(&format!("Self::{name} => {word:?},")),

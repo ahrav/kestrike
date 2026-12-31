@@ -568,7 +568,11 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
 
 #[test]
 fn each_kind_starts_its_own_word_of_the_measure() {
-    for (kind, word) in [(Kind::Ebs, "measure"), (Kind::Nvme, "kinds-measure")] {
+    for (kind, word) in [
+        (Kind::Ebs, "measure"),
+        (Kind::Nvme, "kinds-measure"),
+        (Kind::Hdd, "kinds-measure"),
+    ] {
         let measure = Path::new("/measure");
         let command = measure_command(measure, kind, &[], &[], std::iter::empty(), Stdio::null());
         assert_eq!(command.get_program(), measure);
@@ -794,8 +798,13 @@ fn the_kind_of_a_run_is_the_one_its_directory_s_workload_states() {
     let of = |inputs: &str| contract(&scratch.0, inputs, None).map(|found| found.kind);
     assert_eq!(of(BENCH), Ok(Kind::Ebs));
     assert_eq!(of(DISK_BENCH), Ok(Kind::Nvme));
+    fs::write(&workload, b"{\"kind\": \"hdd\"}\n").expect("written");
+    assert_eq!(of(DISK_BENCH), Ok(Kind::Hdd));
     for (text, part) in [
-        ("{\"kind\": \"hdd\"}", "\"hdd\""),
+        (
+            "{\"kind\": \"io2\"}",
+            "the workload's kind is \"io2\", and a unit runs ebs, nvme or hdd",
+        ),
         ("{}", "no kind"),
         ("{\"kind\": \"nvme\"", "not closed"),
         ("{\"kind\": \"nvme\", \"kind\": \"ebs\"}", "stands twice"),
@@ -1619,9 +1628,73 @@ verify: run <run>: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567
 verify: run <run>: the saturation's 1 get rows hold 1 hits and no error row
 "#;
 
+const HDD_RUN: &str = r#"kinds-measure
+KESTRIKE_ALLOW_NO_IOMMU=1
+KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_BYTES=8192
+KESTRIKE_CELL_CLASS=characterization
+KESTRIKE_CELL_CLOCK=scripted
+KESTRIKE_CELL_COMMIT=0123456789abcdef0123456789abcdef01234567
+KESTRIKE_CELL_COMPARE=whole
+KESTRIKE_CELL_CYCLE=1
+KESTRIKE_CELL_DEVICE=/dev/nvme1n1
+KESTRIKE_CELL_KIND=hdd
+KESTRIKE_CELL_LIMIT_S=60
+KESTRIKE_CELL_RUN=<run>
+KESTRIKE_CELL_SEED=3
+KESTRIKE_CELL_SHAPE=<top>/campaign-perf/bench/shape.json
+KESTRIKE_CELL_STATE=<root>/<run>
+KESTRIKE_CELL_TOOLS=<top>/target/campaign-perf/kestrike-tools
+KESTRIKE_CELL_TOP=<top>
+KESTRIKE_CELL_VOLUME=vol0123456789abcdef0
+KESTRIKE_CELL_WC_MANIFEST=/m/wc.json
+KESTRIKE_CELL_WORKLOAD=<top>/campaign-perf/bench/workload.json
+commit 0123456789abcdef0123456789abcdef01234567
+source base-commit
+{"form":1,"exit":0,"compare":"whole","clock":"scripted","run":"<run>","kind":"hdd","seed":3,"workload_sha256":"<workload>","shape":{"sha256":"<shape>"},"executable_sha256":"<measure>","samples_sha256":"<samples>"}
+verify: run <run>: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the base commit CAMPAIGN_PERF_BASE_COMMIT names
+verify: run <run>: the saturation's 1 get rows hold 1 hits and no error row
+"#;
+
 const WHOLE: [&str; 2] = ["--compare", "whole"];
 
 const VOLUME: &str = "vol0123456789abcdef0";
+
+#[test]
+fn a_run_of_kind_hdd_names_an_st1_volume_by_its_id_and_a_directly_attached_disk_by_its_serial() {
+    for added in [&[][..], &WHOLE] {
+        assert_eq!(words_of(&laid_run("hdd", BENCH, VOLUME, added)), HDD_RUN);
+    }
+    let direct = |serial: &str| {
+        let admitted = format!("_ADMITTED_SERIAL={serial}\n");
+        let stated = format!("_SEED=3\nKESTRIKE_CELL_SERIAL={serial}\n");
+        let pairs = [
+            ("_ADMITTED_SERIAL=vol0123456789abcdef0\n", &*admitted),
+            ("_SEED=3\n", &stated),
+            ("_VOLUME=vol0123456789abcdef0\n", "_VOLUME=vol-0\n"),
+        ];
+        changed(HDD_RUN, &pairs)
+    };
+    for serial in ["AWS1F2E3D4C5B6A7980", "vol", "vol0123456789abcdeg0"] {
+        let found = words_of(&laid_run("hdd", BENCH, serial, &[]));
+        assert_eq!(found, direct(serial));
+    }
+}
+
+#[test]
+fn a_run_of_kind_hdd_with_no_serial_and_no_volume_id_is_refused_by_the_variable_s_name() {
+    for (stated, fault) in [
+        (None, "CAMPAIGN_PERF_VOLUME is unset"),
+        (Some(""), "which CAMPAIGN_PERF_VOLUME names otherwise"),
+    ] {
+        let (mut cell, options) = laid_run("hdd", BENCH, "", &[]);
+        cell.set("CAMPAIGN_PERF_VOLUME", stated);
+        let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
+        let refusal = ran.expect_err("a run on no named device");
+        assert!(refusal.contains(fault), "{refusal}");
+        assert!(cell.runs().is_empty(), "{stated:?}: a run started");
+    }
+}
 
 #[test]
 fn a_run_of_kind_ebs_and_one_of_kind_nvme_hold_each_word_of_their_command_and_records() {
