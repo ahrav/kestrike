@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-stall-on-a-host-with-other-shards-exempts-them-and-moves-each-shard-once-judges-the-stall-under-the-arm-whole",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of stall-on-a-host-with-other-shards-exempts-them-and-moves-each-shard-once in verification/obligations.json, on the stall that its script plays under the 8-round rerun arm. The record held the one owner change of s0, the fired page and the tenures of s1 and s2 in that run. It now holds the run whole: every verdict, the one missing witness of a stall with no takeover, the one owner change inside the stall's window, the taker's rerun behind its takeover and ahead of the heal, and what the agents of the volume's two hosts receive for each held end; and it states that a stall of 1,000 rounds gives the same. No code of the harness, model or code of the product changes with it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "stall-on-a-host-with-other-shards-exempts-them-and-moves-each-shard-once",
+    "reason": "The invariant states it in the clause that begins \"that run is judged whole\". The cases are net::takeover_history_tests::fleet::volume_tests::under_the_rerun_arm_a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_alone_once and net::takeover_history_tests::fleet::volume_tests::under_the_rerun_arm_a_stall_of_a_thousand_rounds_on_a_host_that_owns_other_shards_moves_that_shard_alone_once. A fleet that builds a hold's status again at every turn fails both at the count of one final status for each held end. They are results of the simulated fleet on root 1, and show no takeover that itself holds at a device step."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once-judges-the-stall-under-the-arm-whole",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once in verification/obligations.json, on the stall that its script plays under the 8-round rerun arm. The record held the one owner change, the fired page and the other shards' tenures of that run. It now holds the run whole: every verdict, the one missing witness of a stall with no takeover, the one owner change inside the stall's window, the taker's rerun behind its takeover and ahead of the heal, and what the agents of the volume's two hosts receive for each held end; and it states that a stall of 1,000 rounds gives the same. No code of the harness, model or code of the product changes with it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once",
+    "reason": "The invariant states it in the clause that begins \"that run is judged whole\". The cases are net::takeover_history_tests::fleet::volume_tests::under_the_rerun_arm_a_stalled_shard_moves_once_and_its_held_successor_keeps_it_under_the_page and net::takeover_history_tests::fleet::volume_tests::under_the_rerun_arm_a_shard_moves_once_in_a_stall_of_a_thousand_rounds_and_its_held_successor_keeps_it. A fleet that builds a hold's status again at every turn fails both at the count of one final status for each held end. They are results of the simulated fleet on root 1, and show no takeover that itself holds at a device step."
+  }
+}

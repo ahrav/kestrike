@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-rerun-arm-queues-a-held-process-s-next-incarnation-holds-what-a-queued-rerun-meets",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of fleet-rerun-arm-queues-a-held-process-s-next-incarnation in verification/obligations.json take five clauses, one for each of five cases, and the sentence on the eighth round names a second place where that round is exact. The five clauses state what stands where a queued incarnation of a held process meets another event: an idle view period or a witness of its own wait, a record version that takes the shard from its host, a hold that followed no loss, a second fault of its volume, and the heal of a stall ahead of an activation's retry. The code that changes with them is the fleet's harness, crates/kestrike/src/net/takeover_history_tests/fleet, under Fleet::held_rerun_rounds; with the arm off it reads as before. No model and no code of the product changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-rerun-arm-queues-a-held-process-s-next-incarnation",
+    "reason": "The invariant states the five in the clauses from \"while H0's process holds with its next incarnation queued\" to \"whose retry is due in its own round\". The cases are net::takeover_history_tests::fleet::host_tests::a_held_process_runs_no_period_of_a_wait_ahead_of_its_queued_incarnation, net::takeover_history_tests::fleet::host_tests::a_held_activation_whose_shard_leaves_its_host_restarts_in_the_round_its_retry_was_due_in, net::takeover_history_tests::fleet::host_tests::a_held_rerun_that_followed_no_loss_is_queued_as_one_with_the_round_its_tenure_ended, net::takeover_history_tests::fleet::host_tests::a_second_volume_fault_replaces_the_holder_s_hold_and_counts_its_dropped_rerun and net::takeover_history_tests::fleet::host_tests::a_restart_behind_a_stall_s_heal_leaves_a_held_activation_to_its_pending_retry. Each fails on the harness with its own cure taken out. They are results of the simulated fleet on root 1."
+  }
+}
