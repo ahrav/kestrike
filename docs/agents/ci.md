@@ -1317,9 +1317,16 @@ tests in the table. Use the full gate first if any deferred test reads
 or includes the changed file, directly or through a helper. Check
 directory scans, file digests and paths assembled at run time too.
 Tests that only compile or link the changed code can run after
-publication. Every Rust file under `crates/*/src/` needs the full
-gate first. Deferred tests call `oracle::guard_tests::workspace`,
-which reads every `.rs` file under those directories.
+publication.
+
+A Rust file under `crates/*/src/` has one rule of its own. The
+[whole-tree scans](#whole-tree-scans) run before publication, since a
+change in any module can fail one and its author has no reason to run
+it. Every other deferred test may read or include such a file. That
+test names the file or its directory, so it stands with the tests that
+compile the code: the author runs it on the reviewed head, and the full
+gate runs it after publication. The files that always take the full
+gate, listed first above, keep it.
 
 For each class record its exact paths, both profile digests,
 the comparison interval, full results,
@@ -1381,7 +1388,44 @@ walks. Check the callers of helpers that walk the tree.
 | `crates/kestrike-tools/tests/measure_compare/` | Network host pair tests |
 | `crates/campaign-supervisor/README.md` | Hardware usage tests |
 | `crates/kestrike/clock-daemon/README.md` | Clock writer tests |
-| Every `.rs` file under `crates/*/src/` | Workspace scans in `bind` (kind and supervision), `failover` (reach, reports and detach), `host` (serve labels) and `storage` (device acceptance, loss pairing and bootstrap deadlines) |
+
+##### Whole-tree scans
+
+These cases of `kestrike` read the sources of the whole workspace or of
+the whole crate. Run them with the filters above, in the same invocation
+for each target. They need no further build. `clients_closed_tests::`,
+`gates_closed_tests::` and `sequences_closed_tests::` scan the workspace
+too and stand in the first table.
+
+| Cargo target | Filter |
+| --- | --- |
+| `--lib` | `bind::authority_tests::an_attach_authority_is_built_by_the_preparation_and_the_restart_alone` |
+| `--lib` | `bind::kind_guard_tests::` |
+| `--lib` | `bind::supervise::tests::a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone` |
+| `--lib` | `bind::tool_tests::the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone` |
+| `--lib` | `native::dma::tests::one_place_registers_memory_with_the_native_libraries_and_none_sends_a_raw_command` |
+| `--lib` | `oracle::guard_tests::` |
+| `--lib` | `oracle::reach_guard_tests::` |
+| `--lib` | `sim::chaos_guard_tests::` |
+| `--lib` | `soak::release_tests::the_unregister_word_stands_in_one_driver_method_whose_token_the_soak_s_release_alone_makes` |
+| `--lib` | `storage::device::spdk::hardware_tests::warm_cycle::bootstrap_deadline::tests::` |
+| `--test failover_unit` | `failover::reach_readers_tests::` |
+| `--test failover_unit` | `failover::report::tests::no_production_source_outside_the_status_module_reads_a_status` |
+| `--test failover_unit` | `failover::report::tests::report_types_appear_only_in_the_allowed_readers` |
+| `--test failover_unit` | `failover::report::tests::the_count_of_frames_of_another_version_is_a_ticket_s_and_no_other_source_names_it` |
+| `--test failover_unit` | `failover::zone_loop::tests::detach_guard::` |
+| `--test failover_unit` | `host::serve::record_tests::label_tests::only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a_witness_alone` |
+| `--test storage_unit` | `storage::device::acceptance_tests::only_the_acceptance_mode_s_inspection_forms_an_open_report` |
+| `--test storage_unit` | `storage::device::acceptance_tests::the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism` |
+| `--test storage_unit` | `storage::device::loss_pairing::every_implementor_of_disk_holds_a_row_with_its_case` |
+| `--test storage_unit` | `storage::readiness_tests::every_production_readiness_word_writer_is_named` |
+| `--test storage_unit` | `storage::volume::open::tests::every_code_has_a_row_and_every_row_names_a_test_that_exists` |
+
+Add a case here when it starts to read sources outside its own module's
+directory, or to call `oracle::guard_tests::workspace`. One such scan
+waits for the full gate: `narrate::rules::tests::` of `net_unit` judges
+the texts of the simulation's rules, and its program would be one more
+build.
 
 Keep the worker's other build settings and thread limits. Only the
 remaining tests of other crates may wait. Record each result under its
@@ -1407,7 +1451,11 @@ Before the switch, land the change that makes the
 branch and stops on a failed fetch. If the publisher is stopped, keep it
 stopped until the operator installs and checks that version. Record each
 campaign's tested pin. A change of profile or scope requires a fresh
-comparison before the affected batches can use the short gate.
+comparison before the affected batches can use the short gate. The 24
+hours of that comparison may lie before the change. A full record of
+that time supplies both verdicts when it ran every command of the new
+short profile on the same inputs, since the short gate is a part of the
+full one.
 
 #### Publishing and catching up
 
