@@ -1267,6 +1267,28 @@ refusal alone; a later test that met the limit holds 124 in its
 faster host or with a longer limit, and no finding against the tests. No x64
 runner of the lane is measured.
 
+### The verified branch
+
+After a batch lands, the build lead's program advances `verified` only
+when the worker assigned to the reservation records a pass of the full
+[landing gate](#a-landing-gate-outside-the-workflow). Read the worker's
+original record in the reserved run's records directory. Match its digest,
+tip, tree, base, ordered heads, gate profile and command results against
+the reservation and published batch. For a generated merge commit, verify
+that the published tree and reservation match the tested ones. Never use
+a message reporting a pass as the record.
+
+Advance only by fast-forward to that batch tip on the first-parent history
+of `main`. Read back the commit. The build lead keeps the worker, record
+path and digest with the commit in the publication log.
+Missing or inconsistent evidence leaves the reference in place. Investigate
+a failed update without delaying a fully gated landing.
+
+A reader fetches the commit, checks the record named in the log and pins
+that commit for the run. Keep existing pins. The branch can lag `main`.
+It reports only the landing gate. Check other required lanes separately.
+A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
+
 ### A landing gate outside the workflow
 
 Before landing, follow [Source pushes](#source-pushes) even if the branch
@@ -1285,9 +1307,13 @@ tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
 Before starting a full gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
-base commit, pull request heads, merged tree and gate profile with the result.
-Check them again before publishing to `main`.
+queue under [Landing](../DECISIONS.md#landing). Record the assigned
+worker, batch order, base commit, pull request heads, merged tree, gate
+profile and required commands. When the run ends, the assigned worker
+adds the path and SHA-256 digest of its completed record to the result
+for that reservation. Before publishing to `main`, read the worker's
+original record, check its digest against the result and match the run
+to the reservation. A missing record or a mismatch holds the batch.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,

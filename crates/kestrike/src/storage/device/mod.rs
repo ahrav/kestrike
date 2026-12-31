@@ -241,6 +241,8 @@ pub(crate) use spdk::held;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::page_reading;
 #[cfg(kestrike_lab)]
 pub(crate) use spdk::withheld;
 #[cfg(test)]
