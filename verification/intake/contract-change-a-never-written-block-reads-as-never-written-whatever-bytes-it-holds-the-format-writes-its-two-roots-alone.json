@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-never-written-block-reads-as-never-written-whatever-bytes-it-holds-the-format-writes-its-two-roots-alone",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record a-never-written-block-reads-as-never-written-whatever-bytes-it-holds gains one clause in its sentence on the format request of case 1, and every other sentence stands word for word. Old: 'the format request writes slot A, then slot B, and both roots decode'. New: 'the format request writes slot A, then slot B, and no other byte of the medium, and both roots decode'. The reader behind the clause changed: a first format and a cold RESET over a valid root read the delta region of the layout the attach bound ahead of their root writes and zero a unit only where its header fields name a delta key of the tenure's shard, in either key form, and a session at or above the tenure's own, or where the unit's read failed (CLEAR-BEFORE-RESET on Volume::format of storage::volume::metadata, and storage::recovery::delta::claims). Ahead of this change the format wrote zeros over every unit of that region. The seeded medium of case 1 holds a unit led by the record magic in each unit of the delta region and no delta key of the shard, so the format leaves each of them, and the case holds the medium to its bytes outside the two root blocks. The case no longer puts its seeded bytes back into the region ahead of its warm reopen.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
+    "reason": "The sentence named the two root writes and said nothing of the delta region, which the format then zeroed, so the bytes the warm reopen read as never written were bytes the case had put back. The format now zeros a unit only by need, the never-written tail of the suffix stands as the medium held it from the start, and the new clause states what the case asserts: storage::volume::unwritten_tests::a_never_formatted_atomic_device_waits_formats_on_request_and_reopens_warm_whatever_bytes_it_holds compares every byte outside the two root blocks with the medium ahead of the format. The cases of storage::volume::format_clear_tests hold which units a cold open zeros; this record cites none of them."
+  }
+}

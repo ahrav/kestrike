@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal-a-put-in-flight-at-the-stop-may-be-absent",
+  "kind": "contract-change",
+  "changed": "The clause on an owner on a disk of one host under a record of Instance reach said that its next start answers each of the six keys. It now admits one key as absent where the stream's next PUT of that key was in flight at the stop.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal",
+    "reason": "The test of the clause in host::plan_roll_tests accepts Missing for that one key and for no other, since the first tenure ends at a fixed time and a stop late in a PUT of the key leaves the key missing. No behavior and no test changes."
+  }
+}

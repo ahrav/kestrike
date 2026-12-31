@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::Health;
-use crate::failover::records::{ERA, Host, Reach, VolumeId};
+use crate::failover::records::{ERA, Host, VolumeId};
 use crate::failover::report::tests as report_tests;
 use crate::failover::report::{
     BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, VolumeEntry, Writer,
@@ -1373,9 +1373,9 @@ fn a_volume_is_lost_only_after_consecutive_complete_error_observations() {
         condition(ListedVolumeState::Error, VolumeStatus::InsufficientData),
     )];
     observe(&mut memory, &unsure, 4);
-    assert_eq!(memory.health(volume(1), 4), None);
+    assert_eq!(memory.health(volume(1), 4), Some(Health::Lost));
     observe(&mut memory, &error, 5);
-    assert_eq!(memory.health(volume(1), 5), Some(Health::Impaired));
+    assert_eq!(memory.health(volume(1), 5), Some(Health::Lost));
     observe(&mut memory, &[], 6);
     observe(&mut memory, &error, 7);
     assert_eq!(memory.health(volume(1), 7), Some(Health::Impaired));
@@ -1455,7 +1455,7 @@ fn a_failed_listing_and_a_gap_each_start_the_run_of_error_views_again_whatever_t
         observe(&mut memory, &[], far + 1);
         assert_eq!(
             memory.error_views(volume(1), far + 1),
-            Some(0),
+            None,
             "{status:?}: a whole listing without the volume"
         );
     }
@@ -1488,11 +1488,91 @@ fn a_valued_contrary_observation_breaks_an_error_run() {
 }
 
 #[test]
+fn a_listing_in_state_error_extends_the_run_under_every_status_and_a_valueless_one_in_another_state_ends_it()
+ {
+    let statuses = [
+        VolumeStatus::Ok,
+        VolumeStatus::Warning,
+        VolumeStatus::Impaired,
+        VolumeStatus::InsufficientData,
+    ];
+    let error = |status| [(volume(1), condition(ListedVolumeState::Error, status))];
+    for first in statuses {
+        for second in statuses {
+            let case = format!("{first:?} then {second:?}");
+            let mut memory = VolumeMemory::new(&bounds());
+            observe(&mut memory, &error(first), 0);
+            assert_eq!(
+                memory.health(volume(1), 0),
+                Some(Health::Impaired),
+                "{case}"
+            );
+            assert!(memory.erring(volume(1), 0), "{case}");
+            observe(&mut memory, &error(second), 1);
+            assert_eq!(memory.health(volume(1), 1), Some(Health::Lost), "{case}");
+        }
+    }
+    for state in [
+        ListedVolumeState::Creating,
+        ListedVolumeState::Available,
+        ListedVolumeState::InUse,
+        ListedVolumeState::Deleting,
+        ListedVolumeState::Deleted,
+    ] {
+        let valueless = [(volume(1), condition(state, VolumeStatus::InsufficientData))];
+        let mut memory = VolumeMemory::new(&bounds());
+        observe(&mut memory, &error(VolumeStatus::InsufficientData), 0);
+        observe(&mut memory, &error(VolumeStatus::InsufficientData), 1);
+        assert_eq!(memory.health(volume(1), 1), Some(Health::Lost), "{state:?}");
+        observe(&mut memory, &valueless, 2);
+        assert_eq!(memory.health(volume(1), 2), None, "{state:?}");
+        assert!(!memory.erring(volume(1), 2), "{state:?}");
+        observe(&mut memory, &error(VolumeStatus::InsufficientData), 3);
+        assert_eq!(
+            memory.health(volume(1), 3),
+            Some(Health::Impaired),
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_second_volume_in_state_error_with_no_status_value_counts_beside_a_loss_and_keeps_the_view_complete()
+ {
+    let unvalued = |state| condition(state, VolumeStatus::InsufficientData);
+    let lost = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
+    let beside = |second| [(volume(1), lost), (volume(2), second)];
+    let mut memory = VolumeMemory::new(&bounds());
+    observe(&mut memory, &beside(unvalued(ListedVolumeState::Error)), 0);
+    let first = memory.judge(volume(1), &named(&[1, 2]), 0);
+    assert_eq!(
+        (first.health, first.others, first.complete),
+        (Some(Health::Impaired), 1, true)
+    );
+    observe(&mut memory, &beside(unvalued(ListedVolumeState::Error)), 1);
+    for (own, other) in [(1, 2), (2, 1)] {
+        let judged = memory.judge(volume(own), &named(&[own, other]), 1);
+        assert_eq!(
+            (judged.health, judged.others, judged.complete),
+            (Some(Health::Lost), 1, true),
+            "{own}"
+        );
+    }
+    observe(&mut memory, &beside(unvalued(ListedVolumeState::InUse)), 2);
+    let judged = memory.judge(volume(1), &named(&[1, 2]), 2);
+    assert_eq!(
+        (judged.health, judged.others, judged.complete),
+        (Some(Health::Lost), 0, false)
+    );
+}
+
+#[test]
 fn one_error_observation_is_never_lost_whatever_the_loss_count() {
     for status in [
         VolumeStatus::Ok,
         VolumeStatus::Warning,
         VolumeStatus::Impaired,
+        VolumeStatus::InsufficientData,
     ] {
         let error = Some(condition(ListedVolumeState::Error, status));
         for loss_ticks in [0, 1, 2] {
@@ -1528,10 +1608,13 @@ fn volume_status_and_state_map_to_health() {
                     state,
                     ListedVolumeState::Available | ListedVolumeState::InUse
                 );
-                let expected = if status == VolumeStatus::InsufficientData {
+                let expected = if state == ListedVolumeState::Error {
+                    Some(match errors >= 2 {
+                        true => Health::Lost,
+                        false => Health::Impaired,
+                    })
+                } else if status == VolumeStatus::InsufficientData {
                     None
-                } else if state == ListedVolumeState::Error && errors >= 2 {
-                    Some(Health::Lost)
                 } else if serving && status == VolumeStatus::Ok {
                     Some(Health::Available)
                 } else {
@@ -1571,6 +1654,11 @@ fn volume_status_and_state_map_to_health() {
         (
             ListedVolumeState::Error,
             VolumeStatus::InsufficientData,
+            Some(Health::Impaired),
+        ),
+        (
+            ListedVolumeState::Deleting,
+            VolumeStatus::InsufficientData,
             None,
         ),
     ];
@@ -1579,6 +1667,11 @@ fn volume_status_and_state_map_to_health() {
     }
     let error = Some(condition(ListedVolumeState::Error, VolumeStatus::Ok));
     assert_eq!(volume_health(error, 2, 2), Some(Health::Lost));
+    let unvalued = Some(condition(
+        ListedVolumeState::Error,
+        VolumeStatus::InsufficientData,
+    ));
+    assert_eq!(volume_health(unvalued, 2, 2), Some(Health::Lost));
     assert_eq!(volume_health(None, 5, 2), None);
 }
 
@@ -1999,11 +2092,11 @@ fn judging_every_volume_at_once_leaves_each_shards_own_volumes_out() {
     };
     let own = |volumes: &[u8]| named(volumes);
     let subjects = [
-        (volume(1), own(&[1]), Reach::Shared),
-        (volume(1), own(&[1, 5]), Reach::Shared),
-        (volume(4), own(&[4]), Reach::Shared),
-        (volume(2), own(&[2]), Reach::Shared),
-        (volume(7), own(&[7]), Reach::Shared),
+        (volume(1), own(&[1])),
+        (volume(1), own(&[1, 5])),
+        (volume(4), own(&[4])),
+        (volume(2), own(&[2])),
+        (volume(7), own(&[7])),
     ];
     let expected = [
         judged(Some(Health::Lost), 2, false),
@@ -2019,8 +2112,43 @@ fn judging_every_volume_at_once_leaves_each_shards_own_volumes_out() {
     let peer = memory.judge(volume(2), &named(&[2, 4]), 1);
     assert_eq!(peer, judged(Some(Health::Available), 0, false));
     assert_eq!(memory.observe(Err(Unlisted), 2, at(2)), Err(Unlisted));
-    let failed = memory.judge_each(&[(volume(2), own(&[2]), Reach::Shared)], &named(&[2]), 2);
+    let failed = memory.judge_each(&[(volume(2), own(&[2]))], &named(&[2]), 2);
     assert_eq!(failed, [judged(None, 0, false)]);
+}
+
+#[test]
+fn a_failed_volume_with_no_status_counts_as_known_and_lost_for_itself_and_beside_every_other() {
+    let in_use = |status| condition(ListedVolumeState::InUse, status);
+    let unvalued = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let listing = [
+        (volume(1), unvalued),
+        (volume(2), in_use(VolumeStatus::Ok)),
+        (volume(3), in_use(VolumeStatus::Impaired)),
+        (volume(4), in_use(VolumeStatus::InsufficientData)),
+        (volume(6), unvalued),
+    ];
+    let mut memory = VolumeMemory::new(&bounds());
+    memory.observe(Ok(&listing), 0, at(0)).unwrap();
+    memory.observe(Ok(&listing), 1, at(1)).unwrap();
+    let (known, unknown): (&[u8], &[u8]) = (&[1, 2, 3, 6], &[1, 2, 3, 4, 6]);
+    let (sound, lost) = (Some(Health::Available), Some(Health::Lost));
+    for (set, subject, own, health, others, complete) in [
+        (known, 2, &[2][..], sound, 3, true),
+        (known, 1, &[1], lost, 2, true),
+        (known, 1, &[1, 6], lost, 1, true),
+        (unknown, 2, &[2], sound, 3, false),
+        (unknown, 4, &[4], None, 3, true),
+    ] {
+        let expected = VolumeJudgement {
+            health,
+            others,
+            complete,
+            streak: 0,
+            confirmed: false,
+        };
+        let judged = memory.judge_each(&[(volume(subject), named(own))], &named(set), 1);
+        assert_eq!(judged, [expected], "{set:?}: {subject} with {own:?}");
+    }
 }
 
 #[test]
@@ -2514,4 +2642,101 @@ fn a_rekeyed_host_s_statement_is_carried_for_one_fresh_window_or_until_its_next_
     reports.accepted(next, BootAdmission::New { slot: 0 }, START + 20 * S);
     let stated = reports.stated(host(1), START + 20 * S, fresh);
     assert_eq!(stated, Some(instance(8)));
+}
+
+fn early_end(number: u32, at: u8, metadata: crate::failover::report::Metadata) -> VolumeEntry {
+    use crate::failover::report::{Ended, Phase, RecordedRole};
+    VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        metadata: Some(metadata),
+        phase: Some(Phase::Recovering),
+        ended: Some(Ended::Held),
+        ..VolumeEntry::unobserved(
+            volume(at),
+            crate::net::ownership::Shard::new(number).unwrap(),
+        )
+    }
+}
+
+#[test]
+fn an_unformatted_hold_is_kept_for_its_shard_and_volume_until_a_labelled_entry_of_that_volume_reads_otherwise()
+ {
+    use crate::failover::report::{Metadata, Phase, RecordedRole};
+    let kept = BootAdmission::Kept { slot: 0 };
+    let sealed = |sequence: u64, entries: Vec<VolumeEntry>| HostReport {
+        entries,
+        ..report(1, sequence)
+    };
+    let pair = |number: u32, at: u8| {
+        let shard = crate::net::ownership::Shard::new(number).unwrap();
+        (shard, volume(at))
+    };
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(2, 1), START);
+    let held = early_end(1, 1, Metadata::Unformatted);
+    reports.accepted(sealed(1, vec![held]), BootAdmission::New { slot: 0 }, START);
+    assert_eq!(reports.unformatted(host(1)), [pair(1, 1)]);
+    assert!(reports.unformatted(host(2)).is_empty(), "another host");
+
+    reports.accepted(sealed(2, Vec::new()), kept, START + S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 1)],
+        "a report with no entry"
+    );
+    let starting = VolumeEntry {
+        phase: Some(Phase::Starting),
+        metadata: None,
+        ended: None,
+        ..held
+    };
+    reports.accepted(sealed(3, vec![starting]), kept, START + 2 * S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 1)],
+        "an entry of the volume with no metadata label"
+    );
+    let open = |number: u32, at: u8| VolumeEntry {
+        phase: Some(Phase::Serving),
+        ended: None,
+        ..early_end(number, at, Metadata::Open)
+    };
+    reports.accepted(sealed(4, vec![open(1, 2)]), kept, START + 3 * S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 1)],
+        "an open entry of another volume"
+    );
+    reports.accepted(sealed(5, vec![open(1, 1)]), kept, START + 4 * S);
+    assert!(reports.unformatted(host(1)).is_empty(), "the volume opened");
+
+    let others: [fn(&mut VolumeEntry); 4] = [
+        |entry| entry.metadata = Some(Metadata::Unsupported),
+        |entry| entry.metadata = Some(Metadata::ForeignFormat),
+        |entry| entry.role = Some(RecordedRole::Standby),
+        |entry| entry.ended = None,
+    ];
+    for (at, change) in others.into_iter().enumerate() {
+        let mut other = held;
+        change(&mut other);
+        let sequence = 6 + at as u64;
+        reports.accepted(sealed(sequence, vec![other]), kept, START + 5 * S);
+        assert!(reports.unformatted(host(1)).is_empty(), "entry {at}");
+    }
+
+    reports.accepted(sealed(10, vec![held]), kept, START + 6 * S);
+    let next = early_end(1, 2, Metadata::Unformatted);
+    let beside = early_end(2, 3, Metadata::Unformatted);
+    reports.accepted(sealed(11, vec![next, beside]), kept, START + 7 * S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 2), pair(2, 3)],
+        "a hold on the shard's next volume replaces the first"
+    );
+    let mut renamed = listing(2, 1);
+    renamed.hosts[0].instance = instance(9);
+    let keys = report_keys(&renamed);
+    let renamed = Directory::<ReconcilerProjection>::new(renamed, keys).unwrap();
+    reports.track(&renamed, START + 8 * S);
+    assert!(reports.unformatted(host(1)).is_empty(), "another instance");
 }

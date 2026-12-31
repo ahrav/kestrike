@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-supervisor-stop-leaves-no-child-says-nothing-behind-the-refused-read-s-line",
+  "kind": "contract-change",
+  "changed": "One clause in the invariant of a-supervisor-stop-leaves-no-child in verification/obligations.json, and one in its transition. The invariant read \"and the shell printed nothing\" and reads \"and the shell printed nothing behind the one line of its refused read\": the case of the stop runs over a state directory with no host key, where the shell's one read ahead of its first start refuses and the shell says that refusal's one line; the case's harness holds that line to the shell's first and takes it off ahead of the comparison with no line. The transition read \"the text of the shell's five sources\" and reads \"the text of the shell's nine sources\": the case the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill reads each of the nine files of the shell's module. No case, control, rule text or model changes with this row.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property the record states is as it was: a stop is forwarded through the child's descriptor, the shell returns only behind that child's end, and its sources signal by no process ID and name no SIGKILL. The two clauses now say what the cases they cite hold: over a directory with no key the shell's one line of the refused read stands ahead of the stop and nothing behind it, and the sources' case reads nine files."
+  }
+}

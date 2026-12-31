@@ -29,8 +29,11 @@ const _: () = assert!(BLOCK_BYTES.is_multiple_of(8));
 ///
 /// # Panics
 ///
-/// Where the bytes' words pass the address width: the reservation then asks for more than a
-/// buffer holds, in every build.
+/// Where `bytes`, rounded up to whole words of eight bytes, is above `isize::MAX`, the largest
+/// signed size: the reservation then asks for more than a buffer holds and panics with
+/// `capacity overflow`, in every build. A size above that bound whose rounding still fits the
+/// address width dies there as one whose rounding passes it does, which is reserved as the
+/// largest size the width holds. No plan the driver reads holds a class of either size.
 pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
     let first = splitmix(key);
     let whole = bytes.checked_next_multiple_of(8).unwrap_or(usize::MAX);

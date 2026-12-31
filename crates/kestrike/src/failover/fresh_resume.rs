@@ -4,15 +4,14 @@
 //!
 //! Invariants:
 //!
-//! - RESUME-UNFENCED: [`Fresh::resume`] issues its bump only after every term of `Fresh::admitted` passes, in
-//!   this order. The shard record has shared reach, names this host owner of this active volume at `E > 0`, and
-//!   has an empty checkpoint and an empty ancestry. The volume record names this shard or leaves its shard unset,
-//!   and [`poll::resumed`] returns [`Verdict::Continue`] for the two records and the control plane's listing. The
-//!   host-local record passes `bound_record`, which refuses a retained refusal. Page 0 of the shard's coverage
-//!   holds a fence whose generation is below the shard record's. The resume's own Report shows an unheld
-//!   reservation and either an empty registrant list or a single entry for the own pair. A term that refuses
-//!   returns its [`Hold`] before every store write, Register and Acquire, and the caller's restart refusal
-//!   stands.
+//! - RESUME-UNFENCED: [`Fresh::resume`] issues its bump only after every term of `Fresh::admitted` passes. The
+//!   shard record has shared reach, names this host owner of this active volume at `E > 0`, and has an empty
+//!   checkpoint and an empty ancestry. `foreign` returns `false` for the volume record, and [`poll::resumed`]
+//!   returns [`Verdict::Continue`] for the two records and the control plane's listing. The host-local record
+//!   passes `bound_record`, which refuses a retained refusal. Page 0 of the shard's coverage holds a fence whose
+//!   generation is below the shard record's, or a fence for which `seals` returns `true`. The resume's own Report
+//!   shows an unheld reservation and either an empty registrant list or a single entry for the own pair. A term
+//!   that refuses returns its [`Hold`] before every store write, Register and Acquire.
 //! - NoEpochReuse: the session comes from the acknowledged success of the resume's own bump, an exact-version
 //!   write against the shard record the admission read. A bump error ends the resume before Register and
 //!   Acquire with `flip` `None`.
@@ -24,9 +23,9 @@
 
 use super::{Activated, Check, Device, Fresh, LocalRecords, Refusals, Refused};
 use crate::failover::attachments::ControlPlane;
-use crate::failover::evidence::{NotSole, Registrant};
+use crate::failover::evidence::{Holding, NotSole, Registrant};
 use crate::failover::poll::{self, Contradiction, Reads, Verdict, contradiction};
-use crate::failover::reconcile::foreign;
+use crate::failover::reconcile::{foreign, seals};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     CoveragePage, CreationSource, Lineage, Reach, ShardRecord, VolumeRecord,
@@ -62,8 +61,24 @@ pub(crate) enum Hold {
     Fenced(u64),
     Report(Failed),
     Unparsed(NotSole),
-    /// The Report shows a holder, a second record of the own host ID or a registrant other than the own pair.
     Registrants,
+    /// The Report shows one holder.
+    Held,
+}
+
+impl Hold {
+    pub(crate) fn rerun(self) -> Option<Check> {
+        match self {
+            Self::Page(StoreError::Absent | StoreError::Codec(_)) => None,
+            Self::Records(error) | Self::Page(error) => Some(Check::Records(error)),
+            Self::Poll(Verdict::Unobserved) => Some(Check::Unobserved),
+            Self::Local(Local::Unreadable) => Some(Check::Local(Local::Unreadable)),
+            Self::Report(failed) => Some(Check::Report(failed)),
+            Self::Unparsed(refusal) if !refusal.observed() => Some(Check::NotSole(refusal)),
+            Self::Held => Some(Check::Restart),
+            _ => None,
+        }
+    }
 }
 
 struct Admitted {
@@ -164,10 +179,11 @@ impl Fresh {
             .read::<CoveragePage>(Key::Page(self.shard, 0))
             .map_err(Hold::Page)?;
         let fence = page.value().fence;
-        if fence >> 32 >= record.generation.get() {
+        let seal = seals(fence, record.generation.get());
+        if !seal && fence >> 32 >= record.generation.get() {
             return Err(Hold::Fenced(fence));
         }
-        if fence != 0 && !Session::is_activated(fence) {
+        if !seal && !Session::is_activated(fence) {
             return Err(Hold::Malformed);
         }
         let limits = Limits {
@@ -193,6 +209,9 @@ impl Fresh {
         ];
         let report = parse(self.limits, &bytes, &mut entries).map_err(Hold::Unparsed)?;
         let census = report.census(own, |_| false);
+        if matches!(report.holding(&self.bounds), Holding::One(_)) {
+            return Err(Hold::Held);
+        }
         let flagged = report.entries.iter().any(|entry| entry.holder);
         if flagged || !unheld_among_recorded(&report, &census, own, &self.bounds) {
             return Err(Hold::Registrants);
@@ -241,6 +260,7 @@ impl Fresh {
                     _ => refused,
                 })?;
         let volume = self.rebound(client, &record, committed.value())?;
+        self.look(device, &fenced, (volume.layout.units, &session))?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, &record)?;
         Ok(Activated::of(

@@ -34,7 +34,7 @@ use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::fencer::{Admitted, Connect};
 use crate::host::incarnation::{Begun, Single};
 use crate::host::link::Run;
-use crate::host::recover_reach_tests::{compared, mapped_at};
+use crate::host::recover_reach_tests::{admission_on, compared, mapped_at, past_the_wait};
 use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
@@ -95,7 +95,9 @@ impl ServingClock for FencerClock {
     }
 }
 
-pub(super) struct OwnerLocal(pub(super) Stored);
+pub(super) type Hold = Rc<Slot<bool>>;
+
+pub(super) struct OwnerLocal(pub(super) Stored, pub(super) Hold);
 
 impl LocalSource for OwnerLocal {
     fn local(&self) -> Result<LocalRecord, Local> {
@@ -120,13 +122,12 @@ impl LocalRecords for OwnerLocal {
 
 impl HoldSource for OwnerLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
-        Ok(false)
+        Ok(self.1.get())
     }
 
     fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        unreachable!(
-            "no hold stands in an owner's local record, and a restart releases a standing hold alone"
-        )
+        self.1.set(false);
+        Ok(())
     }
 }
 
@@ -303,7 +304,9 @@ where
     K: ControlPlane,
 {
     let (disk, control) = device(cell, pair);
-    let gone = super::ended::absent(cell.placement.volume, of.host) || unattached(cell, of.host);
+    let lost = cell.reach != Reach::Shared && cell.device != super::volumes::Device::Up;
+    let gone =
+        lost || super::ended::absent(cell.placement.volume, of.host) || unattached(cell, of.host);
     let connect = move || match gone {
         true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
         false => Ok((disk, pair)),
@@ -317,11 +320,11 @@ where
         ..mapped_at(cell.reach)
     };
     let _supplied = crate::storage::device::assume_supplies(mapped.kind);
+    let entry = mapped.clone();
+    let record = cell.local.0.clone().expect("the owner's local record");
     let single = Single {
         mapped,
-        admit: Box::new(|_| {
-            unreachable!("an owner of single reach restarts, and only a fresh sequence admits")
-        }),
+        admit: Box::new(move |_| Ok(admission_on(record.clone(), entry.clone()))),
     };
     let connect = Admitted(move |_| connect().map(|(disk, pair)| (disk, pair, compared())));
     let device = (connect, Some(single), control);
@@ -353,6 +356,12 @@ where
     let clock = OwnerClock {
         strategy: cell.world.strategy,
         now: Rc::clone(&now),
+    };
+    let clock: Box<dyn ServingClock> = Box::new(clock);
+    let unlabeled = cell.reach != Reach::Shared && cell.record_read().label.is_none();
+    let clock = match unlabeled {
+        true => past_the_wait(clock, control.clone()),
+        false => clock,
     };
     let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
@@ -435,7 +444,7 @@ where
             (&inputs, &fleet_instance, execution, vet),
             sources,
             device,
-            Box::new(clock),
+            clock,
             (&mut recovery, now_us),
             waiting,
         )
@@ -465,8 +474,13 @@ where
                 role,
                 unpublished,
                 unheld,
+                unrepaired,
                 ..
             } = *ended;
+            assert!(
+                unrepaired.is_none(),
+                "the fleet steps no park on a record that no host can complete on"
+            );
             cell.keep_unheld(of.host, unheld);
             assert!(
                 unpublished.is_none(),
@@ -610,7 +624,8 @@ where
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
     let shard = cell.placement.shard;
     let inputs = host::Inputs::new(shard, holder, cell.world.bounds, limits(), 4)
-        .expect("limits that agree with the bounds");
+        .expect("limits that agree with the bounds")
+        .stating(crate::storage::warm_sim::stated(&grounds.storage));
     let now = Rc::new(Slot::new(round * ROUND_US));
     let clock = OwnerClock {
         strategy: cell.world.strategy,
@@ -832,10 +847,17 @@ impl Fleet<'_> {
     /// bring-up rising. A takeover's [`Fleet::fence_committed`] already emitted the tenure's `Fenced` step, and `rise`
     /// asserts that the started tenure is that one; on every other path `rise` emits the step itself. Returns the
     /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker. A
-    /// bring-up refused there reaches no `host::incarnation::settle`: its setup left no owner for the fleet to
-    /// step, its fallback would keep the checkpoint with no store request, and its value drops with its custody,
-    /// as a crash drops one. The supervisor of the process reads its end under the setup's exit
-    /// ([`Fleet::note_exit`]).
+    /// bring-up refused there reaches no `host::incarnation::settle`: the arm notes the exit for the process's
+    /// supervisor ([`Fleet::note_exit`]) and drops the value, a stated limit of the fleet. The one refusal that
+    /// the fleet's cases and scenarios reach is a tenure whose record handle a plant withholds
+    /// ([`Plant::RenewalWithheld`](super::Plant)): it ends `Held` with the bare driver in custody, as a facade
+    /// already issued, a refused attach shape and a refused attach end a fault. For that refusal the
+    /// product's settlement keeps the checkpoint with no store request and returns the driver as it came, so the
+    /// settled refusal would read the same in every history. The limit leaves unshown what the product does
+    /// behind a setup fault, which none of them reaches: the final status `host::serve::bring_up` hands over
+    /// ahead of the settlement, which this arm does not build, and the drain of a volume or the teardown of an
+    /// owner that a refused registration, owner start, start of the body checks or coverage install leaves in
+    /// custody. A scenario that reaches a setup fault brings that status and that release with it.
     ///
     /// # Panics
     ///
@@ -859,15 +881,22 @@ impl Fleet<'_> {
             "a fleet's owner rises under inline recovery"
         );
         let gate = HostGate::qualified();
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
         let clock = match self.clock_clear == Some(at) && tenure.warm().is_some() {
             true => crate::storage::portable::scripted::ScriptedClock::untrusted(),
-            false => crate::storage::portable::scripted::ScriptedClock::trusted(),
+            false => {
+                use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+                let (clock, readings) = ScriptedClock::with_script();
+                let earliest = TEST_EARLIEST + self.clock_ahead_ns;
+                readings.trusted(earliest, earliest + 2_000_000);
+                clock
+            }
         };
         let attachment = host::Attachment {
             storage: &grounds.storage,
             clock,
             depth: DEPTH,
+            grant: crate::storage::HostGrant::UNSTATED,
             tick: TICK,
         };
         let entries = entries();
@@ -881,6 +910,7 @@ impl Fleet<'_> {
             },
             transport: Mux::new(vec![owner_end]),
             receive: &pools.receive,
+            body_check_cpus: Vec::new(),
         };
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
@@ -1058,9 +1088,7 @@ impl Fleet<'_> {
                 cell.marked_tenure(tenure, &record),
             );
             let here = live[at].as_ref().filter(|serving| serving.tenure == tenure);
-            let rising = here.is_some_and(|serving| {
-                serving.rising.is_some() || serving.owner.readiness().initializing()
-            });
+            let rising = here.is_some_and(rises_on);
             let risen = here
                 .is_some_and(|serving| matches!(serving.risen, Some(host::serve::Rising::Live)));
             let fenced = ended && (marked || late || !rising);
@@ -1078,7 +1106,7 @@ impl Fleet<'_> {
                 continue;
             };
             if !opened {
-                if serving.rising.is_some() || serving.owner.readiness().initializing() {
+                if rises_on(serving) {
                     if late {
                         return Err(self.stalled(Some(at), "the bootstrap"));
                     }
@@ -1140,7 +1168,8 @@ impl Fleet<'_> {
         // fresh activation's tenure, or, where a crash dropped that tenure before it served, the restart's or the
         // takeover's that followed. The replacement's record names no checkpoint until a tenure of it publishes
         // one, so that first tenure carries no warm source and attached cold.
-        if std::mem::take(&mut self.cells[at].cold_start_due) {
+        let cold = std::mem::take(&mut self.cells[at].cold_start_due);
+        if cold {
             self.volumes.cold.push(self.cells[at].placement.shard.get());
         }
         // The member of a returning host's restart and the attempts its restart read, for the return's accounting.
@@ -1207,17 +1236,26 @@ impl Fleet<'_> {
                 None
             }
         };
+        if cold && self.cells[at].reach != Reach::Shared {
+            self.refill(live, at)?;
+        }
         // A tenure that serves over a volume that is up closes the cell's stall window, whichever of a restart, a
         // takeover or a first activation brought it up: the host loop runs a queued takeover ahead of the restart a
         // cleared stall queued, and that restart then finds its owner serving and runs nothing.
         if self.cells[at].device == super::volumes::Device::Up {
             self.close_stall(self.cells[at].placement.shard);
+            self.close_fault(self.cells[at].placement.shard);
         }
         if let Some((member, from)) = returned {
             self.restart_served(live, at, member, (tenure, from));
         }
         Ok(())
     }
+}
+
+fn rises_on(serving: &super::Serving<'_>) -> bool {
+    let short = matches!(serving.risen, Some(host::serve::Rising::Short(_)));
+    serving.rising.is_some() || (serving.owner.readiness().initializing() && !short)
 }
 
 /// One extended Report issued as `pair` through a fencer over the host's device double on `cell`, on the arena and
@@ -1364,6 +1402,10 @@ impl<S: Store> Store for AckLogged<'_, S> {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// A store that keeps the first value a read of each key returned. A standby wait's client reads through it above
@@ -1404,6 +1446,10 @@ impl<S: Store> Store for Returning<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1460,6 +1506,10 @@ impl<S: Store> Store for Fencing<S> {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// A store that lists the key of each read whose returned value fails the rule `Client::fetch` applies to a volume
@@ -1507,6 +1557,10 @@ impl<S: Store> Store for Decoding<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

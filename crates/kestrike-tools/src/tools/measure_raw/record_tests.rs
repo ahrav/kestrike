@@ -1,7 +1,9 @@
 use super::super::inputs::tests::{COMMIT, complete, read};
 use super::*;
+use crate::measure::fio;
 
 const DEVICE: &str = "/dev/nvme1n1";
+const WORD: &str = "/proc/self/fd/0/9";
 const SAMPLES: &[u8] = b"fio: bs_unaligned may not work with raw io\n{\n  \"fio version\" : \"fio-3.32\",\n  \"jobs\" : []\n}\n";
 
 fn digits(digit: &str) -> String {
@@ -10,12 +12,12 @@ fn digits(digit: &str) -> String {
 
 fn device() -> String {
     format!(
-        "{{\"path\": \"{DEVICE}\", \"word\": \"{DEVICE}\", \"dev\": 5, \"ino\": 77, \"rdev\": \
+        "{{\"path\": \"{DEVICE}\", \"word\": \"{WORD}\", \"dev\": 5, \"ino\": 77, \"rdev\": \
          66305, \"type\": \"block\", \"length\": 1073741824}}"
     )
 }
 
-const COMMAND: &str = "[\"/usr/bin/fio\", \"--filename=/dev/nvme1n1\", \"--size=1073741824\", \
+const COMMAND: &str = "[\"/usr/bin/fio\", \"--filename=/proc/self/fd/0/9\", \"--size=1073741824\", \
                        \"--output-format=json\", \"--output=./cell-samples\", \"./cell-job\"]";
 
 fn golden() -> Workload {
@@ -215,8 +217,8 @@ fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
         (COMMAND, "[]", unbound),
         ("[\"/usr/bin/fio\", ", "[\"/usr/bin/fio2\", ", unbound),
         (
-            "\"--filename=/dev/nvme1n1\"",
-            "\"--filename=/dev/nvme2n1\"",
+            "\"--filename=/proc/self/fd/0/9\"",
+            "\"--filename=/proc/self/fd/0/8\"",
             unbound,
         ),
         ("\"--size=1073741824\"", "\"--size=1073741825\"", unbound),
@@ -233,14 +235,15 @@ fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
         ("\"./cell-job\"]", "\"./cell-other\"]", unbound),
         ("\"./cell-job\"]", "\"./cell-job\", \"--loops=2\"]", unbound),
         (
-            "\"path\": \"/dev/nvme1n1\", \"word\": \"/dev/nvme1n1\"",
-            "\"path\": \"/dev/nvme2n1\", \"word\": \"/dev/nvme2n1\"",
+            "\"path\": \"/dev/nvme1n1\"",
+            "\"path\": \"/dev/nvme2n1\"",
             "the receipt is of the device \"/dev/nvme2n1\", not of KESTRIKE_CELL_DEVICE",
         ),
         (
+            "\"word\": \"/proc/self/fd/0/9\"",
             "\"word\": \"/dev/nvme1n1\"",
-            "\"word\": \"/dev/nvme1\"",
-            "the receipt's device.word is not the word of its device.path",
+            "the receipt's device.word \"/dev/nvme1n1\" is no /proc/self/fd/0/N of a descriptor \
+             number N",
         ),
         (
             "\"ino\": 77",
@@ -284,6 +287,14 @@ fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
     assert_eq!(
         refused(&receipt(&digits("d"))),
         "the receipt is of another output than the samples read"
+    );
+    let padded = good.replace("/proc/self/fd/0/9", "/proc/self/fd/0/09");
+    assert_eq!(padded.matches("/proc/self/fd/0/09").count(), 2);
+    assert_eq!(
+        refused(&padded),
+        "the receipt's device.word \"/proc/self/fd/0/09\" is no /proc/self/fd/0/N of a descriptor \
+         number N",
+        "a receipt whose command names its word is held to the word's one spelling"
     );
     let golden = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json"),
@@ -525,17 +536,17 @@ fn samples_that_name_another_device_than_the_receipt_s_word_leave_the_receipt_un
              \"{name}\"\n  }},\n  \"jobs\" : []\n}}\n"
         )
     };
-    let own = named(DEVICE);
+    let own = named(WORD);
     let (kept, refusal) = collected(own.as_bytes(), &receipt(&sha256::hex(own.as_bytes())));
     assert_eq!(refusal, Ok(()));
     assert!(kept.receipt.is_some());
-    let other = named("/dev/nvme2n1");
+    let other = named("/proc/self/fd/0/8");
     let digest = sha256::hex(other.as_bytes());
     let (kept, refusal) = collected(other.as_bytes(), &receipt(&digest));
     assert_eq!(
         refusal,
         Err(
-            "the samples' global file name \"/dev/nvme2n1\" is not the receipt's device word"
+            "the samples' global file name \"/proc/self/fd/0/8\" is not the receipt's device word"
                 .to_owned()
         )
     );

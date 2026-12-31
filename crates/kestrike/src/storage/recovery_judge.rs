@@ -28,12 +28,17 @@
 //! - NO-PANIC: no decoder, replay, encoder or sealer panics over the image or the copy. A panic leaves the judge with
 //!   no verdict.
 //!
-//! ENCODES-BACK excepts one field, the spare entry of a unit's chunk table. A sealer writes it as zero and a reader
+//! ENCODES-BACK excepts the spare entry of a unit's chunk table. A sealer writes it as zero and a reader
 //! checks it by the header crc alone, as the case `the_reader_accepts_a_resealed_nonzero_tail` of `record::fuzz_tests`
 //! states, so a unit that holds another value there under its header crc is whole and no damage. For such a unit the
 //! sealer's own entry has to be zero under a header crc that holds. The comparison then takes that entry from the
 //! accepted unit and the header crc over it from the judge's own checksum. A unit that differs from the stored one in
 //! no other field is held to ENTRIES-OF-THE-STORED-IMAGE as a damaged one is.
+//!
+//! ENCODES-BACK treats unit 0's eviction-hand slot and session as exceptions. The reader accepts every slot of 32
+//! bits and every session. For a unit 0 that records a value other than zero in either field, both fields of the
+//! encoding have to be zero. The comparison then takes both from the accepted unit and the unit's three checksums
+//! from the judge's own computation.
 //!
 //! The entries that ENTRIES-OF-THE-STORED-IMAGE expects are the literals of `recovery::stored_generation_tests` and
 //! `recovery::sector_tests`, the cases that hold the stored generations. The limits, the layouts, the unit header's
@@ -65,6 +70,15 @@ const SPARE: usize = 112;
 const SLOT_FORM: std::ops::Range<usize> = HEADER + 20..HEADER + 24;
 const COMPACT_FORM: u32 = 1;
 
+/// Unit 0 of a slot sets `STATES_HAND` in the word at `STATED` when it records an eviction hand.
+const STATED: usize = HEADER + 24;
+const STATES_HAND: u64 = 2;
+
+/// Unit 0 of a slot holds the hand's slot in the word at `HAND_SLOT` and the session that set the hand at
+/// `HAND_SESSION`.
+const HAND_SLOT: usize = HEADER + 48;
+const HAND_SESSION: std::ops::Range<usize> = HEADER + 56..HEADER + 64;
+
 /// Where a unit stores each of its checksums, and the judge's own computation of it. The header's covers the other
 /// two, so it is written last.
 const CHECKSUMS: [(usize, Checksum); 3] = [(108, chunk_crc), (104, context_crc), HEADER_CRC];
@@ -80,6 +94,8 @@ const LIMITS: LoadLimits = LoadLimits {
     slot_count: 1 << 10,
     n_max: 1 << 10,
     record_chunk_len: 8192,
+    extents: super::geometry::EXTENT_LIMIT as usize,
+    tails: false,
 };
 
 const FOREIGN: &str =
@@ -89,19 +105,30 @@ const BLOCK: &str = "an accepted journal block sealed again differs from its byt
 const SLOT: &str = "an accepted slot of the written form encoded again differs from its bytes";
 const COMPACT: &str = "an accepted slot of the compact form loads other entries than its encoding";
 
-/// `Stated` preserves `load.pair` when the encoder re-encodes an accepted slot's entries.
-struct Stated<'e>(&'e [CaptureEntry], Option<KeyPair>);
+/// `Stated` supplies the encoder with an accepted slot's `entries`, the read mark of each in `marks`, the key pair
+/// that the slot's unit 0 records, and in `hand` whether that unit records a hand.
+struct Stated<'e> {
+    entries: &'e [CaptureEntry],
+    marks: &'e [bool],
+    pair: Option<KeyPair>,
+    hand: bool,
+}
 
 impl Members for Stated<'_> {
     fn members(
         &self,
-        each: impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
+        mut each: impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
     ) -> Result<(), EncodeRefusal> {
-        self.0.members(each)
+        let mut marks = self.marks.iter().copied();
+        (self.entries).members(|member| each(member.marked(marks.next().unwrap_or(false))))
     }
 
     fn pair(&self) -> Option<KeyPair> {
-        self.1
+        self.pair
+    }
+
+    fn states_marks(&self) -> bool {
+        self.hand
     }
 }
 
@@ -464,7 +491,7 @@ impl Generation {
             *into = *unit(bytes, (lsn - first.lsn) as usize);
             true
         };
-        let bounds = (&prefix, &LIMITS);
+        let bounds = (&prefix, &LIMITS, None);
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)
@@ -480,21 +507,39 @@ impl Generation {
                 let Some(entries) = accepted(&load) else {
                     return Ok(());
                 };
-                let stated = Stated(&entries, load.pair);
+                let (marks, hand) = (marks(&load), stated_hand(unit(bytes, 0)));
+                let stated = Stated {
+                    entries: &entries,
+                    marks: &marks,
+                    pair: load.pair,
+                    hand: hand.is_some(),
+                };
                 let members = (&stated, Counted::of(&entries));
                 let (write, units) = ((crc, self.write), self.units() as u32);
                 // The encode fills buffers that hold other bytes, so a byte it leaves unwritten differs.
                 let mut kept = vec![Box::new([!0; UNIT_LEN]); units as usize];
                 let encoded = encode_counted(write, checkpoint, members, units, &mut kept)
                     .expect("a slot holds the entries it loads");
-                let encoded = flat(&encoded);
+                let mut encoded = flat(&encoded);
                 // A slot that mixes forms is refused, so unit 0 speaks for it. The compact form alone need not encode
                 // back to its bytes.
                 if bytes[SLOT_FORM] != COMPACT_FORM.to_le_bytes() {
+                    let other = hand.filter(|&stated| stated != (0, 0));
+                    if let Some((slot, session)) = other {
+                        let first = &mut encoded.as_chunks_mut::<UNIT_LEN>().0[0];
+                        if first[HAND_SLOT..HAND_SESSION.end] != [0; 16] {
+                            return Err(SLOT);
+                        }
+                        first[HAND_SLOT..HAND_SLOT + 8]
+                            .copy_from_slice(&u64::from(slot).to_le_bytes());
+                        first[HAND_SESSION].copy_from_slice(&session.to_le_bytes());
+                        CHECKSUMS.into_iter().for_each(|crc| write_crc(first, crc));
+                    }
                     return held(seals_to(&encoded, bytes), SLOT);
                 }
-                let again = accepted(&self.loaded(checkpoint, &encoded));
-                held(again == Some(entries), COMPACT)
+                let again = self.loaded(checkpoint, &encoded);
+                let same = accepted(&again) == Some(entries) && self::marks(&again) == marks;
+                held(same, COMPACT)
             }
             Format::Blocks(first) => (0..self.units()).try_for_each(|at| {
                 let (block, mut opened) = (nth(first, at), *unit(bytes, at));
@@ -504,7 +549,10 @@ impl Generation {
                 };
                 // As for a slot, the sealer fills a buffer that holds other bytes.
                 let mut again = [!0; UNIT_LEN];
-                delta::seal_under(crc, self.write, block, &packed(&parts), &mut again);
+                let mut payload = packed(&parts);
+                let named = delta::command(block.lsn, unit(bytes, at));
+                delta::restate(&mut payload, block.lsn - named);
+                delta::seal_under(crc, self.write, block, &payload, &mut again);
                 held(seals_to(&again, unit(bytes, at)), BLOCK)
             }),
         }
@@ -599,7 +647,7 @@ fn installed(load: &SlotLoad) -> Option<Vec<CaptureEntry>> {
         version: loaded.identity.version,
         deadline_ns: loaded.deadline_ns,
         lifetime_ms: loaded.lifetime_ms,
-        tail: loaded.tail,
+        tail: loaded.tail(),
         extents: extents.to_vec(),
     };
     let chunks = load.shards.iter().flatten();
@@ -607,10 +655,28 @@ fn installed(load: &SlotLoad) -> Option<Vec<CaptureEntry>> {
     installs.then(|| chunks.flat_map(|chunk| chunk.placed().map(entry)).collect())
 }
 
+/// `marks` returns read marks in the same order as the entries from `accepted(&load)`.
+fn marks(load: &SlotLoad) -> Vec<bool> {
+    let chunks = load.shards.iter().flatten();
+    (chunks.flat_map(|chunk| chunk.placed()))
+        .map(|(_, loaded, _)| loaded.visited())
+        .collect()
+}
+
+/// `stated_hand` returns the slot and the session of the hand that `first`, unit 0 of a slot, records, and `None`
+/// when `STATES_HAND` is clear.
+fn stated_hand(first: &[u8; UNIT_LEN]) -> Option<(u32, u64)> {
+    let word = |at: usize| u64::from_le_bytes(first[at..at + 8].try_into().unwrap());
+    (word(STATED) & STATES_HAND != 0).then(|| (word(HAND_SLOT) as u32, word(HAND_SESSION.start)))
+}
+
 /// The payload that holds `parts`: the first part's sequence, the count, then each part's header and body. The body of
 /// a part that is one whole record is the encoding of what it decodes to; every other body is its own bytes.
 fn packed(parts: &[Part]) -> Vec<u8> {
-    let mut payload = parts[0].0.seq.to_le_bytes().to_vec();
+    let mut payload = match parts.first() {
+        Some((head, _)) => head.seq.to_le_bytes().to_vec(),
+        None => delta::PAD_MARK.to_vec(),
+    };
     payload.extend_from_slice(&(parts.len() as u16).to_le_bytes());
     for (head, body) in parts {
         payload.extend_from_slice(&[head.kind, 0]);
@@ -620,7 +686,12 @@ fn packed(parts: &[Part]) -> Vec<u8> {
         payload.extend_from_slice(&head.count.to_le_bytes());
         let whole = (head.count == 1).then(|| Record::decode(head.kind, body));
         match whole.flatten() {
-            Some(record) => changed(&record).write(&mut payload),
+            Some(Record::Move(moved)) => moved.write(&mut payload),
+            Some(record) => {
+                changed(&record).write(&mut payload);
+                let place = delta::place_of(head.kind, body).map(u64::to_le_bytes);
+                payload.extend(place.into_iter().flatten());
+            }
             None => payload.extend_from_slice(body),
         }
     }
@@ -632,8 +703,13 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
+        Record::Move(_) => (None, None),
     };
-    Change { removed, inserted }
+    Change {
+        removed,
+        inserted,
+        place: None,
+    }
 }
 
 #[cfg(test)]

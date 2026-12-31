@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-a-capped-fence-holds-an-admission-a-retry-and-a-delivery",
+  "kind": "contract-change",
+  "changed": "The wording of one clause of the obligation record deploy-gate-admission-grading-and-halts, with no change of code. The clause said that a capped shard is refused NoStandby \"at an admission alone\". Gate::check_in_place asks standby_ready for a first admission, for the retry that Gate::retry derives and for Gate::deliverable, so a retry and a delivery of an action of that shard's owner are refused NoStandby while the cap stands as well; the grade of an admitted action and standby_writes are the readings that count the row's enrolled standby. The clause read \"refused NoStandby at an admission alone, by standby_ready\". It reads \"refused NoStandby at an admission, a retry and a delivery, by standby_ready\". Every other word stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "Its invariant now names the three callers of standby_ready that crates/kestrike/src/failover/rollout/gate.rs holds: Gate::check, the retry inside Gate::check_in_place and Gate::deliverable. The listed case failover::rollout::tests::gate::a_restart_that_completes_while_its_shard_s_fence_is_capped_is_verified_and_halts_nothing holds the grade's half, and failover::zone_loop::tests::takeover_fence::a_handoff_is_refused_no_standby_while_the_owner_s_fence_has_no_row_for_its_mark the admission's. LIMITS: no case plays a retry or a delivery under a cap; the record's earlier words \"on a retry and on a delivery (Gate::deliverable) as on a first admission\" state the shared check for every refusal of Gate::check_in_place."
+  }
+}

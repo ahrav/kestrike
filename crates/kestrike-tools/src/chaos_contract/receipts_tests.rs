@@ -19,8 +19,11 @@ fn record(status: &str, refused: &str, output: &str) -> Object {
     ))
 }
 
+/// A command that exited has a status from 0 to 255, and a refused probe exits with another
+/// status than 0. So an `exit_status` from 1 to 255 alone is a refused probe's: a negative number
+/// or one above 255 is the status of no command that exited.
 #[test]
-fn a_probe_record_refuses_with_any_integer_status_but_zero_and_no_boolean() {
+fn a_probe_record_refuses_with_an_integer_status_from_1_to_255_alone_and_no_boolean() {
     let mut checker = Checker::new(Object::new(), Arguments::default());
     checker.set_clock(fixed);
     let wanted = object(r#"{"expect": "denied"}"#);
@@ -30,9 +33,11 @@ fn a_probe_record_refuses_with_any_integer_status_but_zero_and_no_boolean() {
             .expect("no refusal")
     };
     assert!(refused("1"));
-    assert!(refused("-1"));
-    assert!(refused("123456789012345678901234567890"));
+    assert!(refused("255"));
     assert!(!refused("0"));
+    assert!(!refused("-1"));
+    assert!(!refused("256"));
+    assert!(!refused("123456789012345678901234567890"));
     assert!(!refused("true"));
     assert!(!refused("1.0"));
     assert!(!refused("\"1\""));

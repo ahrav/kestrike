@@ -295,7 +295,8 @@ fn negative_control_an_empty_coverage_behind_the_clear_admits_the_covered_fill()
 }
 
 #[test]
-fn a_coverage_past_the_room_opens_cold_and_each_acknowledged_invalidation_bars_its_fill() {
+fn a_restart_over_64_acknowledged_invalidations_loads_warm_at_the_least_budget_of_an_empty_coverage()
+ {
     let volume: Fixture = warm_volume;
     let warm = least(volume, Open::Loads);
     assert_eq!(open(volume, warm), Open::Loads, "an empty coverage");
@@ -303,27 +304,62 @@ fn a_coverage_past_the_room_opens_cold_and_each_acknowledged_invalidation_bars_i
     for n in 5..=68 {
         acknowledged_invalidation(&store, object_key(n));
     }
-    let before = shard_now(&store);
-    let world = (store.clone(), media.clone());
-    let barred = under(warm, || {
-        a_prior_invalidation_blocks_a_later_fill(world, ColdCoverage::Fenced)
-    });
-    assert_eq!(barred, Ok(()));
-    assert_eq!(shard_now(&store), cleared(before, before.attempts + 2));
+    let named = shard_now(&store).checkpoint;
     let world = (&store, &own_holds(), &media);
-    let excluded = under(warm, || {
+    let (installed, excluded) = under(warm, || {
         incarnation(world, |brought, _, _, _| {
             let Ok(owner) = brought else {
-                panic!("the restart behind the cold open ended short of Live");
+                panic!("the restart over the invalidations ended short of Live");
             };
+            let installed = owner.recovery_report().warm.installed;
             let fencing = owner.coverage_mut().expect("the installed fencing");
             assert!(fencing.admits(&object_key(3), CacheVersion(0)));
             let refused = |n: &u8| !fencing.admits(&object_key(*n), CacheVersion(0));
-            (5..=68u8).filter(refused).count()
+            (installed, (5..=68u8).filter(refused).count())
         })
     });
+    assert!(installed > 0, "the load installs the checkpoint's entries");
     assert_eq!(excluded, 64, "each acknowledged invalidation bars its fill");
-    assert_eq!(shard_now(&store), cleared(before, before.attempts + 3));
+    assert!(named.is_some() && shard_now(&store).checkpoint == named);
+}
+
+#[test]
+fn a_takeover_over_64_acknowledged_invalidations_loads_warm_at_the_least_budget_of_an_empty_coverage()
+ {
+    let volume: Fixture = warm_volume;
+    let warm = least(volume, Open::Loads);
+    let (store, media) = volume();
+    for n in 5..=68 {
+        acknowledged_invalidation(&store, object_key(n));
+    }
+    let world = (&store, &own_holds(), &media);
+    let seeded = shard_now(&store);
+    let successor = seeded.standby.expect("the named standby");
+    let mut standby = client(&store);
+    let key = Key::Shard(seeded.shard);
+    let current = standby.read::<ShardRecord>(key).expect("the record");
+    let taken = standby.take_over(&current, Target::of(current.value()), successor);
+    assert!(taken.is_ok(), "the takeover");
+    let named = shard_now(&store).checkpoint;
+    let taker = Run {
+        identity: Identity::standby(),
+        ..Run::owner()
+    };
+    let (installed, excluded) = under(warm, || {
+        let restarting = &mut client(&store);
+        incarnation_through(world, restarting, taker, |brought, _, _, _, _| {
+            let Ok(owner) = brought else {
+                panic!("the standby's incarnation ended short of Live");
+            };
+            let installed = owner.recovery_report().warm.installed;
+            let fencing = owner.coverage_mut().expect("the installed fencing");
+            let refused = |n: &u8| !fencing.admits(&object_key(*n), CacheVersion(0));
+            (installed, (5..=68u8).filter(refused).count())
+        })
+    });
+    assert!(installed > 0, "the load installs the checkpoint's entries");
+    assert_eq!(excluded, 64, "each acknowledged invalidation bars its fill");
+    assert!(named.is_some() && shard_now(&store).checkpoint == named);
 }
 
 #[test]

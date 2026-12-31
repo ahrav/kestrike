@@ -197,12 +197,7 @@ fn a_start_holds_its_state_path_to_the_one_directory_its_two_paths_share() {
         private_dir(&other);
         plant_in(&other, "later");
         let mappings = client.state.join("mappings");
-        let key_file = client.root.join("principal.key");
-        let changed = [
-            ("--mappings", mappings.to_str().unwrap()),
-            ("--key-file", key_file.to_str().unwrap()),
-        ];
-        client.start = start_with(step, &link, ROUTED, &changed).1;
+        client.start = Client::start_in(&client.root, step, &link, &mappings).1;
         client.went_on(&client.admit(DEADLINE), step);
         client.plant();
         let (named, target) = (link.clone(), other.clone());
@@ -339,6 +334,69 @@ fn a_start_reads_its_key_file_in_the_directory_its_walk_judged() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_start_reads_no_key_file_where_its_walk_holds_no_directory() {
+    let root = private_scratch("key-unheld");
+    let key = |path: &Path| {
+        let changed = [("--key-file", path.to_str().unwrap())];
+        let start = start_with("serve", &root.join("state"), ROUTED, &changed).1;
+        let loaded = credential_of(&start).map(|loaded| *loaded.key.bytes());
+        WALKED.set(None);
+        loaded
+    };
+    let unopened = Err("--key-file: File(Open)".to_owned());
+
+    let (keys, other) = (root.join("keys"), root.join("other"));
+    private_dir(&other);
+    key_file(&other, &format!("3089={}\n", "6c".repeat(32)));
+    let mut plain = std::fs::OpenOptions::new();
+    plain.write(true).create_new(true).mode(0o600);
+    plain.open(&keys).unwrap();
+    let path = keys.join("principal.key");
+    let spelled = |name: &str| PathBuf::from(format!("{}/{name}", keys.display()));
+    assert_eq!(key(&path), unopened, "a file where the directory stands");
+    let past = spelled("principal.key/");
+    assert_eq!(
+        key(&past),
+        unopened,
+        "a file there, and a name spelled past"
+    );
+    let (from, to, aside) = (other.clone(), keys.clone(), root.join("aside"));
+    behind_the_walk_of(&keys, move || {
+        std::fs::rename(&to, &aside).unwrap();
+        std::fs::rename(&from, &to).unwrap();
+    });
+    assert_eq!(key(&path), unopened, "a directory in the file's place");
+
+    for declined in [path.clone(), spelled("")] {
+        UNFOLLOWED.set(Some(libc::ELOOP));
+        assert_eq!(key(&declined), unopened, "{declined:?}: a declined lookup");
+        assert_eq!(UNFOLLOWED.take(), None, "the start made its lookup");
+    }
+    assert_eq!(key(&path), Ok([0x6C; 32]), "the path's own key");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_key_file_path_spelled_past_its_name_names_no_regular_file() {
+    let root = private_scratch("key-spelled");
+    let keys = root.join("keys");
+    private_dir(&keys);
+    let path = key_file(&keys, &format!("3089={}\n", "6b".repeat(32)));
+    let key = |path: &Path| {
+        let changed = [("--key-file", path.to_str().unwrap())];
+        let start = start_with("serve", &root.join("state"), ROUTED, &changed).1;
+        credential_of(&start).map(|loaded| *loaded.key.bytes())
+    };
+    for name in ["principal.key/", "principal.key/.", "absent/", "..", ""] {
+        let spelled = PathBuf::from(format!("{}/{name}", keys.display()));
+        let refused = Err("--key-file: File(Kind)".to_owned());
+        assert_eq!(key(&spelled), refused, "{spelled:?}");
+    }
+    assert_eq!(key(&path), Ok([0x6B; 32]), "the file by its name");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn heard_by<T>(step: impl FnOnce() -> T) -> (T, Vec<String>) {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let listener = Rc::clone(&heard);
@@ -363,11 +421,11 @@ fn a_stop_reads_the_records_of_the_directory_its_walk_judged() {
         let served = |directory: &Path| {
             private_dir(directory);
             let ready = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst=2048kB:10,1048576kB:0\nsecond=2048kB:6,1048576kB:0\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
-            std::fs::write(directory.join("ready"), ready).unwrap();
+            crate::bind::fixture::record_at(directory.join("ready"), ready).unwrap();
         };
         let ended = |directory: &Path| {
             private_dir(directory);
-            std::fs::write(directory.join("end"), "format=1\n").unwrap();
+            crate::bind::fixture::record_at(directory.join("end"), "format=1\n").unwrap();
         };
         let unended = "the state directory holds no whole end record: none stands";
         let stood = "an end record stood ahead of the stop's words: no served start was up";
@@ -409,7 +467,7 @@ fn a_stop_reads_the_records_of_the_directory_its_walk_judged() {
         assert_eq!(stop_of(&link), answer(stood), "the link's own answer");
 
         let file = root.join("file");
-        std::fs::write(&file, "").unwrap();
+        crate::bind::fixture::record_at(&file, "").unwrap();
         let unheld = "--state: Not a directory (os error 20)";
         assert_eq!(stop_of(&file), answer(unheld), "a regular file");
         UNFOLLOWED.set(Some(libc::ELOOP));
@@ -539,7 +597,7 @@ fn a_path_that_names_a_regular_file_keeps_each_step_s_refusal() {
     let _live = Live::enter();
     let client = Client::new("serve", false);
     std::fs::remove_dir(&client.bound).unwrap();
-    std::fs::write(&client.bound, "").unwrap();
+    crate::bind::fixture::record_at(&client.bound, "").unwrap();
     let file = &client.bound;
     let unheld = "Not a directory (os error 20)";
 
@@ -688,17 +746,22 @@ fn unread_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
     real_unless_file(held, Err(std::io::Error::from_raw_os_error(libc::EIO)))
 }
 
+fn served_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
+    real_unless_file(held, Ok(0x6969))
+}
+
 const PROC: &str =
     "is an entry of a proc file system, which reads as another file to another process";
 const UNREAD: &str = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
+const SERVED: &str = "is to stand on a local file system type: its file system's type reads 0x6969";
 
-/// The mappings path passes the name check, so each refusal tests the file-system type check on the pinned file.
 #[test]
 fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     let _live = Live::enter();
     for (reader, rule) in [
         (proc_for_a_file as Reader, PROC),
         (unread_for_a_file, UNREAD),
+        (served_for_a_file, SERVED),
     ] {
         let client = Client::new("serve", false);
         let entry = client.bound.join("mappings");
@@ -714,6 +777,12 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
         };
         let stood = files(&client.state);
         assert!(!stood.is_empty(), "premise: an earlier start's records");
+        let locks = || [&client.state, &client.bound].map(|held| held.join("bind.lock").exists());
+        assert_eq!(
+            locks(),
+            [false; 2],
+            "premise: a fresh client holds no lock file"
+        );
         let judged = Rc::new(std::cell::Cell::new(false));
         let asked = Rc::clone(&judged);
         super::super::hosted::JUDGED.set(Some(Box::new(move |_: &std::fs::Metadata| {
@@ -730,6 +799,11 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
             "{rule}: the records stand"
         );
         assert!(!judged.get(), "{rule}: the file was not opened for data");
+        assert_eq!(
+            locks(),
+            [true; 2],
+            "{rule}: the refused start left both lock files, so its refusal came behind the lock step"
+        );
         assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
         let (_locks, given, _) = admit().expect("the control: the pin's own type");
         assert_eq!(given, inventory, "the control decodes the pinned file");
@@ -743,16 +817,23 @@ fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     for (reader, rule) in [
         (proc_for_a_file as Reader, PROC),
         (unread_for_a_file, UNREAD),
+        (served_for_a_file, SERVED),
     ] {
         let client = Client::new("serve", false);
         let config = client.start.hosted(&credential());
         let entry = client.bound.join("mappings");
         let inventory = mappings(false);
         inventory.write(&entry).unwrap();
+        let lock = client.bound.join("bind.lock");
+        assert!(!lock.exists(), "premise: a fresh client holds no lock file");
         crate::bind::STAND_IN_TYPE.set(Some(reader));
         let refused = linked_start(&config).map(drop);
         crate::bind::STAND_IN_TYPE.set(None);
         assert_eq!(refused, Err(format!("{entry:?} {rule}")));
+        assert!(
+            lock.exists(),
+            "{rule}: the refused start left the lock file, so its refusal came behind the lock step"
+        );
         assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
         let rig = linked_start(&config).expect("the control: the pin's own type");
         assert_eq!(

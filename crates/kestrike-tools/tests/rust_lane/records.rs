@@ -1,14 +1,17 @@
 //! The cases start the lane in the checkout under the stand-ins of [`Lane`], and each asserts the
-//! exit and the evidence of a lane that fails ahead of the lock check behind the dispatch.
+//! exit and the evidence of a lane that fails ahead of the lock check behind the dispatch. The case of
+//! the mount check runs that function of the lane script alone.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::{executable, shell_word};
+use crate::rust_lane_deadline::{cut, lane_script};
 
-use super::Lane;
+use super::{Lane, MOUNT_LISTS};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -41,8 +44,9 @@ fn unguarded_command_failure_writes_evidence() {
 }
 
 /// `preflight` under a `bin/pkg-config` that prints a diagnostic, or an empty line, and exits 1:
-/// each row checks for exit 1, `DPDK metadata unavailable in <pkgconfig path>` and the diagnostic
-/// in `evidence/failure.txt`, and a `- red: ` entry in `summary.md`.
+/// each row checks for exit 1, `DPDK metadata unavailable in <pkgconfig path>` and the line of
+/// the tool's word `answer` in `evidence/failure.txt`, which names the lane's first query and its
+/// exit status and holds the diagnostic behind them, and a `- red: ` entry in `summary.md`.
 #[test]
 fn pin_discovery_failure_writes_evidence() {
     let lane = Lane::new();
@@ -65,10 +69,19 @@ fn pin_discovery_failure_writes_evidence() {
         assert!(failure.contains(diagnostic), "{diagnostic:?}: {failure}");
         // Both rows write to the same `failure.txt` and `summary.md`, and the empty diagnostic is
         // contained in any text, so the exact comparisons tie each row to its own records.
-        assert_eq!(failure, format!("{reason}: {diagnostic}\n"));
+        let said = if diagnostic.is_empty() {
+            String::new()
+        } else {
+            format!(": {diagnostic}")
+        };
+        let reason = format!(
+            "{reason}: native-install: pkg-config --print-errors --exists libdpdk ended with \
+             status 1 (row A1 of the table of an answer in crates/kestrike-tools/src/tools/native_install/reader.rs){said}"
+        );
+        assert_eq!(failure, format!("{reason}\n"));
         let summary = lane.read("summary.md");
         assert!(summary.contains("- red: "), "{diagnostic:?}: {summary}");
-        let red = format!("- red: {reason}: {diagnostic}\n");
+        let red = format!("- red: {reason}\n");
         let last = summary == red || summary.ends_with(&format!("\n{red}"));
         assert!(last, "{diagnostic:?}: {summary}");
     }
@@ -308,6 +321,53 @@ fn unrun(reason: &str) {
         "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
     );
     eprintln!("not run: {reason}");
+}
+
+/// `unmounted` of the lane script guards the removal of the trees it is given. It ends the lane for a
+/// mount below a tree, also where an older mount goes while it reads the list, and for a list it
+/// cannot read.
+#[test]
+fn the_lane_s_mount_check_misses_no_mount_that_stands_and_refuses_a_list_it_cannot_read() {
+    let lane = Lane::new();
+    let root = std::fs::canonicalize(lane.dir()).expect("the scratch directory resolves");
+    let tree = root.join("tree");
+    let held = tree.join("held");
+    let probe = lane.run(lane.under_mounts(&held, &["-c".as_ref(), "true".as_ref()]));
+    if probe.code != Some(0) {
+        unrun(&format!(
+            "`unshare` makes no user and mount namespace here: {probe:?}"
+        ));
+        return;
+    }
+    let check = cut(&lane_script(), &["unmounted"]);
+    for (list, lines, printed, reads) in MOUNT_LISTS {
+        let program = format!(
+            "set -Eeuo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\n{check}{lines}\
+             unmounted \"$1\"\necho removed\n"
+        );
+        let words: [&OsStr; 4] = [
+            "-c".as_ref(),
+            program.as_ref(),
+            "bash".as_ref(),
+            tree.as_ref(),
+        ];
+        let run = lane.run(lane.under_mounts(&held, &words));
+        if run.code == Some(77) {
+            unrun(&format!("no tmpfs mounts in the namespace here: {run:?}"));
+            return;
+        }
+        let refused = if reads {
+            format!("{} is a mount point", held.display())
+        } else {
+            "/proc/self/mountinfo did not read".to_owned()
+        };
+        let refused = format!("{refused}, and the lane removes {}", tree.display());
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.lines().last()),
+            (Some(1), printed, Some(refused.as_str())),
+            "{list}: {run:?}"
+        );
+    }
 }
 
 #[test]

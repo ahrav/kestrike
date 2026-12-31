@@ -13,8 +13,9 @@ use crate::measurement_frame::power_support::brute_floor;
 use crate::measurement_frame::records::{RecordKind, Records};
 use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::comparison_support::{
-    AA_DERIVED, BASE, Comparison, DRIFT_DERIVED, HORIZON, IDLE, PATCH, READ, WARM, assert_withheld,
-    campaign_id_of, deciding, entry, parsed, passing_gate, run_report, scored_campaign,
+    AA_DERIVED, BASE, Comparison, DRIFT_DERIVED, HORIZON, IDLE, PATCH, READ, TARGET, WARM,
+    assert_withheld, campaign_id_of, deciding, entry, parsed, passing_gate, run_report,
+    scored_campaign, words_of,
 };
 use crate::measurement_frame::report_support::{
     Seams, at, at_mut, integer as whole, manifest, supported, word,
@@ -441,7 +442,12 @@ fn a_hit_gate_regression_alone_is_an_unacceptable_regression_under_underived_con
     assert_eq!(verdict_of(found, TAIL), UNDECIDED);
     let patched = "a".repeat(64);
     object(at_mut(&mut campaign.value, "revision")).insert("patch_sha256", word(&patched));
-    let campaign_id = campaign_id_of(&records, &patched, Some(at(&campaign.value, "baseline")));
+    let campaign_id = campaign_id_of(
+        &records,
+        &patched,
+        Some(at(&campaign.value, "baseline")),
+        Some(words_of(&TARGET).each_ref()),
+    );
     object(&mut campaign.value).insert("campaign", Value::String(campaign_id.clone()));
     object(at_mut(at_mut(&mut campaign.value, "safety"), "tag"))
         .insert("value", Value::String(campaign_id));
@@ -466,14 +472,15 @@ fn a_contrast_of_a_revision_with_itself_withholds_the_regression() {
     let one_build = "the baseline is the campaign's own revision, so both arms run one build and \
                      no bound is a revision effect";
     let (records, log) = scored(None, &[&warm_idle()]);
-    let mut campaign = Comparison::with(&records, "revision", COMMIT, PATCH);
+    let mut campaign = Comparison::with(&records, "revision", COMMIT, PATCH, Some(&TARGET));
     campaign.full(&number(regressing), WARM);
     campaign.cite(None);
     let receipt = run_report(&mut campaign, &records, &log, None);
     assert_eq!(strings(at(section(&receipt), "reasons")), [one_build]);
     assert_withheld(&receipt, one_build);
     assert_eq!(at(&receipt, "verdict"), &word("inconclusive"));
-    let mut patched = Comparison::with(&records, "revision", COMMIT, &"a".repeat(64));
+    let mut patched =
+        Comparison::with(&records, "revision", COMMIT, &"a".repeat(64), Some(&TARGET));
     patched.full(&number(regressing), WARM);
     patched.cite(None);
     let receipt = run_report(&mut patched, &records, &log, None);
@@ -785,7 +792,7 @@ fn the_fixed_horizon_admits_no_extension_and_the_pilot_floor_can_exceed_it() {
             "same-host-restart/{IDLE} holds 1 held-out blocks, not the fixed horizon's {HORIZON}"
         ),
     );
-    let mut campaign = Comparison::new(&records);
+    let mut campaign = Comparison::with(&records, "revision", BASE, PATCH, Some(&TARGET));
     campaign.full(&number(regressing), WARM);
     campaign.blocks("held-out", 1, &number(regressing), WARM, IDLE);
     campaign.cite(None);
@@ -1372,7 +1379,7 @@ fn an_untrusted_clock_degrades_the_clocked_members_of_its_blocks() {
 #[test]
 fn a_class_contrast_keeps_the_cold_control_as_arm_a_and_takes_no_bound_verdict() {
     let (records, log) = scored(None, &[&warm_idle()]);
-    let mut campaign = Comparison::with(&records, "class", BASE, PATCH);
+    let mut campaign = Comparison::with(&records, "class", BASE, PATCH, None);
     campaign.full(&number(regressing), WARM);
     campaign.blocks("held-out", 1, &number(noise), COLD, IDLE);
     let receipt = run_report(&mut campaign, &records, &log, None);

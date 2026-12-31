@@ -16,6 +16,7 @@ use super::{
     Quiesced, Refusal, RefusalReason, Released, Stale, SubmitRefusal, TableError, TableReport,
     Terminal,
 };
+use std::ops::Range;
 
 pub(super) const LEN: u32 = 16384;
 const DEPTH: u16 = 20;
@@ -387,7 +388,8 @@ fn an_accepted_buffer_stays_storage_owned_even_when_the_table_drops() {
             (PoolKind::Maintenance, 1),
             (PoolKind::PacketReceive, 0),
             (PoolKind::PacketHeader, 0),
-            (PoolKind::Reservation, 0)
+            (PoolKind::Reservation, 0),
+            (PoolKind::ReceiveSmall, 0)
         ]
     );
     assert!(log.calls(Op::Unmap).is_empty());
@@ -1005,6 +1007,10 @@ fn a_panicking_driver_submit_leaves_the_record_pending_and_admission_lost() {
         fn pick_completions(&mut self, _: &mut super::CompletionSink<'_>) {}
         fn quiesce(&mut self) -> super::QuiesceStatus {
             super::QuiesceStatus::Pending
+        }
+
+        fn ring(&mut self) -> u32 {
+            0
         }
     }
     let (arena, log) = arena();
@@ -1932,6 +1938,7 @@ fn the_stopped_drain_allocates_nothing() {
 fn an_open_table_services_its_driver() {
     struct Services {
         calls: usize,
+        rings: usize,
     }
     // SAFETY: every submit is refused, so no command is ever accepted or reported.
     unsafe impl super::Disk for Services {
@@ -1972,11 +1979,16 @@ fn an_open_table_services_its_driver() {
         fn service(&mut self) {
             self.calls += 1;
         }
+
+        fn ring(&mut self) -> u32 {
+            self.rings += 1;
+            3
+        }
     }
     let (arena, _log) = arena();
-    super::loss_pairing::unlatched::<Services>(&Services { calls: 0 });
+    super::loss_pairing::unlatched::<Services>(&Services { calls: 0, rings: 0 });
     let mut table = CommandTable::new(
-        Services { calls: 0 },
+        Services { calls: 0, rings: 0 },
         &arena,
         4,
         &mut EngineBudget::new(usize::MAX),
@@ -1985,8 +1997,14 @@ fn an_open_table_services_its_driver() {
     .unwrap();
     assert!(table.disk_mut().is_none());
     table.service_disk();
+    assert_eq!(
+        table.ring_disk(),
+        3,
+        "the table hands its driver's count on"
+    );
     table.close();
-    assert_eq!(table.disk_mut().map(|disk| disk.calls), Some(1));
+    let seen = table.disk_mut().map(|disk| (disk.calls, disk.rings));
+    assert_eq!(seen, Some((1, 1)));
 }
 
 /// A reserved command whose driver call never returned matches no completion, even one carrying its exact token.
@@ -2032,6 +2050,10 @@ fn a_reserved_command_ignores_a_completion_with_its_token() {
         }
         fn quiesce(&mut self) -> super::QuiesceStatus {
             super::QuiesceStatus::Pending
+        }
+
+        fn ring(&mut self) -> u32 {
+            0
         }
     }
     let (arena, _log) = arena();
@@ -2146,6 +2168,92 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
     }
 }
 
+/// The table's poll through the driver's reaping pick keeps the ordinary poll's custody, its stale count and
+/// its unwound pick, and returns what the pick took. Two posted reads with a completion of no command between
+/// them come back as the two reads' own terminals, one stale count and a pick that took three, with the third
+/// command still the table's. A pick that then unwinds behind its push delivers the third read's terminal once,
+/// loses the table and leaves no command out, and every buffer comes back. A poll that dropped custody at the
+/// reaping pick would leave a slot or a buffer behind, and one that swallowed the unwind would leave the table
+/// open.
+#[test]
+fn the_poll_through_the_reaping_pick_keeps_custody_the_stale_count_and_the_unwound_pick() {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 48);
+    let tokens: Vec<CommandToken> = (0..3)
+        .map(|index| {
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            table.submit_read(buffer, block(index)).unwrap()
+        })
+        .collect();
+    let status = DeviceStatus::Kernel(LEN as i32);
+    let read = |out: &[Terminal<'_>]| -> Vec<(CommandToken, DeviceStatus)> {
+        (out.iter())
+            .map(|terminal| match terminal {
+                Terminal::Read { token, status, .. } => (*token, *status),
+                other => panic!("another terminal: {other:?}"),
+            })
+            .collect()
+    };
+    let done = |tokens: &[CommandToken]| -> Vec<(CommandToken, DeviceStatus)> {
+        tokens.iter().map(|token| (*token, status)).collect()
+    };
+    control.post(tokens[0]);
+    // A later generation of the first read's slot, which no command holds.
+    control.inject(
+        Completion {
+            token: CommandToken::from_raw(tokens[0].raw() + (5 << 16)),
+            status,
+        },
+        Injection::Foreign,
+    );
+    control.post(tokens[1]);
+    let mut first = Vec::with_capacity(4);
+    let (report, taken) = table.poll_arrived(&mut first);
+    assert_eq!(
+        (report.delivered, report.stale, taken, read(&first)),
+        (2, 1, 3, done(&tokens[..2])),
+        "(the terminals delivered, the completions of no command, the completions the pick took, the terminals)"
+    );
+    assert_eq!(
+        (table.report().pending, table.report().stale),
+        (1, 1),
+        "the table keeps the third command and counted the completion of no command"
+    );
+    control.post(tokens[2]);
+    control.unwind_next(Some(Unwind::Pushed));
+    let mut second = Vec::with_capacity(4);
+    let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        table.poll_arrived(&mut second);
+    }));
+    assert!(
+        picked.is_err(),
+        "the unwind of the reaping pick reaches the caller"
+    );
+    assert_eq!(
+        (
+            read(&second),
+            table.report().admission,
+            table.recorded_loss(),
+            table.report().pending,
+            table.report().free_slots
+        ),
+        (
+            done(&tokens[2..]),
+            Admission::Lost,
+            true,
+            0,
+            u32::from(DEPTH)
+        ),
+        "the poll delivers the completion the pick pushed ahead of the unwind and loses the table"
+    );
+    conserved(&table, &arena);
+    drop((first, second, table));
+    assert!(
+        arena.release().is_ok(),
+        "every buffer came back with its terminal"
+    );
+}
+
 #[test]
 fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick_and_loses_the_table()
  {
@@ -2158,6 +2266,7 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
         let mut table = CommandTable::new(disk, &arena, 8, &mut EngineBudget::new(usize::MAX))
             .map_err(|(error, _)| error)
             .unwrap();
+        table.admit_medium(&crate::storage::Fenced::assumed_for(gate_fixture::own()));
         let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
         let read = table
             .submit_read(buffer, DeviceRange::new(0, 4096).unwrap())
@@ -2354,6 +2463,10 @@ fn a_driver_without_a_report_check_has_every_report_withheld() {
         fn pick_completions(&mut self, _: &mut super::CompletionSink<'_>) {}
         fn quiesce(&mut self) -> super::QuiesceStatus {
             super::QuiesceStatus::Pending
+        }
+
+        fn ring(&mut self) -> u32 {
+            0
         }
     }
     super::loss_pairing::unlatched::<Declares>(&Declares);
@@ -2871,6 +2984,7 @@ enum Picked {
 thread_local! {
     static PICKED: std::cell::RefCell<Vec<Picked>> = const { std::cell::RefCell::new(Vec::new()) };
     static WORD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static LISTS: std::cell::RefCell<Vec<Vec<super::DmaRange>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Recording(SimDisk);
@@ -2908,6 +3022,17 @@ unsafe impl super::Disk for Recording {
         PICKED.with_borrow_mut(|picked| picked.push(Picked::Pick { limit, raw }));
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[super::DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        LISTS.with_borrow_mut(|lists| lists.push(pieces.to_vec()));
+        // SAFETY: the caller satisfies `submit_write_list`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_write_list(token, device, pieces) }
+    }
+
     fn drained(&self) -> bool {
         let word = WORD.get().unwrap_or_else(|| self.0.drained());
         PICKED.with_borrow_mut(|picked| picked.push(Picked::Drained(word)));
@@ -2924,6 +3049,10 @@ unsafe impl super::Disk for Recording {
 
     fn loss_word(&self) -> Option<super::LossWord> {
         self.0.loss_word()
+    }
+
+    fn ring(&mut self) -> u32 {
+        super::Disk::ring(&mut self.0)
     }
 }
 
@@ -2969,6 +3098,10 @@ unsafe impl super::Disk for Silent {
 
     fn loss_word(&self) -> Option<super::LossWord> {
         self.0.loss_word()
+    }
+
+    fn ring(&mut self) -> u32 {
+        super::Disk::ring(&mut self.0)
     }
 }
 
@@ -3149,4 +3282,682 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
     WORD.set(None);
     drop((out, table));
     assert!(arena.release().is_ok());
+}
+
+fn lent(
+    arena: &BufferArena<TestPlatform>,
+    fill: u8,
+    units: usize,
+) -> (Buffer<'_>, super::NicHold<'_>) {
+    let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    buffer.bytes_mut().fill(fill);
+    let hold = buffer.source(4096..4096 + units * 4096).unwrap();
+    let hold = hold.hold().unwrap();
+    (buffer, hold)
+}
+
+fn run_of<'a, D: super::Disk>(
+    table: &CommandTable<'a, D>,
+    holds: impl IntoIterator<Item = super::NicHold<'a>>,
+) -> super::ListRun<'a> {
+    let mut run = super::ListRun::with_capacity(super::LIST_HOLDS);
+    for hold in holds {
+        let listed = table.list(&mut run, hold).map_err(|(_, refusal)| refusal);
+        assert_eq!(listed, Ok(()), "the table lists the reference");
+    }
+    run
+}
+
+#[test]
+fn a_write_list_lands_in_piece_order_and_returns_its_references_at_the_terminal() {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 31);
+    let (first, a) = lent(&arena, 0xA1, 1);
+    let (second, b) = lent(&arena, 0xB2, 1);
+    let mut lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for (unit, bytes) in lead.bytes_mut().chunks_mut(4096).enumerate() {
+        bytes.fill(0xC0 + unit as u8);
+    }
+    let mut holds = run_of(&table, [a, b]);
+    let token = table
+        .submit_write_list(lead, 4096, &mut holds, 8192..12288, block(2))
+        .unwrap();
+    assert!(holds.is_empty(), "the command took the references over");
+    assert_eq!(table.cancel(token), Err(Stale));
+    conserved(&table, &arena);
+    control.tick(1);
+    assert!(
+        first.device_held() && second.device_held(),
+        "the references stand until the terminal is delivered"
+    );
+    let events = events(&mut table, 2);
+    assert!(matches!(events[..], [Terminal::Written { token: t, .. }] if t == token));
+    assert!(!first.device_held() && !second.device_held());
+    let expected: Vec<u8> = [0xC0, 0xA1, 0xB2, 0xC2]
+        .iter()
+        .flat_map(|&byte| [byte; 4096])
+        .collect();
+    assert!(
+        control.device(2 * LEN as usize, LEN as usize) == expected,
+        "the buffer's head, the references in their order, then the buffer's tail"
+    );
+    let (third, c) = lent(&arena, 0xD4, 2);
+    let (fourth, d) = lent(&arena, 0xE5, 2);
+    let anchor = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for hold in [c, d] {
+        assert!(table.list(&mut holds, hold).is_ok());
+    }
+    let token = table
+        .submit_write_list(anchor, 0, &mut holds, 0..0, block(3))
+        .unwrap();
+    control.tick(1);
+    let listed = self::events(&mut table, 2);
+    assert!(matches!(listed[..], [Terminal::Written { token: t, .. }] if t == token));
+    let expected: Vec<u8> = [0xD4, 0xD4, 0xE5, 0xE5]
+        .iter()
+        .flat_map(|&byte| [byte; 4096])
+        .collect();
+    assert!(
+        control.device(3 * LEN as usize, LEN as usize) == expected,
+        "a list whose buffer carries none of the command's bytes"
+    );
+    let (fifth, e) = lent(&arena, 0xF6, 1);
+    let mut ending = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    ending.bytes_mut().fill(0x17);
+    assert!(table.list(&mut holds, e).is_ok());
+    let two = DeviceRange::new(4 * u64::from(LEN), 2 * 4096).unwrap();
+    let token = table
+        .submit_write_list(ending, 0, &mut holds, LEN - 4096..LEN, two)
+        .unwrap();
+    control.tick(1);
+    let ended = self::events(&mut table, 2);
+    assert!(matches!(ended[..], [Terminal::Written { token: t, .. }] if t == token));
+    let expected: Vec<u8> = [0xF6, 0x17].iter().flat_map(|&byte| [byte; 4096]).collect();
+    assert!(
+        control.device(4 * LEN as usize, 2 * 4096) == expected && !fifth.device_held(),
+        "a list whose tail is the buffer's last unit"
+    );
+    conserved(&table, &arena);
+    drop((events, listed, ended, first, second, third, fourth, fifth));
+    drop((holds, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_write_list_whose_drive_never_answers_keeps_its_references_until_the_proven_stop() {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 32);
+    let (packet, hold) = lent(&arena, 0x5A, 3);
+    let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let mut holds = run_of(&table, [hold]);
+    let token = table
+        .submit_write_list(lead, 4096, &mut holds, 0..0, block(1))
+        .unwrap();
+    control.fault(token, Fault::DropCompletion);
+    control.tick(1);
+    let mut out = Vec::with_capacity(4);
+    for _ in 0..4 {
+        assert_eq!(table.poll(&mut out).delivered, 0);
+        assert_eq!(
+            table.quiesce(&mut out),
+            QuiesceProgress::Draining { outstanding: 1 }
+        );
+    }
+    let free = arena.report(PoolKind::ReadResponse).free;
+    drop(packet);
+    let report = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (report.free, report.nic_held),
+        (free, 1),
+        "the buffer whose handle dropped stays off the free stack while the drive holds its reference"
+    );
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    assert!(matches!(out.pop(), Some(Terminal::Quiesced { token: t, .. }) if t == token));
+    let report = arena.report(PoolKind::ReadResponse);
+    assert_eq!((report.free, report.nic_held), (free + 1, 0));
+    drop((out, holds, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_refused_write_list_returns_its_buffer_and_leaves_every_reference_with_the_caller() {
+    let (arena, _log) = arena();
+    let (other, _other_log) = self::arena();
+    let (mut table, control) = table(&arena, 33);
+    let two = DeviceRange::new(0, 2 * 4096).unwrap();
+    let wide = DeviceRange::new(0, 33 * 4096).unwrap();
+    let (unit, write) = (4096..8192, PoolKind::ReceiveWrite);
+    let rows = [
+        (
+            "lengths that sum to another length than the device range's",
+            unit.clone(),
+            1,
+            write,
+            (4096, 0..0),
+            block(0),
+            Refusal::Unaligned,
+        ),
+        (
+            "a device range above the largest transfer",
+            unit.clone(),
+            1,
+            write,
+            (4096, 0..0),
+            wide,
+            Refusal::TooLong,
+        ),
+        (
+            "identities that overlap the buffer's head",
+            unit.clone(),
+            1,
+            PoolKind::Maintenance,
+            (4096, 0..0),
+            two,
+            Refusal::SpanTooLong,
+        ),
+        (
+            "identities that overlap the buffer's tail",
+            unit.clone(),
+            1,
+            write,
+            (4096, 4096..8192),
+            DeviceRange::new(0, 3 * 4096).unwrap(),
+            Refusal::SpanTooLong,
+        ),
+        (
+            "a tail that starts inside the head",
+            unit.clone(),
+            1,
+            write,
+            (8192, 4096..8192),
+            block(0),
+            Refusal::SpanTooLong,
+        ),
+        (
+            "a tail off a unit of the buffer",
+            unit,
+            1,
+            write,
+            (0, 100..4196),
+            two,
+            Refusal::Unaligned,
+        ),
+    ];
+    for (name, range, count, kind, (head, tail), device, expected) in rows {
+        let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let holds = (0..count).map(|_| packet.source(range.clone()).unwrap().hold().unwrap());
+        let mut holds = run_of(&table, holds);
+        let lead = arena.acquire(kind).unwrap();
+        let calls = control.driver_calls();
+        let (lead, refusal) =
+            refused(table.submit_write_list(lead, head, &mut holds, tail, device));
+        assert_eq!(refusal, expected, "{name}");
+        assert_eq!(
+            (holds.len(), control.driver_calls(), table.report().pending),
+            (count, calls, 0),
+            "{name}: the references stay with the caller and the driver sees no command"
+        );
+        assert!(packet.device_held(), "{name}");
+        drop((holds, lead));
+        assert!(!packet.device_held(), "{name}");
+    }
+    let (mut elsewhere, there_control) = self::table(&other, 34);
+    let foreign = other.acquire(PoolKind::ReadResponse).unwrap();
+    let mut holds = run_of(
+        &elsewhere,
+        [foreign.source(4096..8192).unwrap().hold().unwrap()],
+    );
+    let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (lead, refusal) = refused(table.submit_write_list(lead, 4096, &mut holds, 0..0, two));
+    assert_eq!(
+        (refusal, holds.len()),
+        (Refusal::ForeignArena, 1),
+        "a run that another table's pools checked"
+    );
+    let lead_there = other.acquire(PoolKind::ReceiveWrite).unwrap();
+    let there = elsewhere
+        .submit_write_list(lead_there, 4096, &mut holds, 0..0, two)
+        .is_ok();
+    assert!(
+        there && holds.is_empty(),
+        "the table that checked the run takes it"
+    );
+    drop(holds);
+    let scripted = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(-3),
+    };
+    let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut holds = run_of(&table, [packet.source(4096..8192).unwrap().hold().unwrap()]);
+    control.refuse_next(scripted);
+    let (lead, refusal) = refused(table.submit_write_list(lead, 4096, &mut holds, 0..0, two));
+    assert_eq!(
+        (refusal, holds.len(), table.report().pending),
+        (Refusal::Device(scripted), 1, 0),
+        "a driver's refusal leaves the reference with the caller"
+    );
+    let token = table
+        .submit_write_list(lead, 4096, &mut holds, 0..0, two)
+        .unwrap();
+    control.tick(1);
+    let events = events(&mut table, 2);
+    assert!(matches!(events[..], [Terminal::Written { token: t, .. }] if t == token));
+    assert!(!packet.device_held());
+    there_control.tick(1);
+    let ended = self::events(&mut elsewhere, 2);
+    assert!(matches!(ended[..], [Terminal::Written { .. }]));
+    assert!(!foreign.device_held());
+    drop((events, ended, packet, foreign, holds));
+    drop((table, elsewhere));
+    assert!(arena.release().is_ok());
+    assert!(other.release().is_ok());
+}
+
+#[test]
+fn a_reference_that_fails_its_own_check_is_refused_at_its_listing_and_leaves_the_run_as_it_was() {
+    let (arena, _log) = arena();
+    let (other, _other_log) = self::arena();
+    let (mut table, control) = table(&arena, 35);
+    let (elsewhere, _) = self::table(&other, 36);
+    let mut run = super::ListRun::with_capacity(super::LIST_HOLDS);
+    let (first, a) = lent(&arena, 0xA1, 1);
+    assert!(table.list(&mut run, a).is_ok());
+    let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let foreign = other.acquire(PoolKind::ReadResponse).unwrap();
+    let rows = [
+        (
+            "off a unit of its buffer",
+            &packet,
+            100..4196,
+            Refusal::Unaligned,
+        ),
+        ("half a unit long", &packet, 4096..6144, Refusal::Unaligned),
+        (
+            "of another arena",
+            &foreign,
+            4096..8192,
+            Refusal::ForeignArena,
+        ),
+        (
+            "past the largest transfer",
+            &packet,
+            0..LEN as usize,
+            Refusal::TooLong,
+        ),
+    ];
+    for (name, from, range, expected) in rows {
+        let hold = from.source(range).unwrap().hold().unwrap();
+        let (hold, refusal) = table.list(&mut run, hold).unwrap_err();
+        assert_eq!((refusal, run.len()), (expected, 1), "a reference {name}");
+        assert!(
+            from.device_held(),
+            "{name}: the refusal hands the reference back"
+        );
+        drop(hold);
+        assert!(!from.device_held(), "{name}");
+    }
+    let hold = packet.source(4096..8192).unwrap().hold().unwrap();
+    let (hold, refusal) = elsewhere.list(&mut run, hold).unwrap_err();
+    assert_eq!(
+        (refusal, run.len()),
+        (Refusal::ForeignArena, 1),
+        "a second table refuses to add to a run the first one checked"
+    );
+    drop(hold);
+    let mut short = super::ListRun::with_capacity(1);
+    let (second, b) = lent(&arena, 0xB2, 1);
+    let (third, c) = lent(&arena, 0xC3, 1);
+    assert!(table.list(&mut short, b).is_ok());
+    let (c, refusal) = table.list(&mut short, c).unwrap_err();
+    assert_eq!(
+        (refusal, short.len()),
+        (Refusal::TooLong, 1),
+        "a run that holds its capacity"
+    );
+    assert!(table.list(&mut run, c).is_ok());
+    let mut lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    lead.bytes_mut().fill(0x17);
+    let three = DeviceRange::new(0, 3 * 4096).unwrap();
+    let token = table
+        .submit_write_list(lead, 4096, &mut run, 0..0, three)
+        .unwrap();
+    control.tick(1);
+    let events = events(&mut table, 2);
+    assert!(matches!(events[..], [Terminal::Written { token: t, .. }] if t == token));
+    let expected: Vec<u8> = [0x17, 0xA1, 0xC3]
+        .iter()
+        .flat_map(|&byte| [byte; 4096])
+        .collect();
+    assert!(
+        control.device(0, 3 * 4096) == expected,
+        "the run holds the references it took, in their order"
+    );
+    assert!(!first.device_held() && !third.device_held() && second.device_held());
+    drop(short);
+    assert!(
+        !second.device_held(),
+        "a dropped run returns its references"
+    );
+    drop((events, run, first, second, third, packet, foreign));
+    drop((table, elsewhere));
+    assert!(arena.release().is_ok());
+    assert!(other.release().is_ok());
+}
+
+#[test]
+fn one_listing_holds_each_reference_to_its_own_check_at_its_first_a_middle_and_its_last_place() {
+    let (arena, _log) = arena();
+    let (other, _other_log) = self::arena();
+    let (mut table, control) = table(&arena, 37);
+    let (elsewhere, _) = self::table(&other, 38);
+    let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let foreign = other.acquire(PoolKind::ReadResponse).unwrap();
+    let mut run = super::ListRun::with_capacity(super::LIST_HOLDS);
+    let mut listing = table.listing(&mut run);
+    let mut packets = Vec::new();
+    for place in 0..3u8 {
+        let rows = [
+            (
+                "off a unit of its buffer",
+                &packet,
+                100..4196,
+                Refusal::Unaligned,
+            ),
+            ("half a unit long", &packet, 4096..6144, Refusal::Unaligned),
+            (
+                "of another arena",
+                &foreign,
+                4096..8192,
+                Refusal::ForeignArena,
+            ),
+            (
+                "past the largest transfer",
+                &packet,
+                0..LEN as usize,
+                Refusal::TooLong,
+            ),
+        ];
+        // An empty run takes a reference as long as the largest transfer, so that row starts at the second place.
+        let rows = &rows[..rows.len() - usize::from(place == 0)];
+        for (name, from, range, expected) in rows {
+            let hold = from.source(range.clone()).unwrap().hold().unwrap();
+            let (hold, refusal) = listing.list(hold).unwrap_err();
+            assert_eq!(refusal, *expected, "a reference {name} at place {place}");
+            drop(hold);
+            assert!(
+                !from.device_held(),
+                "{name} at place {place}: the refusal hands the reference back"
+            );
+        }
+        let (buffer, hold) = lent(&arena, 0xA0 + place, 1);
+        assert!(listing.list(hold).is_ok(), "place {place}");
+        packets.push(buffer);
+    }
+    assert_eq!(run.len(), 3, "each refusal left the run as it was");
+    let mut second = elsewhere.listing(&mut run);
+    for place in 3..5 {
+        let hold = packet.source(4096..8192).unwrap().hold().unwrap();
+        let (hold, refusal) = second.list(hold).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::ForeignArena,
+            "place {place}: a second table's listing adds nothing to a run the first one checked"
+        );
+        drop(hold);
+    }
+    assert_eq!(run.len(), 3);
+    let mut lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    lead.bytes_mut().fill(0x17);
+    let four = DeviceRange::new(0, 4 * 4096).unwrap();
+    let token = table
+        .submit_write_list(lead, 4096, &mut run, 0..0, four)
+        .unwrap();
+    control.tick(1);
+    let events = events(&mut table, 2);
+    assert!(matches!(events[..], [Terminal::Written { token: t, .. }] if t == token));
+    let expected: Vec<u8> = [0x17, 0xA0, 0xA1, 0xA2]
+        .iter()
+        .flat_map(|&byte| [byte; 4096])
+        .collect();
+    assert!(
+        control.device(0, 4 * 4096) == expected,
+        "the run holds the references the listing took, in their order"
+    );
+    drop((events, run, packets, packet, foreign));
+    drop((table, elsewhere));
+    assert!(arena.release().is_ok());
+    assert!(other.release().is_ok());
+}
+
+/// `lists_of` models `len` payload bytes in 8,192-byte chunks and [`LEN`]-byte commands. It models the first fragment as copied and later whole units as references. Each tuple gives the command index, buffer head length in bytes, reference count, and buffer tail range.
+fn lists_of(len: usize) -> Vec<(u64, u32, usize, Range<u32>)> {
+    let chunk = 8192;
+    let header = crate::storage::record::header_bytes(len as u64, chunk as u64) as usize;
+    let extent = (header + len).next_multiple_of(4096);
+    let mut lists = Vec::new();
+    for command in 0..extent.div_ceil(LEN as usize) {
+        let (start, end) = (
+            command * LEN as usize,
+            ((command + 1) * LEN as usize).min(extent),
+        );
+        let whole = |at: usize| at >= chunk && at + chunk <= header + len;
+        let Some(head) = (start..end).step_by(chunk).find(|&at| whole(at)) else {
+            continue;
+        };
+        let count = (head..end)
+            .step_by(chunk)
+            .take_while(|&at| whole(at))
+            .count();
+        let behind = head + count * chunk;
+        let tail = if behind < end {
+            (behind - start) as u32..(end - start) as u32
+        } else {
+            0..0
+        };
+        lists.push((command as u64, (head - start) as u32, count, tail));
+    }
+    lists
+}
+
+fn built_in_one_pass(
+    lead: &Buffer<'_>,
+    head: u32,
+    holds: &[super::NicHold<'_>],
+    tail: &Range<u32>,
+) -> (Vec<super::DmaRange>, Vec<u8>) {
+    let whole = lead.range(4096).unwrap();
+    let own = |at: u32, len: u32| {
+        let addr = std::ptr::NonNull::new(whole.addr().as_ptr().wrapping_add(at as usize));
+        super::DmaRange::new(addr.unwrap(), whole.offset() + at as usize, len)
+    };
+    let first = (head > 0).then(|| own(0, head));
+    let last = (!tail.is_empty()).then(|| own(tail.start, tail.end - tail.start));
+    let lent = holds.iter().map(super::NicHold::memory);
+    let pieces = first.into_iter().chain(lent).chain(last).collect();
+    let mut identities = Vec::new();
+    for hold in holds {
+        let (kind, index, incarnation) = hold.identity();
+        identities.extend(incarnation.to_le_bytes());
+        identities.extend(index.to_le_bytes());
+        identities.extend((kind.index() as u32).to_le_bytes());
+    }
+    (pieces, identities)
+}
+
+#[test]
+fn a_list_built_as_its_references_arrive_hands_the_drive_the_entries_of_one_pass_at_the_submit() {
+    let (arena, _log) = arena();
+    let (disk, control) = sim(config(37));
+    let budget = &mut EngineBudget::new(usize::MAX);
+    let mut table = CommandTable::new(Recording(disk), &arena, 4, budget)
+        .map_err(|(error, _)| error)
+        .unwrap();
+    let sizes = [8_192, 15_743, 241_011, 8_076, 32_640];
+    let lists = sizes.map(lists_of);
+    assert_eq!(
+        lists.each_ref().map(Vec::len),
+        [0, 0, 15, 0, 2],
+        "premise: the lists of the workload's four sizes and of a record that ends at a command's end"
+    );
+    assert_eq!(
+        (&lists[4][..], &lists[2][0], &lists[2][14]),
+        (
+            &[(0, 8192, 1, 0..0), (1, 0, 2, 0..0)][..],
+            &(0, 8192, 1, 0..0),
+            &(14, 0, 1, 8192..12288)
+        ),
+        "premise: a list with a head alone, one of references alone and one with a tail alone"
+    );
+    let mut out = Vec::with_capacity(2);
+    for (len, (command, head, count, tail)) in sizes
+        .into_iter()
+        .zip(lists)
+        .flat_map(|(len, lists)| lists.into_iter().map(move |list| (len, list)))
+    {
+        let row = format!("len {len}, command {command}");
+        let packets: Vec<_> = (0..count)
+            .map(|n| lent(&arena, 0xA0 + n as u8, 2))
+            .collect();
+        let (packets, holds): (Vec<_>, Vec<_>) = packets.into_iter().unzip();
+        let mut lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        lead.bytes_mut().fill(0x17);
+        let (pieces, identities) = built_in_one_pass(&lead, head, &holds, &tail);
+        let bytes = head + (count * 8192) as u32 + (tail.end - tail.start);
+        let device = DeviceRange::new(command * u64::from(LEN), bytes).unwrap();
+        let mut run = run_of(&table, holds);
+        LISTS.with_borrow_mut(Vec::clear);
+        let token = table
+            .submit_write_list(lead, head, &mut run, tail.clone(), device)
+            .unwrap();
+        assert_eq!(LISTS.with_borrow_mut(std::mem::take), [pieces], "{row}");
+        assert!(run.is_empty(), "{row}");
+        control.tick(1);
+        table.poll(&mut out);
+        let Some(Terminal::Written {
+            token: ended,
+            buffer,
+            ..
+        }) = out.pop()
+        else {
+            panic!("{row}: the list's write ends");
+        };
+        assert_eq!(ended, token, "{row}");
+        let behind = head as usize..head as usize + identities.len();
+        assert!(buffer.bytes()[behind] == identities[..], "{row}");
+        assert!(
+            packets.iter().all(|packet| !packet.device_held()),
+            "{row}: the identities return each reference"
+        );
+        let mut expected = vec![0x17; head as usize];
+        for n in 0..count {
+            expected.extend([0xA0 + n as u8; 8192]);
+        }
+        expected.extend(vec![0x17; (tail.end - tail.start) as usize]);
+        let at = command as usize * LEN as usize;
+        assert!(control.device(at, bytes as usize) == expected, "{row}");
+    }
+    drop((out, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_write_list_refused_for_the_reservation_share_keeps_the_share_s_slots() {
+    use crate::storage::gate_fixture;
+    use crate::storage::volume_fixture::{attached, config_for};
+    let arena = gate_fixture::arena();
+    let (disk, control) = attached(config_for(7));
+    let (disk, _registry) = gate_fixture::reserving(disk);
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    table.admit_medium(&crate::storage::Fenced::assumed_for(gate_fixture::own()));
+    for at in 0..2 {
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let range = DeviceRange::new(at * 4096, 4096).unwrap();
+        assert!(table.submit_read(buffer, range).is_ok());
+    }
+    assert_eq!(
+        table.report().free_slots,
+        2,
+        "premise: the free slots are the two of the reservation share"
+    );
+    let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut holds = run_of(&table, [packet.source(4096..8192).unwrap().hold().unwrap()]);
+    let two = DeviceRange::new(0, 2 * 4096).unwrap();
+    let mut lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for round in 0..2 {
+        let calls = control.driver_calls();
+        let (buffer, refusal) = refused(table.submit_write_list(lead, 4096, &mut holds, 0..0, two));
+        lead = buffer;
+        assert_eq!(refusal, Refusal::TableFull { abandoned: 0 }, "{round}");
+        let report = table.report();
+        assert_eq!(
+            (report.free_slots, report.pending, holds.len()),
+            (2, 2, 1),
+            "round {round}: the refused list takes no slot and keeps its reference"
+        );
+        assert_eq!(control.driver_calls(), calls, "round {round}");
+    }
+    let report = super::ReservationCommand::Report { not_before: 0 };
+    assert!(
+        table.submit_reservation(report, 0).is_ok() && table.submit_reservation(report, 1).is_ok(),
+        "the share's two commands find their slots"
+    );
+    control.tick(64);
+    let mut out = Vec::with_capacity(4);
+    table.poll(&mut out);
+    drop((out, holds, lead, table, packet));
+}
+
+#[test]
+fn twenty_stops_under_load_leave_the_next_host_id_wait_at_its_first_value() {
+    const FIRST_US: u64 = 50_000;
+    const STOPS: usize = 20;
+    const OPEN: u64 = 16;
+    let (arena, _log) = arena();
+    let (mut disk, mut control) = sim(config(0x6754));
+    control.set_attach_rule(super::sim::AttachRule {
+        first_us: FIRST_US,
+        open_max: 8,
+        lasts_us: 288_000_000,
+    });
+    let mut waits = Vec::new();
+    for stop in 0..STOPS {
+        let budget = &mut EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(disk, &arena, DEPTH, budget)
+            .map_err(|(error, _)| error)
+            .unwrap();
+        for index in 0..OPEN {
+            let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            let submitted = table.submit_write(buffer, block(index));
+            submitted.map_err(|rejected| rejected.refusal).unwrap();
+        }
+        control.set_quiesce(QuiesceMode::Reset);
+        let mut out = Vec::with_capacity(OPEN as usize);
+        let mut calls = 0;
+        while !matches!(
+            table.quiesce_behind(&mut out, true),
+            QuiesceProgress::Quiesced(_)
+        ) {
+            out.clear();
+            control.tick(OPEN as u32);
+            calls += 1;
+            assert!(calls < 64, "stop {stop} ends");
+        }
+        drop((out, table));
+        (disk, control) = control.reattach(config(0x6754));
+        waits.push(control.host_id_wait_us());
+    }
+    drop(disk);
+    assert!(arena.release().is_ok());
+    assert_eq!(
+        waits,
+        vec![Some(FIRST_US); STOPS],
+        "a stop that disables its controller behind the terminals of its sixteen open writes leaves the \
+         wait of the next host ID command as it stood"
+    );
 }

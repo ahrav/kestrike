@@ -74,6 +74,36 @@ fn writes_take_every_idle_read_slot_but_one_and_a_live_read_ends_the_lending() {
     assert!(out.is_empty(), "the held read delivered {out:?}");
 }
 
+/// A bound on the open writes holds the lending. The table of eight leaves the writes four slots and lends them the metadata slot and two of the three idle read slots, seven in all. Under a bound of five the volume admits five writes and refuses the sixth `TableFull` with three slots free; each write that ends gives the room one slot back. A bound of three, under the write share of four, holds three. A volume that counted the write share alone against the bound, and not the lent slots, would admit seven.
+#[test]
+fn a_bound_on_the_open_writes_holds_the_writes_in_lent_slots_and_in_the_write_share() {
+    for (most, free) in [(5, 3), (3, 5)] {
+        let storage = storage_shared(READS, READS);
+        let arena = arena_with(4, 9);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        assert_eq!(volume.write_room(), u32::from(DEPTH) - 1);
+        volume.bound_open_writes(most);
+        assert_eq!(volume.write_room(), most);
+        let mut writes = one_unit_writes(&storage, &mut volume, &arena, &control, most);
+        for token in &writes.tokens {
+            control.hold(*token);
+        }
+        assert_eq!(volume.write_room(), 0);
+        assert_eq!(volume.table_report().free_slots, free);
+        let (_late_extent, late) = write_set(&storage, &mut volume, 1);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        let (buffer, refusal) = write(&mut volume, late, buffer, 0).expect_err("no room");
+        assert_eq!(refusal, Refusal::TableFull { abandoned: 0 });
+        drop(buffer);
+        let mut out = Vec::with_capacity(16);
+        for room in 1..=2 {
+            control.release(writes.tokens.pop().expect("a held write"));
+            step(&mut volume, &control, &mut out);
+            assert_eq!(volume.write_room(), room, "a bound of {most}");
+        }
+    }
+}
+
 /// A read stays live between commands, so `write_room()` remains limited to `write_share() + METADATA` even when all read slots are free.
 #[test]
 fn a_live_read_between_commands_keeps_the_room_to_the_write_and_metadata_shares() {

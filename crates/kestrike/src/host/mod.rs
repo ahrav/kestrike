@@ -34,6 +34,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! [`bounded`] runs `body` within one unwind boundary. The panic hook records the calling thread's first panic
+//! in its innermost `bounded` call.
 //! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
 //! reaches beside the gates' lab constructors.
 //!
@@ -47,10 +49,6 @@
 //!   production path reaches the composition.
 //! - ROLE-LICENSES-NOTHING (`NoEpochReuse`, `RecordsBeforeDevice`): the role read issues at most two store reads and
 //!   no store write, and touches no device; its shard read may persist a raised watermark to the client's local log.
-//!   The one device work an owner's composition may do ahead of the role read and of each sequence's records is the
-//!   withheld attach of its dataplane's stage (the WITHHELD invariant of `storage::device::spdk::withheld`), which
-//!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
-//!   or write.
 //!   Each sequence rereads its own records at its step 1 and mints its session only from its own acknowledged write,
 //!   so a role that the records stopped supporting refuses at that step.
 //! - READ-ORDER: the role read takes the volume record before the shard record, as every check of
@@ -63,8 +61,12 @@
 //!   the previous incarnation's [`recover::hand_over`] before the next incarnation publishes, so a final status never
 //!   replaces a successor's untaken one in the cell, and the agent drops a predecessor's status it takes after a
 //!   successor's (INCARNATION-ORDER in [`agent`]). The agent's held-restart latch
-//!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status, and a report the agent sealed before taking
-//!   it can carry the earlier latch past the new incarnation's bump for at most one report period.
+//!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
+//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`
+//!   or a notice of a later incarnation whose statuses its caller does not read (`Inputs::unread` in
+//!   [`agent`]): the latch persists until the grace expires, a later volume status or sync clears the
+//!   latch, or the agent's caller says that the volume's store was erased (`Agent::erased`), so a report
+//!   can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
@@ -120,12 +122,16 @@ macro_rules! unit_test {
 }
 
 pub mod agent;
+#[cfg(any(test, kestrike_lab))]
+mod built_here;
 pub mod cause;
 pub mod config;
 pub mod cycle;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
+#[cfg(kani)]
+mod fallback_kani;
 pub mod fencer;
 pub mod gate;
 pub mod incarnation;
@@ -135,20 +141,34 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod owner_body;
+pub mod owners;
+pub mod owners_fit;
+pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod range_process;
+pub mod range_serves;
+pub mod range_tenure;
+pub mod ranges;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod several;
+pub mod several_start;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
 pub mod time_namespace;
+pub mod turns;
 
+pub use crate::net::serving::StopWord;
 pub use agent::Agent;
+#[cfg(kestrike_lab)]
+pub use built_here::{BuiltElsewhere, BuiltHere};
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
@@ -158,6 +178,7 @@ pub use incarnation::incarnate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
+pub use panic_note::{PanicNote, bounded};
 pub use recover::{
     Acquired, Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, hand_over,
     held_load_status, held_status, recover, role, stand_by, survey,
@@ -173,6 +194,8 @@ mod agent_composed_tests;
 #[cfg(test)]
 mod agent_hosts_tests;
 #[cfg(test)]
+mod agent_partition_oracle_tests;
+#[cfg(test)]
 mod agent_restart_tests;
 #[cfg(test)]
 pub(crate) mod exit_tests;
@@ -180,6 +203,8 @@ pub(crate) mod exit_tests;
 pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
+#[cfg(test)]
+pub(crate) mod first_start_host_fault_tests;
 #[cfg(test)]
 mod held_shape_key_tests;
 #[cfg(test)]

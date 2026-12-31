@@ -10,7 +10,10 @@
 //! `header/first.c`, a caller's first program, whose one line is the answer
 //! of a start from a whole record, and with a copy of that program whose
 //! one defect is a budget of zero, whose answer shows that the record
-//! passed every check a start makes ahead of its last. The scripted case links that program
+//! passed every check a start makes ahead of its last. The slot case runs
+//! the first program from a copy whose record names two endpoints in its
+//! one slot, an owner and its standby.
+//! The scripted case links that program
 //! against `header/scripted.c`, a stand-in for the library whose calls
 //! answer what the case scripts, and holds what the program does behind
 //! each answer of the start, of the get and of the stop to the header's
@@ -49,7 +52,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 31] = [
+const LINES: [&str; 32] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -76,6 +79,7 @@ const LINES: [&str; 31] = [
     "wait-nothing",
     "cancel-nothing",
     "completion-release-nothing",
+    "rekey-nothing",
     "submit-entry",
     "lending-slot",
     "written",
@@ -112,17 +116,24 @@ type Script = (
 
 /// What the first program does behind each answer of the start, of the get
 /// and of the stop, read off the header's table "When the process may end".
-/// It holds behind the answers the table reads "stays alive": a start that
-/// panicked and a stop that panicked. It holds as well behind a stop the
-/// library refused, which shows no stopped runtime. It prints no line
-/// between such an answer and its hold. Behind every other answer it ends:
+/// The process stays alive when start or stop returns `KESTRIKE_PANICKED`,
+/// the library's number for a caught panic, when the start returns
+/// `KESTRIKE_START_CONTAINED`, and when the stop's report names the start's
+/// stages, which a stop writes that returned on a containment's notice.
+/// The process also stays alive when `kestrike_stop` returns
+/// `KESTRIKE_REFUSED`, since a refused stop leaves the runtime as it stood.
+/// The program enters each hold silently.
+/// The program exits on every other return code:
 /// with 0 where each call answered, a start refused ahead of any native
 /// step or at a stage among them, each of which the table reads "may end",
-/// and a stop that left a stage held, with its outcome or with none; and
+/// and a stop that left a stage held, beside the contained outcome or the
+/// stopped one; and
 /// with 1 behind a get the hosted client refused, whose cause it prints.
 /// The refused stages are the first and the last number of each row of
-/// stages in the table, and three between.
-const SCRIPTS: [Script; 16] = [
+/// stages in the table, and three between. The two scripts of a
+/// containment stand last, behind the rows the controls name by their
+/// place.
+const SCRIPTS: [Script; 18] = [
     (&[("KESTRIKE_SCRIPT_START", "panicked")], HELD, &[]),
     (&[("KESTRIKE_SCRIPT_START", "refused")], 0, &["start"]),
     (&[], 0, &["start", "get-outcome", "stop-outcome-present"]),
@@ -147,7 +158,7 @@ const SCRIPTS: [Script; 16] = [
         &["start", "get-outcome", "stop-outcome-present"],
     ),
     (
-        &[("KESTRIKE_SCRIPT_STOP", "held-with-outcome")],
+        &[("KESTRIKE_SCRIPT_STOP", "held-stopped")],
         0,
         &["start", "get-outcome", "stop-outcome-present"],
     ),
@@ -159,6 +170,12 @@ const SCRIPTS: [Script; 16] = [
     (&[("KESTRIKE_SCRIPT_START", "port-attach")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "map")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "driver")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "contained")], HELD, &[]),
+    (
+        &[("KESTRIKE_SCRIPT_STOP", "noticed")],
+        HELD,
+        &["start", "get-outcome"],
+    ),
 ];
 
 /// What the program at `source` prints, compiled with `compiler` under
@@ -184,10 +201,11 @@ fn program(name: &str) -> PathBuf {
 
 /// `first`, the text of the first program, with its engine's budget at zero
 /// and the budget's start error as the number it prints beside its start's
-/// answer. The budget's debit of the entries is the last check a start
-/// makes ahead of a native step, behind the path's form and every other
-/// check of the record, so the copy's start answers the budget's number
-/// only where the record passed each of those.
+/// answer. The budget's check, which holds the whole of the start's charges
+/// against it, is the last check a start makes ahead of a native step,
+/// behind the path's form and every other check of the record, so the
+/// copy's start answers the budget's number only where the record passed
+/// each of those.
 fn unbudgeted(first: &str) -> String {
     let budget = "config.engine_bytes = 64 * 1024 * 1024;";
     let expected = "answer, KESTRIKE_START_CONFIG_MAPPINGS);";
@@ -196,6 +214,51 @@ fn unbudgeted(first: &str) -> String {
     let unbudgeted = first.replacen(budget, "config.engine_bytes = 0;", 1);
     let named = "answer, KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES);";
     unbudgeted.replacen(expected, named, 1)
+}
+
+/// `first`, the text of the first program, as a caller writes a slot of an
+/// owner and its standby: a second peer at the next address, a second
+/// client as the first, both endpoints in the record's one slot, a second
+/// buffer for a put's fragments, so that each client has one to send from.
+/// Each change replaces one statement of the program, which the copy must
+/// hold, so the copy differs from the first program by its two endpoints
+/// alone.
+fn paired(first: &str) -> String {
+    let changes = [
+        (
+            "{ KESTRIKE_POOL_READ_RESPONSE, 1, 16384 },",
+            "{ KESTRIKE_POOL_READ_RESPONSE, 2, 16384 },",
+        ),
+        (
+            "static const kestrike_peer peers[1] = { { { 10, 0, 2, 7 }, 9000 } };",
+            "static const kestrike_peer peers[2] = {\n\t{ { 10, 0, 2, 7 }, 9000 },\n\t{ { 10, 0, 2, 8 }, 9000 },\n};",
+        ),
+        (
+            "static const uint32_t endpoints[1] = { 0 };",
+            "static const uint32_t endpoints[2] = { 0, 1 };",
+        ),
+        (
+            "static const kestrike_slot slots[1] = { { endpoints, 1, 1 } };",
+            "static const kestrike_slot slots[1] = { { endpoints, 2, 1 } };",
+        ),
+        (
+            "\tkestrike_client client;\n",
+            "\tkestrike_client client;\n\tkestrike_client both[2];\n",
+        ),
+        ("config.peers_count = 1;", "config.peers_count = 2;"),
+        (
+            "config.clients = &client;",
+            "both[0] = client;\n\tboth[1] = client;\n\tconfig.clients = both;",
+        ),
+        ("config.clients_count = 1;", "config.clients_count = 2;"),
+    ];
+    let mut paired = first.to_owned();
+    for (stated, written) in changes {
+        let stands = paired.contains(stated);
+        assert!(stands, "the first program states `{stated}`");
+        paired = paired.replacen(stated, written, 1);
+    }
+    paired
 }
 
 /// What `text`, a copy of the first program's source, prints: [`probe`] of
@@ -448,8 +511,9 @@ mod interface {
     use std::fs;
 
     use super::{
-        FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
-        exported, include, ladder, listed, probe, program, scripted, shipped, unbudgeted, unnamed,
+        FIRST, FetchConfig, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied,
+        declared, exported, include, ladder, listed, paired, probe, program, scripted, shipped,
+        unbudgeted, unnamed,
     };
     use kestrike::net::Status;
 
@@ -484,7 +548,7 @@ mod interface {
     /// defect is its null credential and each call of a token that names
     /// nothing are refused, a record the hosted client refuses for its
     /// empty list of nodes returns that field's number, and no refused
-    /// start wrote its result. A caller's
+    /// start wrote its result's token. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`. That number is
@@ -517,6 +581,34 @@ mod interface {
                 agreed(&unbudgeted, &FIRST),
                 Ok(()),
                 "{compiler}: the first program with no budget printed {unbudgeted:?}"
+            );
+        }
+    }
+
+    /// A caller that names two endpoints in one slot starts as far as a host
+    /// with no bound device lets a start go. The first program's copy whose
+    /// record holds a second peer, a second client and both endpoints in its
+    /// one slot, an owner and its standby, is built as C and as C++ against
+    /// the shipped library. Its start answers the header's number of a
+    /// refused `mappings`, the first program's own answer: the record of two
+    /// endpoints passed every check a start makes ahead of a native step,
+    /// those of its lists and of each client among them, and the start went
+    /// on to read the mappings' file, which does not stand. The copy keeps
+    /// the first program's path, whose form the first program's own run with
+    /// no budget shows to pass. A library that takes one endpoint alone
+    /// answers the copy the header's number of the `clients`. The rows of a
+    /// started runtime are read on the lab's host pair alone; the cases of
+    /// the boundary hold the rows' call over a record of two endpoints.
+    #[test]
+    fn a_first_program_of_two_endpoints_in_one_slot_passes_each_check_ahead_of_a_native_step() {
+        let library = shipped::library();
+        let paired = paired(&first());
+        for (compiler, language) in LANGUAGES {
+            let printed = copied(library, compiler, &language, &paired);
+            assert_eq!(
+                agreed(&printed, &FIRST),
+                Ok(()),
+                "{compiler}: the first program of two endpoints printed {printed:?}"
             );
         }
     }
@@ -571,6 +663,24 @@ mod interface {
         assert_eq!(listed(&header), engine);
     }
 
+    #[test]
+    fn the_header_s_words_state_the_engine_s_least_resends_for_three_retry_times() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        let least = FetchConfig::least_attempts;
+        let counts = format!(
+            " * {} resends at 1000 microseconds, {} at 3000, and {} from 16667 on.",
+            least(1_000),
+            least(3_000),
+            least(16_667)
+        );
+        assert!(header.contains(&counts), "the header states `{counts}`");
+        assert_eq!(
+            (least(16_666), least(16_667), least(u64::MAX)),
+            (4, 3, FetchConfig::MIN_ATTEMPTS),
+            "16,667 microseconds is the first retry time that takes the least count"
+        );
+    }
+
     /// Each check fails on its planted defect. A header with a member named
     /// by a C++ keyword is refused as C++ and taken as C; one with a C++
     /// namespace is refused as C and taken as C++; one with an array of no
@@ -594,9 +704,12 @@ mod interface {
     /// checks, with the constant's name. The first program with one of its
     /// decisions taken out ends with another status than the header's table
     /// asks under the script that decision answers: the one with no hold
-    /// behind a panicked start ends with 0 there, the one that ends behind
-    /// a stop that did not answer `KESTRIKE_OK` ends with 0 behind a
-    /// panicked stop, and each of the four that set no action of one
+    /// behind a panicked start ends with 0 there, the one that takes a
+    /// contained start for a refusal ends with 0 behind one, the one that ends
+    /// behind a stop that did not answer `KESTRIKE_OK` ends with 0 behind a
+    /// panicked stop, the one that reads no stage of the stop's report ends
+    /// with 0 behind a stop that returned on a containment's notice, and each
+    /// of the four that set no action of one
     /// of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT` begins with its
     /// signal ignored, as every run does, and ends with the stand-in's
     /// status all the same. The copy with no budget of a first program whose
@@ -740,17 +853,19 @@ mod interface {
         let first = first();
         let plants = [
             (
-                "\tif (answer == KESTRIKE_PANICKED)\n\t\tstay_alive();\n",
+                "\tif (answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED)\n\t\tstay_alive();\n",
                 "",
                 0,
                 0,
             ),
+            ("answer == KESTRIKE_START_CONTAINED || ", "", 16, 0),
             (
-                "\tif (answer != KESTRIKE_OK)\n\t\tstay_alive();\n",
-                "\tif (answer != KESTRIKE_OK)\n\t\treturn failed;\n",
+                "\tif (answer != KESTRIKE_OK || report.stages_present == KESTRIKE_PRESENT)\n\t\tstay_alive();\n",
+                "\tif (answer != KESTRIKE_OK || report.stages_present == KESTRIKE_PRESENT)\n\t\treturn failed;\n",
                 4,
                 0,
             ),
+            (" || report.stages_present == KESTRIKE_PRESENT", "", 17, 0),
             ("signal(SIGPIPE, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGXFSZ, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGTERM, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),

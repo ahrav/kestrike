@@ -2266,13 +2266,33 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
     assert_eq!(hosts::expected(&reordered), Verdict::Pass);
     let mut foreign = quorum.clone();
     let named = foreign.evidence.histories[other].0;
+    let cell = foreign.evidence.histories[hosts::QUORUM_CELL].0.get();
     for record in &mut foreign.evidence.histories[hosts::QUORUM_CELL].1 {
         record.shard = named;
     }
     assert_eq!(
         hosts::expected(&foreign),
+        Verdict::Fail(hosts::CHECKPOINT, format!("shard {cell}")),
+        "a row whose records name another shard pairs its takeover's Publish with no store version"
+    );
+    let published = hosts::publishers(&quorum, cell);
+    assert_eq!(
+        published.len(),
+        1,
+        "the cell's takeover publishes at its open"
+    );
+    let mut unpublished = quorum.clone();
+    hosts::carry_publish(&mut unpublished, cell, published[0], None);
+    assert_eq!(
+        hosts::expected(&unpublished),
+        Verdict::Pass,
+        "the Publish taken out alone keeps the takeover witness"
+    );
+    hosts::carry_publish(&mut foreign, cell, published[0], None);
+    assert_eq!(
+        hosts::expected(&foreign),
         Verdict::Unrun(hosts::TAKEOVERS),
-        "a row whose records name another shard"
+        "a row whose records name another shard and hold no Publish"
     );
     let brief = run_shared(&Config::impaired_brief(1)).expect("a run that ends");
     assert_eq!(hosts::expected(&brief), Verdict::Pass);
@@ -2370,10 +2390,26 @@ fn a_witness_of_another_scenario_reads_its_shards_history_by_id_and_fails_withou
         .cloned()
         .expect("the returning shard's history");
     doubled.evidence.histories.push(again);
+    assert_eq!(
+        hosts::expected(&doubled),
+        Verdict::Fail(hosts::CHECKPOINT, format!("shard {returned}")),
+        "a shard of two history rows pairs its restart's Publish with no store version"
+    );
+    let published = hosts::publishers(&zone, returned);
+    assert_eq!(published, [zone.zones.restarts[0].2]);
+    let mut unpublished = zone.clone();
+    hosts::carry_publish(&mut unpublished, returned, published[0], None);
+    assert_eq!(
+        hosts::expected(&unpublished),
+        Verdict::Pass,
+        "the Publish taken out alone keeps the warm return"
+    );
+    hosts::carry_publish(&mut doubled, returned, published[0], None);
     let unfiled = format!("shard {returned} holds no single history");
     assert_eq!(
         hosts::expected(&doubled),
-        Verdict::Fail(hosts::COLD_RETURN, unfiled)
+        Verdict::Fail(hosts::COLD_RETURN, unfiled),
+        "a shard of two history rows that hold no Publish"
     );
 }
 
@@ -2844,6 +2880,10 @@ fn drained<'w>(
         live[FAULTED].is_none(),
         "no incarnation follows a pending drop"
     );
+    // The loop aligns the sweep GET so the drain reaches a multiple of `VIEW_ROUNDS`, when the store can take a request.
+    while !(fleet.round + 1).is_multiple_of(oracles::VIEW_ROUNDS) {
+        fleet.turn(live);
+    }
     fleet.store.0.borrow_mut().delay_parked();
     let neighbour = (FAULTED + 1) % fleet.cells.len();
     fleet.send(live, neighbour, 1, Purpose::Sweep);
@@ -2852,6 +2892,10 @@ fn drained<'w>(
     let committed = fleet.store.0.borrow().versions(&key).len();
     fleet.run_hosts(live, slots)?;
     let history = fleet.cells[FAULTED].history(&fleet.store);
+    assert!(
+        history.len() > committed,
+        "premise: the store took a request inside the drain's rounds"
+    );
     assert_eq!(
         history[committed],
         hosts::emptied(&history[committed - 1]),
@@ -3566,7 +3610,7 @@ fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_monit
         panic!("{:?}", cleared.ownership);
     };
     assert_eq!(
-        (violation.rule, violation.op.0 as usize),
+        (violation.rule.text(), violation.op.0 as usize),
         (recovered, cold_at)
     );
     for cause in [Saved, Limit] {

@@ -678,6 +678,19 @@ fn a_terminal_era_or_a_leaked_interval_refuses_before_any_attempt() {
     drop(other);
 }
 
+#[test]
+fn a_lookup_over_a_storage_without_an_index_is_contended() {
+    let storage = super::owner_fixture::unindexed(8);
+    let mut reader = storage.register().unwrap();
+    let mut spent = budget();
+    assert_eq!(
+        reader.lookup(&key(0x31), RETRIES, &mut spent).err(),
+        Some(LookupError::Contended)
+    );
+    assert_eq!(spent.counters().hashes, 0);
+    assert_eq!(pinned(&storage, &reader), None);
+}
+
 /// A close after the witness overlaps the success: the lease reads and
 /// releases normally, and the next lookup is refused before pinning.
 #[test]

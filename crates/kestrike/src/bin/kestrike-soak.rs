@@ -95,18 +95,19 @@ fn clock_reading() -> u8 {
 }
 
 fn status() -> u8 {
-    let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
+    let selector = || std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
     let words = std::env::args_os().skip(1);
     let run = || named(|| soak(std::env::var_os, REVISION, ran));
     let accept = |selector: &OsStr| named(|| acceptance(selector));
-    match selected(words, selector.as_deref(), run, accept) {
+    match selected(words, selector, run, accept) {
         Ok(Selected::Ran(status)) => status,
         Ok(Selected::Version) => version::answer("kestrike-soak", REVISION, &FORMATS),
         Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
         Ok(Selected::Clock) => named(clock_reading),
+        Ok(Selected::FormatSet) => kestrike::failover::rollout::print::word("kestrike-soak"),
         Ok(Selected::Refused(word)) => {
             complain(format_args!(
-                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
+                "kestrike-soak: the command line holds {word:?}, and it takes --help, -h or format-set alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
             ));
             2
         }

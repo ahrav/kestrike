@@ -7,8 +7,8 @@ use std::rc::Rc;
 use super::super::config::StorageConfig;
 use super::super::device::sim::{Media, SimConfig, SimControl, SimDisk, sim_attached};
 use super::super::device::{
-    AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, Operation, PoolKind, PoolSpec,
-    ReservationLimits, ShapeMember, ShapeRefusal, TableError,
+    AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, HostGrant, Operation, PoolKind,
+    PoolSpec, ReservationLimits, ShapeMember, ShapeRefusal, TableError,
 };
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
@@ -26,7 +26,7 @@ use super::super::volume_fixture::{
     maintenance_len, specs_with,
 };
 use super::super::{ConfigError, Storage};
-use super::composed::{Composed, Pooled};
+use super::composed::{Composed, Counts, Pooled};
 use super::gate_fixture::{self, Reserving};
 use super::warm::Sourced;
 use super::warm_sim::{
@@ -67,7 +67,10 @@ pub(crate) struct Composition {
     pub(crate) side_list_bytes: usize,
     pub(crate) limits: Option<ReservationLimits>,
     pub(crate) inputs: Option<ReservationLimits>,
+    pub(crate) window_us: u64,
     pub(crate) queue_depth: u32,
+    /// The start's host grant: what a shaped start's attach shape is derived from beside `queue_depth`.
+    pub(crate) grant: HostGrant,
     pub(crate) intervals: usize,
     pub(crate) reading: StartReading,
     pub(crate) chain: Chain,
@@ -141,7 +144,9 @@ impl Composition {
             side_list_bytes: 0,
             limits: None,
             inputs: None,
+            window_us: u64::MAX,
             queue_depth: u32::from(DEPTH),
+            grant: HostGrant::UNSTATED,
             intervals: 4,
             reading: READY,
             chain: Chain {
@@ -188,6 +193,7 @@ impl Composition {
             index: Some(self.index()),
             buffers: self.buffers(),
             depth: self.depth,
+            grant: self.grant,
             tick: self.tick,
             clock: self.clock,
             serving_clock: &*self.serving.1,
@@ -199,7 +205,7 @@ impl Composition {
             reservation: self.limits,
             limits: self.inputs(),
             queue_depth: self.queue_depth,
-            bounds: gate_fixture::bounds_of(self.inputs()),
+            bounds: gate_fixture::bounds_with(self.inputs(), self.window_us, 0),
             intervals: self.intervals,
             reading: self.reading,
             counted: None,
@@ -225,7 +231,7 @@ impl Composition {
             return false;
         };
         let planned = Composed::planned(&config, index.as_ref());
-        planned == Some(Composed::of(storage)) && Pooled::planned(&buffers) == Pooled::of(arena)
+        planned == Some(Composed::of(storage)) && *arena.config() == buffers
     }
 }
 
@@ -273,7 +279,6 @@ fn sourced<'v>(written: &'v Written, layout: &'v Layout) -> Sourced<'v> {
         named: written.named,
         cut: written.record.cut,
         ancestry: written.record.ancestry.as_slice(),
-        coverage_bytes: fenced(&[]).heap_bytes(),
     }
 }
 
@@ -349,13 +354,7 @@ fn serving_under<'s, 'a>(
 }
 
 fn arena_over(pools: &[PoolSpec]) -> BufferArena<TestPlatform> {
-    let buffers = buffer_config(pools).validate().expect("valid pools");
-    BufferArena::initialize(
-        &buffers,
-        TestPlatform::heap(4096),
-        &mut EngineBudget::new(usize::MAX),
-    )
-    .expect("the arena initializes")
+    super::super::volume_fixture::arena_of(TestPlatform::heap(4096), pools)
 }
 
 /// `clock_on` returns a provider on `scale` whose every reading is trusted.
@@ -371,10 +370,23 @@ fn attached_over<D: Disk>(
     authority: ServingAuthority,
     next: &NextStart<'_>,
 ) -> Result<(), StartRefusal> {
-    if next.shaped {
-        (AttachShape::admit_granted(storage, arena, &disk, next.depth))
-            .map_err(StartRefusal::Shape)?;
-    }
+    // The start attaches as the serving bring-up does: with the counts of the shape its gate returns.
+    let (counts, tick) = match next.shaped {
+        true => {
+            let held = Composed::of(storage).shape_held(&Pooled::of(arena));
+            let kind = disk.attach_facts().map(|facts| facts.kind);
+            let granted = (disk.geometry(), disk.reservation_limits());
+            let kept = AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant);
+            let kept = kept.map_err(StartRefusal::Shape)?;
+            let counts = Counts::under(storage, &kept.shape).map_err(StartRefusal::Shape)?;
+            let tick = match kept.shape.table_depth < next.depth {
+                true => crate::host::plan::lowered_tick(next.tick, &kept),
+                false => next.tick,
+            };
+            (counts, tick)
+        }
+        false => (Counts::of(storage, next.depth), next.tick),
+    };
     let mut budget = next.budget;
     let shares = next.owner_bytes + next.side_list_bytes;
     let mut lent = Some(authority);
@@ -384,8 +396,8 @@ fn attached_over<D: Disk>(
         disk,
         clock_on(next.clock.scale),
         &mut lent,
-        next.depth,
-        next.tick,
+        &counts,
+        tick,
         (&mut budget, shares),
     );
     let volume = attached.map_err(|(refused, _)| StartRefusal::Attach(refused))?;
@@ -430,11 +442,7 @@ fn started_on(
     }
 }
 
-const TRUSTED: Reading = Reading {
-    earliest: TEST_EARLIEST,
-    latest: TEST_EARLIEST + 2_000_000,
-    trust: Trust::Trusted,
-};
+const TRUSTED: Reading = READY.reading;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Load {
@@ -504,7 +512,7 @@ fn read_by(volume: &mut TestVolume<'_, '_>, reading: Reading) {
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
     volume.clock = super::clock::Clock::new(clock);
-    let _ = volume.portable_expiry(u64::MAX);
+    let _ = volume.portable_expiry(u64::MAX, None);
 }
 
 fn admitted(composition: &Composition, written: &Written) -> Result<(), StartRefusal> {
@@ -803,7 +811,7 @@ fn each_member_of_the_plan_one_step_below_the_serving_value_is_refused_with_both
     let written = written();
     let slots = Composition::fixture(POOLS, BUDGET).changed(|c| {
         sized(c, 65, 63);
-        c.shards = vec![32, 31];
+        c.shards = vec![61, 61];
     });
     assert_eq!(admitted(&slots, &written), short(PlanMember::Slots, 64, 63));
     let units = Composition::fixture(POOLS, BUDGET).changed(|c| sized(c, 64, 64));
@@ -824,7 +832,7 @@ fn a_plan_at_the_serving_values_and_a_larger_plan_are_admitted() {
     let written = written();
     let larger = Composition::fixture(POOLS, BUDGET).changed(|c| {
         sized(c, 83, 82);
-        c.shards = vec![41, 41];
+        c.shards = vec![73, 73];
     });
     assert_eq!(admitted(&larger, &written), Ok(()));
     assert_eq!(started(&larger, &written), Ok(()));
@@ -898,7 +906,7 @@ fn a_slot_count_one_above_the_bound_layout_s_entry_cap_is_refused_and_the_cap_it
     let plan = |slots: usize| {
         Composition::fixture(POOLS, BUDGET).changed(|c| {
             sized(c, slots as u64 + 1, slots);
-            c.shards = vec![slots - slots / 2, slots / 2];
+            c.shards = vec![crate::index::shard_room(slots, 2); 2];
         })
     };
     assert_eq!(admitted(&plan(cap), &written), Ok(()));
@@ -909,21 +917,94 @@ fn a_slot_count_one_above_the_bound_layout_s_entry_cap_is_refused_and_the_cap_it
     };
     assert_eq!(admitted(&plan(cap + 1), &written), Err(refused));
     assert_eq!(refused.stage(), "plan");
+
+    let past = plan(cap + 1);
+    let (storage, arena) = (
+        past.storage_built(),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let unchanged = volume.admit_start(&past.start(), source);
+    assert_eq!(unchanged, Ok(()), "a serving slot count past the cap");
+    let more = volume.admit_start(&plan(cap + 2).start(), source);
+    assert_eq!(more, Ok(()), "one slot above a serving count past the cap");
+}
+
+#[test]
+fn a_slot_count_that_the_serving_storage_already_holds_above_the_entry_cap_is_admitted() {
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let fixture = Composition::fixture(POOLS, BUDGET);
+    let slots = fixture.storage.volume.slot_count;
+    let below = Layout {
+        entries: slots as u32 - 1,
+        ..layout()
+    };
+    let authority = authority(&written, below, None).expect("the record names a checkpoint");
+    let (media, clock) = (&written.media, ScriptedClock::trusted());
+    let (volume, _control) = attach_under_clock(&storage, &arena, media, authority, clock)
+        .expect("the fixture's composition attaches one slot above the entry cap");
+    let source = Some(sourced(&written, &below));
+    assert_eq!(volume.admit_start(&fixture.start(), source), Ok(()));
+
+    let more = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        sized(c, slots as u64 + 2, slots + 1);
+        c.shards = vec![crate::index::shard_room(slots + 1, 2); 2];
+    });
+    assert_eq!(
+        volume.admit_start(&more.start(), source),
+        Ok(()),
+        "the serving slot count passes the cap, so one more slot newly passes nothing"
+    );
 }
 
 #[test]
 fn a_lower_shard_limit_or_another_enabled_shard_count_is_refused_under_an_unchanged_plan() {
     let written = written();
-    let shards = |shards: &[usize], fills: &[usize]| {
-        let composition = Composition::fixture(POOLS, BUDGET).changed(|c| {
-            (c.shards, c.fills) = (shards.to_vec(), fills.to_vec());
-        });
-        assert_eq!(started(&composition, &written), Ok(()), "{shards:?}");
-        admitted(&composition, &written)
+    let one = |limit: usize| {
+        Composition::fixture(POOLS, BUDGET).changed(|c| {
+            (c.shards, c.fills) = (vec![limit], vec![4]);
+        })
     };
-    let limit = short(PlanMember::ShardLimit(1), 32, 31);
-    assert_eq!(shards(&[32, 31], &FILLS), limit, "a lower total");
-    assert_eq!(shards(&[33, 31], &FILLS), limit, "an equal total");
+    let third = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        let slots = c.storage.volume.slot_count;
+        (c.shards, c.fills) = (vec![crate::index::shard_room(slots, 3); 3], vec![3, 3, 2]);
+        c.storage.volume.recovery.jobs += 1;
+        c.storage.volume.recovery.adopt += 1;
+    });
+    assert_eq!(
+        started(&third, &written),
+        Ok(()),
+        "a job for the third shard"
+    );
+    let more = short(PlanMember::Shards, 2, 3);
+    assert_eq!(admitted(&third, &written), more, "a third shard");
+
+    let (storage, arena) = (
+        one(64).storage_built(),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let lower = one(63);
+    assert_eq!(started(&lower, &written), Ok(()));
+    let admitted = volume.admit_start(&lower.start(), source);
+    assert_eq!(admitted, short(PlanMember::ShardLimit(0), 64, 63));
+
+    let two = Composition::fixture(POOLS, BUDGET);
+    assert_eq!(started(&two, &written), Ok(()));
+    assert_eq!(
+        volume.admit_start(&two.start(), source),
+        short(PlanMember::Shards, 1, 2),
+        "one shard more than the serving index enables"
+    );
+    assert_eq!(volume.admit_start(&one(64).start(), source), Ok(()));
 }
 
 #[test]
@@ -954,17 +1035,6 @@ fn an_index_whose_every_shard_holds_the_serving_slot_count_is_admitted_and_loads
     });
     let held = admitted(&wider, &written);
     assert_eq!(held, Ok(()), "one shard of the serving 64 slots under 82");
-    let partly = Composition::fixture(POOLS, BUDGET).changed(|c| {
-        sized(c, 83, 82);
-        c.shards = vec![64, 18];
-    });
-    assert_eq!(started(&partly, &written), Ok(()));
-    let limit = short(PlanMember::ShardLimit(1), 32, 18);
-    assert_eq!(
-        admitted(&partly, &written),
-        limit,
-        "one shard of two holds 64"
-    );
 }
 
 fn chain_short(
@@ -1037,7 +1107,7 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
     );
     let (volume, _control) = serving(&storage, &arena, &written);
     let fixture = Composition::fixture(POOLS, BUDGET);
-    let (layout, bytes) = (layout(), Some(fenced(&[]).heap_bytes()));
+    let (layout, bytes) = (layout(), true);
     let named = |slot: u32, units: u32| ShardRecord {
         checkpoint: Some(NamedCheckpoint {
             slot,
@@ -1070,13 +1140,13 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
     };
     assert_eq!(admit(&cold), Err(StartRefusal::PageCap), "no checkpoint");
 
-    let unsized_ = volume.admit_restart(&fixture.start(), &written.record, None);
+    let unsized_ = volume.admit_restart(&fixture.start(), &written.record, false);
     assert_eq!(unsized_, Err(StartRefusal::Unsized));
     let cold = ShardRecord {
         checkpoint: None,
         ..written.record
     };
-    assert_eq!(volume.admit_restart(&fixture.start(), &cold, None), Ok(()));
+    assert_eq!(volume.admit_restart(&fixture.start(), &cold, false), Ok(()));
     let prefixed = Composition::fixture(POOLS, BUDGET).changed(|c| {
         c.storage.volume.metadata_units = prefix() + 1;
         c.storage.volume.raw_bytes += super::super::IO_UNIT;
@@ -1090,13 +1160,12 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
     };
     let warm = volume.admit_restart(&prefixed.start(), &written.record, bytes);
     assert!(named_slot(warm), "{warm:?}");
-    let cold = volume.admit_restart(&prefixed.start(), &cold, None);
+    let cold = volume.admit_restart(&prefixed.start(), &cold, false);
     assert!(!named_slot(cold), "{cold:?}");
 }
 
 #[test]
 fn a_warm_start_whose_index_routes_no_shard_is_refused_by_the_load_s_own_outcome() {
-    use super::super::recovery::{LoadRefusal, MetadataOutcome};
     let written = written();
     let (storage, arena) = (
         storage(1),
@@ -1112,6 +1181,9 @@ fn a_warm_start_whose_index_routes_no_shard_is_refused_by_the_load_s_own_outcome
     let limits = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Limits));
     assert_eq!(volume.admit_start(&disabled.start(), source), Err(limits));
     assert_eq!(limits.stage(), "load");
+    let load = loaded(&disabled, &written, TRUSTED);
+    let unrouted = MetadataOutcome::Unloadable(LoadRefusal::Limits);
+    assert_eq!((load.outcome, load.installed), (unrouted, 0), "{load:?}");
 
     let fixture = Composition::fixture(POOLS, BUDGET);
     let unindexed = NextStart {
@@ -1172,17 +1244,22 @@ fn a_storage_or_arena_budget_one_byte_below_its_charge_is_refused_by_the_initial
     }
 }
 
-fn least_budget(composed: impl Fn(usize) -> Composition, written: &Written) -> usize {
-    let (mut refused, mut admits) = (0, BUDGET);
-    assert_eq!(started(&composed(admits), written), Ok(()));
-    while admits - refused > 1 {
-        let middle = refused + (admits - refused) / 2;
-        match started(&composed(middle), written) {
-            Ok(()) => admits = middle,
-            Err(_) => refused = middle,
+pub(crate) fn least(top: usize, admits: impl Fn(usize) -> bool) -> usize {
+    let (mut refused, mut least) = (0, top);
+    assert!(admits(least), "a budget of {top} bytes");
+    assert!(!admits(refused), "a budget of no byte");
+    while least - refused > 1 {
+        let middle = refused + (least - refused) / 2;
+        match admits(middle) {
+            true => least = middle,
+            false => refused = middle,
         }
     }
-    admits
+    least
+}
+
+fn least_budget(composed: impl Fn(usize) -> Composition, written: &Written) -> usize {
+    least(BUDGET, |budget| started(&composed(budget), written).is_ok())
 }
 
 #[test]
@@ -1289,7 +1366,8 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
             ..facts(BUFFER)
         };
         let (disk, _control) = sim_attached(config_for(7), Rc::clone(&written.media), sealed);
-        let refused = AttachShape::admit_serving(&storage, &arena, &disk, DEPTH).err();
+        let refused =
+            AttachShape::admit_serving(&storage, &arena, &disk, DEPTH, &HostGrant::UNSTATED).err();
         assert_eq!(
             refused,
             Some(ShapeRefusal::Kind(kind)),
@@ -1330,12 +1408,13 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
 fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_device_s_kind_alone()
 {
     let written = written();
-    let shaped = |commands, read_ahead, buffer, depth| {
+    let shaped = |commands, read_ahead, buffer, depth, join| {
         let pools = specs_with((4, buffer), (9, buffer), maintenance_len(), 0);
         Composition::over(pools, BUDGET).changed(|c| {
             let volume = &mut c.storage.volume;
             (volume.read_ops, volume.read_commands) = (8, commands);
             volume.read_ahead = read_ahead;
+            volume.write_join = join;
             (c.depth, c.queue_depth) = (depth, u32::from(depth));
             c.shaped = true;
         })
@@ -1370,8 +1449,8 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
         let volume = volume.expect("the serving composition attaches");
         let layout = layout();
         for (next, expected) in [
-            (shaped(16, 1, 131_072, 24), of_nvme),
-            (shaped(8, 0, 262_144, 16), of_ebs),
+            (shaped(16, 1, 131_072, 24, 131_072), of_nvme),
+            (shaped(8, 0, 262_144, 16, 262_144), of_ebs),
         ] {
             let disk = wide_of(kind, &written, next.queue_depth);
             let started = started_on(&next, &written, disk);
@@ -1381,6 +1460,293 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
             assert_eq!(admitted, expected, "{kind}: the admission of that start");
         }
     }
+}
+
+/// A start is judged by the queue its own driver keeps, whatever table the serving volume holds. The serving
+/// volume stands over a table of 8. Under 256,000 operations a second, 64 MiB of read buffers and 24 MiB of
+/// write buffers, a start with no Reports asks the shape of its kind's queue of 192: 191 slots beside the
+/// metadata command, 128 GETs that 256 buffers back and 63 writes. On a driver that keeps 192 commands it
+/// attaches with that shape. On one that keeps 64 it attaches with the counts of 64, which leave 63 slots, 15
+/// for the writes and 48 reads: the start itself attaches, and the admission passes. A start composed for the
+/// lower counts is refused by its read operations on either driver, since a start's storage holds what it
+/// asked. An admission that derived from the serving driver's queue of 8 would refuse each of them, and one
+/// that held a start on 64 commands to the table of 192 would refuse it for the device.
+#[test]
+fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted() {
+    let departs = Err(StartRefusal::Shape(ShapeRefusal::Departs {
+        member: ShapeMember::ReadOps,
+        held: 48,
+        shape: 128,
+    }));
+    let (asked, lower) = ((128, 192), (48, 64));
+    starts_and_is_admitted_alike(
+        RATED,
+        &[
+            (asked, 192, TICK, Ok(())),
+            (asked, 64, TICK, Ok(())),
+            (lower, 64, TICK, departs),
+            (lower, 192, TICK, departs),
+        ],
+    );
+}
+
+#[test]
+fn a_start_whose_poll_takes_its_table_is_admitted_on_a_smaller_queue_where_its_bring_up_attaches() {
+    let asked = (128, 192);
+    starts_and_is_admitted_alike(
+        RATED,
+        &[
+            (asked, 192, bursts(192), Ok(())),
+            (asked, 64, bursts(192), Ok(())),
+            (asked, 192, bursts(193), above_the_table(193, 192)),
+            (asked, 15, bursts(192), below_the_table(15, 16)),
+        ],
+    );
+}
+
+#[test]
+fn a_restart_of_hdd_that_asks_48_commands_is_admitted_on_queues_of_24_and_16_under_bursts_of_48() {
+    let (asked, hdd) = ((8, 48), (DeviceKind::Hdd, 0, 262_144, 262_144));
+    starts_and_is_admitted_alike(
+        (hdd, granted(16 << 20, 24 << 20)),
+        &[
+            (asked, 48, bursts(48), Ok(())),
+            (asked, 24, bursts(48), Ok(())),
+            (asked, 16, bursts(48), Ok(())),
+            (asked, 15, bursts(48), below_the_table(15, 16)),
+            (asked, 48, bursts(49), above_the_table(49, 48)),
+        ],
+    );
+}
+
+#[test]
+fn a_restart_of_nvme_that_asks_192_commands_is_admitted_on_queues_of_96_48_and_24_under_bursts_of_192()
+ {
+    let (asked, nvme) = ((168, 192), (DeviceKind::Nvme, 1, 131_072, 131_072));
+    starts_and_is_admitted_alike(
+        (nvme, granted(36 << 20, 8 << 20)),
+        &[
+            (asked, 192, bursts(192), Ok(())),
+            (asked, 96, bursts(192), Ok(())),
+            (asked, 48, bursts(192), Ok(())),
+            (asked, 24, bursts(192), Ok(())),
+            (asked, 23, bursts(192), below_the_table(23, 24)),
+            (asked, 192, bursts(193), above_the_table(193, 192)),
+        ],
+    );
+}
+
+fn bursts(burst: u32) -> TickConfig {
+    TickConfig {
+        submit_burst: burst,
+        terminal_burst: burst,
+        ..TICK
+    }
+}
+
+fn above_the_table(burst: u32, depth: u16) -> Result<(), StartRefusal> {
+    Err(StartRefusal::Attach(AttachError::BurstAboveDepth {
+        burst,
+        depth,
+    }))
+}
+
+fn below_the_table(derived: u32, today: u32) -> Result<(), StartRefusal> {
+    Err(StartRefusal::Shape(ShapeRefusal::BelowToday {
+        member: ShapeMember::TableDepth,
+        derived,
+        today,
+    }))
+}
+
+fn granted(read_bytes: u64, write_bytes: u64) -> HostGrant {
+    HostGrant {
+        read_bytes,
+        write_bytes,
+        clients: 2,
+        ..HostGrant::UNSTATED
+    }
+}
+
+type QueueRow = ((u32, u16), u32, TickConfig, Result<(), StartRefusal>);
+
+type AskedShape = ((DeviceKind, u8, u32, u32), HostGrant);
+
+const RATED: AskedShape = (
+    (DeviceKind::Ebs, 0, 262_144, 262_144),
+    HostGrant {
+        read_bytes: 64 << 20,
+        write_bytes: 24 << 20,
+        operations: Some(256_000),
+        bytes: None,
+        clients: 2,
+        extents: 1,
+        open_writes: None,
+        free_slots: None,
+        owners: 1,
+    },
+);
+
+fn shaped_next(
+    ((_, ahead, buffer, join), grant): AskedShape,
+    (reads, depth): (u32, u16),
+    queue: u32,
+    tick: TickConfig,
+    budget: usize,
+) -> Composition {
+    let pools = specs_with((4, buffer), (9, buffer), maintenance_len(), 0);
+    Composition::over(pools, budget).changed(|c| {
+        let volume = &mut c.storage.volume;
+        (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, ahead);
+        volume.write_join = join;
+        (c.depth, c.queue_depth, c.grant) = (depth, queue, grant);
+        (c.shaped, c.tick) = (true, tick);
+    })
+}
+
+fn over_a_table_of_eight(
+    kind: DeviceKind,
+    written: &Written,
+    judged: impl FnOnce(&TestVolume<'_, '_>),
+) {
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let authority = authority(written, layout(), None).expect("the record names a checkpoint");
+    let attached = Volume::attach(
+        &storage,
+        &arena,
+        wide_of(kind, written, u32::from(DEPTH)),
+        ScriptedClock::trusted(),
+        authority,
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(BUDGET),
+    );
+    let volume = attached.map_err(|(refused, _)| refused);
+    judged(&volume.expect("the serving composition attaches"));
+}
+
+fn starts_and_is_admitted_alike(asked: AskedShape, rows: &[QueueRow]) {
+    let written = written();
+    let kind = asked.0.0;
+    over_a_table_of_eight(kind, &written, |volume| {
+        let layout = layout();
+        for &(members, queue, tick, expected) in rows {
+            let next = shaped_next(asked, members, queue, tick, BUDGET);
+            let disk = wide_of(kind, &written, queue);
+            let started = started_on(&next, &written, disk);
+            let burst = tick.submit_burst;
+            assert_eq!(
+                started, expected,
+                "{kind}: the start on a queue of {queue} with a poll of {burst}"
+            );
+            let _selected = crate::storage::device::assume_label(kind);
+            let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
+            assert_eq!(admitted, expected, "the admission of that start");
+        }
+    });
+}
+
+#[test]
+fn a_start_that_states_the_table_it_asks_as_its_driver_s_queue_is_refused_for_memory_where_it_attaches()
+ {
+    let written = written();
+    let bursts = TickConfig {
+        submit_burst: 192,
+        terminal_burst: 192,
+        ..TICK
+    };
+    let stating = |queue: u32, budget: usize| shaped_next(RATED, (128, 192), queue, bursts, budget);
+    let on = |queue: u32, next: &Composition| {
+        started_on(next, &written, wide_of(DeviceKind::Ebs, &written, queue))
+    };
+    let on_64 = |next: &Composition| on(64, next);
+    let least_of_64 = least(BUDGET, |budget| on_64(&stating(64, budget)).is_ok());
+    let least_of_192 = least(BUDGET, |budget| on(192, &stating(192, budget)).is_ok());
+    assert!(
+        least_of_64 < least_of_192,
+        "the counts of 64 commands charge less than those of 192: {least_of_64} and {least_of_192}"
+    );
+    over_a_table_of_eight(DeviceKind::Ebs, &written, |volume| {
+        let layout = layout();
+        let _selected = crate::storage::device::assume_label(DeviceKind::Ebs);
+        let admitted = |next: &Composition| {
+            volume.admit_start(&next.start(), Some(sourced(&written, &layout)))
+        };
+        let (kept, asked) = (stating(64, least_of_64), stating(192, least_of_64));
+        assert_eq!(on_64(&kept), Ok(()), "the start over 64 commands");
+        assert_eq!(admitted(&kept), Ok(()), "the start that states 64");
+        assert_eq!(
+            on_64(&asked),
+            Ok(()),
+            "the start reads its driver itself, whatever queue its composition states"
+        );
+        let refused = admitted(&asked);
+        assert!(
+            matches!(refused, Err(StartRefusal::Attach(AttachError::Envelope(_)))),
+            "the start that states 192: {refused:?}"
+        );
+    });
+}
+
+/// The counts an attach takes stand at or under its storage's. A shape of the storage's own read share gives
+/// its counts, and so does one of fewer read operations and commands. A shape with one read operation, one
+/// read command or one command ahead more than the storage holds is refused by that member, with the storage's
+/// count as the one held: an attach over such counts would run more reads than its storage was built for.
+#[test]
+fn the_counts_of_an_attach_are_refused_where_one_passes_the_storage_s() {
+    let storage = storage(1);
+    let own = AttachShape {
+        read_ops: storage.read_ops,
+        read_commands: storage.read_commands,
+        read_ahead: storage.read_ahead,
+        table_depth: DEPTH,
+        ..AttachShape::EBS
+    };
+    assert_eq!(
+        Counts::under(&storage, &own),
+        Ok(Counts::of(&storage, DEPTH))
+    );
+    let fewer = AttachShape {
+        read_commands: own.read_commands - 1,
+        table_depth: DEPTH - 1,
+        ..own
+    };
+    let under = Counts::under(&storage, &fewer).expect("counts under the storage's");
+    assert_eq!(under.depth(), DEPTH - 1);
+    let departs = |member, held| {
+        Err(ShapeRefusal::Departs {
+            member,
+            held,
+            shape: held + 1,
+        })
+    };
+    let more_ops = AttachShape {
+        read_ops: own.read_ops + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_ops),
+        departs(ShapeMember::ReadOps, own.read_ops)
+    );
+    let more_commands = AttachShape {
+        read_commands: own.read_commands + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_commands),
+        departs(ShapeMember::ReadCommands, own.read_commands)
+    );
+    let more_ahead = AttachShape {
+        read_ahead: own.read_ahead + 1,
+        ..own
+    };
+    assert_eq!(
+        Counts::under(&storage, &more_ahead),
+        departs(ShapeMember::ReadAhead, u32::from(own.read_ahead))
+    );
 }
 
 pub(crate) fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {
@@ -1559,7 +1925,7 @@ fn a_check_frees_its_heap_and_its_peak_stays_one_size_below_a_storage_s_charge()
     for (payload, slots) in [(65_u64, 64_usize), (83, 82)] {
         let composition = Composition::fixture(POOLS, BUDGET).changed(|composition| {
             sized(composition, payload, slots);
-            composition.shards = vec![slots / 2; 2];
+            composition.shards = vec![crate::index::shard_room(slots, 2); 2];
         });
         let next = composition.start();
         let config = next
@@ -1585,6 +1951,56 @@ fn a_check_frees_its_heap_and_its_peak_stays_one_size_below_a_storage_s_charge()
     assert_eq!(peaks[0], peaks[1], "the peak grew with the plan");
 }
 
+#[test]
+fn a_check_s_peak_grows_with_the_shard_positions_by_the_validated_geometry_s_growth_at_most() {
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let peaks = |positions: usize| {
+        let composition = Composition::fixture(POOLS, BUDGET);
+        let (mut shards, mut fills) = (composition.shards.clone(), composition.fills.clone());
+        shards.resize(positions, 0);
+        fills.resize(positions, 0);
+        let base = composition.start();
+        let index = crate::index::IndexConfig {
+            shards: crate::index::ShardLimits::Explicit(&shards),
+            fills: &fills,
+            ..base.index.expect("an indexed composition")
+        };
+        let next = NextStart {
+            index: Some(index),
+            ..base
+        };
+        let config = next
+            .storage
+            .validate()
+            .expect("a valid storage configuration");
+        instrument::reset_peak();
+        let base = instrument::live_bytes();
+        let validated = index.validate(&config);
+        let geometry = instrument::peak_bytes().wrapping_sub(base);
+        assert!(validated.is_ok(), "{positions} positions: {validated:?}");
+        drop(validated);
+        instrument::reset_peak();
+        let base = instrument::live_bytes();
+        let _ = volume.admit_start(&next, source);
+        let check = instrument::peak_bytes().wrapping_sub(base);
+        assert_eq!(instrument::live_bytes(), base, "{positions}: heap left");
+        (geometry, check)
+    };
+    let (two, many) = (peaks(2), peaks(4096));
+    assert!(many.0 > two.0, "premise: {two:?} to {many:?}");
+    assert!(
+        many.1 - two.1 <= many.0 - two.0,
+        "the check kept a record a shard position beside the geometry: {two:?} to {many:?}"
+    );
+}
+
 fn bounded(max_uncertainty_ns: u64) -> Composition {
     Composition::fixture(POOLS, BUDGET)
         .changed(|c| c.storage.volume.clock.max_uncertainty_ns = max_uncertainty_ns)
@@ -1606,7 +2022,6 @@ fn a_clock_bound_below_the_width_of_the_start_s_own_reading_is_refused_by_the_lo
         ..TRUSTED
     };
     read_by(&mut volume, narrow);
-    assert_eq!(READY.reading, TRUSTED);
 
     let at = bounded(2_000_000);
     assert_eq!(loaded(&at, &written, TRUSTED), Load::LIVE);
@@ -1723,10 +2138,101 @@ fn a_reading_that_the_start_s_own_wait_still_covers_is_answered_awaited() {
         assert_eq!(volume.admit_start(&over.start(), source), Err(ended));
     }
     let ready = read_as(TRUSTED, true);
+    let awaited = StartRefusal::Clock {
+        reason: None,
+        width_ns: 2_000_000,
+        bound_ns: 4_000_000,
+        waits: true,
+    };
     let admitted = volume.admit_start(&ready.start(), source);
-    assert_eq!(admitted, Ok(()), "a reading the load takes ends the wait");
+    assert_eq!(
+        admitted,
+        Err(awaited),
+        "the start's own wait still runs over a reading its load would take"
+    );
+    let over = volume.admit_start(&read_as(TRUSTED, false).start(), source);
+    assert_eq!(over, Ok(()), "the same reading behind the wait's end");
     let cold = volume.admit_start(&read_as(unsynchronized, true).start(), None);
     assert_eq!(cold, Ok(()), "a cold start runs no load");
+}
+
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_yet_is_asked_the_load_s_clock_and_index() {
+    let written = written();
+    let pair = || {
+        (
+            storage(1),
+            super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+        )
+    };
+    let ((storage, arena), (cold_storage, cold_arena)) = (pair(), pair());
+    let (mut volume, _control) = serving(&storage, &arena, &written);
+    read_by(&mut volume, TRUSTED);
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        ..written.record
+    };
+    let restart = |next: &Composition| volume.admit_restart(&next.start(), &unnamed, false);
+    let stale = Reading::untrusted(Untrusted::NoWriterUpdate);
+    let clock = |waits| StartRefusal::Clock {
+        reason: Some(provider(Untrusted::NoWriterUpdate)),
+        width_ns: 0,
+        bound_ns: 4_000_000,
+        waits,
+    };
+    assert_eq!(restart(&read_as(stale, false)), Err(clock(false)));
+    assert_eq!(restart(&read_as(stale, true)), Err(clock(true)));
+    assert_eq!(restart(&read_as(TRUSTED, false)), Ok(()));
+    let disabled = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        (c.shards, c.fills) = (vec![0, 0], vec![0, 0]);
+    });
+    let limits = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Limits));
+    assert_eq!(restart(&disabled), Err(limits));
+
+    let unbound = ServingAuthority::fixture_limits_under(gate_fixture::limits(), session_at(3, 4));
+    let (media, clock) = (&written.media, ScriptedClock::trusted());
+    let (unbound, _control) = attach_under_clock(&cold_storage, &cold_arena, media, unbound, clock)
+        .expect("the fixture's composition attaches with no layout bound");
+    assert_eq!(
+        unbound.admit_restart(&read_as(stale, false).start(), &unnamed, false),
+        Ok(()),
+        "no layout is bound, so no Publish names a checkpoint and no load runs"
+    );
+}
+
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_asks_the_clock_of_the_load_behind_its_publish()
+{
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        ..written.record
+    };
+    let restart = |next: &Composition| volume.admit_restart(&next.start(), &unnamed, false);
+    let unsynchronized = Reading::untrusted(Untrusted::Unknown);
+    for waits in [true, false] {
+        let refused = StartRefusal::Clock {
+            reason: Some(provider(Untrusted::Unknown)),
+            width_ns: 0,
+            bound_ns: 4_000_000,
+            waits,
+        };
+        let asked = restart(&read_as(unsynchronized, waits));
+        assert_eq!(asked, Err(refused), "an untrusted reading");
+    }
+    let awaited = StartRefusal::Clock {
+        reason: None,
+        width_ns: 2_000_000,
+        bound_ns: 4_000_000,
+        waits: true,
+    };
+    assert_eq!(restart(&read_as(TRUSTED, true)), Err(awaited));
+    assert_eq!(restart(&read_as(TRUSTED, false)), Ok(()));
 }
 
 fn reserve_pools(reservation_len: u32) -> Vec<PoolSpec> {
@@ -1780,14 +2286,13 @@ fn a_reserving_start_is_admitted_where_the_next_driver_reports_the_next_fencer_s
     let written = written();
     let (storage, arena) = (storage(1), arena_over(&reserve_pools(4096)));
     let volume = serving_under(&storage, &arena, &written, reserved(62));
-    let bytes = Some(fenced(&[]).heap_bytes());
     let same = reserving_composition(62, 4096);
     assert_eq!(volume.admit_reserving(&same.start()), Ok(()));
 
     let slower = ReservationLimits::new(62, 2, 100, 200).expect("valid reservation limits");
     let unequal = reserving_composition(62, 4096).changed(|c| c.inputs = Some(slower));
     assert_eq!(started(&unequal, &written), Ok(()), "the attach admits it");
-    let restart = volume.admit_restart(&unequal.start(), &written.record, bytes);
+    let restart = volume.admit_restart(&unequal.start(), &written.record, true);
     assert_eq!(restart, Ok(()), "the record's reach is the host's to read");
     let refused = StartRefusal::Unreserved {
         driver: Some(reserved(62)),
@@ -1804,6 +2309,54 @@ fn a_reserving_start_is_admitted_where_the_next_driver_reports_the_next_fencer_s
         fencer: reserved(62),
     };
     assert_eq!(volume.admit_reserving(&unreserving.start()), Err(refused));
+}
+
+#[test]
+fn a_serving_driver_whose_geometry_unwinds_inside_the_check_refuses_unwound_and_the_volume_checks_on()
+ {
+    let written = written();
+    let (storage, arena) = (storage(1), arena_over(&reserve_pools(4096)));
+    let volume = serving_under(&storage, &arena, &written, reserved(62));
+    let same = reserving_composition(62, 4096);
+    let restart = || volume.admit_restart(&same.start(), &written.record, true);
+    assert_eq!(restart(), Ok(()), "control");
+    gate_fixture::GEOMETRY_UNWINDS.set(true);
+    let unwound = restart();
+    gate_fixture::GEOMETRY_UNWINDS.set(false);
+    assert_eq!(unwound, Err(StartRefusal::Unwound));
+    assert_eq!(StartRefusal::Unwound.stage(), "attach");
+    assert_eq!(restart(), Ok(()), "the next check of the same volume");
+}
+
+#[test]
+fn a_reserving_start_under_a_lower_registrant_bound_is_refused_with_both_bounds() {
+    let written = written();
+    let (storage, arena) = (storage(1), arena_over(&reserve_pools(4096)));
+    let volume = serving_under(&storage, &arena, &written, reserved(62));
+    let admit = |next: Composition| volume.admit_reserving(&next.start());
+    let at = |registrants| reserving_composition(registrants, 4096);
+    assert_eq!(admit(at(62)), Ok(()));
+    assert_eq!(started(&at(61), &written), Ok(()), "the attach admits it");
+    assert_eq!(admit(at(61)), short(PlanMember::Registrants, 62, 61));
+    let raised = reserving_composition(63, 8192);
+    assert_eq!(admit(raised), Ok(()), "a raised bound");
+}
+
+#[test]
+fn a_registrant_bound_the_next_driver_and_the_next_authority_state_apart_is_refused_by_the_attach()
+{
+    let written = written();
+    let (storage, arena) = (storage(1), arena_over(&reserve_pools(4096)));
+    let volume = serving_under(&storage, &arena, &written, reserved(62));
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let apart = reserving_composition(62, 4096).changed(|c| c.inputs = Some(reserved(61)));
+    let refused = started(&apart, &written);
+    assert!(
+        matches!(refused, Err(StartRefusal::Attach(_))),
+        "{refused:?}"
+    );
+    assert_eq!(volume.admit_start(&apart.start(), source), refused);
 }
 
 #[test]
@@ -1836,29 +2389,29 @@ fn a_table_depth_is_judged_against_the_next_driver_s_queue_depth() {
     assert_eq!(admitted(&past, &written), Err(refused));
 }
 
-pub(crate) fn unchanged_at_the_least_budget(
-    fits: usize,
-    prices: [usize; 2],
-) -> (usize, [Result<(), StartRefusal>; 2]) {
+#[test]
+fn a_plan_of_two_receive_pools_whose_counts_pass_u32_is_judged_and_not_refused_for_its_fills() {
     let written = written();
-    let (storage, arena) = (
-        storage(1),
-        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
-    );
-    let (volume, _control) = serving(&storage, &arena, &written);
-    let admit = |budget: usize, coverage: usize| {
-        let unchanged = Composition::fixture(POOLS, budget);
-        volume.admit_restart(&unchanged.start(), &written.record, Some(coverage))
-    };
-    let (mut refused, mut admitted) = (0, BUDGET);
-    assert_eq!(admit(admitted, fits), Ok(()), "the fixture's budget");
-    assert!(admit(refused, fits).is_err(), "a budget of no byte");
-    while admitted - refused > 1 {
-        let middle = refused + (admitted - refused) / 2;
-        match admit(middle, fits) {
-            Ok(()) => admitted = middle,
-            Err(_) => refused = middle,
+    let wide = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        for pool in &mut c.pools {
+            if pool.kind == PoolKind::ReceiveWrite {
+                pool.count = u32::MAX;
+            }
         }
-    }
-    (admitted, prices.map(|price| admit(admitted, price)))
+        c.pools.push(PoolSpec {
+            kind: PoolKind::ReceiveSmall,
+            count: 1,
+            buffer_len: super::super::device::SMALL_EXTENT,
+        });
+    });
+    let judged = admitted(&wide, &written);
+    assert!(
+        !matches!(
+            judged,
+            Err(StartRefusal::Attach(
+                AttachError::ReceiveBuffersBelowFills { .. }
+            ))
+        ),
+        "{judged:?}"
+    );
 }

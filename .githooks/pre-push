@@ -53,24 +53,59 @@ send() {
   return "$status"
 }
 
+# `settled` reads the ref lines and fails where a source names another object than its line gives. For a
+# remote behind a transport helper, as an HTTPS one is, Git hands the source's name on behind this hook
+# and reads the name again there, so a commit made while the checks ran would go out unread. An object's
+# id names itself, and Git fails the push of a source that names nothing any more. A source may hold
+# spaces, as `:/TEXT` does, so the three fields behind it are cut from the line's end.
+settled() {
+  local line source found names=() ids=() at=0 moved=0
+  while IFS= read -r line; do
+    source=${line% * * *}
+    if [ "$source" != "(delete)" ]; then
+      line=${line#"$source "}
+      names+=("$source")
+      ids+=("${line%% *}")
+    fi
+  done
+  if [ "${#names[@]}" -eq 0 ]; then
+    return 0
+  fi
+  while IFS= read -r found; do
+    if [ "$found" != "${ids[at]}" ] && [ "$found" != "${names[at]} missing" ]; then
+      echo "pre-push: ${names[at]} named ${ids[at]} as the hook began and names $found at its end; push again" >&2
+      moved=1
+    fi
+    at=$((at + 1))
+  done < <(printf '%s\n' "${names[@]}" | git cat-file --batch-check='%(objectname)')
+  if [ "$at" -ne "${#names[@]}" ]; then
+    echo "pre-push: Git did not read the pushed sources again" >&2
+    return 1
+  fi
+  return "$moved"
+}
+
 # The tree of each pushed tip holds no Python, by the rule the pre-commit hook holds the index to.
 send | bash "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/tool.sh" no-python --pushed
 send | bash "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/tool.sh" pre-push-checks "${1-}"
 status=0
 hook_dir=$(git config --global --includes --path --get core.hooksPath) || status=$?
 if [ "$status" -eq 1 ]; then
+  send | settled
   exit 0
 fi
 if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 case "$hook_dir" in
-  ""|/dev/null) exit 0 ;;
+  ""|/dev/null)
+    send | settled
+    exit 0
+    ;;
 esac
 if [ "$hook_dir/pre-push" -ef "$0" ]; then
   echo "pre-push: global hook path points back to this hook" >&2
   exit 2
 fi
-status=0
-send | "$hook_dir/pre-push" "$@" || status=$?
-exit "$status"
+send | "$hook_dir/pre-push" "$@"
+send | settled

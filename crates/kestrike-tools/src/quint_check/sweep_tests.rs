@@ -12,7 +12,7 @@ use std::sync::{LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
 use super::case_tests::{array, object, text};
-use super::traces::{LIMIT, whole};
+use super::traces::{LIMIT, Unfilled, whole};
 use crate::json::{self, Value};
 use crate::ownership::{Opened, PathError, open_regular};
 use crate::paths::tests::Scratch;
@@ -252,7 +252,9 @@ fn held<T>(
         }
         Err(error) => return Err(format!("{path}: {}", error.error())),
     };
-    let bytes = whole(&file, Path::new(path)).map_err(|refusal| refusal.to_string())?;
+    let bytes = whole(&file, Path::new(path)).map_err(|unfilled| match unfilled {
+        Unfilled::NoRoom(refusal) | Unfilled::Refused(refusal) => refusal.to_string(),
+    })?;
     Ok(read(bytes))
 }
 

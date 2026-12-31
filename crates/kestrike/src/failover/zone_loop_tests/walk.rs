@@ -26,7 +26,7 @@ use crate::host::time_namespace::Source;
 use super::actuate::{Cell, take_over};
 use super::moves::{BOUND, Row, enrolls, row, zone};
 use super::observe::S;
-use super::takeover_fence::{marked, nominating};
+use super::takeover_fence::{detach_calls, marked, nominating};
 
 const HOSTS: u64 = 6;
 const TURN: u64 = S / 2;
@@ -59,6 +59,7 @@ fn bounds() -> WatchBounds {
         shards: 8,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     }
 }
 
@@ -261,6 +262,8 @@ impl Walk {
             let heard = senders.contains(&records[0].owner);
             let inputs = Inputs {
                 statuses: &statuses[at],
+                other_version_statuses: 0,
+                unstarted_owners: None,
                 heartbeats: &slices(&beats),
                 probes: &slices(&probes),
                 sync: Some(Synced {
@@ -270,6 +273,8 @@ impl Walk {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
+                unread: None,
+                attempts: None,
             };
             let out = agent.turn(now, inputs);
             if let Some(report) = &out.report {
@@ -537,9 +542,14 @@ fn a_successor_lost_behind_a_first_load_of_ten_minutes_is_taken_over_by_the_stan
 
     let lost = walk.now;
     walk.lose(second);
+    let mut detached = None;
     while walk.moves.len() < 2 {
         assert!(walk.now < lost + MOVE_WINDOW_US, "no takeover in an hour");
+        let at = walk.now;
         walk.tick();
+        if detach_calls(&walk.cell, second) > 0 {
+            detached.get_or_insert(at);
+        }
     }
     let two = walk.moves[1];
     assert_eq!((two.from, two.to), (second, third));
@@ -548,6 +558,17 @@ fn a_successor_lost_behind_a_first_load_of_ten_minutes_is_taken_over_by_the_stan
     assert_eq!(by, third);
     let windows = lost + 3 * WINDOW..=lost + 10 * WINDOW;
     assert!(windows.contains(&nominated), "nominated at {nominated}");
+    let detach = lost + 20 * S;
+    assert_eq!(
+        detached,
+        Some(detach),
+        "the first tick behind the nomination ends the attach, and the next detaches"
+    );
+    assert_eq!(
+        two.at,
+        detach + 2 * 300 * S + 2 * 10 * S,
+        "the takeover writes on the tick of the mark, two settle times and two ticks behind the detach"
+    );
     let last_us = (two.at / TICK + 1) * TICK;
     for _ in 0..6 {
         walk.tick();

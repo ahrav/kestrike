@@ -2,7 +2,7 @@
 //! absent, and what it reports of a write that failed.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -12,19 +12,25 @@ use std::time::{Duration, Instant};
 
 use super::{
     File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_assignment,
-    lab_key, line, placed, standing, user,
+    lab_key, line, placed, removed_entry, standing, user,
 };
-use crate::bind::mappings_tests::sample;
+use crate::bind::authority_tests::Setup;
+use crate::bind::fixture::{acquired_once_free, once_free};
+use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
-use crate::bind::{DeviceKind, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach};
+use crate::bind::{
+    DeviceKind, HeldDirectory, Host, Mappings, NvmeBinding, OwnerLock, PROCFS_USER, identity_reach,
+};
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
-use crate::failover::assignment::{Assignment, AssignmentError};
+use crate::failover::assignment::{Assignment, AssignmentError, Content};
+use crate::failover::identity::Incarnation;
 use crate::failover::records::Reach;
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::keys::{KeysError, PrincipalKeys};
+use crate::host::recover_reach_tests::mapped;
 use crate::net::KeyError;
 
 /// The instance and the volume of the sample mappings.
@@ -373,7 +379,7 @@ fn an_assignment_that_stands_with_a_deletion_observation_no_start_admits_is_not_
     let stand = |observed: Option<bool>| {
         let assignment = Assignment {
             delete_on_termination: observed,
-            ..lab_assignment(HOST, VOLUME.into())
+            ..lab_assignment(HOST, VOLUME.into(), 1)
         };
         let signed = assignment.sign(&key).expect("the signer takes the fields");
         fs::write(rig.state.path("assignment"), signed).unwrap();
@@ -606,9 +612,10 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     let mut lock = rig.lock();
     let reset = |lock: &mut OwnerLock| provision.reset(lock);
 
-    // The two files are held by a descriptor each, with the numbers the descriptor reads, which are their
-    // paths' numbers. The answer holds the files and not their names: a file that takes the key file's name
-    // behind it is another file, and the held one reads as it did.
+    // The configuration is held by one descriptor and the key file by two, as its path names it and
+    // under its name in the directory the admission judged, each with the numbers the descriptor reads,
+    // which are the paths' numbers. The answer holds the files and not their names: a file that takes the
+    // key file's name behind it is another file, and the held one reads as it did.
     let numbers = |path: &Path| identity(path).unwrap();
     crate::bind::CALLS.set(0);
     let held = provision.kept().unwrap();
@@ -622,7 +629,7 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     });
     assert_eq!(
         (opens, pins),
-        (2, [vec![true], vec![true]]),
+        (3, [vec![true], vec![true, true]]),
         "(the bind module's bounded opens the answer made, whether each descriptor that names [the \
          configuration, the key file] holds `O_PATH`): an open through the standard library's options counts \
          nothing there"
@@ -634,6 +641,7 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
         named,
         [
             (numbers(&config), "the configuration"),
+            (numbers(&keys), "the principal key file"),
             (numbers(&keys), "the principal key file")
         ]
     );
@@ -688,6 +696,39 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     fs::write(store.join("watermark"), b"a record").unwrap();
     assert_eq!(reset(&mut lock), Ok(1));
     assert_eq!(fs::read(&keys).unwrap(), b"a key file");
+    for (file, what) in [
+        (&config, "the configuration"),
+        (&keys, "the principal key file"),
+    ] {
+        fs::write(&record, b"a retained refusal").unwrap();
+        let before = rig.entries();
+        let at = file.display().to_string();
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            (asked == "fstat" && opened.to_string() == at).then_some(libc::ENOENT)
+        })));
+        let ended = reset(&mut lock);
+        crate::bind::STAND_IN_READ.set(None);
+        let absent = io::Error::from_raw_os_error(libc::ENOENT);
+        let unread = format!(
+            "{what} cannot be read, and nothing is removed: fstat of {} behind its open: {absent}",
+            file.display()
+        );
+        assert_eq!(ended, Err(unread), "{what}");
+        assert_eq!(rig.entries(), before, "{what}: nothing is removed");
+    }
+    assert_eq!(reset(&mut lock), Ok(1));
+    // The key file's name as a link, made behind the admission, to an entry of the store directory: the reset
+    // holds the file the link names, so the entry is the key file under another name and stays.
+    let entry = store.join("watermark");
+    fs::write(&entry, b"a key file behind a link").unwrap();
+    fs::remove_file(&keys).unwrap();
+    std::os::unix::fs::symlink(&entry, &keys).unwrap();
+    let before = rig.entries();
+    let refused = "soak store: the entry \"watermark\" of the store directory is the principal key file \
+                   under another name, which a reset keeps; nothing is removed";
+    assert_eq!(reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed");
+    fs::remove_file(&entry).unwrap();
     // A key file that does not stand is not compared, and the reset goes on.
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
@@ -1264,60 +1305,63 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
 
 /// WHAT-STANDS for a name that cannot be read. A key file whose look fails otherwise than by finding nothing
 /// ends the provision ahead of its first write. A key file whose write fails and whose look behind the
-/// failure fails too is reported as unread, and neither as written nor as absent.
+/// failure fails too is reported as unread, and neither as written nor as absent. The look is the
+/// provision's own, by the key file's name through the descriptor it holds of the key file's directory, so
+/// the case fails the read behind that look by the script: over a key file that stands, and behind a write
+/// whose sync of the directory failed with the file under its name.
 #[test]
 fn a_key_file_whose_name_cannot_be_read_is_reported_as_unread_and_never_as_absent() {
-    let below = |rig: &Rig| {
-        let below = rig.files.path("keys.d");
-        fs::DirBuilder::new().mode(0o700).create(&below).unwrap();
-        let keys = below.join("principals.1");
-        let (path, config) = rig.configured("owner.conf", &keys, &[]);
-        let provision = Provision::admitted(&path, &config, &Host::system());
-        (below, provision.expect("the rig's places"))
-    };
-    // A regular file in the place of the directory that held the key file's name: a look below it fails.
-    let replaced = |below: &Path| {
-        fs::remove_dir(below).unwrap();
-        fs::write(below, b"").unwrap();
+    // From its call on, the read behind a look at the key file's name fails with `EIO`.
+    let unread = || {
+        crate::bind::STAND_IN_READ.set(Some(Box::new(|asked, opened| {
+            (asked == "fstat" && opened.to_string() == "principals.1").then_some(libc::EIO)
+        })));
     };
     let rig = Rig::new();
-    let (dir, provision) = below(&rig);
-    replaced(&dir);
+    let (provision, _) = rig.provision();
+    drop(rig.files.file("principals.1", b"a key file", 0o600));
     let lock = rig.lock();
     let before = rig.entries();
-    assert_eq!(
-        provision.written(&lock, HOST, draws()),
-        Err(Unprovisioned::Look(File::Keys))
-    );
+    unread();
+    let ended = provision.written(&lock, HOST, draws());
+    crate::bind::STAND_IN_READ.set(None);
+    assert_eq!(ended, Err(Unprovisioned::Look(File::Keys)));
     assert_eq!(rig.entries(), before);
 
     let rig = Rig::new();
-    let (dir, provision) = below(&rig);
+    let (provision, _) = rig.provision();
     let lock = rig.lock();
+    let files = fs::metadata(rig.files.path("")).unwrap();
+    let on_files = Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: files.dev(),
+        inode: files.ino(),
+    };
     let once = Cell::new(false);
     let observe = move |at| {
-        if at == RecordStep::Create && !once.replace(true) {
-            replaced(&dir);
+        if at == RecordStep::DirectorySync && !once.replace(true) {
+            unread();
         }
     };
-    let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EACCES))];
+    let outcomes = [(RecordStep::DirectorySync, on_files)];
     let written = || provision.written(&lock, HOST, draws());
     let (ended, _) = scripted_run(&outcomes, observe, written);
-    let denied = io::Error::from_raw_os_error(libc::EACCES).to_string();
-    let below_a_file = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
+    let failed = io::Error::from_raw_os_error(libc::EIO).to_string();
     assert_eq!(
         ended,
         Err(Unprovisioned::Unread(
             File::Keys,
-            denied.clone(),
-            below_a_file.clone()
+            failed.clone(),
+            failed.clone()
         ))
     );
+    let stood = line(ended, || provision.stand(&lock));
+    crate::bind::STAND_IN_READ.set(None);
     assert_eq!(
-        line(ended, || provision.stand(&lock)),
+        stood,
         Err(format!(
-            "the write or the sync of the principal key file failed ({denied}) and its name cannot be read \
-             behind it ({below_a_file}), so whether it stands is unknown; it is not reported as absent; \
+            "the write or the sync of the principal key file failed ({failed}) and its name cannot be read \
+             behind it ({failed}), so whether it stands is unknown; it is not reported as absent; \
              none of the three files is read as standing; the names of these cannot be read: the principal \
              key file"
         ))
@@ -1462,6 +1506,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "soak-store",
         "supervisor",
         "open",
+        "report",
+        "kill",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",
         "Cell-UnstoppedBackup",
@@ -1638,6 +1684,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         state: identity(&state).unwrap(),
         store: None,
         staged: None,
+        locks: PathBuf::new(),
     };
     let user = user().unwrap();
     let leaf = files.join("principals.1");
@@ -1648,10 +1695,14 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
             &places,
             user,
             std::slice::from_ref(&leaf)
-        ),
+        )
+        .map(drop),
         Err(Unplaced::Above(Place::Keys, leaf.clone()))
     );
-    assert_eq!(placed(Place::Keys, &own, &places, user, &[]), Ok(()));
+    assert_eq!(
+        placed(Place::Keys, &own, &places, user, &[]).map(drop),
+        Ok(())
+    );
     // The same for the configuration's own name.
     let mounted = files.join("owner.conf");
     assert_eq!(
@@ -1661,7 +1712,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
             &places,
             user,
             std::slice::from_ref(&mounted)
-        ),
+        )
+        .map(drop),
         Err(Unplaced::Above(Place::Configuration, mounted.clone()))
     );
     // The admission itself, on a host whose mount table names a `proc` file system at the key file's own
@@ -1737,6 +1789,327 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     assert!(!fs::exists(state.join("bind.lock")).unwrap(), "no lock");
 }
 
+/// A key file under an owner's name in another configuration's state directory is refused. With a second
+/// private directory that holds the owner lock's file, a `keys` path at its `report`, its `open` and its
+/// `supervisor`, the three names that directory's supervisor replaces or appends to, is refused as
+/// standing in another owner's state directory, and the file that stands there keeps its bytes; so is a
+/// name there that ends in a period, and a plain name no owner uses is admitted there. The same names in a
+/// directory that holds no lock file are admitted. A path that runs through a link under `report` there is
+/// refused as running through an entry, as it is through the own state directory, the link stands, and the
+/// same link in the directory with no lock file is a path like any other. A path through a directory
+/// there whose name ends in the record writer's displaced suffix, which no owner uses there and no command
+/// removes, is refused the same way, since the name is reserved as a staging name is, and is admitted in
+/// the directory with no lock file.
+/// A path at or below that directory's store directory,
+/// under the store's name in either ASCII case, is refused the same way, since that configuration's reset
+/// removes the store's files, and the same path below a directory with no lock file is admitted. The
+/// configuration's own state directory is not taken for another's: a path through a directory there under
+/// the store's name in another case is refused as running through an entry of the own state directory,
+/// by the fixture's own path, with and without the own lock's file. An
+/// admission that held a name to the configuration's
+/// own state directory alone would admit each of them, and the other directory's supervisor would write
+/// over the key file; one that looked for the lock's file in the key file's own directory alone would admit
+/// a file below the store directory; one that read a path's entries against the own state directory alone
+/// would admit the path through the link, which the other supervisor's next install replaces; and one that
+/// read no entry of the own state directory in that walk would admit the path through the cased directory,
+/// with the lock's file as without it.
+#[test]
+fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let with_keys = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        Provision::admitted(&path, &config, &host).err()
+    };
+    let other = Scratch::new("provision-other-state");
+    let apart = Scratch::new("provision-no-state");
+    fs::write(other.path("bind.lock"), b"").unwrap();
+    for name in ["report", "open", "supervisor"] {
+        let stands = other.path(name);
+        fs::write(&stands, b"another configuration's key file").unwrap();
+        let refused = with_keys(stands.clone());
+        assert_eq!(refused, Some(Unplaced::Elsewhere(Place::Keys)), "{name}");
+        let kept = fs::read(&stands).unwrap();
+        assert_eq!(kept, b"another configuration's key file", "{name}");
+        assert_eq!(with_keys(apart.path(name)), None, "{name}");
+    }
+    let spelled = with_keys(other.path("principals.1."));
+    assert_eq!(spelled, Some(Unplaced::Elsewhere(Place::Keys)));
+    assert_eq!(with_keys(other.path("principals.1")), None);
+    // A path that runs through an entry under an owner's name there, a link to a private directory, is
+    // refused as it is through the own state directory. The same link in the directory with no lock file
+    // is a path like any other, and each link stands.
+    let files = rig.files.path("");
+    fs::remove_file(other.path("report")).unwrap();
+    for held in [&other, &apart] {
+        symlink(&files, held.path("report")).unwrap();
+    }
+    let through = fs::canonicalize(other.path("")).unwrap().join("report");
+    assert_eq!(
+        with_keys(other.path("report").join("principals.1")),
+        Some(Unplaced::Through(Place::Keys, through))
+    );
+    assert_eq!(with_keys(apart.path("report").join("principals.1")), None);
+    for held in [&other, &apart] {
+        let linked = fs::read_link(held.path("report")).unwrap();
+        assert_eq!(linked, files, "the link stands");
+    }
+    // A directory under a displaced name of the record writer, with no record of that name beside it.
+    for held in [&other, &apart] {
+        let displaced = held.path("archive.displaced");
+        fs::DirBuilder::new().mode(0o700).create(displaced).unwrap();
+    }
+    let through = fs::canonicalize(other.path("")).unwrap();
+    assert_eq!(
+        with_keys(other.path("archive.displaced").join("principals.1")),
+        Some(Unplaced::Through(
+            Place::Keys,
+            through.join("archive.displaced")
+        ))
+    );
+    let admitted = with_keys(apart.path("archive.displaced").join("principals.1"));
+    assert_eq!(admitted, None, "a displaced name beside no lock file");
+    for store in ["soak-store", "Soak-Store"] {
+        for held in [&other, &apart] {
+            for dir in [held.path(store), held.path(store).join("below")] {
+                fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+            }
+        }
+        for below in ["principals.1", "below/principals.1"] {
+            let refused = with_keys(other.path(store).join(below));
+            let elsewhere = Some(Unplaced::Elsewhere(Place::Keys));
+            assert_eq!(refused, elsewhere, "{store}/{below}");
+            let admitted = with_keys(apart.path(store).join(below));
+            assert_eq!(admitted, None, "{store}/{below}");
+        }
+    }
+    // The configuration's own state directory is no other configuration's: a directory there under the
+    // store's name in another case is no store directory where the scratch directory folds no case, which
+    // the absent lowercase name shows, and a path through it runs through an entry under an owner's name
+    // of the own state directory, with the own lock's file beside it as without it.
+    let cased = rig.state.path("Soak-Store");
+    fs::DirBuilder::new().mode(0o700).create(&cased).unwrap();
+    let folds = fs::exists(rig.state.path("soak-store")).unwrap();
+    assert!(!folds, "the scratch directory folds no case");
+    let own = fs::canonicalize(rig.state.path("")).unwrap();
+    let through = Some(Unplaced::Through(Place::Keys, own.join("Soak-Store")));
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "no lock file"
+    );
+    fs::write(rig.state.path("bind.lock"), b"").unwrap();
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "a lock file"
+    );
+}
+
+/// PLACES-BEFORE-LOCK: another configuration's lock file is looked up through a descriptor of its directory,
+/// so a state directory whose own path fits a path's limit is told whatever the lock's name adds to that
+/// path. Under a directory of 4,086 bytes the path of `report` fits, and the path of the lock's file, 4,096
+/// bytes, does not: a look by that path ends in `ENAMETOOLONG`. An admission that took that error for no
+/// lock file would admit a key file and a configuration at `report`, which that directory's supervisor
+/// replaces, and a path through a link at `open`, which its next open replaces. With no lock file in the
+/// directory each of the three is admitted, and with one a plain name there stays admitted. The file at
+/// `report` keeps its bytes and the link stands.
+#[test]
+fn a_lock_file_whose_path_passes_a_path_s_limit_still_tells_another_state_directory() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let other = Scratch::new("provision-long-state");
+    let mut long = fs::canonicalize(other.path("")).unwrap();
+    while long.as_os_str().len() < 4_086 {
+        // Each directory costs its name and one separator, and none is left a separator alone.
+        let left = 4_086 - long.as_os_str().len();
+        let name = match left - 1 {
+            256 => 254,
+            name => name.min(255),
+        };
+        long.push("d".repeat(name));
+    }
+    (fs::DirBuilder::new().recursive(true).mode(0o700))
+        .create(&long)
+        .unwrap();
+    assert_eq!(long.as_os_str().len(), 4_086);
+    let (report, link, plain) = (long.join("report"), long.join("open"), long.join("k"));
+    fs::write(&report, b"another configuration's file").unwrap();
+    let files = rig.files.path("");
+    symlink(&files, &link).unwrap();
+    let through = link.join("k");
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        Provision::admitted(&path, &config, &host).err()
+    };
+    let configured_at = |at: &Path| Provision::admitted(at, &config, &host).err();
+    for keys in [&report, &through, &plain] {
+        assert_eq!(keys_at(keys), None, "no lock file: {}", keys.display());
+    }
+    assert_eq!(configured_at(&report), None, "no lock file");
+    // The lock's file is made through a descriptor of its directory, as an owner makes it: its path is one
+    // byte past a path's limit, and a look by that path says so.
+    let held = HeldDirectory::open(&long).unwrap();
+    let made = libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY;
+    drop(held.entry(OsStr::new("bind.lock"), made, 0o600).unwrap());
+    let by_path = fs::symlink_metadata(long.join("bind.lock")).unwrap_err();
+    assert_eq!(by_path.raw_os_error(), Some(libc::ENAMETOOLONG));
+    assert_eq!(keys_at(&report), Some(Unplaced::Elsewhere(Place::Keys)));
+    assert_eq!(
+        configured_at(&report),
+        Some(Unplaced::Elsewhere(Place::Configuration))
+    );
+    assert_eq!(
+        keys_at(&through),
+        Some(Unplaced::Through(Place::Keys, link.clone()))
+    );
+    assert_eq!(keys_at(&plain), None, "a plain name beside the lock file");
+    let kept = fs::read(&report).unwrap();
+    assert_eq!(kept, b"another configuration's file");
+    assert_eq!(fs::read_link(&link).unwrap(), files, "the link stands");
+}
+
+/// PLACES-BEFORE-LOCK: a look for another configuration's lock file that fails otherwise than by finding
+/// nothing refuses the place. A directory holds a regular lock file, and the read of that file's metadata
+/// behind its open is scripted to fail with `EIO`, which is the look the admission itself makes: through
+/// a descriptor of the directory, by the lock's name. A key file at `report` is refused at its directory,
+/// a key path through a link at `open` at the whole path, and a key file below `soak-store` at the
+/// directory that holds the store, each behind at least one scripted read. A plain name in the same
+/// directory needs no look: it is admitted under the same script, which is asked for no read. An
+/// admission that took a failed look for no lock file would admit all three places.
+#[test]
+fn a_look_for_another_configuration_s_lock_file_that_fails_refuses_the_place() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let other = Scratch::new("provision-unread-lock");
+    let dir = fs::canonicalize(other.path("")).unwrap();
+    fs::write(dir.join("bind.lock"), b"").unwrap();
+    symlink(rig.files.path(""), dir.join("open")).unwrap();
+    let store = dir.join("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    // The refusal of a key file at `keys`, and the count of the reads of the lock file's metadata that
+    // the script failed meanwhile. The script is taken off ahead of every assertion.
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        let failed = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&failed);
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            let lock = asked == "fstat" && opened.to_string() == "bind.lock";
+            lock.then(|| {
+                counted.set(counted.get() + 1);
+                libc::EIO
+            })
+        })));
+        let refused = Provision::admitted(&path, &config, &host).err();
+        crate::bind::STAND_IN_READ.set(None);
+        (refused, failed.get())
+    };
+    let through = dir.join("open").join("principals.1");
+    let places = [
+        (dir.join("report"), dir.clone()),
+        (through.clone(), through),
+        (store.join("principals.1"), dir.clone()),
+    ];
+    for (keys, at) in places {
+        let (refused, failed) = keys_at(&keys);
+        let above = Some(Unplaced::Above(Place::Keys, at));
+        assert_eq!(refused, above, "{}", keys.display());
+        assert!(failed > 0, "{}: no read was scripted", keys.display());
+    }
+    assert_eq!(keys_at(&dir.join("k")), (None, 0), "a plain name");
+}
+
+/// PLACES-BEFORE-LOCK: the owner lock's name is no name of a configuration's file outside its own state
+/// directory. An entry under that name tells a state directory, so a key file admitted under it would,
+/// once `init` wrote it, make its own directory read as another configuration's: an admission that looked
+/// for an entry there alone admits the name while nothing stands under it and refuses the unchanged
+/// configuration at every later command. The name is refused for the key file and for the configuration, in
+/// any ASCII case, where nothing stands under it and where a file does, in words of its own, with nothing
+/// written and no lock taken. And an entry of any kind tells a state directory: beside a regular file, a
+/// directory or a link that names nothing under the lock's name, an owner's name, a path through a link
+/// under one and a path below a directory named as the store are refused, and with nothing under the lock's
+/// name each is a place like any other. An admission that took a regular file alone for the lock's file
+/// would admit each beside the directory and beside the link, where that directory's supervisor, which
+/// writes its record without the owner lock, appends to a key file named `supervisor`; one whose look
+/// followed the link, which names nothing, would find no entry beside it and admit each as well.
+#[test]
+fn the_lock_s_name_is_no_file_s_name_and_an_entry_of_any_kind_under_it_tells_a_state_directory() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        let refused = Provision::admitted(&path, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let configured_at = |at: &Path| {
+        let refused = Provision::admitted(at, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let words = |place: &str| {
+        Some(format!(
+            "the name of {place} is the owner lock's name, \"bind.lock\", which tells a state directory \
+             wherever an entry stands under it, so no file of a configuration carries it"
+        ))
+    };
+    let apart = Scratch::new("provision-no-state");
+    let files = rig.files.path("");
+    for under in ["file", "directory", "link", "nothing"] {
+        let dir = Scratch::new("provision-lock-name");
+        let lock = dir.path("bind.lock");
+        match under {
+            "file" => fs::write(&lock, b"").unwrap(),
+            "directory" => fs::create_dir(&lock).unwrap(),
+            "link" => symlink("names-nothing", &lock).unwrap(),
+            _ => {}
+        }
+        symlink(&files, dir.path("open")).unwrap();
+        let store = dir.path("soak-store");
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        for keys in [
+            dir.path("report"),
+            dir.path("supervisor"),
+            dir.path("open").join("principals.1"),
+            store.join("principals.1"),
+        ] {
+            let refused = keys_at(&keys).is_some();
+            assert_eq!(refused, under != "nothing", "{under}: {}", keys.display());
+        }
+    }
+    let before = rig.entries();
+    for name in ["bind.lock", "Bind.Lock"] {
+        let named = apart.path(name);
+        assert_eq!(keys_at(&named), words("the principal key file"), "{name}");
+        assert_eq!(configured_at(&named), words("the configuration"), "{name}");
+        fs::write(&named, b"a key file that stands").unwrap();
+        assert_eq!(keys_at(&named), words("the principal key file"), "{name}");
+        assert_eq!(
+            fs::read(&named).unwrap(),
+            b"a key file that stands",
+            "{name}"
+        );
+        fs::remove_file(&named).unwrap();
+    }
+    assert_eq!(rig.entries(), before, "a refusal writes nothing");
+    assert!(!fs::exists(rig.state.path("bind.lock")).unwrap(), "no lock");
+}
+
 /// PLACES-BEFORE-LOCK: a key path whose last component is a link is refused by the admission both commands
 /// take, whatever the link names: a file under a directory another user can write, whose directory no walk
 /// of the link's own directory judged, a file of this user beside the link, and nothing. The refusal names
@@ -1780,6 +2153,259 @@ fn a_key_path_whose_last_component_is_a_link_is_refused_ahead_of_the_lock() {
     assert_eq!(admitted(), Ok(()), "a regular file under the name");
     fs::remove_file(&exposed).unwrap();
     fs::remove_dir(&open).unwrap();
+}
+
+/// PLACES-BEFORE-LOCK: a component that is not found ends the walk of a path only as the last one left to
+/// resolve. The walk answers nothing for a path whose last name links nothing, which is the file to write.
+/// For a path through a reserved name of the state directory whose entry is gone, with a component behind
+/// it, it returns that entry, as it does while the entry stands. For a path through a plain name that
+/// links nothing, with a component behind it, it ends with the look's error. The admission reaches the
+/// same walk through a key file's last link: a link whose text runs through the gone entry is refused as
+/// running through it, one whose text runs through the missing plain name is refused at the key file's
+/// path, and one whose text names a file that does not stand is refused as a last link, as before. A walk
+/// that ended at the first name it did not find answers nothing for the first two paths, and the admission
+/// then refuses both links as a last link alone, where its order says that the first path runs through a
+/// name a record write removes.
+#[test]
+fn a_component_that_is_not_found_ends_the_walk_only_as_the_last_one_left() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let state = fs::canonicalize(rig.state.path("")).unwrap();
+    let files = fs::canonicalize(rig.files.path("")).unwrap();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let places = Places {
+        state: identity(&state).unwrap(),
+        store: None,
+        staged: None,
+        locks: PathBuf::new(),
+    };
+    let gone = state.join("authority.tmp");
+    let walked = |path: &Path| removed_entry(path, &places).map_err(|error| error.kind());
+    assert_eq!(walked(&files.join("principals.2")), Ok(None));
+    assert_eq!(walked(&gone.join("keys")), Ok(Some(gone.clone())));
+    assert_eq!(
+        walked(&files.join("absent/keys")),
+        Err(io::ErrorKind::NotFound)
+    );
+    let admitted = || Provision::admitted(&path, &config, &host).map(drop);
+    let rows = [
+        (
+            gone.join("keys"),
+            Unplaced::Through(Place::Keys, gone.clone()),
+        ),
+        (
+            files.join("absent/keys"),
+            Unplaced::Above(Place::Keys, own.clone()),
+        ),
+        (
+            files.join("nothing"),
+            Unplaced::Link(Place::Keys, files.join("principals.1")),
+        ),
+    ];
+    for (target, refused) in rows {
+        symlink(&target, &own).unwrap();
+        assert_eq!(admitted(), Err(refused), "{target:?}");
+        fs::remove_file(&own).unwrap();
+    }
+}
+
+/// PLACES-BEFORE-LOCK: in the device lock directory a configuration's own path and its key file are refused
+/// under a name that the owners' budget table takes for an entry or for a file beside one, since the
+/// table's scan unlinks such an entry once it reads its owner as ended. Over a host whose root holds a
+/// device lock directory, a key file named `budgets.7`, `budgets.7.held` or `budgets.7.checks` there is
+/// refused in the refusal's own words, and so is a configuration that stands under the first. A key file
+/// named `budgets.x`, `budgets.07` or `budgets.lock` there, none of which the scan takes for an entry, is
+/// admitted, and so is one under each of the three refused names in another directory. An admission with
+/// no rule for that directory admits all three names there, and one that refused the spelling wherever it
+/// stood would refuse them in the other directory as well.
+#[test]
+fn a_name_of_the_budget_table_is_refused_for_a_configuration_s_files_in_the_device_lock_directory()
+{
+    let rig = Rig::new();
+    let root = Scratch::new("provision-locks-root");
+    let host = Host {
+        root: root.path(""),
+        ..Host::system()
+    };
+    let locks = root.path("run/kestrike-bind");
+    let mut private = fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&locks).unwrap();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let refused = |path: &Path, config: &Config| {
+        let refused = Provision::admitted(path, config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let with_keys = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        refused(&path, &config)
+    };
+    let line = |place: &str| {
+        Some(format!(
+            "the name of {place} in the device lock directory is one the owners' budget table takes for an \
+             entry or for a file beside one, and the table's scan removes such an entry once its owner has \
+             ended"
+        ))
+    };
+    for name in ["budgets.7", "budgets.7.held", "budgets.7.checks"] {
+        let keys = line("the principal key file");
+        assert_eq!(with_keys(locks.join(name)), keys, "{name}");
+        assert_eq!(with_keys(rig.files.path(name)), None, "{name} elsewhere");
+    }
+    for name in ["budgets.x", "budgets.07", "budgets.lock"] {
+        assert_eq!(with_keys(locks.join(name)), None, "{name}");
+    }
+    let conf = locks.join("budgets.7");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut file = options.open(&conf).unwrap();
+    io::Write::write_all(&mut file, rig.text(&own, &[]).as_bytes()).unwrap();
+    let loaded = Config::load(&conf).expect("the loader accepts the configuration there");
+    assert_eq!(refused(&conf, &loaded), line("the configuration"));
+}
+
+/// PLACES-BEFORE-LOCK: the directory the admission judged for the key file is the directory the key file is
+/// staged, looked up, created, loaded and synced in. The configuration names its key file through a link
+/// to a directory; behind the admission the link names another directory. The provision's write puts the
+/// key file into the directory the admission judged and nothing into the other, a second run over the
+/// same admission keeps that file, and a reset holds it as the key file. A provision that kept the path
+/// and resolved it again at each look would write the key file into the directory the link names by then,
+/// which no check judged.
+#[test]
+fn the_key_file_is_written_and_kept_in_the_directory_the_admission_judged() {
+    let rig = Rig::new();
+    let (judged, other) = (rig.files.path("judged"), rig.files.path("other"));
+    for dir in [&judged, &other] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let through = rig.files.path("through");
+    symlink(&judged, &through).unwrap();
+    let keys = through.join("principals.1");
+    let (path, config) = rig.configured("owner.conf", &keys, &[]);
+    let provision = Provision::admitted(&path, &config, &Host::system()).expect("the places");
+    fs::remove_file(&through).unwrap();
+    symlink(&other, &through).unwrap();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let names = |dir: &Path| -> Vec<OsString> {
+        (listed(dir).into_iter().map(|(name, ..)| name)).collect()
+    };
+    assert_eq!(names(&judged), ["principals.1"], "the judged directory");
+    assert_eq!(names(&other), [""; 0], "the directory the link names now");
+    assert_eq!(
+        provision.written(&lock, HOST, no_draw),
+        Ok([false; 3]),
+        "a second run keeps the three files"
+    );
+    let kept = provision.kept().expect("the files a reset keeps");
+    let numbers: Vec<_> = kept.iter().map(|(_, numbers, _)| *numbers).collect();
+    let written = identity(&judged.join("principals.1")).unwrap();
+    assert!(numbers.contains(&written), "{numbers:?} lack {written:?}");
+}
+
+/// A reset keeps the key file that the `keys` path names at the moment it holds its files, beside the one
+/// under the file's name in the directory the admission judged. The configuration names its key file
+/// through a link to a directory. In the first row the link names a second directory behind the admission,
+/// and that directory's key file has a second name among the entries of the store directory: the reset
+/// ends ahead of its first removal with the line of an entry that is the key file under another name, and
+/// the entry stands. In the second row a regular file stands in the link's place, so the `keys` path
+/// cannot be opened and does not read as a path that names nothing: the reset ends with the line of a key
+/// file that cannot be read, and the store's entry stands. A reset that held the file of the judged
+/// directory alone would remove the entry in both rows: in the first it is the file a later start reads
+/// as its key file.
+#[test]
+fn a_reset_keeps_the_key_file_the_keys_path_names_and_refuses_a_keys_path_it_cannot_open() {
+    let denied = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
+    let rows = [
+        (
+            "another directory",
+            "soak store: the entry \"watermark\" of the store directory is the principal key file \
+             under another name, which a reset keeps; nothing is removed"
+                .to_owned(),
+        ),
+        (
+            "a file in the link's place",
+            format!("the principal key file cannot be read, and nothing is removed: {denied}"),
+        ),
+    ];
+    let ended = rows.clone().map(|(row, _)| {
+        let rig = Rig::new();
+        let (judged, other) = (rig.files.path("judged"), rig.files.path("other"));
+        for dir in [&judged, &other] {
+            fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+            fs::write(dir.join("principals.1"), b"a key file").unwrap();
+        }
+        let through = rig.files.path("through");
+        symlink(&judged, &through).unwrap();
+        let keys = through.join("principals.1");
+        let (path, config) = rig.configured("owner.conf", &keys, &[]);
+        let provision = Provision::admitted(&path, &config, &Host::system()).expect("the places");
+        // The store directory is made behind the admission, as an owner's open makes it.
+        let store = rig.state.path("soak-store");
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        let entry = store.join("watermark");
+        fs::remove_file(&through).unwrap();
+        match row {
+            "another directory" => {
+                symlink(&other, &through).unwrap();
+                fs::hard_link(other.join("principals.1"), &entry).unwrap();
+            }
+            _ => {
+                fs::write(&through, b"a file").unwrap();
+                fs::write(&entry, b"a record").unwrap();
+            }
+        }
+        let stands = fs::read(&entry).unwrap();
+        let mut lock = rig.lock();
+        let reset = provision.reset(&mut lock);
+        (row, reset, fs::read(&entry).ok() == Some(stands))
+    });
+    // Each row's reset with whether the store's entry stands behind it as it stood.
+    assert_eq!(ended, rows.map(|(row, refused)| (row, Err(refused), true)));
+}
+
+/// PLACES-BEFORE-LOCK: a `keys` path whose own spelling no path call reads is refused for both commands,
+/// with the read's error. A start opens the key file by the path as the configuration spells it, so a
+/// spelling that passes the limit of a path by separators it repeats, whose components a walk still reads
+/// one by one, names a key file that no start can open: the admission refuses it as a path under which no
+/// record write stages a file, with nothing written and no lock taken. An admission that walked the
+/// path's components and opened its directory by no path would admit it, and `init` would write a key file
+/// that every start refuses.
+#[test]
+fn a_keys_path_whose_spelling_no_path_call_reads_is_refused_ahead_of_the_lock() {
+    use std::os::unix::ffi::OsStringExt;
+    let rig = Rig::new();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let above = rig.files.path("above");
+    fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+    // The files directory, 4,096 separators and the directory's name: each component is a name the walk
+    // reads, and the path is longer than any path call takes.
+    let mut spelled = rig.files.path("").into_os_string().into_vec();
+    spelled.extend_from_slice(&[b'/'; 4_096]);
+    spelled.extend_from_slice(b"above/principals.1");
+    let keys = PathBuf::from(OsString::from_vec(spelled));
+    assert_eq!(
+        fs::symlink_metadata(&keys)
+            .map(drop)
+            .map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENAMETOOLONG)),
+        "the case needs a spelling that no path call takes"
+    );
+    let config = Config { keys, ..config };
+    // The rig's two directories and the key file's own, the one the walk judges.
+    let before = (rig.entries(), listed(&above));
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
+    assert_eq!(
+        Provision::admitted(&path, &config, &Host::system()).err(),
+        Some(Unplaced::Unstaged(Place::Keys, too_long))
+    );
+    let behind = (rig.entries(), listed(&above));
+    assert_eq!(behind, before, "a refusal writes nothing");
+    assert!(!fs::exists(rig.state.path("bind.lock")).unwrap(), "no lock");
 }
 
 /// PLACES-BEFORE-LOCK: the admission both commands take holds the key file's name to the staging name the
@@ -2147,13 +2773,14 @@ fn a_staging_file_whose_open_fails_ends_the_provision_unremoved_with_the_file_st
     );
 }
 
-/// The test sets `provision.keys` after admission so `written` exercises the staging-name lookup. The key file's
-/// name holds 252 bytes and its staging name 256, so that lookup fails with `ENAMETOOLONG`.
+/// The test sets the key file's name after admission so `written` exercises the staging-name lookup, in the
+/// directory the admission holds. The name holds 252 bytes and its staging name 256, so that lookup fails with
+/// `ENAMETOOLONG`.
 #[test]
 fn a_failed_look_at_the_key_file_s_staging_name_ends_the_provision_with_nothing_written() {
     let rig = Rig::new();
     let (mut provision, _) = rig.provision();
-    provision.keys = rig.files.path(&"k".repeat(252));
+    provision.name = OsString::from("k".repeat(252));
     let lock = rig.lock();
     let before = rig.entries();
     let ended = provision.written(&lock, HOST, draws());
@@ -2215,4 +2842,504 @@ fn a_host_key_that_fails_to_read_ends_the_provision_unremoved_over_a_staged_assi
         Ok([false, false, true]),
         "control: with the host key readable the whole staged assignment is removed and written again"
     );
+}
+
+/// REMOVES-RECORDS-ALONE: the provision does nothing of its own at a record's displaced name. A whole host
+/// key of the calling thread's user with one link stands under `host.key.displaced`, the name an exchanging
+/// write of the host key would leave a displaced entry under, in a state directory that holds no staged
+/// entry. The provision writes its three files, as it does in a state directory that holds no such file. A
+/// watch on the file, read ahead of the case's own read, shows that the provision opens it for no data. The
+/// file holds its bytes, and its name links the file laid there, by a descriptor the case holds across the
+/// provision, with its one name.
+#[test]
+fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_without_it() {
+    use crate::bind::fixture::{data_opened, laid};
+    let [beside, plain] = [Rig::new(), Rig::new()];
+    let displaced = beside.state.file("host.key.displaced", &[7; 32], 0o600);
+    let held = fs::File::open(&displaced).unwrap();
+    let provisioned = |rig: &Rig| {
+        let (provision, _) = rig.provision();
+        provision.written(&rig.lock(), HOST, draws())
+    };
+    let mut ended = None;
+    let opened = data_opened(&displaced, || ended = Some(provisioned(&beside)));
+    let control = provisioned(&plain);
+    assert_eq!(
+        (ended, control),
+        (Some(Ok([true; 3])), Ok([true; 3])),
+        "(beside the file, without it): the three files are written"
+    );
+    assert_eq!(
+        (fs::read(&displaced).ok(), laid(&displaced, &held)),
+        (Some(vec![7; 32]), Some((true, 1))),
+        "the displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    let watched = data_opened(&displaced, || drop(fs::read(&displaced)));
+    assert_eq!(
+        (opened, watched),
+        (false, true),
+        "(whether the provision opened the displaced name's file for data, control: whether the watch \
+         reports a read of the file)"
+    );
+}
+
+/// The drive that the owners' cases divide, and the names of its two ranges.
+const DRIVE: &str = "vol-0123456789abcd";
+const RANGES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
+
+/// The metadata of the host that the owners' cases sign for.
+struct Metadata;
+
+impl crate::bind::Metadata for Metadata {
+    fn get(&self, path: &str) -> io::Result<String> {
+        Ok(match path {
+            "instance-id" => INSTANCE.to_owned(),
+            "placement/availability-zone" => HOST.az.to_owned(),
+            _ => panic!("the admission reads no {path}"),
+        })
+    }
+}
+
+/// The entry of the drive or of a range of it, under `volume`.
+fn drive(volume: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: volume.to_owned(),
+        ..mapped(DeviceKind::Nvme)
+    }
+}
+
+/// Whether a provision or a reset ended at a lock that is held.
+fn held<T>(ended: &Result<T, String>) -> bool {
+    let refused = ended.as_ref().err();
+    refused.is_some_and(|line| line.contains("the state directory's lock is held"))
+}
+
+fn private_dir(path: &Path) {
+    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+}
+
+impl Rig {
+    /// The root of [`DRIVE`] for the count of owners that `owners` states, with two owners' directories below it,
+    /// each bound to an interface alone.
+    fn shared(owners: u8) -> Self {
+        let rig = Self::new();
+        let root = Mappings {
+            nvme: Some(drive(DRIVE)),
+            ..sample(None)
+        };
+        root.write(&rig.state.path("mappings")).unwrap();
+        for owner in 0..RANGES.len() {
+            private_dir(&rig.owner(owner, ""));
+            let own = Mappings {
+                nvme: None,
+                eni: Some(eni(0)),
+                ..sample(None)
+            };
+            own.write(&rig.owner(owner, "mappings")).unwrap();
+        }
+        let text = rig.text(&rig.files.path("principals.1"), &[]);
+        let text = format!("{text}owners={owners}\n");
+        drop(rig.files.file("owner.conf", text.as_bytes(), 0o600));
+        rig
+    }
+
+    /// The entry `name` of an owner's directory.
+    fn owner(&self, owner: usize, name: &str) -> PathBuf {
+        self.state.path(&format!("owner.{owner}")).join(name)
+    }
+
+    /// The entries of the files directory, of the root and of both owners' directories, the locks' files left out: the
+    /// first lock of a directory makes its own.
+    fn all(&self) -> Vec<Vec<(OsString, u32, Vec<u8>)>> {
+        let mut all = self.entries().to_vec();
+        all.extend((0..RANGES.len()).map(|owner| listed(&self.owner(owner, ""))));
+        for listed in &mut all {
+            listed.retain(|(name, _, _)| name != "bind.lock");
+        }
+        all
+    }
+
+    /// One provision of the root and of each owner, with the line of its end. It runs again while a lock reads as held:
+    /// a child that another case of this process forks holds a copy of each open lock until its exec.
+    fn each<E>(&self, entropy: fn() -> E) -> Result<String, String>
+    where
+        E: FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    {
+        once_free(|| self.each_once(entropy()), held)
+    }
+
+    fn each_once(
+        &self,
+        entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> Result<String, String> {
+        let lock = self.free("");
+        self.provision().0.each(&lock, HOST, entropy).0
+    }
+
+    /// The lock of the root or of the directory `below` it, once no copy of an earlier one stands.
+    fn free(&self, below: &str) -> OwnerLock {
+        acquired_once_free(&self.state.path(below)).expect("the directory's lock")
+    }
+
+    /// What the start of the range `volume` reads in the directory of `owner`: the volume that its binding names.
+    fn read(&self, owner: usize, volume: &str) -> Result<String, AdmissionError> {
+        let setup = Setup::new();
+        let lock = self.free(&format!("owner.{owner}"));
+        lock.lend_entry(drive(volume))
+            .expect("the lock takes the range's entry");
+        let admitted = lock.admitted_binding(setup.host(), &Metadata);
+        admitted.map(|(_, binding)| binding.volume)
+    }
+
+    /// Signs `assignment` under the root's host key over the assignment of owner 1.
+    fn signed_over(&self, assignment: Assignment) {
+        let key = fs::read(self.state.path("host.key")).unwrap();
+        let key: [u8; 32] = key.try_into().unwrap();
+        fs::write(self.owner(1, "assignment"), assignment.sign(&key).unwrap()).unwrap();
+    }
+
+    fn named(&self, owner: usize) -> String {
+        let dir = self.owner(owner, "");
+        let dir = dir.to_str().unwrap().trim_end_matches('/').to_owned();
+        format!("owner {owner} of {} in {dir}", RANGES[owner])
+    }
+}
+
+/// EACH-OWNER: behind one provision the start of each range admits the assignment in its owner's directory over the
+/// entry of its own range, and the root keeps the drive's. Rejects a provision that signs for the root alone and one
+/// that signs for the drive in each directory. A second one changes no byte.
+#[test]
+fn a_root_of_two_owners_gets_an_assignment_for_each_range_and_a_second_run_changes_no_byte() {
+    let rig = Rig::shared(2);
+    let [first, second] = [rig.named(0), rig.named(1)];
+    assert_eq!(
+        rig.each(draws),
+        Ok(format!(
+            "the principal key file written, the host key written, the assignment written; \
+             {first}: the host key written, the assignment written; \
+             {second}: the host key written, the assignment written; no shipped build starts several owners"
+        ))
+    );
+    for (owner, range) in RANGES.iter().enumerate() {
+        assert_eq!(rig.read(owner, range).as_deref(), Ok(*range));
+        let lock = rig.free(&format!("owner.{owner}"));
+        let assignment = lock.verified_assignment().unwrap();
+        let fields = assignment.fields();
+        let shard = ["shard-1", "shard-2"][owner];
+        assert_eq!((&*fields.shard, fields.content), (shard, Content::Format));
+        assert_eq!(fields.incarnation, Incarnation::new(1).unwrap());
+        for name in ["host.key", "assignment"] {
+            let mode = fs::metadata(rig.owner(owner, name)).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "{name} of owner {owner}");
+        }
+        let key = fs::read(rig.owner(owner, "host.key")).unwrap();
+        assert_eq!(key, [[1; 16], [2; 16]].concat(), "the host's one key");
+    }
+    let root = rig.free("").verified_assignment().unwrap();
+    assert_eq!(&*root.fields().volume, DRIVE);
+    let before = rig.all();
+    assert_eq!(
+        rig.each(|| no_draw),
+        Ok(format!(
+            "the principal key file kept, the host key kept, the assignment kept; \
+             {first}: the host key kept, the assignment kept; \
+             {second}: the host key kept, the assignment kept; no shipped build starts several owners"
+        ))
+    );
+    assert_eq!(rig.all(), before);
+}
+
+/// The start of a range refuses the files of its neighbour, which verify under the host's one key.
+#[test]
+fn the_start_of_a_range_refuses_the_assignment_of_its_neighbour() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    fs::copy(rig.owner(0, "assignment"), rig.owner(1, "assignment")).unwrap();
+    assert_eq!(rig.read(1, RANGES[1]), Err(AdmissionError::Volume));
+    assert_eq!(rig.read(0, RANGES[0]).as_deref(), Ok(RANGES[0]));
+}
+
+const OWNERS_CUT_CASE: &str = "host::provision::tests::a_provision_that_ends_between_two_owners_leaves_no_wrong_assignment_and_the_next_one_finishes_it";
+
+/// A process that dies at a rename of owner 1's files leaves owner 0's assignment whole and none for owner 1. The next
+/// provision writes what is absent and changes no byte of what stands. Rejects a write of owner 1's assignment ahead
+/// of its bytes, and a second run that refuses the half.
+#[test]
+fn a_provision_that_ends_between_two_owners_leaves_no_wrong_assignment_and_the_next_one_finishes_it()
+ {
+    if exact_child::is_child(OWNERS_CUT_CASE) {
+        exact_child::report(&exact_child::entered(OWNERS_CUT_CASE));
+        let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
+        let conf = PathBuf::from(env(CUT_CONF));
+        let at: usize = env(CUT_AT).parse().expect("the rename's number");
+        let config = Config::load(&conf).expect("the parent's configuration");
+        let provision = Provision::admitted(&conf, &config, &Host::system()).expect("the places");
+        let lock = OwnerLock::acquire(&config.state).expect("the root's lock");
+        let mut renames = 0;
+        let observe = move |step| {
+            renames += usize::from(step == RecordStep::Rename);
+            if step == RecordStep::Rename && renames == at {
+                // SAFETY: `_exit` ends this child, which runs this one case, with no cleanup of the writer.
+                unsafe { libc::_exit(CUT_STATUS) }
+            }
+        };
+        let (ended, _) = scripted_run(&[], observe, || provision.each(&lock, HOST, draws()));
+        panic!("the provision passed rename {at}: {:?}", ended.0);
+    }
+    // Ahead of rename 6 stand the key file, the root's two files and owner 0's two.
+    for (at, second) in [
+        ("6", "the host key written, the assignment written"),
+        ("7", "the host key kept, the assignment written"),
+    ] {
+        let rig = Rig::shared(2);
+        let conf = rig.files.path("owner.conf");
+        let env = [
+            (CUT_CONF, conf.as_os_str()),
+            (CUT_AT, std::ffi::OsStr::new(at)),
+        ];
+        let child = ExactChild::spawn(OWNERS_CUT_CASE, &env).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+        let cut =
+            matches!(&outcome, Outcome::Failed { status, .. } if status.code() == Some(CUT_STATUS));
+        assert!(cut, "the child exits at rename {at}: {outcome:?}");
+        assert_eq!(rig.read(0, RANGES[0]).as_deref(), Ok(RANGES[0]), "{at}");
+        assert!(!rig.owner(1, "assignment").exists(), "{at}");
+        let stood = fs::read(rig.owner(0, "assignment")).unwrap();
+        let again = rig.each(|| no_draw).expect("the next provision finishes");
+        let ends = format!(
+            "; {}: {second}; no shipped build starts several owners",
+            rig.named(1)
+        );
+        assert!(again.ends_with(&ends), "{at}: {again}");
+        assert_eq!(rig.read(1, RANGES[1]).as_deref(), Ok(RANGES[1]), "{at}");
+        assert_eq!(fs::read(rig.owner(0, "assignment")).unwrap(), stood, "{at}");
+    }
+}
+
+/// A write that fails for owner 1 names the owner whose assignment stands and the one whose does not.
+#[test]
+fn a_failed_write_of_one_owner_says_which_owners_assignments_stand() {
+    let rig = Rig::shared(2);
+    let creates = [Scripted::Pass; 5].map(|pass| (RecordStep::Create, pass));
+    let denied = (RecordStep::Create, Scripted::Errno(libc::EACCES));
+    let outcomes = [&creates[..], &[denied]].concat();
+    let (ended, _) = scripted_run(&outcomes, |_| {}, || rig.each(draws));
+    let error = io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        ended,
+        Err(format!(
+            "{}: the host key is not written: {error}; of the three files these stand: the principal key \
+             file, the host key, the assignment; owners whose assignment stands: 0; owners with none: 1",
+            rig.named(1)
+        ))
+    );
+    rig.each(|| no_draw).expect("a second provision finishes");
+    assert_eq!(rig.read(1, RANGES[1]).as_deref(), Ok(RANGES[1]));
+}
+
+/// RANGE-BY-NAME: a file of owner 1 that is not this host's for this range is refused by what it names, ahead of the
+/// first write of any directory: owner 0's files are absent and stay so. Rejects a provision that checks an owner's
+/// directory behind the writes of the one ahead of it.
+#[test]
+fn an_owner_s_file_of_another_host_drive_or_count_is_refused_by_name_and_nothing_is_written() {
+    let range = |volume: &str| lab_assignment(HOST, volume.to_owned(), 2);
+    let elsewhere = Signs {
+        instance: "i-0fffffffffffffff0",
+        ..HOST
+    };
+    let own = RANGES[1];
+    let rows = [
+        (
+            lab_assignment(elsewhere, own.to_owned(), 2),
+            format!("another host's: it names {own} on i-0fffffffffffffff0"),
+        ),
+        (
+            range("vol-fedcba987654321"),
+            format!("another drive's: it names vol-fedcba987654321 on {INSTANCE}"),
+        ),
+        (
+            range("vol-fedcba9876543221"),
+            format!("another drive's: it names vol-fedcba9876543221 on {INSTANCE}"),
+        ),
+        (
+            range("vol-0123456789abcd41"),
+            format!("of another count of owners: it names vol-0123456789abcd41 on {INSTANCE}"),
+        ),
+        (
+            range(DRIVE),
+            format!("the whole drive's: it names {DRIVE} on {INSTANCE}"),
+        ),
+        (
+            range(RANGES[0]),
+            format!("another owner's: it names {} on {INSTANCE}", RANGES[0]),
+        ),
+    ];
+    let behind = "it is kept as it stands and nothing is written; of the three files these stand: the \
+                  principal key file, the host key, the assignment; owners whose assignment stands: 1; \
+                  owners with none: 0";
+    let refused = |plant: &dyn Fn(&Rig), why: &str| {
+        let rig = Rig::shared(2);
+        rig.each(draws).unwrap();
+        for name in ["host.key", "assignment"] {
+            fs::remove_file(rig.owner(0, name)).unwrap();
+        }
+        plant(&rig);
+        let before = rig.all();
+        let line = format!("{}: {why}; {behind}", rig.named(1));
+        assert_eq!(rig.each(|| no_draw), Err(line));
+        assert_eq!(rig.all(), before, "{why}");
+    };
+    for (assignment, whose) in rows {
+        let plant = |rig: &Rig| rig.signed_over(assignment.clone());
+        let why = format!(
+            "the assignment that stands is {whose}, and this run signs for {own} on {INSTANCE}"
+        );
+        refused(&plant, &why);
+    }
+    // A host key of another host, with an assignment for this range under it.
+    let other_key = |rig: &Rig| {
+        let signed = range(own).sign(&[9; 32]).unwrap();
+        fs::write(rig.owner(1, "assignment"), signed).unwrap();
+        fs::write(rig.owner(1, "host.key"), [9; 32]).unwrap();
+    };
+    let why = "the host key that stands is another than the one in the drive's state directory";
+    refused(&other_key, why);
+}
+
+/// A root that is not bound for the count of owners that the configuration names gets no file: an owner's directory
+/// that is absent, held or not bound, one that records a volume, a count above the kind's and a drive whose name
+/// takes no range.
+#[test]
+fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
+    let refused = |owners: u8, plant: &dyn Fn(&Rig) -> Option<OwnerLock>, why: &str| {
+        let rig = Rig::shared(owners);
+        let held = plant(&rig);
+        let before = rig.all();
+        let ended = match held {
+            Some(_) => rig.each_once(draws()),
+            None => rig.each(draws),
+        };
+        let ended = ended.unwrap_err();
+        assert!(
+            ended.starts_with(&why.replace("@", &rig.named(1))),
+            "{ended}"
+        );
+        assert!(
+            ended.ends_with(
+                "; none of the three files stands; owners whose assignment stands: none; owners with none: 0, 1"
+            ),
+            "{ended}"
+        );
+        assert_eq!(rig.all(), before, "{why}");
+        drop(held);
+    };
+    let moved = |rig: &Rig| {
+        fs::remove_file(rig.owner(1, "mappings")).unwrap();
+        None
+    };
+    refused(
+        2,
+        &moved,
+        "@: the mappings cannot be read, are a file another user owns",
+    );
+    let taken = |rig: &Rig| Some(rig.free("owner.1"));
+    refused(2, &taken, "@: the state directory's lock is held; ");
+    let whole = |rig: &Rig| {
+        let own = Mappings {
+            nvme: Some(drive(DRIVE)),
+            ..sample(None)
+        };
+        own.write(&rig.owner(1, "mappings")).unwrap();
+        None
+    };
+    refused(2, &whole, "@: the mappings record a volume");
+    let long = |rig: &Rig| {
+        let root = Mappings {
+            nvme: Some(drive("vol-0123456789abcdef0")),
+            ..sample(None)
+        };
+        root.write(&rig.state.path("mappings")).unwrap();
+        None
+    };
+    let split = "the values of owners are refused: the mapped entry names no drive that splits into 2 ranges";
+    refused(2, &long, split);
+    let shared = |rig: &Rig| {
+        sample(None).write(&rig.state.path("mappings")).unwrap();
+        None
+    };
+    let most =
+        "the values of owners are refused: 2 owners pass the 1 that share one device of kind `ebs`";
+    refused(2, &shared, most);
+
+    let rig = Rig::shared(4);
+    let ended = rig.each(draws).unwrap_err();
+    let absent = format!(
+        "owner 2 of vol-0123456789abcd42 in {}: the state directory's lock: ",
+        rig.state.path("owner.2").display()
+    );
+    assert!(ended.starts_with(&absent), "{ended}");
+    assert!(
+        ended.ends_with("stands: none; owners with none: 0, 1, 2, 3"),
+        "{ended}"
+    );
+}
+
+/// A reset over the root of two owners removes the local records of the root and of each `owner.<k>` and keeps every
+/// identity. One whose lock of an owner is held names that owner and removes nothing. Rejects a reset that empties the
+/// store alone, behind which each owner's record names a tenure of the ended cycle.
+#[test]
+fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    let identities = rig.all();
+    let retained = "authority-refused-0a1b";
+    let records = [
+        rig.state.path("authority"),
+        rig.owner(0, "authority"),
+        rig.owner(1, "authority"),
+        rig.owner(1, retained),
+    ];
+    for record in &records {
+        fs::write(record, b"a local record").unwrap();
+    }
+    let before = rig.all();
+    let holder = rig.free("owner.1");
+    let dir = rig.state.path("owner.1");
+    let refused = format!(
+        "owner 1 in {}: the state directory's lock is held; nothing is removed",
+        dir.display()
+    );
+    let reset = || rig.provision().0.reset(&mut rig.free(""));
+    assert_eq!(reset(), Err(refused));
+    assert_eq!(rig.all(), before);
+    drop(holder);
+    assert_eq!(once_free(reset, held), Ok(records.len()));
+    fs::remove_dir(rig.state.path("soak-store")).unwrap();
+    assert_eq!(rig.all(), identities);
+}
+
+/// One provision of the root that `lock` holds and of each owner of `config`, on the sample's host in its zone, with the
+/// configuration and the principal key file in `files`.
+pub(crate) fn init(config: &Config, files: &Path, host: &Host, lock: &OwnerLock) -> String {
+    let path = files.join("owner.conf");
+    crate::bind::authority_tests::private(&path, b"the configuration's place");
+    let mappings = lock.mappings().unwrap();
+    let az = crate::failover::assignment_tests::sample().az;
+    let signs = Signs {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+        az: &az,
+    };
+    let provision = Provision::admitted(&path, config, host);
+    let provision = provision.unwrap_or_else(|refused| panic!("the places: {refused}"));
+    let (ended, _) = provision.each(lock, signs, draws());
+    ended.unwrap_or_else(|refused| panic!("init: {refused}"))
+}
+
+pub(crate) fn reset(config: &Config, files: &Path, host: &Host, lock: &mut OwnerLock) {
+    let provision = Provision::admitted(&files.join("owner.conf"), config, host);
+    let provision = provision.unwrap_or_else(|refused| panic!("the places: {refused}"));
+    let removed = provision.reset(lock);
+    removed.unwrap_or_else(|refused| panic!("reset: {refused}"));
 }

@@ -6,18 +6,22 @@
 //!
 //! A burst follows a loss. When a datagram's committed decision is the loss fault and the direction's `burst` is above zero, the link draws a run of 0 to `burst`, and each of that many later datagrams toward that end starts its decision dropped as a burst and makes no loss draw. Only a committed loss arms a run, so each [`Reason::LostBurst`] record follows a [`Reason::Lost`] in carried order. Every datagram that reaches the draws takes one of the run, one a rule delivers included; a dead-end datagram and an injected one take none, and a change of the direction's faults ends the run. Every datagram that reaches the draws, a dropped or unparsed one included, takes a slot of the direction's resend window at every setting, and while the direction's `resend_loss` is above zero a resend no earlier draw dropped draws its loss at its own site ([`ResendKey`]). The rules decide after both, so a rule that delivers clears either drop, and the report's `lost` counts both.
 //!
-//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`. The premature return, which the `unsafe` [`Net::set_tx_release_premature`] alone selects, is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes the device read at delivery differ from their bytes at send.
+//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`, and the link counts those returns and the ones among them made out of delivery order ([`Net::returned`]). The premature return, which the `unsafe` [`Net::set_tx_release_premature`] alone selects, is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes the device read at delivery differ from their bytes at send.
 //!
 //! A receive writes each datagram into a buffer posted from the caller's pool, as the device would, and hands it back as a lease. An end with a receive ring of `n` posts up to `n` buffers from the caller's pool, refilling every free entry before and after each call that reaches delivery, and keeps them posted across calls; a datagram that arrives while its ring is empty is dropped and counted as missed.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::native::port_offset;
 use crate::sim::choice::{ChoiceError, Chooser, Domain, Site};
 use crate::storage::{NicHold, RxPosted};
 
 use super::audit::{Audit, Class, Reason, Source, Verdict};
-use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Received};
+use super::datagram::{
+    DatagramError, Datagrams, FRAME_OVERHEAD, Outgoing, Payload, PeerId, Received,
+};
+use super::frame::{INDEX_AT, KIND_AT, Kind};
 use super::packet::{PacketLease, PacketPool};
 use super::rules::{Bound, Chain, Corruption, Decision, Dropped, MANIFEST, Message};
 
@@ -355,6 +359,8 @@ pub(crate) struct Net<'a> {
     dead: [bool; 2],
     release: Release,
     returns: Vec<Return<'a>>,
+    /// The references a sender's `reclaim` returned, and those of them it returned while a reference the same end sent, delivered before them, stayed out. The pieces of one datagram stand in the queue in piece order, so a later piece that returns ahead of an earlier one is one of those.
+    returned: (u64, u64),
     rules: Chain,
     audit: Audit,
     /// Delivered copies the link corrupted or truncated, for the containment check.
@@ -374,6 +380,23 @@ pub(crate) struct Net<'a> {
     deliveries_overflow: bool,
     /// The next send fails with no origin the harness can name.
     unattributed: bool,
+    /// The flows of end 0's counted sends, where a case parts them.
+    flows: Option<Flows>,
+    /// The turns that the flow of the datagram under send adds to its delay.
+    lag: u64,
+    /// `landed[side]` stores the receive-buffer address and byte length of the last datagram delivered to `side`.
+    landed: [Option<(std::ptr::NonNull<u8>, usize)>; 2],
+}
+
+/// The eight source ports of a sender. A datagram takes the port that the native transport gives it.
+#[derive(Debug, Clone)]
+pub(crate) struct Flows {
+    /// The turns each port adds to its datagrams' delay.
+    pub(crate) lag: [u64; 8],
+    /// The port that loses each of its datagrams.
+    pub(crate) dead: Option<u16>,
+    /// Each datagram's first frame kind, its index field and its port, in send order.
+    pub(crate) left: Vec<(Option<Kind>, u32, u16)>,
 }
 
 impl<'a> Net<'a> {
@@ -382,6 +405,15 @@ impl<'a> Net<'a> {
     /// incarnation's draws from here.
     pub(crate) fn launch(&mut self) {
         self.incarnation = Some(self.draws.borrow_mut().launch(self.actor));
+    }
+
+    pub(crate) fn part_flows(&mut self, lag: [u64; 8], dead: Option<u16>) {
+        let left = Vec::new();
+        self.flows = Some(Flows { lag, dead, left });
+    }
+
+    pub(crate) fn flows(&self) -> Option<&Flows> {
+        self.flows.as_ref()
     }
 
     /// Advances the network clock to `turn`; datagrams due by then become receivable, and device references due by then become returnable on their sender's next `reclaim`.
@@ -457,6 +489,11 @@ impl<'a> Net<'a> {
             .iter()
             .filter(|held| held.sender == sender && held.returnable(now))
             .count()
+    }
+
+    /// The references a `reclaim` has returned so far, and how many of them returned out of delivery order: ahead of a reference the same end sent that was delivered before them and stayed out. The pieces of one datagram stand in the return queue in piece order, so a later piece that returns ahead of an earlier piece of its datagram counts as out of order. A return at delivery and one [`release_tx`](Self::release_tx) forces count in neither.
+    pub(crate) fn returned(&self) -> (u64, u64) {
+        self.returned
     }
 
     /// The earliest turn after the network clock at which a delayed reference becomes returnable.
@@ -670,6 +707,16 @@ impl<'a> Net<'a> {
         self.carried
     }
 
+    /// # Safety
+    ///
+    /// The receiver holds the datagram's buffer through the call, and no reference to byte `at` is live.
+    pub(crate) unsafe fn write_late(&mut self, side: usize, at: usize) {
+        let (room, len) = self.landed[side].expect("a datagram reached the end");
+        assert!(at < len, "byte {at} of a datagram of {len} bytes");
+        // SAFETY: The receiver holds the buffer through the call, `at < len` keeps the write in bounds, and the caller excludes references to the target byte.
+        unsafe { *room.as_ptr().add(at) ^= 1 };
+    }
+
     pub(crate) fn pending(&self, side: usize) -> usize {
         self.directions[side].queue.len()
     }
@@ -867,7 +914,7 @@ impl<'a> Net<'a> {
                 .unwrap_or(0),
             None => 0,
         };
-        let due = self.now.saturating_add(delay);
+        let due = self.now.saturating_add(delay + self.lag);
         let truncate = match decision.truncate {
             Some(truncate) => truncate,
             None => self.chance(Draw::Truncate, to, faults.truncate),
@@ -942,9 +989,9 @@ impl<'a> Net<'a> {
             self.outcome(side, class, Reason::Altered);
         }
         let mut bytes = read.clone();
-        // A truncating fault delivers the datagram grown past the buffer, so the buffer keeps its first `capacity` bytes.
+        // The simulated receive path reserves `FRAME_OVERHEAD` bytes for Ethernet, IPv4 and UDP headers. When `entry.truncate` is set or `bytes.len() > capacity`, the device delivers `capacity` payload bytes and zero-fills any tail after `kept`.
         let layout = pool.layout();
-        let capacity = layout.data_room;
+        let capacity = layout.data_room - FRAME_OVERHEAD;
         let kept = bytes.len().min(capacity);
         let truncated = entry.truncate || bytes.len() > capacity;
         let len = if truncated { capacity } else { kept };
@@ -966,12 +1013,17 @@ impl<'a> Net<'a> {
         }
         // SAFETY: the posted buffer, whichever call posted it, is the device's alone until `received`; it belongs to `pool`, checked above, so `len <= capacity` keeps the copy and the zero fill of the grown tail inside its data room.
         unsafe {
-            let room = posted.device_addr().add(layout.data_offset).as_ptr();
+            let room = posted
+                .device_addr()
+                .add(layout.data_offset + FRAME_OVERHEAD);
+            self.landed[side] = Some((room, len));
+            let room = room.as_ptr();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, kept);
             std::ptr::write_bytes(room.add(kept), 0, len - kept);
         }
         // SAFETY: this device finished writing the posted buffer above.
-        let lease = unsafe { pool.received(posted, len) };
+        let mut lease = unsafe { pool.received(posted, FRAME_OVERHEAD + len) };
+        lease.keep(FRAME_OVERHEAD..FRAME_OVERHEAD + len);
         self.directions[side].report.delivered += 1;
         if truncated {
             // A truncation fault is injected; a datagram longer than the receive buffer is the model's bound.
@@ -1102,6 +1154,7 @@ pub(crate) fn network_later<'a>(
         dead: [false; 2],
         release: Release::Scheduled(TxRelease::AtDelivery),
         returns: Vec::new(),
+        returned: (0, 0),
         rules: Chain::default(),
         audit: Audit::new(MANIFEST.records),
         damaged: Vec::new(),
@@ -1111,6 +1164,9 @@ pub(crate) fn network_later<'a>(
         deliveries: Vec::new(),
         deliveries_overflow: false,
         unattributed: false,
+        flows: None,
+        lag: 0,
+        landed: [None; 2],
     }));
     (
         LinkEnd {
@@ -1261,6 +1317,23 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         crate::instrument::unmeasured(|| self.transmit(batch))
     }
 
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        if self.side != 0 || self.net.borrow().flows.is_none() {
+            return self.send(batch);
+        }
+        for (at, datagram) in batch.iter().enumerate() {
+            let resend = resends.get(at).copied().unwrap_or(0);
+            if self.send_in_flow(datagram, resend)? == 0 {
+                return Ok(at);
+            }
+        }
+        Ok(batch.len())
+    }
+
     fn rx_ring(&self) -> u32 {
         self.ring as u32
     }
@@ -1276,8 +1349,17 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         crate::instrument::unmeasured(|| {
             let mut net = self.net.borrow_mut();
             let now = net.now;
-            net.returns
-                .retain(|held| held.sender != side || !held.returnable(now));
+            // The queue stands in delivery order, so a reference that returns while an earlier one of this end's stays has overtaken it.
+            let (mut returned, mut overtook, mut waits) = (0, 0, false);
+            net.returns.retain(|held| {
+                let stays = held.sender != side || !held.returnable(now);
+                waits |= stays && held.sender == side;
+                returned += u64::from(!stays);
+                overtook += u64::from(!stays && waits);
+                stays
+            });
+            net.returned.0 += returned;
+            net.returned.1 += overtook;
         });
     }
 }
@@ -1329,6 +1411,30 @@ impl<'a> LinkEnd<'a> {
             };
             self.posted.push(posted);
         }
+    }
+
+    fn send_in_flow(
+        &mut self,
+        datagram: &Outgoing<'_, 'a>,
+        resend: u8,
+    ) -> Result<usize, DatagramError> {
+        let port = port_offset(datagram.header, resend, 8);
+        let kind = Kind::from_wire(datagram.header[KIND_AT]);
+        let index = datagram.header[INDEX_AT..INDEX_AT + 4].try_into();
+        let mut net = self.net.borrow_mut();
+        let flows = net.flows.as_mut().expect("parted flows");
+        flows
+            .left
+            .push((kind, index.map_or(0, u32::from_be_bytes), port));
+        let (lag, dead) = (flows.lag[usize::from(port)], flows.dead == Some(port));
+        if dead {
+            return Ok(1);
+        }
+        net.lag = lag;
+        drop(net);
+        let sent = self.send(std::slice::from_ref(datagram));
+        self.net.borrow_mut().lag = 0;
+        sent
     }
 
     fn transmit(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -1394,4 +1500,43 @@ pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
     assert_eq!(transport.rx_drawn(), drawn, "a reclaim");
     let _ = transport.send(&[]);
     assert_eq!(transport.rx_drawn(), drawn, "a send of no datagram");
+}
+
+/// A transport that takes every datagram and records its peer and its count of earlier sends.
+#[derive(Debug, Default)]
+pub(crate) struct Counts(pub(crate) Vec<(PeerId, u8)>);
+
+impl<'a> Datagrams<'a> for Counts {
+    fn receive<'p>(
+        &mut self,
+        _: &'p PacketPool<'a>,
+        _: &mut [Option<PacketLease<'p>>],
+        _: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        Ok(0)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
+    fn reclaim(&mut self) {}
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.send_counted(batch, &vec![0; batch.len()])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        let peers = batch.iter().map(|datagram| datagram.peer);
+        self.0.extend(peers.zip(resends.iter().copied()));
+        Ok(batch.len())
+    }
 }

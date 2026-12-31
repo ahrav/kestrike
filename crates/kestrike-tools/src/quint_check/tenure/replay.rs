@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use super::handoff::{HANDOFF_FB, ISSUED, REFUSED, TRANSFERRED, UNKNOWN_UNCOMMITTED, acts};
+use super::reclaim::position;
 use super::{RECLAIM_INIT, arm, r_cas, r_takeover};
 use crate::fixtures::{self, case};
 use crate::json::{Integer, Object, Value};
@@ -10,13 +12,15 @@ use crate::python;
 use crate::quint_check::{Declaration, Refusal, Trace};
 
 const DIRECTORY: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
+const HANDOFF_DIRECTORY: &str = "crates/kestrike/src/host/handoff_replay_fixtures";
 const SEED: u64 = 0x7e00;
-const ACTIONS: [&str; 26] = [
+const ACTIONS: [&str; 31] = [
     "start",
     "decideAny",
     "decideOf",
     "reply",
     "timeout",
+    "settle",
     "command",
     "observe",
     "freshReport",
@@ -38,6 +42,10 @@ const ACTIONS: [&str; 26] = [
     "nameStandby",
     "fenceEnd",
     "fenceMark",
+    "planDrain",
+    "transferStart",
+    "transferReply",
+    "transferTimeout",
 ];
 
 fn words<'a>(name: &str, recipe: &[&'a str]) -> Result<BTreeSet<&'a str>, Refusal> {
@@ -191,9 +199,17 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
               "restartReport2(2)"];
     let race = [r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)"];
     let racing = [r#"takeoverStart("h2")"#, "restartBump(2)"];
+    let handed: Vec<_> = HANDOFF_FB.iter().map(String::as_str).collect();
+    let unknown: Vec<_> = UNKNOWN_UNCOMMITTED.iter().map(String::as_str).collect();
+    let refused: Vec<_> = REFUSED.iter().map(String::as_str).collect();
+    let target_ends = [r#"nameStandby("h3")"#, r#"fenceEnd("h2")"#];
+    let reread = position("handoff_target_reread_refused", &HANDOFF_FB, "restartReread(2)");
+    let report2 = position("handoff_target_report2_refused", &HANDOFF_FB, "restartReport2(2)");
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
+        recipe("fresh_settles_ahead_of_the_late_copy", "fresh", &[&[fresh[0], "settle(1)", "decideOf(2)", "reply(2)", "freshReport(2)", "freshWrite(2)", "decideOf(1)", "command(2)"]]),
+        recipe("fresh_settles_behind_the_late_copy", "fresh", &[&[fresh[0], "settle(1)", "decideOf(1)", "decideOf(2)", "reply(2)"]]),
         recipe("fresh_timeout_then_commit", "fresh", &[&[fresh[0], "timeout(1)", "decideAny"]]),
         recipe("takeover_reaches_fb", "serving", &[&fence, &taken, &["command(2)", "command(1)", r#"observe(1, "laterTenure")"#, "command(2)"]]),
         recipe("takeover_unnamed_refuses", "serving", &[&[r#"takeoverStart("h3")"#], &fence, &[cas[0], "decideAny", "reply(3)"], &win3]),
@@ -213,6 +229,13 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
         recipe("restart_refuses_behind_the_fence", "serving", &[&withdrawn, &own2[..2], &[owner[0], "restartReport1(2)", owner[1]], &third, &cas[..1], &["decideAny", "reply(3)"], &win3]),
         recipe("restart_wins_the_race", "serving", &[&withdrawn, &own2[..5], &fence, &own2[5..], &pass2, &[cas[0], "decideAny", "reply(3)"], &win3]),
         recipe("takeover_wins_the_race", "serving", &[&withdrawn, &race, &fence, &racing, &["decideOf(3)", "decideOf(2)", "reply(2)", "reply(3)"], &win3]),
+        recipe("handoff_target_reaches_fb", "serving", &[&handed]),
+        recipe("handoff_target_commands", "serving", &[&handed, &["command(2)"]]),
+        recipe("handoff_unknown_then_restart", "serving", &[&unknown]),
+        recipe("handoff_refused_then_restart", "serving", &[&refused]),
+        recipe("handoff_refused_restart_commands", "serving", &[&refused, &["command(2)"]]),
+        recipe("handoff_target_reread_refused", "serving", &[&handed[..reread], &target_ends, &handed[reread..=reread]]),
+        recipe("handoff_target_report2_refused", "serving", &[&handed[..report2], &target_ends, &handed[report2..=report2]]),
     ];
     rows.into_iter().map(|row| make(row?)).collect()
 }
@@ -221,7 +244,35 @@ pub fn replay_declaration() -> Result<Declaration, Refusal> {
     Declaration::new(DIRECTORY, "tenure", project(|recipe| recipe.binding())?)
 }
 
-pub(crate) fn fixture_traces() -> Result<Vec<fixtures::Trace>, String> {
+fn handoffs<T>(make: impl Fn(Recipe<'_>) -> T) -> [T; 3] {
+    let behind = |actions: &[&str]| [ISSUED.as_slice(), &acts(actions)].concat();
+    let committed = behind(&["decideAny", "transferTimeout(1)"]);
+    let uncommitted = behind(&["transferTimeout(1)"]);
+    [
+        ("handoffAcknowledged", TRANSFERRED.as_slice()),
+        ("handoffUnknownCommitted", &committed),
+        ("handoffUnknownUncommitted", &uncommitted),
+    ]
+    .map(|(name, actions)| {
+        make(Recipe {
+            name,
+            root: Root::Serving,
+            actions: actions.iter().map(String::as_str).collect(),
+        })
+    })
+}
+
+pub fn handoff_declaration() -> Result<Declaration, Refusal> {
+    let traces = handoffs(|recipe| recipe.binding())
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    Declaration::new(HANDOFF_DIRECTORY, "tenure", traces)
+}
+
+pub(crate) fn fixture_traces(handoff: bool) -> Result<Vec<fixtures::Trace>, String> {
+    if handoff {
+        return Ok(handoffs(|recipe| recipe.writer()).into());
+    }
     project(|recipe| Ok(recipe.writer())).map_err(|error| error.to_string())
 }
 

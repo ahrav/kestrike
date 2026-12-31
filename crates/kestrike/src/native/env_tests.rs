@@ -9,10 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::env::{probe_words, probed};
 use super::{
     ArenaRegistration, DeviceStopped, DmaMode, DmaPolicy, EnvConfig, EnvError, Environment,
     MempoolError, PacketMempool, Supervisor, Watchdog,
 };
+use crate::storage::area_listing::assert_on_every_area;
 use crate::storage::{
     BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, PoolKind,
     PoolSpec, Released,
@@ -96,6 +98,10 @@ fn the_environment_registers_and_verifies_a_hugepage_arena_then_finishes_in_orde
     let witness = super::registration_tests::dma_witness(&report)
         .unwrap_or_else(|short| panic!("the registration earned no address witness: {short}"));
     let (base, extent) = registration.range();
+    // The kernel's listing of the arena behind `register`, `map` and `verify`: each area over the backing is
+    // still a hugetlb area (`ht`) and still carries `VM_DONTDUMP` (`dd`), so no native call that the three
+    // made on the registered range took the arena's exclusion from a core dump away.
+    assert_on_every_area("arena", (base, extent), &["dd", "ht"]);
     if report.mode == DmaMode::NoIommu {
         // Each registered IOVA is the page's physical address, which DPDK's own translation must give.
         for page in 0..extent / report.page_size {
@@ -168,7 +174,7 @@ fn mempools(
         receive_reserve: 8,
         batch: 8,
     }
-    .validate::<u64>(arena.config())
+    .validate::<u64>(arena.config(), 0)
     .unwrap();
     let memory = endpoint.initialize(arena, budget).unwrap();
     let view = &memory.receive;
@@ -1082,4 +1088,52 @@ fn a_released_capture_cell_is_reported_as_a_use_after_free() {
         !stderr.contains("escaped the sanitizer"),
         "the copy was reported before its bytes were used"
     );
+}
+
+#[test]
+fn a_probe_is_read_from_the_bus_s_line_for_its_function_alone() {
+    let log = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:06.0 (socket 0)\n";
+    assert!(probed(log, "0000:00:06.0"));
+    assert!(!probed(log, "0000:00:06.1"));
+    assert!(!probed("EAL: Detected NUMA nodes: 1\n", "0000:00:06.0"));
+    assert!(probed("", "0000:00:06.0"));
+}
+
+#[test]
+fn a_capture_whose_stream_failed_reads_as_an_empty_log() {
+    let written = |fails: bool| {
+        let ((), log) = super::env::capture(|| {
+            let line = c"EAL: a line ahead of the failure\n";
+            // SAFETY: `rte_log_get_stream` returns the open capture stream, `line` is a C string, and a stream of the C library opens with its flags word.
+            unsafe {
+                let stream = spdk_sys::rte_log_get_stream().cast::<libc::FILE>();
+                libc::fputs(line.as_ptr(), stream);
+                if fails {
+                    const IO_ERR_SEEN: libc::c_int = 0x20;
+                    *stream.cast::<libc::c_int>() |= IO_ERR_SEEN;
+                    assert_ne!(libc::ferror(stream), 0, "premise: the stream reads failed");
+                }
+            }
+        });
+        log
+    };
+    assert_eq!(written(false), "EAL: a line ahead of the failure\n");
+    assert_eq!(written(true), "");
+    assert_eq!(written(false), "EAL: a line ahead of the failure\n");
+}
+
+#[test]
+fn the_words_of_a_failed_probe_are_the_lines_behind_its_call() {
+    let log = "EAL: Detected NUMA nodes: 1\n\
+               PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:06.0 (socket 0)\n\
+               ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue\n\
+               PCI_BUS: Requested device 0000:00:06.0 cannot be used\n\
+               PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:07.0 (socket 0)\n\
+               ENA_DRIVER: another function's line\n";
+    assert_eq!(
+        probe_words(log, "0000:00:06.0"),
+        "ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue | PCI_BUS: Requested \
+         device 0000:00:06.0 cannot be used"
+    );
+    assert_eq!(probe_words("", "0000:00:06.0"), "it wrote no line");
 }

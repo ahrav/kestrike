@@ -3,7 +3,9 @@
 //! redirect statuses as replies, and keeps at most `IDLE_CONNECTIONS` idle
 //! connections, each reused by a later send while it is younger than `IDLE_AGE`. A send
 //! on a reused connection reads the reply to its own request: ureq 3.5.2
-//! pools a connection only after consuming all input. `Https`
+//! pools or reuses a connection only while its `is_open` holds, which the
+//! transports of `dial` deny while unread bytes stand in the socket or the
+//! TLS layer. `Https`
 //! accepts a reply body only when the reply frames it with `Content-Length`
 //! or chunked transfer coding, and only up to the request's `body_cap`.
 //! `Https::new` restricts requests to `https`; the test-only `Https::plain`
@@ -30,7 +32,7 @@ pub const IDLE_AGE: Duration = Duration::from_secs(5);
 
 /// `Https` retains at most `IDLE_CONNECTIONS` idle connections across all hosts; one host can use the entire
 /// pool.
-pub const IDLE_CONNECTIONS: usize = kestrike::storage::store::AT_ONCE;
+pub const IDLE_CONNECTIONS: usize = 4 * kestrike::storage::store::AT_ONCE;
 
 /// The header names that control how the body is sent, which `Https::send`
 /// derives from the body itself.
@@ -153,6 +155,21 @@ pub trait Wire {
             .map(|request| self.send(request, deadline))
             .collect()
     }
+
+    /// `send_led` is `send_all` with the last request under `lead` and every other request under `deadline`.
+    /// This default sends them in order.
+    fn send_led(
+        &self,
+        requests: &[Request<'_>],
+        deadline: Instant,
+        lead: Instant,
+    ) -> Vec<Result<Reply, Lost>> {
+        let last = requests.len().saturating_sub(1);
+        let limit = |at| if at == last { lead } else { deadline };
+        (requests.iter().enumerate())
+            .map(|(at, request)| self.send(request, limit(at)))
+            .collect()
+    }
 }
 
 /// `Https` is the production `Wire`. Each send refuses a deadline more than
@@ -162,9 +179,7 @@ pub trait Wire {
 /// late by up to its timer granularity, ureq gives each connect attempt at
 /// least 10 ms and splits the connect time among a host's addresses, and
 /// ureq gives each socket write of a body larger than the socket buffer
-/// the time left when the body write began. The check of a kept connection,
-/// which runs behind a reply and ahead of a send that reuses it, bounds a
-/// write that the TLS layer still owes by 100 ms of its own.
+/// the time left when the body write began.
 ///
 /// The agent asks `Lookup` for the host's addresses at every send, a send
 /// that reuses the idle connection included. `Lookup` answers from its kept
@@ -287,20 +302,37 @@ impl Wire for Https {
     /// `Https::send_all` allows requests to overlap under the shared `deadline`. A request whose thread fails to
     /// start reports `LostAt::Connect`.
     fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        self.send_led(requests, deadline, deadline)
+    }
+
+    /// `Https::send_led` allows requests to overlap.
+    fn send_led(
+        &self,
+        requests: &[Request<'_>],
+        deadline: Instant,
+        lead: Instant,
+    ) -> Vec<Result<Reply, Lost>> {
         let Some((first, rest)) = requests.split_first() else {
             return Vec::new();
         };
         if let Err(unresolved) = self.resolved(requests, deadline) {
             return requests.iter().map(|_| Err(unresolved)).collect();
         }
+        let limit = |at: usize| {
+            if at + 1 == requests.len() {
+                lead
+            } else {
+                deadline
+            }
+        };
         thread::scope(|scope| {
-            let started: Vec<_> = rest
-                .iter()
-                .map(|request| {
-                    thread::Builder::new().spawn_scoped(scope, move || self.send(request, deadline))
+            let started: Vec<_> = (rest.iter().enumerate())
+                .map(|(at, request)| {
+                    let limit = limit(at + 1);
+                    thread::Builder::new().spawn_scoped(scope, move || self.send(request, limit))
                 })
                 .collect();
-            let mut results = vec![self.send(first, deadline)];
+            let mut results = vec![self.send(first, limit(0))];
             results.extend(started.into_iter().map(joined));
             results
         })

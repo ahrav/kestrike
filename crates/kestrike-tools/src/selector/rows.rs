@@ -553,15 +553,21 @@ pub fn custom_harnesses(top: &Path, krate: &Text) -> Result<BTreeSet<Text>, Erro
         )))
     })?;
     let path = top.join("crates").join(name).join("Cargo.toml");
-    let manifest = read_verbatim(&path)?;
+    harnesses_at(&path)
+}
+
+/// For `path` equal to `top/crates/<name>/Cargo.toml`, `harnesses_at(path)` and [`custom_harnesses`]
+/// return the same result.
+pub fn harnesses_at(path: &Path) -> Result<BTreeSet<Text>, Error> {
+    let manifest = read_verbatim(path)?;
     if let Some(line) = lone_return(&manifest) {
-        return Err(refused(&path, format!("line {line}: {LONE_RETURN}")));
+        return Err(refused(path, format!("line {line}: {LONE_RETURN}")));
     }
     let found = on_stack(|| harnessed(&manifest)).map_err(|error| {
         let words = format!(": the manifest's reader thread does not start: {error}");
         Error::Fault(text!("unreadable input ", path, words))
     })?;
-    found.map_err(|words| refused(&path, words))
+    found.map_err(|words| refused(path, words))
 }
 
 /// `harnessed` returns the `name` of each `[[test]]` table of the TOML text `manifest` whose
@@ -603,6 +609,9 @@ fn harnessed(manifest: &str) -> Result<BTreeSet<Text>, String> {
     Ok(found)
 }
 
+/// Whether `target` is one of `custom`, the names [`custom_harnesses`] gives for its crate.
+/// A target is matched by its executable key, its name with `_` for each `-`, as Cargo
+/// names the test executable: the table `pro-be` answers for the target `pro_be`.
 pub fn runs_custom_harness(custom: &BTreeSet<Text>, target: &Text) -> bool {
     let (hyphen, underscore) = (Text::from("-"), Text::from("_"));
     let key = |name: &Text| name.replace(&hyphen, &underscore);
@@ -612,7 +621,8 @@ pub fn runs_custom_harness(custom: &BTreeSet<Text>, target: &Text) -> bool {
 
 /// `libtest_lane` tells whether the target of the qualified lane `declared` runs libtest's harness.
 /// With one test thread and capture disabled, libtest prints `test NAME ... ` before each case. The
-/// function returns `false` for a `target` among the [`custom_harnesses`] of the lane's `crate` and
+/// function returns `false` for a `target` that [`runs_custom_harness`] finds among the
+/// [`custom_harnesses`] of the lane's `crate`, by its executable key, and
 /// `true` for every other string, number, boolean or null.
 ///
 /// # Errors

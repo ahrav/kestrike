@@ -35,11 +35,12 @@ use super::disk::{SCRIPTED_CTRLR, SCRIPTED_NS, SCRIPTED_QPAIR, SpdkDisk};
 use super::disk_tests::{
     ABORTED_BY_REQUEST, Answer, Call, Origin, SCRIPT, Script, Scripted, calls, facts, limits,
 };
-use super::limits::{Limits, NamespaceFacts};
+use super::limits::{Limits, NamespaceFacts, Slice};
 use super::outstanding_tests::arena;
 use super::staging::{self, Slots};
 use super::stop_tests::unproven_registers;
 use crate::native::Unregistered;
+use crate::storage::volume_fixture::facts_for;
 
 /// Each case's deadline. Every case finishes within 50 ms in an
 /// unoptimized build on a development host; ten seconds is a margin of two
@@ -387,17 +388,10 @@ impl Rig {
     }
 }
 
-/// Every read and write reaches the native layer with the requested
-/// operation, the attached namespace and qpair, the exact host pointer, and
-/// `lba = start / sector` and `count = len / sector`; the products of the
-/// logged values, taken in `u128`, give back the requested byte interval,
-/// which ends within the capacity. Each power-of-two sector size from 1 byte
-/// to 4 KiB, every size that divides 4 KiB, is
-/// crossed with nonzero device and memory offsets, the smallest transfer,
-/// the transfer limit and a range ending at the capacity, and each command's
-/// terminal reaches its own token.
 fn arguments_byte_range() {
-    for sector in (0..=12).map(|shift| 1u32 << shift) {
+    const QUARTER: u64 = 1 << 28;
+    let slices = [None, Some((4096, QUARTER)), Some((3 * QUARTER, QUARTER))];
+    for (sector, slice) in (0..=12).flat_map(|shift| slices.map(|slice| (1u32 << shift, slice))) {
         let namespace = NamespaceFacts {
             sector_size: sector,
             sectors: (1u64 << 30) / u64::from(sector),
@@ -417,28 +411,29 @@ fn arguments_byte_range() {
             limits,
             2 * transfer as usize + 4 * LEN as usize,
         );
+        let (base, length) = slice.unwrap_or((0, capacity));
+        if slice.is_some() {
+            rig.disk.set_facts(facts_for(capacity, transfer));
+            rig.disk.serve(Slice { base, length }).unwrap();
+        }
+        assert_eq!(rig.disk.geometry().capacity, length, "{sector} {slice:?}");
         // Each ledger row: (write, device start byte, length in bytes, memory offset into the page).
         let ledger: [(bool, u64, u32, usize); 7] = [
             (false, 7 * u64::from(LEN), small, LEN as usize),
             (true, 9 * u64::from(LEN), 3 * LEN, 2 * LEN as usize),
             (false, 0, transfer, 0),
-            (
-                false,
-                capacity - u64::from(transfer),
-                transfer,
-                LEN as usize,
-            ),
+            (false, length - u64::from(transfer), transfer, LEN as usize),
             (
                 true,
-                capacity - u64::from(transfer),
+                length - u64::from(transfer),
                 transfer,
                 3 * LEN as usize,
             ),
-            (true, capacity - u64::from(LEN), LEN, transfer as usize),
-            (false, capacity - u64::from(LEN), small, 5 * LEN as usize),
+            (true, length - u64::from(LEN), LEN, transfer as usize),
+            (false, length - u64::from(LEN), small, 5 * LEN as usize),
         ];
         for (write, start, len, offset) in ledger {
-            let case = (sector, write, start, len, offset);
+            let case = (sector, slice, write, start, len, offset);
             let memory = rig.memory(offset, len);
             let submission = rig.submit_at(write, start, memory).unwrap();
             let logged = script(|s| s.submits[submission]);
@@ -454,22 +449,35 @@ fn arguments_byte_range() {
                 rig.base.as_ptr().addr() + offset,
                 "{case:?}"
             );
-            assert_eq!(logged.lba, start / u64::from(sector), "{case:?}");
+            assert_eq!(logged.lba, (base + start) / u64::from(sector), "{case:?}");
             assert_eq!(
                 u64::from(logged.count),
                 u64::from(len) / u64::from(sector),
                 "{case:?}"
             );
             let wide = u128::from(sector);
-            assert_eq!(u128::from(logged.lba) * wide, u128::from(start), "{case:?}");
+            assert_eq!(
+                u128::from(logged.lba) * wide,
+                u128::from(base) + u128::from(start),
+                "{case:?}"
+            );
             assert_eq!(u128::from(logged.count) * wide, u128::from(len), "{case:?}");
             assert!(
-                (u128::from(logged.lba) + u128::from(logged.count)) * wide <= u128::from(capacity),
+                (u128::from(logged.lba) + u128::from(logged.count)) * wide
+                    <= u128::from(base) + u128::from(length),
                 "{case:?}"
             );
             assert!(!logged.arg.is_null(), "{case:?}");
             assert_eq!(rig.pick(1).0, [(submission, 0)], "{case:?}");
         }
+        let before = calls().len();
+        let past = rig.memory(0, LEN);
+        let refusal = rig.submit_at(true, length, past).unwrap_err();
+        assert_eq!(
+            (refusal.reason, calls().len()),
+            (RefusalReason::InvalidRange, before),
+            "{sector} {slice:?}: one unit past the slice's length"
+        );
         rig.stop();
     }
 }

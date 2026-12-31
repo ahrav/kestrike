@@ -8,7 +8,7 @@ use super::fixture::{Live, in_own_working_directory};
 use super::host::serial_of;
 use super::kind::DeviceKind;
 use super::lock::OwnerLock;
-use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
+use super::mappings::{EniBinding, Mappings, MappingsError, Marks, NvmeBinding};
 use super::wc::{WcManifest, WcModule};
 
 pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
@@ -39,7 +39,16 @@ pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
             pci: (0x1d0f, 0x8061),
         }),
         eni: None,
+        marks: Marks::default(),
     }
+}
+
+pub(crate) fn marked(record: Mappings) -> Mappings {
+    let marks = Marks {
+        nvme: record.nvme.as_ref().map(|_| super::InstanceMark::of(4711)),
+        eni: record.eni.as_ref().map(|_| super::InstanceMark::of(4712)),
+    };
+    Mappings { marks, ..record }
 }
 
 pub(crate) fn eni(next_hops: usize) -> EniBinding {
@@ -732,6 +741,71 @@ fn a_file_from_another_instance_or_boot_is_stale() {
     ));
 }
 
+/// A refusal is an error that reads as one sentence about the file and names no path: its caller writes the path ahead of it. A `Format` names what the reader found wrong as the reader names it, also for a well-formed value the read refuses; an `Io` of kind `InvalidData` that carries no cause reads by the four states the read refuses under that kind; an `OtherVersion` names both formats and says what follows for a hosted client's start that met the record; a `Boot` says that two texts differ.
+///
+/// The case rejects a text that prints a variant's name, one that reads a file of another boot as one of another instance or as written during another boot, one that says of a refused well-formed value only that its field is malformed, one that prints an `InvalidData` as an error of the operating system, and one that names a record's other format and leaves out that no release and no bind follows on this boot.
+#[test]
+fn a_refusal_reads_as_one_sentence_about_the_file() {
+    let unread = std::io::Error::from_raw_os_error(libc::ENOENT);
+    // A group MAC is well formed, and the read refuses it: the refusal is the read's own, of the encoder's text of a client's record with that one line replaced.
+    let _live = Live::enter();
+    let dir = scratch("one-sentence");
+    let path = dir.join("mappings");
+    let (_, client) = &layouts()[0];
+    client.write(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let group = replaced_once(
+        &text,
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+    );
+    fs::write(&path, group).unwrap();
+    let refused_value = Mappings::read(&path).expect_err("a group MAC names no one station");
+    fs::remove_dir_all(dir).unwrap();
+    let rows = [
+        (
+            format!("the file cannot be read: {unread}"),
+            MappingsError::Io(unread),
+        ),
+        (
+            "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8".to_owned(),
+            MappingsError::Io(std::io::ErrorKind::InvalidData.into()),
+        ),
+        (
+            "the file's `eni.mtu` is missing, repeated, unknown or malformed, or holds a value this read refuses".to_owned(),
+            MappingsError::Format("eni.mtu"),
+        ),
+        (
+            "the file's `eni.mac` is missing, repeated, unknown or malformed, or holds a value this read refuses".to_owned(),
+            refused_value,
+        ),
+        (
+            "the file holds no line of a format this build reads".to_owned(),
+            MappingsError::Version,
+        ),
+        (
+            "the file holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it".to_owned(),
+            MappingsError::OtherVersion {
+                record: 3,
+                build: 5,
+            },
+        ),
+        (
+            "the file was written on another instance".to_owned(),
+            MappingsError::Instance,
+        ),
+        (
+            "the boot identity the record names differs from the one this host reads now"
+                .to_owned(),
+            MappingsError::Boot,
+        ),
+    ];
+    for (sentence, refusal) in rows {
+        let handed: Box<dyn std::error::Error> = Box::new(refusal);
+        assert_eq!(handed.to_string(), sentence);
+    }
+}
+
 #[test]
 fn volume_ids_map_to_their_controller_serial() {
     assert_eq!(serial_of("vol-0abc").as_deref(), Some("vol0abc"));
@@ -751,7 +825,7 @@ fn the_owner_lock_admits_one_holder_at_a_time() {
         std::io::ErrorKind::WouldBlock
     );
     drop(held);
-    assert!(OwnerLock::acquire(&dir).is_ok());
+    assert!(super::fixture::acquired_once_free(&dir).is_ok());
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1277,7 +1351,7 @@ fn a_file_over_the_byte_bound_refuses_as_invalid_data_before_its_parse() {
 
 /// The recorded MTU round-trips at 1500 and at 9001. `Mappings::read`
 /// returns `Version` for a file that declares `format=3` and omits the MTU,
-/// and for one that declares `format=5` and holds a key outside the
+/// and for one that declares `format=6` and holds a key outside the
 /// reader's schema.
 #[test]
 fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
@@ -1298,7 +1372,7 @@ fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
             .replace(&format!("eni.mtu={mtu}\n"), "");
         fs::write(&path, previous).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
-        let later = text.replace("format=4\n", "format=5\neni.later=1\n");
+        let later = text.replace("format=4\n", "format=6\neni.later=1\n");
         fs::write(&path, later).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
     }
@@ -1888,6 +1962,59 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
     );
 }
 
+/// A create-only write whose directory open or sync fails behind its rename carries the `Unsynced` cause in
+/// both forms, by its path and in a held directory. The record's name holds the written bytes, and the cause
+/// states whether the sync ran. The error keeps the kind and the text of `ENOSPC`, and its `raw_os_error()`
+/// is `None`.
+#[test]
+fn a_directory_open_or_sync_that_fails_behind_a_create_only_write_gives_both_forms_the_unsynced_cause()
+ {
+    use super::Unsynced;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, Scripted, scripted_run};
+    const WRITTEN: &[u8] = b"the written record";
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let failed = Scripted::Errno(libc::ENOSPC);
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (step, ran) in [
+        (RecordStep::DirectoryOpen, false),
+        (RecordStep::DirectorySync, true),
+    ] {
+        for held in [false, true] {
+            let dir = scratch("create-unsynced");
+            let path = dir.join("record");
+            let directory = HeldDirectory::open(&dir).unwrap();
+            let (created, reached) = scripted_run(
+                &[(step, failed)],
+                |_| {},
+                || match held {
+                    false => Mappings::create_bytes(&path, WRITTEN),
+                    true => Mappings::create_bytes_in(&directory, "record".as_ref(), WRITTEN),
+                },
+            );
+            let bytes = fs::read(&path).ok();
+            fs::remove_dir_all(dir).unwrap();
+            let error = created.unwrap_err();
+            assert_eq!(
+                reached.last(),
+                Some(&(step, Some(failed))),
+                "{step:?}, held {held}"
+            );
+            let cause = (Unsynced::of(&error), Unsynced::ran(&error));
+            let read = (error.kind(), error.raw_os_error(), error.to_string());
+            seen.push((step, held, cause, read, bytes));
+            let read = (full.kind(), None, full.to_string());
+            expected.push((step, held, (true, ran), read, Some(WRITTEN.to_vec())));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the failed step, the held form, (the unsynced cause, whether the sync ran), (the kind, the errno, the \
+         text), the bytes at the record's name)"
+    );
+}
+
 /// `write_kept_answered` composes the steps of `write_kept` in the same order and returns the written file
 /// beside the writer's answer. Over an untroubled write, a directory sync that fails, a look behind the
 /// rename that reads another file, and that look ahead of a directory sync that fails as well, the two reach
@@ -1930,10 +2057,12 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
                 Ok(file) => (Some(file), Ok(())),
                 Err(error) => (None, Err(error)),
             },
-            true => match Mappings::write_kept_answered(&path, b"the written record") {
-                Ok((file, answer)) => (Some(file), answer),
-                Err(error) => (None, Err(error)),
-            },
+            true => {
+                match Mappings::write_kept_answered(&path, b"the written record", &mut |_| ()) {
+                    Ok((file, answer)) => (Some(file), answer),
+                    Err(error) => (None, Err(error)),
+                }
+            }
         });
         let named = fs::symlink_metadata(&path).map(identity).unwrap();
         let bytes = fs::read(&path).unwrap();
@@ -2198,6 +2327,102 @@ fn a_renewal_returns_a_file_that_holds_no_lock() {
 }
 
 #[test]
+fn a_path_write_refuses_a_leftover_that_gained_bytes_between_its_first_read_and_its_lock() {
+    use std::io::Write;
+    let dir = scratch("gained");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    fs::write(&staging, b"").unwrap();
+    let at = staging.clone();
+    super::mappings::SAMPLED.set(Some(Box::new(move || {
+        let mut writer = fs::OpenOptions::new().write(true).open(&at).unwrap();
+        writer.try_lock().unwrap();
+        writer.write_all(b"a whole record").unwrap();
+        writer.unlock().unwrap();
+    })));
+    let mut told = Vec::new();
+    let written = Mappings::write_kept_answered(&path, b"the next record", &mut |line| {
+        told.push(line);
+    });
+    let reached = super::mappings::SAMPLED.take().is_none();
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    fs::remove_dir_all(&dir).unwrap();
+    let refused = written
+        .map(drop)
+        .expect_err("a leftover with bytes refuses the write");
+    let named = format!(
+        "the staging name \"record.tmp\" in {} holds an entry this write did not make: a file of 14 bytes, \
+         where the write removes an empty file alone; the write leaves that entry and the record as they stand",
+        dir.display()
+    );
+    assert!(reached, "the clearing read the leftover's length");
+    assert_eq!(
+        (refused.kind(), refused.to_string(), told),
+        (
+            std::io::ErrorKind::AlreadyExists,
+            named,
+            Vec::<String>::new()
+        ),
+        "(the refusal's kind, its text, the lines told)"
+    );
+    assert_eq!(
+        left,
+        (
+            b"the earlier record".to_vec(),
+            Some(b"a whole record".to_vec())
+        ),
+        "(the record, the leftover)"
+    );
+}
+
+#[test]
+fn an_answered_path_write_tells_the_removal_of_an_empty_leftover_behind_its_write() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("told");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    let told = std::cell::RefCell::new(Vec::new());
+    let write = |bytes: &[u8]| {
+        let mut tell = |line: String| {
+            let recorded = fs::read(&path).ok();
+            told.borrow_mut().push((line, recorded));
+        };
+        let written = Mappings::write_kept_answered(&path, bytes, &mut tell);
+        written.map(|(_, answer)| answer.map_err(|error| error.to_string()))
+    };
+    let first = write(b"the first record").map_err(|error| error.to_string());
+    fs::write(&staging, b"").unwrap();
+    let user = fs::metadata(&staging).unwrap().uid();
+    let second = write(b"the second record").map_err(|error| error.to_string());
+    fs::write(&staging, b"bytes").unwrap();
+    let third = write(b"the third record").map(drop);
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    fs::remove_dir_all(&dir).unwrap();
+    let removed = format!(
+        "removed the staging entry \"record.tmp\" in {}: a file of user {user} with one name, empty",
+        dir.display()
+    );
+    assert_eq!(
+        (first, second, third.map_err(|error| error.kind())),
+        (
+            Ok(Ok(())),
+            Ok(Ok(())),
+            Err(std::io::ErrorKind::AlreadyExists)
+        ),
+        "(a write with no leftover, a write over an empty leftover, a write over a leftover with bytes)"
+    );
+    assert_eq!(
+        told.into_inner(),
+        [(removed, Some(b"the second record".to_vec()))],
+        "(each line told, the record's bytes when it was told)"
+    );
+    assert_eq!(
+        left,
+        (b"the second record".to_vec(), Some(b"bytes".to_vec())),
+        "(the record, the leftover with bytes)"
+    );
+}
+
+#[test]
 fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte() {
     crate::exact_child::run(
         "bind::mappings_tests::a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte",
@@ -2242,6 +2467,7 @@ fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byt
 #[test]
 fn a_path_write_whose_clearing_fails_returns_the_unlink_s_error_and_the_next_write_clears() {
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let _live = Live::enter();
     let dir = scratch("clear-unlink");
     let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
     Mappings::write_bytes(&path, b"the earlier record").unwrap();
@@ -2406,7 +2632,7 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
         ),
         (
             "in the held directory",
-            |dir| Mappings::create_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
+            |dir| Mappings::create_bytes_in(held(dir), "record".as_ref(), WRITTEN),
             |dir| Mappings::write_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
         ),
     ];
@@ -2665,6 +2891,78 @@ fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_change
                 ],
                 "(the form, a mode widened behind the link, the staged file's mode behind its link, the \
                  published file's mode, the staging name behind the write)"
+            );
+        },
+    );
+}
+
+fn unnamed_in(dir: &std::path::Path) -> Vec<(u32, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let mut within = dir.as_os_str().as_bytes().to_vec();
+    within.extend_from_slice(b"/#");
+    let mut found = Vec::new();
+    for descriptor in fs::read_dir("/proc/self/fd").unwrap() {
+        let descriptor = descriptor.unwrap().path();
+        let Ok(target) = fs::read_link(&descriptor) else {
+            continue;
+        };
+        if target.as_os_str().as_bytes().starts_with(&within) {
+            let file = fs::metadata(&descriptor).unwrap();
+            found.push((file.mode() & 0o7777, file.len()));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_private_write_holds_its_unnamed_staged_file_at_mode_0600_at_its_first_byte() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_private_write_holds_its_unnamed_staged_file_at_mode_0600_at_its_first_byte",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use super::record_step::{RecordStep, scripted_run};
+            const WRITTEN: &[u8] = b"the written record";
+            let mut seen = Vec::new();
+            for form in ["create_bytes", "create_bytes_in", "write_private"] {
+                let dir = scratch(&format!("first-byte-{form}"));
+                let earlier = narrowing_mask(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                let record = dir.join("record");
+                let at_write = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let (looked, within) = (std::rc::Rc::clone(&at_write), dir.clone());
+                let observe = move |step: RecordStep| {
+                    if step == RecordStep::Write {
+                        looked.borrow_mut().push(unnamed_in(&within));
+                    }
+                };
+                let (written, _) = scripted_run(&[], observe, || match form {
+                    "create_bytes" => Mappings::create_bytes(&record, WRITTEN),
+                    "create_bytes_in" => {
+                        Mappings::create_bytes_in(&held, "record".as_ref(), WRITTEN)
+                    }
+                    _ => Mappings::write_private(&record, WRITTEN).map(drop),
+                });
+                // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the
+                // changed mask.
+                unsafe { libc::umask(earlier) };
+                written.unwrap_or_else(|refused| panic!("{form}: {refused}"));
+                let first = at_write.borrow().first().cloned();
+                seen.push((form, first, fs::read(&record).unwrap() == WRITTEN));
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            let unwritten = Some(vec![(0o600, 0)]);
+            assert_eq!(
+                seen,
+                [
+                    ("create_bytes", unwritten.clone(), true),
+                    ("create_bytes_in", unwritten.clone(), true),
+                    ("write_private", unwritten, true),
+                ],
+                "(the form, the mode and the length of each unnamed file of the directory at the write's \
+                 first byte, the record holds the written bytes)"
             );
         },
     );
@@ -3165,5 +3463,166 @@ fn a_number_field_reads_in_its_one_decimal_spelling_and_a_value_holds_no_equals_
         );
     }
     assert_eq!(read(good).ok(), Some(owner), "the written record");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn format_5_text(dir: &std::path::Path) -> (Mappings, String) {
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    owner.write(&path).unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    (owner, replaced_once(&written, "format=4\n", "format=5\n"))
+}
+
+#[test]
+fn a_record_of_format_5_reads_as_format_4_with_the_mark_of_each_device() {
+    let dir = scratch("marked");
+    let path = dir.join("mappings");
+    let (owner, five) = format_5_text(&dir);
+    let read = |text: String| {
+        fs::write(&path, text).unwrap();
+        Mappings::read(&path)
+    };
+    let marks = |nvme: u64, eni: u64| Marks {
+        nvme: Some(super::InstanceMark::of(nvme)),
+        eni: Some(super::InstanceMark::of(eni)),
+    };
+    let marked = |nvme: u64, eni: u64| Mappings {
+        marks: marks(nvme, eni),
+        ..owner.clone()
+    };
+    let behind = read(format!("{five}nvme.mark=4711\neni.mark=4712\n"));
+    assert_eq!(behind.ok(), Some(marked(4711, 4712)));
+    let ahead = read(five.replacen('\n', "\neni.mark=1\nnvme.mark=18446744073709551615\n", 1));
+    assert_eq!(ahead.ok(), Some(marked(u64::MAX, 1)));
+    assert_ne!(marked(4711, 4712), marked(4711, 4713), "two marks differ");
+    let mut client = owner.clone();
+    client.nvme = None;
+    client.write(&path).unwrap();
+    let alone = fs::read_to_string(&path).unwrap();
+    let alone = replaced_once(&alone, "format=4\n", "format=5\n");
+    client.marks.eni = Some(super::InstanceMark::of(9));
+    assert_eq!(read(format!("{alone}eni.mark=9\n")).ok(), Some(client));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_record_of_format_5_without_a_device_s_mark_or_with_a_malformed_one_is_refused_by_the_field() {
+    let dir = scratch("unmarked");
+    let path = dir.join("mappings");
+    let (_, five) = format_5_text(&dir);
+    let both = format!("{five}nvme.mark=4711\neni.mark=4712\n");
+    let rows = [
+        (five.clone(), "nvme.mark"),
+        (format!("{five}eni.mark=4712\n"), "nvme.mark"),
+        (format!("{five}nvme.mark=4711\n"), "eni.mark"),
+        (format!("{five}nvme.mark=\neni.mark=4712\n"), "nvme.mark"),
+        (
+            format!("{five}nvme.mark=04711\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (
+            format!("{five}nvme.mark=+4711\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (
+            format!("{five}nvme.mark=0x1267\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (format!("{five}nvme.mark=-1\neni.mark=4712\n"), "nvme.mark"),
+        (
+            format!("{five}nvme.mark=18446744073709551616\neni.mark=4712\n"),
+            "nvme.mark",
+        ),
+        (
+            format!("{five}nvme.mark=4711\neni.mark=4712 \n"),
+            "eni.mark",
+        ),
+        (format!("{both}nvme.mark=4711\n"), "nvme.mark"),
+        (format!("{both}eni.mark=4712\n"), "eni.mark"),
+    ];
+    for (text, field) in rows {
+        fs::write(&path, &text).unwrap();
+        let read = Mappings::read(&path);
+        assert!(
+            matches!(read, Err(MappingsError::Format(named)) if named == field),
+            "{field}: {read:?}: {text}"
+        );
+    }
+    let mut client = sample(None);
+    client.nvme = None;
+    client.eni = Some(eni(1));
+    client.write(&path).unwrap();
+    let alone = fs::read_to_string(&path).unwrap();
+    let alone = replaced_once(&alone, "format=4\n", "format=5\n");
+    fs::write(&path, format!("{alone}eni.mark=9\nnvme.mark=4711\n")).unwrap();
+    let read = Mappings::read(&path);
+    assert!(
+        matches!(read, Err(MappingsError::Format("nvme.volume"))),
+        "{read:?}"
+    );
+    fs::write(&path, both).unwrap();
+    assert!(Mappings::read(&path).is_ok());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_writer_writes_format_5_with_the_mark_of_each_device_and_format_4_with_none() {
+    let dir = scratch("mark-in-4");
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    owner.write(&path).unwrap();
+    let four = fs::read_to_string(&path).unwrap();
+    assert!(four.starts_with("format=4\n"), "{four}");
+    assert!(!four.contains(".mark="), "{four}");
+    for line in ["nvme.mark=4711", "eni.mark=4712"] {
+        fs::write(&path, format!("{four}{line}\n")).unwrap();
+        let read = Mappings::read(&path);
+        assert!(
+            matches!(read, Err(MappingsError::Format("key"))),
+            "{line}: {read:?}"
+        );
+    }
+    fs::write(&path, &four).unwrap();
+    for marks in [
+        Marks {
+            nvme: Some(super::InstanceMark::of(4711)),
+            eni: None,
+        },
+        Marks {
+            nvme: None,
+            eni: Some(super::InstanceMark::of(4712)),
+        },
+    ] {
+        let marked = Mappings {
+            marks,
+            ..owner.clone()
+        };
+        let refused = marked.write(&path).map_err(|error| error.kind());
+        assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput), "{marks:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), four, "{marks:?}");
+    }
+    let mut client = owner.clone();
+    client.nvme = None;
+    client.marks.nvme = Some(super::InstanceMark::of(4711));
+    client.marks.eni = Some(super::InstanceMark::of(4712));
+    let refused = client.write(&path).map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput));
+    let both = Mappings {
+        marks: Marks {
+            nvme: Some(super::InstanceMark::of(4711)),
+            eni: Some(super::InstanceMark::of(u64::MAX)),
+        },
+        ..owner.clone()
+    };
+    both.write(&path).unwrap();
+    let five = fs::read_to_string(&path).unwrap();
+    let fields = four.strip_prefix("format=4\n").unwrap();
+    let (nvme, eni) = fields.split_at(fields.find("eni.id=").unwrap());
+    let expected = format!("format=5\n{nvme}nvme.mark=4711\n{eni}eni.mark=18446744073709551615\n");
+    assert_eq!(five, expected);
+    assert_eq!(Mappings::read(&path).ok(), Some(both));
     fs::remove_dir_all(dir).unwrap();
 }

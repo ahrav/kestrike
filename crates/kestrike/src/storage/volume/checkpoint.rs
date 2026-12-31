@@ -1,14 +1,21 @@
-//! The tenure's checkpoint-unit commands: a capture's unit writes and read-backs through the metadata owner's journal
-//! cell, which holds one checkpoint-unit command at a time, each admitted only while the serving table admits the
-//! checkpoint-unit kind, which it does in Serving alone, and a write only of a staged checkpoint's retained unit
-//! bytes to the slot the tenure's possibly-named set reserved for that stage, before its Publish
-//! (`ReservedBeforeWrite`, `SlotNotOverwrittenWhileNamed`). A unit command runs once: a device failure, a refusal or
-//! the volume's end yields `UnitDone::Failed`, and a retry stages the same retained bytes again.
+//! The tenure's checkpoint-unit commands: a capture's unit writes and read-backs through the metadata owner's unit
+//! cells, which hold one checkpoint-unit command at a time, or two while the pass pairs them, each admitted only
+//! while the serving table admits the checkpoint-unit kind, which it does in Serving alone, and a write only of a
+//! staged checkpoint's retained unit bytes to the slot the tenure's possibly-named set reserved for that stage, before
+//! its Publish (`ReservedBeforeWrite`, `SlotNotOverwrittenWhileNamed`). A unit command runs once: a device failure, a
+//! refusal or the volume's end yields `UnitDone::Failed`, and a retry stages the same retained bytes again.
 //!
-//! [`Volume::stage_unit_run`] writes consecutive units in the stage's reserved slot with one command.
+//! [`Volume::stage_unit_run`] stages one write command for consecutive units in the stage's reserved slot, and
+//! [`Volume::stage_unit_read_run`] stages one read-back command for consecutive units; each carries at most
+//! [`Volume::pass_run`] units. A read-back's staging zeroes its buffer over the whole run, and
+//! [`Volume::take_unit_at`] compares each unit of the run with the stage's unit of that number.
 //!
-//! The same cell carries the tenure's suffix blocks, which go first: while a sealed block waits, a unit command
-//! refuses `Busy`. A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
+//! RUN-BY-TURNS: a staging or a [`Volume::take_unit_at`] moves at most [`TURN_UNITS`] units of a run between the stage
+//! and a buffer, so a longer run keeps the owner's thread no longer in one turn. A write goes to the device once its
+//! buffer holds every unit, and a read-back's result is given once every unit is compared.
+//!
+//! The journal cell carries the tenure's suffix blocks beside the unit cells, so a block write and a unit command
+//! can be outstanding together (UNIT-BESIDE-JOURNAL, the `metadata` module). A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
@@ -24,7 +31,6 @@
 //! A capture's whole-cut encode runs as one recovery-helper job ([`Volume::encode`]). The owner thread reserves the
 //! stage's slot in the tenure's possibly-named set before the dispatch, and the job carries that reservation and
 //! the cut alone, so the set stays with the thread that holds it (`PossNamedCoversStore`) while the encode runs.
-//! The same pool frees what an ended pass holds, its side list and its stage's units ([`Volume::discard`]).
 
 use std::sync::atomic::Ordering;
 
@@ -32,17 +38,24 @@ use crate::failover::records::Layout;
 use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
-use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
-use super::super::device::{BlockWrite, DeviceRange, Disk, PoolKind};
+#[cfg(test)]
+use super::super::checkpoint::PossiblyNamed;
+use super::super::checkpoint::{Cut, Reservation, StageRefusal, StagedCheckpoint, UnitTerms};
+use super::super::device::{AttachShape, BlockWrite, Buffer, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::record::Crc32c;
-use super::super::recovery::CaptureEntry;
+use super::super::recovery::IoClass;
 use super::super::recovery::checkpoint::{UNIT_LEN, Units};
+use super::super::recovery::io_share::RESERVE;
 use super::attach::Volume;
 pub(crate) use super::helpers::Panicked;
 use super::helpers::{Charge, Helpers, Job, Output};
-use super::metadata::{Command, JOURNAL, Target};
+use super::metadata::{Command, JOURNAL, Target, UNITS};
+
+/// The most units one call copies into a run's buffer or compares with the stage (RUN-BY-TURNS): a whole run on `ebs`
+/// and `nvme`, whose longest command is 262,144 bytes.
+pub(super) const TURN_UNITS: u32 = 64;
 
 /// A capture pass's whole-cut encode: [`StagedCheckpoint::encode`] of the walk's copy `cut` into the slot
 /// `reservation` holds, which the owner thread reserved in the tenure's possibly-named set before the dispatch. The
@@ -72,8 +85,6 @@ pub(crate) struct Encoded {
 }
 
 impl Encode {
-    /// Runs the encode, then empties the cut on this thread: it frees the side list and the chunks the walk left
-    /// unused, and the terminal returns the chunks the walk filled. A refused stage frees the kept unit buffers here.
     pub(super) fn run(mut self, seal: (Crc32c, BlockWrite)) -> Encoded {
         let mut budget = self.budget;
         let staged = match budget.charge(self.input) {
@@ -88,8 +99,7 @@ impl Encode {
         if staged.is_err() {
             drop(std::mem::take(&mut self.kept));
         }
-        self.cut.trim();
-        drop(self.cut.recycle());
+        self.cut.recycle();
         Encoded {
             staged,
             cut: self.cut,
@@ -100,23 +110,27 @@ impl Encode {
     }
 }
 
-/// What a capture pass that ended holds to free: the side list of its cut, the unit buffers its tenure kept, or both.
-#[derive(Debug, Default)]
-pub(crate) struct Leftovers {
-    pub(crate) saved: Vec<CaptureEntry>,
-    pub(crate) units: Vec<Box<[u8; UNIT_LEN]>>,
-}
-
 /// A checkpoint-unit command's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UnitDone {
     /// `Written` reports one result for `count` consecutive units starting at `unit`.
     Written { slot: u32, unit: u32, count: u32 },
-    /// The read-back ended; [`take_unit_for`](Volume::take_unit_for) compares its bytes with the stage's.
-    Read { slot: u32, unit: u32 },
+    /// `Read` reports one result for the read-back of `count` consecutive units starting at `unit`;
+    /// [`take_unit_at`](Volume::take_unit_at) compares each unit's bytes with the stage's.
+    Read { slot: u32, unit: u32, count: u32 },
     /// The device failed or refused the command, or the volume ended, stopped, closed, was lost or withdrew before
     /// its terminal.
     Failed { slot: u32, unit: u32, count: u32 },
+}
+
+impl UnitDone {
+    fn first(&self) -> u32 {
+        match *self {
+            Self::Written { unit, .. } | Self::Read { unit, .. } | Self::Failed { unit, .. } => {
+                unit
+            }
+        }
+    }
 }
 
 /// Why a checkpoint-unit command was not staged.
@@ -127,8 +141,8 @@ pub(crate) enum UnitRefused {
     /// The volume is not open, is closed or lost, or its readiness stops metadata, or the serving table refuses the
     /// checkpoint-unit kind: no clock sample, no serving token, or a state other than Serving.
     Unadmitted,
-    /// A unit command or suffix block write is staged or outstanding, a unit or delta result was not taken, or a
-    /// sealed suffix block waits for its write.
+    /// The unit cells hold as many commands and results as the pass may keep, or a read-back waits for another
+    /// read-back's result to be taken.
     Busy,
     /// The slot or unit lies outside the layout or the metadata area, or the device profile refuses the unit's
     /// range.
@@ -147,7 +161,56 @@ pub(crate) enum UnitRefused {
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn checkpoint_run(&self) -> u32 {
-        self.checkpoint_run
+        match self.storage().write_join / UNIT_LEN as u32 {
+            0 => 1,
+            joined => joined.min(self.pass_run),
+        }
+    }
+
+    /// `pass_run` returns the most units one checkpoint-unit command carries.
+    pub(crate) fn pass_run(&self) -> u32 {
+        self.pass_run
+    }
+
+    /// `unit_share_holds` checks whether the recovery I/O share covers `units` checkpoint units and the unit commands
+    /// that wait for their submit at the current tick, and preserves the available share. Waiting for `true` before
+    /// staging keeps the unit cells' claims off the fills' write share while the recovery I/O share is short.
+    ///
+    /// RETRY-FIRST: `unit_share_holds` returns `false` while `metadata.delta_retry.1 > 0` and `metadata.delta_shut`
+    /// is `false`.
+    /// The room asked is `metadata::unit_room` (JOURNAL-ROOM).
+    pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
+        let staged = |command: &&Command<'_>| command.buffer.is_some();
+        let waiting = (self.metadata.unit_commands().filter(staged))
+            .map(|command| u64::from(command.recorded.range.byte_len()))
+            .sum::<u64>();
+        let bytes = u64::from(units) * UNIT_LEN as u64 + waiting;
+        let bytes = super::super::recovery::priced(self.metadata.unit_price, bytes);
+        let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
+        let facts = self.table.attach_facts();
+        let blocks = facts.map_or(0, |facts| {
+            AttachShape::unit_beside(facts.kind, self.journal_run)
+        });
+        let room = super::metadata::unit_room(blocks, &self.recovery_io, bytes);
+        !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
+    }
+
+    /// Prices the unit commands staged from now on, and with a `paired` pass the journal's blocks (JOURNAL-PRICE).
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
+        (self.metadata.unit_price, self.metadata.paired) = (price, paired);
+        self.recovery_io.price_journal(price.filter(|_| paired));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn journal_block_charge(&self) -> u64 {
+        self.recovery_io.journal_charge(UNIT_LEN as u64)
+    }
+
+    /// `unit_share_span` returns the ticks the recovery I/O share needs to admit `units` checkpoint units while the
+    /// suffix log charges `blocks` blocks per `over` ticks.
+    pub(crate) fn unit_share_span(&self, units: u64, (blocks, over): (u64, u64)) -> u64 {
+        let suffix = blocks.saturating_mul(RESERVE);
+        (self.recovery_io).span_beside(units.saturating_mul(UNIT_LEN as u64), (suffix, over))
     }
 
     /// Stages the write of unit `unit` of `staged` into its reserved slot under `possible`'s layout, and records the
@@ -156,6 +219,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// As [`stage_unit_run`](Self::stage_unit_run).
+    #[cfg(test)]
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
@@ -170,19 +234,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `stage_unit_run` returns `Unreserved` if `possible.admits(staged)` is false, `Tenure` if the tenure pairs
+    /// `stage_unit_run` returns `Unreserved` if [`UnitTerms::admits`] refuses `staged`, `Tenure` if the tenure pairs
     /// differ, and `Encoding` if the block-write verdicts differ. It returns `Range` if `count` is zero or exceeds
-    /// `checkpoint_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
-    /// from `stage_unit`: `Unadmitted`, `Busy`, `Layout`, `Range` and `Buffer`, in that order, as
-    /// [`stage_unit_read`](Self::stage_unit_read) returns them.
+    /// `pass_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
+    /// from `stage_unit`: `Unadmitted`, `Busy`, `Layout`, `Range` and `Buffer`, in that order.
+    /// See [`stage_unit_read_run`](Self::stage_unit_read_run) for refusal conditions.
     /// Each error returns before `staged` records a unit as written.
     pub(crate) fn stage_unit_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         staged: &mut StagedCheckpoint,
         (unit, count): (u32, u32),
     ) -> Result<(), UnitRefused> {
-        if !possible.admits(staged) {
+        let held = held.into();
+        if !held.admits(staged) {
             return Err(UnitRefused::Unreserved);
         }
         if staged.tenure() != self.tenure_pair() {
@@ -191,7 +256,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if staged.block_write() != self.metadata.area.block_write() {
             return Err(UnitRefused::Encoding);
         }
-        if count == 0 || count > self.checkpoint_run {
+        if count == 0 || count > self.pass_run {
             return Err(UnitRefused::Range);
         }
         let end = unit.checked_add(count).ok_or(UnitRefused::Range)?;
@@ -199,23 +264,43 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .units()
             .get(unit as usize..end as usize)
             .ok_or(UnitRefused::Range)?;
-        self.stage_unit(possible.layout(), (staged.slot(), unit), Some(bytes))?;
+        self.stage_unit(held.layout(), (staged.slot(), unit), Staging::Write(bytes))?;
         (unit..end).for_each(|at| staged.wrote(at));
         Ok(())
     }
 
-    /// Stages the read-back of unit `unit` of slot `slot` under `possible`'s layout.
+    /// `stage_unit_read` stages the read-back of unit `unit` of slot `slot` under `possible`'s layout.
     ///
     /// # Errors
     ///
-    /// `Unadmitted`, `Busy`, `Layout` when the volume does not admit `possible`'s layout
-    /// ([`admits_layout`](Self::admits_layout)), `Range` or `Buffer`, in that order.
+    /// As [`stage_unit_read_run`](Self::stage_unit_read_run).
+    #[cfg(test)]
     pub(crate) fn stage_unit_read(
         &mut self,
         possible: &PossiblyNamed,
         (slot, unit): (u32, u32),
     ) -> Result<(), UnitRefused> {
-        self.stage_unit(possible.layout(), (slot, unit), None)
+        self.stage_unit_read_run(possible, (slot, unit), 1)
+    }
+
+    /// `stage_unit_read_run` stages one read-back of units `unit..unit + count` of slot `slot` under `possible`'s
+    /// layout.
+    ///
+    /// # Errors
+    ///
+    /// `Range` if `count` is zero or exceeds `pass_run()`. It then propagates errors from `stage_unit`:
+    /// `Unadmitted`, `Busy`, `Layout` when [`admits_layout`](Self::admits_layout) returns `false`, `Range` and
+    /// `Buffer`, in that order.
+    pub(crate) fn stage_unit_read_run(
+        &mut self,
+        held: impl Into<UnitTerms>,
+        (slot, unit): (u32, u32),
+        count: u32,
+    ) -> Result<(), UnitRefused> {
+        if count == 0 || count > self.pass_run {
+            return Err(UnitRefused::Range);
+        }
+        self.stage_unit(held.into().layout(), (slot, unit), Staging::Read(count))
     }
 
     /// Dispatches `encode` to the volume's capture pool ([`capture_helpers`](Self::capture_helpers)). The job holds no
@@ -243,15 +328,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Frees `leftovers`, what a capture pass that ended holds, on the volume's capture pool, so the owner thread
-    /// pays one dispatch for a side list or a stage of any size. The calling thread frees them while the volume
-    /// admits no encode (lost, closed, a readiness that stops metadata work, or metadata that is not open), when the
-    /// pool cannot start, and when the dispatch would take the last job of the pool's bound, which stays free for
-    /// the tenure's next encode. Returns `true` if the pool accepts the discard job, and
-    /// [`discarded`](Self::discarded) reports the job's completion. Returns `false` if the calling thread drops
-    /// `leftovers`.
-    pub(crate) fn discard(&mut self, leftovers: Leftovers) -> bool {
-        if (leftovers.saved.is_empty() && leftovers.units.is_empty()) || !self.metadata_admits() {
+    pub(crate) fn discard(&mut self, leftovers: Units) -> bool {
+        if leftovers.is_empty() || !self.metadata_admits() {
             return false;
         }
         let Some(helpers) = self.capture_helpers() else {
@@ -259,7 +337,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let taken = helpers.room() >= 2 && helpers.reserve(Charge::default());
         if taken {
-            helpers.dispatch(Charge::default(), Job::Discard(Box::new(leftovers)));
+            helpers.dispatch(Charge::default(), Job::Discard(leftovers));
         }
         taken
     }
@@ -380,59 +458,112 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// staged suffix block write is dropped with no result, so its block stays outstanding in the log, which then
     /// refuses appends once the stall bound passes.
     pub(super) fn fail_unmapped_unit(&mut self) {
-        let unwound = std::mem::take(&mut self.metadata.unit_unwound);
-        let ends = unwound
-            || self.metadata.commands[JOURNAL]
-                .as_ref()
-                .is_some_and(|command| command.buffer.is_some());
-        let ended = ends
-            .then(|| self.metadata.commands[JOURNAL].take())
-            .flatten();
-        // A staged command leaves the cell with its buffer; one whose submit unwound gave its buffer to the driver.
-        let staged = ended
-            .as_ref()
-            .is_some_and(|command| command.buffer.is_some());
-        self.metadata.staged -= u32::from(staged);
-        if let Some(failed) = ended.and_then(|command| super::metadata::unit_failed(command.target))
-        {
-            self.metadata.unit = Some(failed);
+        self.metadata.unit_owed = false;
+        let unwound = self.metadata.unit_unwound.take();
+        if unwound.is_some() {
+            self.journal_words.stray();
+        }
+        // A staged command leaves its cell with its buffer; one whose submit unwound gave its buffer to the driver.
+        let staged = |command: &Command<'_>| command.buffer.is_some();
+        let block = (self.metadata.commands).take_if(JOURNAL, |command| staged(command));
+        self.metadata.staged -= u32::from(block.is_some());
+        let unit = |command: &Command<'_>| super::metadata::unit_failed(command.target).is_some();
+        for cell in UNITS {
+            let ended = (self.metadata.commands).take_if(cell, |command| {
+                unit(command) && (unwound == Some(cell) || staged(command))
+            });
+            if let Some(ended) = ended {
+                self.metadata.staged -= u32::from(staged(&ended));
+                self.metadata.unit[cell - UNITS[0]] = super::metadata::unit_failed(ended.target);
+            }
         }
     }
 
-    /// The result of the last unit command, once it ended.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn take_unit(&mut self) -> Option<UnitDone> {
-        self.metadata.unit.take()
+        self.metadata.unit.iter_mut().find_map(Option::take)
     }
 
-    /// The result of the last unit command, once it ended, with a read-back of `staged`'s slot recorded in `staged`.
+    /// [`take_unit_at`](Self::take_unit_at) for the first result that waits.
+    #[cfg(test)]
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
-        let done = self.metadata.unit.take()?;
-        if let UnitDone::Read { slot, unit } = done {
-            staged.read_back((slot, unit), &self.metadata.copies.unit_bytes);
+        let first = self.metadata.unit.iter().flatten().next()?.first();
+        self.take_unit_at(staged, first)
+    }
+
+    /// `take_unit_at` returns the result of the command whose first unit is `first`, once it ended. For a read-back of
+    /// `staged`'s slot it first records whether each unit's bytes match its staged bytes. A call moves the command on
+    /// by at most [`TURN_UNITS`] units and returns `None` while units are left (RUN-BY-TURNS).
+    pub(crate) fn take_unit_at(
+        &mut self,
+        staged: &mut StagedCheckpoint,
+        first: u32,
+    ) -> Option<UnitDone> {
+        self.fill_unit(staged, first);
+        let at = |done: &Option<UnitDone>| done.as_ref().is_some_and(|done| done.first() == first);
+        let result = self.metadata.unit.iter().position(at)?;
+        if let Some(UnitDone::Read { slot, unit, count }) = self.metadata.unit[result] {
+            let from = self.metadata.compared;
+            let to = from.saturating_add(TURN_UNITS).min(count);
+            let read = match &self.metadata.long_back {
+                Some(done) => done.bytes(),
+                None => &self.metadata.copies.unit_bytes,
+            };
+            let read = &read[from as usize * UNIT_LEN..to as usize * UNIT_LEN];
+            let (units, _) = read.as_chunks::<UNIT_LEN>();
+            for (at, bytes) in (unit + from..).zip(units) {
+                staged.read_back((slot, at), bytes);
+            }
+            self.metadata.compared = to;
+            if to < count {
+                return None;
+            }
+            self.metadata.long_back = None;
+        }
+        let done = self.metadata.unit[result].take()?;
+        let waiting = self.metadata.unit.iter().any(Option::is_some);
+        if !waiting && self.metadata.unit_commands().next().is_none() {
+            staged.returned();
         }
         Some(done)
     }
 
-    /// Whether a suffix block goes to the journal cell before a checkpoint-unit command: a delta result waits or a
-    /// sealed block waits for its write. Read from the published due time, with no mutex try.
-    fn delta_due(&self) -> bool {
-        self.metadata.delta.is_some()
-            || (self.storage.live_pool())
-                .is_some_and(|pool| pool.suffix_due.load(Ordering::Relaxed) == 0)
+    /// Copies the next units of `staged` into the buffer of its staged write that begins at unit `first`.
+    fn fill_unit(&mut self, staged: &StagedCheckpoint, first: u32) {
+        for (cell, lacks) in UNITS.into_iter().zip(&mut self.metadata.unit_lacks) {
+            let Some(command) = self.metadata.commands.command_mut(cell) else {
+                continue;
+            };
+            let (Target::UnitWrite { slot, unit, count }, Some(buffer)) =
+                (command.target, &mut command.buffer)
+            else {
+                continue;
+            };
+            let units = staged.units().get(unit as usize..(unit + count) as usize);
+            if let Some(units) = units.filter(|_| (slot, unit) == (staged.slot(), first)) {
+                *lacks = fill(buffer, units, *lacks);
+            }
+        }
     }
 
     /// The delta writer's one wake condition, which the tick's readiness and the writer share: a delta result waits,
     /// or the journal cell is empty and the log's published due time, and any retry time, passed. An idle log costs
     /// one relaxed load; a waiting one adds one clock sample and no mutex try.
+    /// [`stage_delta`](Self::stage_delta) takes that sample in the same tick: nothing of the tick waits between the two, and an older sample only holds a block back until the next tick.
     pub(super) fn delta_wake(&self) -> bool {
-        self.delta_woken().is_some()
+        let sampled = std::cell::Cell::new(None);
+        let woken = self.delta_woken(|| {
+            sampled.set(self.storage.platform.now_ticks());
+            sampled.get()
+        });
+        self.metadata.delta_sampled.set(sampled.get());
+        woken.is_some()
     }
 
-    /// [`delta_wake`](Self::delta_wake) with the clock sample it read: `None` when it does not hold, `Some(None)`
+    /// [`delta_wake`](Self::delta_wake) with the clock sample `sample` gave: `None` when it does not hold, `Some(None)`
     /// when a delta result waits and no sample was read, and `Some(Some(now))` when the due and retry times passed
     /// at `now`.
-    fn delta_woken(&self) -> Option<Option<u64>> {
+    fn delta_woken(&self, sample: impl FnOnce() -> Option<u64>) -> Option<Option<u64>> {
         if self.metadata.delta.is_some() {
             return Some(None);
         }
@@ -441,14 +572,32 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if due == u64::MAX || self.metadata.commands[JOURNAL].is_some() {
             return None;
         }
-        (self.storage.platform.now_ticks())
+        sample()
             .filter(|&now| now >= due.max(self.metadata.delta_retry.0))
             .map(Some)
     }
 
+    pub(crate) fn names_runs(&self) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        self.storage.names_runs(AttachShape::names_runs(kind));
+    }
+
+    /// Seals early, on a device kind whose blocks gather for longer than an upload should wait, the open block that
+    /// `waiting` uploads wait for ([`Storage::hasten_returns`](crate::storage::Storage::hasten_returns)).
+    pub(crate) fn hasten_returns(&self, waiting: u32) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        if AttachShape::suffix_hastens(kind) {
+            self.storage.hasten_returns(waiting);
+        }
+    }
+
     /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
-        let Some(woken_at) = self.delta_woken() else {
+        let sampled = self.metadata.delta_sampled.take();
+        let sample = || sampled.or_else(|| self.storage.platform.now_ticks());
+        let Some(woken_at) = self.delta_woken(sample) else {
             return;
         };
         let Some(pool) = self.storage.live_pool() else {
@@ -469,6 +618,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut capture = found.settle();
         let log = &mut capture.suffix;
+        if self.journal_words.strayed() {
+            log.strayed();
+        }
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let most = kind.map_or(1, AttachShape::suffix_run);
+        log.runs(
+            most.min(u64::from(self.journal_run)) as usize,
+            kind.map_or(0, AttachShape::suffix_wait_ns),
+        );
+        log.joins(kind.is_some_and(AttachShape::suffix_joins));
+        let retry_ns = log
+            .flush_ns()
+            .min(kind.map_or(1, AttachShape::suffix_retry_ns));
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -482,8 +644,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 failures = failures.saturating_add(1);
             }
         }
-        // A failed sample falls back to the wake's, so a retry time set below lies one flush interval past a read time.
-        let now = self.storage.platform.now_ticks().or(woken_at);
+        // The sample that woke the stage serves it: nothing but the capture mutex's try lies between. A stage woken by a delta result takes its own. A retry lies `retry_ns` nanoseconds behind the sample.
+        let now = woken_at.or_else(|| self.storage.platform.now_ticks());
         let mut retry = match now {
             Some(now) => {
                 log.flush_due(now);
@@ -495,25 +657,40 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
         let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
         let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
-        let staging =
-            now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
+        let shut = self.metadata.delta_shut;
+        if shut {
+            retry = u64::MAX;
+        }
+        let staging = now.filter(|&now| {
+            !fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.ready(now)
+        });
+        // While `unit_owed` is set, the next eligible journal staging attempt yields so the checkpoint-unit command
+        // can retry acquiring a maintenance buffer.
+        let staging = staging.filter(|_| !std::mem::take(&mut self.metadata.unit_owed));
         if let Some(now) = staging {
             let buffer = (self.metadata_authorized(MetadataKind::CheckpointUnit))
                 .then(|| self.arena.acquire(PoolKind::Maintenance).ok())
                 .flatten();
             // The block is taken only with a buffer in hand, so a missing buffer leaves it pending for the next
-            // stage; the log charges the block to the recovery I/O share at this tick and encodes its unit into the
-            // buffer's first unit, and a block the share refuses stays queued.
+            // stage; the log charges the block to the recovery I/O share at this tick, and a block the share refuses
+            // stays queued.
             let (share, tick) = (&mut self.recovery_io, self.recovery.now());
             let taken = buffer.and_then(|mut buffer| {
-                let unit = buffer.bytes_mut().first_chunk_mut::<UNIT_LEN>()?;
-                let lsn = log.take_within(share, tick, unit)?;
-                Some((buffer, lsn))
+                let (lsn, count) = log.take_within(share, tick, buffer.bytes_mut())?;
+                Some((buffer, lsn, count))
             });
             match taken {
-                Some((buffer, lsn)) => {
-                    let at = log.unit(lsn);
-                    match at.and_then(|at| Some((at, self.metadata.area.unit_range(at)?))) {
+                Some((buffer, lsn, count)) => {
+                    let area = &self.metadata.area;
+                    let whole = |at: u64| {
+                        let first = area.unit_range(at)?;
+                        for next in 1..count as u64 {
+                            area.unit_range(at.checked_add(next)?)?;
+                        }
+                        let len = u32::try_from(count * UNIT_LEN).ok()?;
+                        DeviceRange::new(first.start(), len).ok()
+                    };
+                    match log.unit(lsn).and_then(|at| Some((at, whole(at)?))) {
                         Some((unit, range)) => {
                             let command = Command::unit(Target::Delta(lsn), unit, range, buffer);
                             self.metadata.stage(JOURNAL, command);
@@ -526,7 +703,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                 }
-                None => retry = now.saturating_add(log.flush_ns()),
+                None => retry = now.saturating_add(retry_ns),
             }
         }
         pool.suffix_wake(log);
@@ -542,32 +719,31 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (session.shard(), session.get())
     }
 
-    /// Stages a command over units `unit .. unit + count` of slot `slot` under `layout`: a write of `bytes`, whose
-    /// length is `count`, or a read-back of one unit when `bytes` is `None`. After the volume admits `layout`,
-    /// `stage_unit` uses `layout` to resolve each unit's prefix address and checks each address against the area.
+    /// `stage_unit` stages one command over consecutive units of slot `slot` under `layout`, starting at `unit`: a
+    /// write of the units `staging` carries, or a read-back of the count it names. After the volume admits
+    /// `layout`, `stage_unit` uses `layout` to resolve each unit's prefix address and checks each address against
+    /// the area.
     fn stage_unit(
         &mut self,
         layout: &Layout,
         (slot, unit): (u32, u32),
-        bytes: Option<&[Box<[u8; UNIT_LEN]>]>,
+        staging: Staging<'_>,
     ) -> Result<(), UnitRefused> {
         // The authority's clock reading precedes the loss read, so `metadata_admits` reads a loss latched at that reading.
         let authorized = self.metadata_authorized(MetadataKind::CheckpointUnit);
         if !authorized || !self.metadata_admits() {
             return Err(UnitRefused::Unadmitted);
         }
-        if self.metadata.commands[JOURNAL].is_some()
-            || self.metadata.unit.is_some()
-            || self.delta_due()
-        {
-            return Err(UnitRefused::Busy);
-        }
+        let count = match staging {
+            Staging::Write(units) => units.len() as u32,
+            Staging::Read(count) => count,
+        };
+        let cell = self.unit_cell(&staging).ok_or(UnitRefused::Busy)?;
         if !self.admits_layout(layout) {
             return Err(UnitRefused::Layout);
         }
         let prefix = layout.prefix_unit(slot, unit).ok_or(UnitRefused::Range)?;
         let start = (self.metadata.area.unit_range(prefix)).ok_or(UnitRefused::Range)?;
-        let count = bytes.map_or(1, <[_]>::len) as u32;
         for at in 1..count {
             let next = unit
                 .checked_add(at)
@@ -579,26 +755,62 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // `range` spans exactly the checked unit ranges.
         let len = count * UNIT_LEN as u32;
         let range = DeviceRange::new(start.start(), len).map_err(|_| UnitRefused::Range)?;
-        let mut buffer = self
-            .arena
-            .acquire(PoolKind::Maintenance)
-            .map_err(|_| UnitRefused::Buffer)?;
-        let target = match bytes {
-            Some(units) => {
-                let (into, _) = buffer.bytes_mut()[..len as usize].as_chunks_mut::<UNIT_LEN>();
-                (into.iter_mut().zip(units)).for_each(|(into, unit)| *into = **unit);
-                Target::UnitWrite { slot, unit, count }
+        let buffer = self.arena.acquire(PoolKind::Maintenance);
+        self.metadata.unit_owed = buffer.is_err();
+        let mut buffer = buffer.map_err(|_| UnitRefused::Buffer)?;
+        let (target, lacks) = match staging {
+            Staging::Write(units) => {
+                let lacks = fill(&mut buffer, units, count);
+                (Target::UnitWrite { slot, unit, count }, lacks)
             }
-            None => {
-                // A read-back that moves no bytes then compares unequal: an encoded unit opens with its record
-                // header, never all zero, and a reused buffer may still hold the staged write's bytes.
-                buffer.bytes_mut()[..UNIT_LEN].fill(0);
-                Target::UnitRead { slot, unit }
+            Staging::Read(_) => {
+                // The fill zeroes the whole run, so a read-back that the device reports whole while it moved no
+                // byte compares unequal in every unit: an encoded unit opens with its record header, which holds a
+                // nonzero byte, and a reused buffer may still hold the staged write's bytes at the same offsets.
+                buffer.bytes_mut()[..len as usize].fill(0);
+                (Target::UnitRead { slot, unit, count }, 0)
             }
         };
-        (self.metadata).stage(JOURNAL, Command::unit(target, prefix, range, buffer));
+        self.metadata.unit_lacks[cell - UNITS[0]] = lacks;
+        (self.metadata).stage(cell, Command::unit(target, prefix, range, buffer));
         Ok(())
     }
+
+    fn unit_cell(&self, staging: &Staging<'_>) -> Option<usize> {
+        let metadata = &self.metadata;
+        let done = |cell: usize| metadata.unit[cell - UNITS[0]].as_ref();
+        let idle = |cell: &usize| metadata.commands[*cell].is_none() && done(*cell).is_none();
+        let read = |cell: usize| {
+            matches!(done(cell), Some(UnitDone::Read { .. }))
+                || (metadata.commands[cell].as_ref())
+                    .is_some_and(|command| matches!(command.target, Target::UnitRead { .. }))
+        };
+        let least = match metadata.paired {
+            true => 1,
+            false => UNITS.len(),
+        };
+        let copied = matches!(staging, Staging::Read(_)) && UNITS.into_iter().any(read);
+        let free = UNITS.iter().filter(|cell| idle(cell)).count() >= least && !copied;
+        UNITS.into_iter().find(idle).filter(|_| free)
+    }
+}
+
+/// Copies the next [`TURN_UNITS`] of `units`, a whole run whose last `lacks` units `buffer` lacks, and returns the count
+/// it lacks behind them.
+fn fill(buffer: &mut Buffer<'_>, units: &[Box<[u8; UNIT_LEN]>], lacks: u32) -> u32 {
+    let held = units.len() - lacks as usize;
+    let turn = lacks.min(TURN_UNITS);
+    let (into, _) = buffer.bytes_mut().as_chunks_mut::<UNIT_LEN>();
+    let next = into.iter_mut().zip(units).skip(held).take(turn as usize);
+    next.for_each(|(into, unit)| *into = **unit);
+    lacks - turn
+}
+
+/// `Staging` selects a checkpoint-unit command's payload: the units a write copies into its buffer, or the count
+/// of units a read-back fills.
+enum Staging<'u> {
+    Write(&'u [Box<[u8; UNIT_LEN]>]),
+    Read(u32),
 }
 
 #[cfg(test)]

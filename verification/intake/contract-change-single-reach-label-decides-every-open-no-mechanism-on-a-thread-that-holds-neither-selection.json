@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-label-decides-every-open-no-mechanism-on-a-thread-that-holds-neither-selection",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of single-reach-label-decides-every-open in verification/obligations.json; no code, test, rule text, model or linked item changes. The clause said that outside the test build's assumed supplies S4 of hdd on 1d0f:cd02 reads NoMechanism. labelled of crates/kestrike/src/storage/device/acceptance.rs gives that row the label at open wherever assumed holds for hdd, and assumed holds on a thread that selected either Assumption for the kind: Supplies, which compiles under test alone, and Label, which compiles under any(test, feature = \"measure\"). So a thread that selected the label for hdd reads S4 of that row as the label at open, in a test build and in a build with the feature measure, and that thread stands outside the assumed supplies. The clause now names a thread that holds neither selection for hdd.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "The record's invariant states the condition under which S4 of hdd on 1d0f:cd02 reads NoMechanism as labelled and assumed of acceptance.rs give it. storage::device::acceptance_tests::the_label_selection_accepts_s4_and_leaves_s1_and_s2_to_their_mechanisms asserts both halves in the test build: with no selection that row's S4 reads NoMechanism, and under assume_label it reads the label at open, on the selecting thread alone. no_mechanism_is_s4_of_the_hdd_row_on_1d0f_cd02_outside_the_assumed_supplies asserts the same for assume_supplies. No case of the record builds with the feature measure and without test, so the clause's words on that build rest on a reading of the cfg predicates on Assumption and on assumed."
+  }
+}

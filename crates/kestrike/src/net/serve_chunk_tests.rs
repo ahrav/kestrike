@@ -1,4 +1,4 @@
-//! A chunk's verified window checksums are at most the core's `windows`, which `ServeCore::chunk_with_digests` asserts in a debug build before it copies a checksum row.
+//! A chunk's verified window checksums are at most the core's `windows`, which `ServeCore::chunk` asserts in a debug build before it copies a checksum row.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};

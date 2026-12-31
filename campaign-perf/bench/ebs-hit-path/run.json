@@ -1,4 +1,5 @@
 {
+ "inputs": "campaign-perf/bench",
  "bytes": 68719476736,
  "limit_s": 5400
 }

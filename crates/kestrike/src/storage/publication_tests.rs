@@ -9,11 +9,13 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use super::admission::{Admitted, Decision};
 use super::attempt::BeginError;
-use super::attempt_tests::{begin, departed, gate, invalidate, live, records, revoked, service};
+use super::attempt_tests::{
+    begin, departed, fill_serial, gate, invalidate, live, records, revoked, service,
+};
 use super::budget::WorkBudget;
 use super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::fill::Record;
-use super::finalize::FinalizeError;
+use super::finalize::{Finalization, FinalizeError};
 use super::gate::GateError;
 use super::image::NO_RECORD;
 use super::join_tests::FOLLOWERS;
@@ -21,17 +23,18 @@ use super::lease::{Credit, CreditError, reserve_credit, reserve_shared_credits, 
 use super::lookup_tests::{lookup, samples, ticks};
 use super::owner::Storage;
 use super::probe::{self, Event};
-use super::publication::{CUT, Cut, INTERPOSE_BEFORE_INHIBITION, phase};
+use super::publication::{AFTER_BIND, CUT, Cut, INTERPOSE_BEFORE_INHIBITION, phase};
 use super::publish_tests::{
     PAGE, RETRIES, TRIES, budget, candidates, index_config, install_seam, key, one_chain, refs,
     report, storage_config, storage_from,
 };
+use super::row::Terminal;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::{TestPlatform, finalize};
 use super::volume_fixture::{Device, ample_io, arena, arena_with, drive};
 use super::writable_tests::{next_claim, returned_claim};
 use super::{
-    ExtentLease, FillPublishError, FillServiceError, LookupError, ReadStatus, WritableFill,
+    ExtentLease, FillPublishError, FillServiceError, Kept, LookupError, ReadStatus, WritableFill,
 };
 use crate::index::{BucketView, IndexConfig, Key, OverflowLink, ShardIndex, TERMINAL};
 
@@ -414,6 +417,83 @@ fn every_refusal_consumes_the_fill_and_preserves_the_incumbent() {
     drop(replaced);
     drain(&storage);
     ticks(&storage, &[Some(1)]);
+}
+
+/// A second `publish_keeping` on `fill`, which an earlier call published: the answer, the row's terminal behind it, and the bytes a lookup of `key` then reads.
+fn published_again<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    key: &Key,
+) -> (Option<FillPublishError>, Option<Terminal>, Vec<u8>) {
+    let mut kept = Kept::Nothing;
+    let again = (100 * SECOND, None);
+    let answer = fill
+        .publish_keeping(&mut dev.volume, again, TRIES, &mut budget(), &mut kept)
+        .err();
+    let terminal = fill.record().row.terminal().ok();
+    let mut reader = storage.register().unwrap();
+    ticks(storage, &[Some(2)]);
+    let hit = lookup(&mut reader, key, RETRIES).unwrap();
+    (answer, terminal, dev.read(&hit))
+}
+
+/// `publish_keeping` takes the fill by reference, so a caller can name a published fill again. The second call answers `Incomplete`, the row keeps the publication's terminal for its followers, and a lookup reads the published bytes.
+#[test]
+fn a_second_publication_of_a_published_fill_answers_incomplete_and_keeps_the_row() {
+    let storage = ready(2);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (k, body) = (key(1), [3; 20]);
+    let mut fill = filled(&storage, &mut dev, &k, &body);
+    let mut kept = Kept::Nothing;
+    let first = (100 * SECOND, None);
+    let lease = fill
+        .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+        .unwrap();
+    let published = Terminal::Published {
+        retained: false,
+        expires_at_s: 100,
+    };
+    assert_eq!(fill.record().row.terminal().ok(), Some(published));
+    let (answer, terminal, read) = published_again(&storage, &mut dev, &mut fill, &k);
+    assert_eq!(answer, Some(FillPublishError::Incomplete));
+    assert_eq!(terminal, Some(published));
+    assert_eq!(read, payload(&k, &body));
+    drop(lease);
+}
+
+/// The same second call behind a publication that a busy shard gate returned to its caller and a retry completed through the fill's bound slot.
+#[test]
+fn a_second_publication_behind_a_retried_one_answers_incomplete_and_keeps_the_row() {
+    let storage = ready(2);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (k, body) = (key(1), [3; 20]);
+    let mut fill = filled(&storage, &mut dev, &k, &body);
+    let held = gate(&storage).lock().unwrap();
+    let mut kept = Kept::Nothing;
+    let first = (100 * SECOND, None);
+    let busy = fill
+        .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+        .err();
+    drop(held);
+    assert_eq!(busy, Some(FillPublishError::Contended));
+    assert!(kept == Kept::Fill, "a busy shard gate returns the fill");
+    let mut kept = Kept::Nothing;
+    let lease = fill
+        .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+        .unwrap();
+    let published = Terminal::Published {
+        retained: false,
+        expires_at_s: 100,
+    };
+    assert_eq!(fill.record().row.terminal().ok(), Some(published));
+    let (answer, terminal, read) = published_again(&storage, &mut dev, &mut fill, &k);
+    assert_eq!(answer, Some(FillPublishError::Incomplete));
+    assert_eq!(terminal, Some(published));
+    assert_eq!(read, payload(&k, &body));
+    drop(lease);
 }
 
 /// A budget that pays for the completion's bind and nothing after it
@@ -897,8 +977,16 @@ fn a_publisher_paused_before_its_inhibition_samples_after_the_readers_lookup() {
     let visible = publish(&storage, &mut dev, &key(2), &[2; 20]).unwrap();
     let barrier = Arc::new(Barrier::new(2));
     *PAUSE.lock().unwrap() = Some(Arc::clone(&barrier));
-    // A sample taken before the pause would read 9 and publish; the reader's hit consumes 9 and the inhibited sample reads 10.
-    ticks(&storage, &[Some(9 * SECOND), Some(10 * SECOND)]);
+    // The reader's hit consumes the last 9 * SECOND tick during the pause. After inhibition, the publisher samples 10 * SECOND and returns FillPublishError::Expired.
+    ticks(
+        &storage,
+        &[
+            Some(9 * SECOND),
+            Some(9 * SECOND),
+            Some(9 * SECOND),
+            Some(10 * SECOND),
+        ],
+    );
     let fill = filled(&storage, &mut dev, &k, &[1; 20]);
     let serial = fill.serial();
     let slot = fill.id().slot_index();
@@ -1107,6 +1195,65 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
             );
         }
     }
+}
+
+/// A grant beside another key's malformed record word reads no word of that key and is given. The next service pass reads
+/// every word, meets the malformed one and poisons the shard's gate, so neither upload publishes behind it.
+#[test]
+fn a_neighbour_s_malformed_word_passes_a_grant_and_poisons_the_gate_at_the_next_service_pass() {
+    let storage = ready_with(2, 16, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let neighbour = filled(&storage, &mut dev, &key(1), &[1; 20]);
+    // A serial that the shard never issued.
+    let malformed = super::fill::occupied(fill_serial(9));
+    storage
+        .fill_state(SHARD, 0)
+        .store(malformed, Ordering::Relaxed);
+    let beside = filled(&storage, &mut dev, &key(2), &[2; 20]);
+    assert_eq!(gate(&storage).try_lock().err(), None);
+    assert!(matches!(
+        storage.service_fills(SHARD, TRIES, &mut budget()),
+        Err(FillServiceError::Corrupt(_))
+    ));
+    assert_eq!(gate(&storage).try_lock().err(), Some(GateError::Poisoned));
+    for fill in [neighbour, beside] {
+        let published = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
+        assert_eq!(published.err(), Some(FillPublishError::Contended));
+    }
+    missing(&storage, &key(1));
+    missing(&storage, &key(2));
+}
+
+/// A panic behind the bind and ahead of the shard gate meets a fill that the publication has taken out of its drop's
+/// reach and no candidate that disposes of the block. The credits come back, and the bound block and the occupied record
+/// stay for finalization to block on, however often the fill is dropped.
+#[test]
+fn a_panic_between_the_bind_and_the_shard_gate_returns_the_credits_and_leaves_the_block_with_its_record()
+ {
+    let mut storage = ready_with(2, 16, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let fill = filled(&storage, &mut dev, &key(1), &[1; 20]);
+    let (serial, id) = (fill.serial(), fill.id());
+    AFTER_BIND.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("behind the bind"))));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+    }));
+    assert!(outcome.is_err());
+    drop(outcome);
+    assert_eq!(records(&storage)[0], live(serial));
+    assert_eq!((credits(&storage), refs(&storage, id)), (0, 0));
+    let state = storage.slot_state(SlotIndex(id.slot_index())).map(|s| s.0);
+    assert_eq!(state, Some(SlotState::Resident));
+    assert_eq!(gate(&storage).try_lock().err(), None);
+    service(&storage);
+    assert_eq!(records(&storage)[0], live(serial));
+    drop(dev);
+    assert!(matches!(
+        finalize(&mut storage),
+        Ok(Finalization::Blocked(blockers)) if blockers.fills == 1
+    ));
 }
 
 /// The control of [`every_unwind_cut_leaves_a_known_owner_or_fixed_custody`]: the same two publications

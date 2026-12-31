@@ -28,6 +28,7 @@ pub(crate) fn report_of(writer: Host, attachments: Gauge, recovery: Gauge) -> Ho
             },
         ),
         entries: Vec::new(),
+        second_owners: Vec::new(),
     }
 }
 
@@ -138,6 +139,7 @@ fn an_ended_owner_or_standby_counts_as_lost() {
             ..crate::failover::evidence_tests::pair(9, 9, 9)
         },
         attach: seq,
+        limits: None,
     });
     let none = |_: Host| false;
     assert_eq!(need_of(&record, &volume, none), need(&record, none));

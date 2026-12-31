@@ -218,9 +218,7 @@ fn exchange_hooked<'a, O: Datagrams<'a>, C: Datagrams<'a>>(
                 let header = frame.header();
                 let body = frame.check_body(crc).is_ok();
                 match header.kind {
-                    Kind::Start => client.start(SESSION, &header, now),
                     Kind::Data if body => client.data(SESSION, &header, lease, now),
-                    Kind::Complete => client.complete(SESSION, &header),
                     Kind::Error => client.error(SESSION, &header),
                     _ => {}
                 }
@@ -337,7 +335,7 @@ fn the_cores_complete_over_the_simulator_under_each_fault_class() {
     for (name, faults) in classes() {
         let mut reports = Vec::new();
         for _ in 0..2 {
-            let (mut owner, mut client, net) = network(64, 8384, 7, [faults; 2]);
+            let (mut owner, mut client, net) = network(64, 8400, 11, [faults; 2]);
             let Exchange {
                 outcome,
                 bytes,
@@ -410,7 +408,7 @@ fn the_cores_complete_over_the_simulator_under_each_fault_class() {
 #[test]
 fn one_lost_fragment_is_recovered_from_the_receipt_mask_before_any_retry() {
     let source = object(60_000, 3);
-    let (mut owner, mut client, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (mut owner, mut client, net) = network(64, 8400, 11, [Faults::default(); 2]);
     let dropped = std::cell::Cell::new(0);
     let Exchange {
         outcome,
@@ -466,7 +464,7 @@ fn one_lost_fragment_is_recovered_from_the_receipt_mask_before_any_retry() {
 #[test]
 fn a_dead_owner_ends_the_fetch_explicitly() {
     let source = object(200_000, 2);
-    let (mut owner, mut client, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (mut owner, mut client, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let Exchange { outcome, bytes, .. } = exchange(
         &mut owner,
         &mut client,
@@ -491,7 +489,7 @@ fn a_dead_owner_ends_the_fetch_explicitly() {
 /// The simulator copies each accepted datagram's header and inline pieces at send return, so overwriting them afterwards leaves the delivered bytes as sent; a full queue reports the accepted prefix.
 #[test]
 fn the_simulator_snapshots_accepted_bytes_and_bounds_its_queue() {
-    let (mut a, mut b, net) = network(2, 8384, 0, [Faults::default(); 2]);
+    let (mut a, mut b, net) = network(2, 8400, 0, [Faults::default(); 2]);
     let mut header = [0x11u8; 16];
     let mut payload = [0x22u8; 32];
     let snapshot = [header.as_slice(), &payload].concat();

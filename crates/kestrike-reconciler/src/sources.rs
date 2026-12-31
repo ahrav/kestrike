@@ -24,15 +24,17 @@ use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{Item, Key, Version, Watermark, WatermarkLog, Write};
+use kestrike::storage::store::{
+    Ask, CallTimes, Item, Key, Pace, Version, Watermark, WatermarkLog, Write,
+};
 
 /// The report source that answers `Unreachable` for every host.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoReports;
 
 impl ReportSource for NoReports {
-    fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        Err(Unreachable)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        hosts.iter().map(|_| Err(Unreachable)).collect()
     }
 }
 
@@ -57,14 +59,20 @@ pub struct Failed {
     pub count: usize,
     /// The fault that every failed read of the source returned in the tick, `None` where two of them differ.
     pub fault: Option<String>,
+    /// The source's first failed read of the tick whose fault differs from that of `first`, in words.
+    pub other: Option<String>,
 }
 
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.source, self.first)?;
-        match self.count {
-            1 => Ok(()),
-            count => write!(f, "; {count} reads of this source failed in the tick"),
+        if self.count > 1 {
+            let count = self.count;
+            write!(f, "; {count} reads of this source failed in the tick")?;
+        }
+        match &self.other {
+            Some(other) => write!(f, "; the first with another fault: {other}"),
+            None => Ok(()),
         }
     }
 }
@@ -84,6 +92,7 @@ impl Failures {
                 failed.count = failed.count.saturating_add(1);
                 if failed.fault.as_deref() != Some(fault) {
                     failed.fault = None;
+                    failed.other.get_or_insert(first);
                 }
             }
             None => tally.push(Failed {
@@ -91,6 +100,7 @@ impl Failures {
                 first,
                 count: 1,
                 fault: Some(fault.to_owned()),
+                other: None,
             }),
         }
     }
@@ -114,6 +124,7 @@ pub struct Marks<C>(RefCell<Readings<C>>, Cell<Spans>);
 struct Readings<C> {
     clock: C,
     last: Option<u64>,
+    began: Option<u64>,
     longest: Result<u64, String>,
 }
 
@@ -124,6 +135,7 @@ pub struct Spans {
     pub volumes_us: u64,
     pub store_us: u64,
     pub store_reads: u64,
+    pub store_calls: u64,
     pub watermark_us: u64,
     pub watermark_raises: u64,
 }
@@ -137,9 +149,10 @@ impl Spans {
         self.volumes_us = self.volumes_us.saturating_add(took_us);
     }
 
-    fn store(&mut self, took_us: u64) {
+    fn store(&mut self, took_us: u64, reads: u64) {
         self.store_us = self.store_us.saturating_add(took_us);
-        self.store_reads = self.store_reads.saturating_add(1);
+        self.store_reads = self.store_reads.saturating_add(reads);
+        self.store_calls = self.store_calls.saturating_add(1);
     }
 
     fn watermark(&mut self, took_us: u64) {
@@ -153,6 +166,7 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
         let readings = Readings {
             clock,
             last: None,
+            began: None,
             longest: Ok(0),
         };
         Rc::new(Self(RefCell::new(readings), Cell::default()))
@@ -175,7 +189,7 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
         Ok(now)
     }
 
-    fn read(&self, add: fn(&mut Spans, u64)) -> io::Result<u64> {
+    fn read(&self, add: impl FnOnce(&mut Spans, u64)) -> io::Result<u64> {
         let before = self.0.borrow().last;
         let now = self.mark()?;
         let mut spans = self.1.get();
@@ -198,7 +212,16 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     ///
     /// `take` returns the error text from the first failed clock reading since the previous `take`.
     pub fn take(&self) -> Result<u64, String> {
-        std::mem::replace(&mut self.0.borrow_mut().longest, Ok(0))
+        let readings = &mut *self.0.borrow_mut();
+        readings.began = readings.last;
+        std::mem::replace(&mut readings.longest, Ok(0))
+    }
+
+    pub fn spent(&self) -> Option<u64> {
+        let readings = &mut *self.0.borrow_mut();
+        let began = readings.began?;
+        let now = (readings.clock)().ok()?;
+        Some(now.saturating_sub(began))
     }
 
     pub fn late(&self, bound_us: u64) -> bool {
@@ -209,9 +232,8 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     }
 }
 
-/// The store exchange a run reads through. It hands each call to the exchange it holds and returns that
-/// exchange's result, counts each failed read into the run's [`Failures`] under [`STORE`], and marks each
-/// answered or failed read.
+/// The wrapper returns the underlying exchange's result and records each failed read under [`STORE`] in the run's
+/// [`Failures`].
 pub struct Noted<X, C> {
     exchange: X,
     failures: Failures,
@@ -250,24 +272,78 @@ fn word(fault: &Fault) -> String {
     }
 }
 
-impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
-    fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
-        let item = self.exchange.get(key);
-        let _ = self.marks.read(Spans::store);
-        if let Err(fault) = &item {
+impl<X, C> Noted<X, C> {
+    fn note(&self, key: &str, item: &Result<Option<Item>, Fault>) {
+        if let Err(fault) = item {
             let fault = word(fault);
             let first = format!("GetItem of {} returned {fault}", key.escape_debug());
             self.failures.note(STORE, first, &fault);
         }
+    }
+}
+
+impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
+    fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        let item = self.exchange.get(key);
+        let _ = self.marks.read(|spans, took_us| spans.store(took_us, 1));
+        self.note(key, &item);
         item
+    }
+
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+        let items = self.exchange.get_all(keys);
+        let reads = u64::try_from(keys.len()).unwrap_or(u64::MAX);
+        let _ = self
+            .marks
+            .read(|spans, took_us| spans.store(took_us, reads));
+        for (key, item) in keys.iter().zip(&items) {
+            self.note(key, item);
+        }
+        items
+    }
+
+    fn at_once(&self) -> usize {
+        self.exchange.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.exchange.call_bytes()
     }
 
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
         self.exchange.write(key, write)
     }
 
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        self.exchange.write_all(writes)
+    }
+
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        _ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        (self.write_all(writes), Pace::Slow)
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.exchange.call_times()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.exchange.pause(us)
+    }
+
+    fn limit(&self, key: &str) -> usize {
+        self.exchange.limit(key)
+    }
+
     fn namespace(&self) -> Namespace {
         self.exchange.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.exchange.request_us()
     }
 }
 
@@ -321,8 +397,8 @@ pub struct Sources<R, I, V, C> {
 }
 
 impl<R: ReportSource, I, V, C> ReportSource for Sources<R, I, V, C> {
-    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        self.reports.latest(host)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        self.reports.latest(hosts)
     }
 }
 
@@ -365,6 +441,10 @@ where
 
     fn late(&mut self) -> bool {
         self.marks.late(self.late_us)
+    }
+
+    fn spent_us(&mut self) -> Option<u64> {
+        self.marks.spent()
     }
 }
 

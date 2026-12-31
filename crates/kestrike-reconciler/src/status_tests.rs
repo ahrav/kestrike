@@ -14,7 +14,7 @@ use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
 use kestrike::failover::report::ReportError;
 use kestrike::failover::report::status::{
-    CLASSES, Class, MAX_LEN, MAX_ROWS, StatusKey, StatusWriter, StoreAlarm, ZonePart,
+    CLASSES, Class, MAX_LEN, MAX_ROWS, SCHEMA, StatusKey, StatusWriter, StoreAlarm, ZonePart,
 };
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
@@ -30,8 +30,8 @@ use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
 use super::{
-    Context, DirectoryRead, JSON, Run, SEALED, Unread, Unstamped, document, line, name, publish,
-    sealed_stamp,
+    Context, DirectoryRead, Held, JSON, Run, SEALED, Unread, Unstamped, document, line, name,
+    publish, sealed_stamp,
 };
 use crate::check;
 use crate::directory::DirectoryError;
@@ -121,6 +121,14 @@ fn zone_config() -> ZoneConfig {
 
 static RUN: LazyLock<Run> = LazyLock::new(|| Run::of(&zone_config(), Some(OsStr::new(INVOCATION))));
 
+const HELD_SHA256: &str = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+const READ_SHA256: &str = "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b";
+
+static HELD: LazyLock<Held> = LazyLock::new(|| Held {
+    version: 7,
+    sha256: HELD_SHA256.to_owned(),
+});
+
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
@@ -128,6 +136,8 @@ fn context(alarm: StoreAlarm) -> Context<'static> {
         alarm,
         run: &RUN,
         read: &DirectoryRead::Admitted(7),
+        read_sha256: Some(HELD_SHA256),
+        held: Some(&HELD),
         now_us: 90,
         ended_us: 140,
         tick_us: 50,
@@ -214,6 +224,7 @@ fn status() -> ZoneStatus {
             store: true,
         },
         unnamed: None,
+        unjudged: 0,
         gate: None,
         owed: 0,
         tick: 5,
@@ -254,13 +265,15 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 12, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 14, "status_schema": SCHEMA, "zone": 1, "tick": 5, "started_us": 10,
+            "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "run": {
                 "invocation": INVOCATION, "directory": DIRECTORY,
                 "debt_max_us": 1_000_000_007_u64, "detach_settle_us": 400_000_003,
             },
             "directory_version": 7, "directory_read": { "outcome": "admitted", "version": 7 },
+            "directory_held": { "version": 7, "sha256": HELD_SHA256 },
             "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
             "unit_holders": [{ "shard": 2, "host": 12 }], "owed": 0,
@@ -319,13 +332,17 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     let members = |read: &DirectoryRead| {
         let context = Context {
             read,
+            read_sha256: Some(READ_SHA256),
             ..context(StoreAlarm::Clear)
         };
         let rendered = document(&status(), &part(), &context);
         let member = |name: &str| rendered.get(name).expect(name).clone();
         (member("directory_read"), member("directory_version"))
     };
-    let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
+    let refused = |check: &str| {
+        let read = json!({ "outcome": "refused", "check": check, "sha256": READ_SHA256 });
+        (read, Value::Null)
+    };
     let host = Host::new(12).unwrap();
     let secret = "the report key of host 12: 1212".to_owned();
     let failures = [
@@ -383,7 +400,7 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     assert_eq!(
         observed(Source::Succession(SuccessionRefusal::Departed(host))),
         (
-            json!({ "outcome": "refused", "succession": "Departed(Host(12))" }),
+            json!({ "outcome": "refused", "succession": "Departed(Host(12))", "sha256": READ_SHA256 }),
             Value::Null
         )
     );
@@ -391,6 +408,58 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     assert_eq!(
         observed(Source::Store(StoreError::Unavailable)),
         (Value::Null, Value::Null)
+    );
+}
+
+#[test]
+fn directory_held_states_the_loop_s_version_and_digest_under_every_read_and_null_where_it_holds_none()
+ {
+    let member = |read: &DirectoryRead, read_sha256, held| {
+        let context = Context {
+            read,
+            read_sha256,
+            held,
+            ..context(StoreAlarm::Clear)
+        };
+        let mut rendered = document(&status(), &part(), &context);
+        (
+            rendered["directory_read"].take(),
+            rendered["directory_held"].take(),
+        )
+    };
+    let loop_holds = json!({ "version": 7, "sha256": HELD_SHA256 });
+    let host = Host::new(12).unwrap();
+    let by_succession = DirectoryRead::Succession(SuccessionRefusal::Unretired(host));
+    assert_eq!(
+        member(&by_succession, Some(READ_SHA256), Some(&*HELD)),
+        (
+            json!({ "outcome": "refused", "succession": "Unretired(Host(12))", "sha256": READ_SHA256 }),
+            loop_holds.clone()
+        )
+    );
+    let ahead_of_the_read = DirectoryRead::Check("Owner".to_owned());
+    assert_eq!(
+        member(&ahead_of_the_read, None, Some(&*HELD)),
+        (
+            json!({ "outcome": "refused", "check": "Owner", "sha256": null }),
+            loop_holds.clone()
+        )
+    );
+    let unread = DirectoryRead::Unread(io::ErrorKind::NotFound);
+    assert_eq!(
+        member(&unread, None, Some(&*HELD)),
+        (
+            json!({ "outcome": "unread", "kind": "NotFound" }),
+            loop_holds
+        )
+    );
+    let first = DirectoryRead::Check("Syntax".to_owned());
+    assert_eq!(
+        member(&first, Some(READ_SHA256), None),
+        (
+            json!({ "outcome": "refused", "check": "Syntax", "sha256": READ_SHA256 }),
+            Value::Null
+        )
     );
 }
 
@@ -1085,6 +1154,36 @@ fn a_publish_that_fails_at_the_sealed_status_leaves_the_previous_document() {
     }
 }
 
+/// `publish` syncs the directory after it installs or removes the sealed status and before it renames the
+/// document. `publish` can create, rename, and remove entries relative to an `O_PATH` directory descriptor, but
+/// `fsync` on that descriptor fails with `EBADF`. The publish returns that error under the sealed status's name
+/// and leaves `status.json` at the previous tick.
+#[test]
+fn a_publish_whose_directory_sync_fails_behind_the_sealed_status_leaves_the_previous_document() {
+    let scratch = Scratch::new("publish-unsynced");
+    publish(
+        &open(scratch.path()),
+        &json!({ "tick": 1 }),
+        Some(b"sealed-1"),
+    )
+    .unwrap();
+    let path_only = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(scratch.path())
+        .unwrap();
+    let directory = HeldDirectory::duplicate(path_only.as_fd()).unwrap();
+    let sealed = scratch.path().join(SEALED);
+    for seal in [Some(b"sealed-2".as_slice()), None] {
+        let error = publish(&directory, &json!({ "tick": 2 }), seal).unwrap_err();
+        let text = error.to_string();
+        assert!(text.starts_with(&format!("{SEALED}: ")), "{text}");
+        assert!(text.contains("Bad file descriptor"), "{text}");
+        assert_eq!(fs::read(&sealed).ok().as_deref(), seal);
+        assert_eq!(tick_of(&scratch.path().join(JSON)), json!(1));
+    }
+}
+
 #[test]
 fn a_link_at_a_staged_name_keeps_its_target_bytes() {
     let scratch = Scratch::new("publish-links");
@@ -1408,25 +1507,46 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
 /// surveys and reads only.
 #[test]
 fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
-    let sources = [
-        include_str!("main.rs"),
-        include_str!("run.rs"),
-        include_str!("lib.rs"),
-        include_str!("cli.rs"),
-        include_str!("sources.rs"),
-        include_str!("status.rs"),
-        include_str!("state.rs"),
-        include_str!("verdict.rs"),
-        include_str!("process.rs"),
-    ];
-    for source in sources {
-        for call in [
-            ".actuate(",
-            ".open_deploy(",
-            ".rebuild_deploy(",
-            ".command(",
-        ] {
-            assert!(!source.contains(call), "{call}");
+    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut calls = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(path);
+                continue;
+            }
+            let name = entry.file_name().into_string().unwrap();
+            if !name.ends_with(".rs") || name == "fixture.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for call in ["actuate", "open_deploy", "rebuild_deploy", "command"] {
+                for form in [format!(".{call}"), format!("::{call}")] {
+                    let names = text.match_indices(&form).any(|(at, found)| {
+                        let rest = &text[at + found.len()..];
+                        !rest.starts_with(|next: char| next.is_alphanumeric() || next == '_')
+                    });
+                    if names {
+                        calls.push((path.clone(), form));
+                    }
+                }
+            }
         }
     }
+    calls.sort();
+    assert!(
+        calls.is_empty(),
+        "{calls:?}: each source of the service that opens or rebuilds a deploy phase, queues a command of the \
+         deploy gate or calls an actuation, with the call. A service that makes one of these calls holds three \
+         parts, which the entry of docs/DECISIONS.md under \"Failover rollout\" on the first shipped service \
+         that opens a deploy phase states, and which docs/agents/deploy-controller.md takes up under its \
+         conditions 1 and 2. First, each admitted action stands in the store ahead of its send, where a \
+         successor reads it (condition 2). Second, the store holds one record for each zone with the start \
+         time of its open deploy phase, each phase reads it ahead of each send, and a phase that reads a later \
+         start than its own sends nothing (condition 1). Third, the fleet harness runs two reconcilers of one \
+         zone and holds two histories as cases that fail without the first two parts: two gates of one zone, \
+         and a successor whose log is short of an action whose copy left."
+    );
 }

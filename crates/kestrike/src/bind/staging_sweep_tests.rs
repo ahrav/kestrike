@@ -50,6 +50,11 @@ fn mappings_bytes() -> Vec<u8> {
     bytes
 }
 
+fn format_5_bytes(record: &[u8], marks: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(record).unwrap();
+    (replaced_once(text, "format=4\n", "format=5\n") + marks).into_bytes()
+}
+
 /// The encoder's bytes of a record with an ENI and one next hop. Under `edit` the one text of the record that
 /// reads as its first word is replaced by its second, and no other byte differs: the record's proof refuses a
 /// file that is whole otherwise.
@@ -97,7 +102,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 32] = [
+const ROWS: [(&str, Plant, Swept); 35] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -160,6 +165,21 @@ const ROWS: [(&str, Plant, Swept); 32] = [
     (
         "mappings.tmp",
         |at| private(at, b"format=5\n"),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &format_5_bytes(&mappings_bytes(), "nvme.mark=4711\n")),
+        Swept::Removed,
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &format_5_bytes(&mappings_bytes(), "")),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, b"format=6\n"),
         Swept::Kept(PROOF),
     ),
     (
@@ -817,6 +837,13 @@ fn the_owner_lock_keeps_a_whole_staged_record_that_no_admitted_record_beside_it_
     let rows = [
         ("the directory's volume", &own, 0o600, &later, None),
         (
+            "the directory's volume in two records of format 5",
+            &format_5_bytes(&own, "nvme.mark=4711\n"),
+            0o600,
+            &format_5_bytes(&later, "nvme.mark=4711\n"),
+            None,
+        ),
+        (
             "a record beside it that its group can write",
             &own,
             0o620,
@@ -998,7 +1025,8 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
     private(&dir.join("mappings.tmp"), &mappings_bytes());
     super::mappings::PROCFS_USER.set(Some(("/proc/thread-self", other)));
-    let at_thread = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
+    let at_thread =
+        super::fixture::acquired_once_free(&dir).map(|mut lock| reports(&lock.take_kept()));
     super::mappings::PROCFS_USER.set(None);
     let kept = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
@@ -1083,7 +1111,7 @@ fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
         std::rc::Rc::clone(&runs),
         std::rc::Rc::clone(&kept),
     );
-    let refused = OwnerLock::acquire(&dir).map(drop);
+    let refused = super::fixture::acquired_once_free(&dir).map(drop);
     kept.borrow_mut().clear();
     let named = refused
         .as_ref()
@@ -1279,6 +1307,64 @@ fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothin
         ];
         assert_eq!(reached, removal, "{sweep}: one unlink, the staging file's");
     }
+}
+
+/// The owner lock's `acquire` does nothing of its own at a record's displaced name. A whole mappings record
+/// of the caller's user with one link stands under `mappings.displaced`, the name an exchanging write of
+/// that record would leave a displaced entry under, in a directory that holds no staged entry. `acquire`
+/// returns the lock with an empty sweep report, as it does in a directory that holds no such file. A watch
+/// on the file, read ahead of the case's own read, shows that `acquire` opens it for no data. The file holds
+/// its bytes, and its name links the file laid there, by a descriptor the case holds across `acquire`, with
+/// its one name.
+#[test]
+fn the_owner_lock_s_acquire_leaves_a_whole_file_at_a_record_s_displaced_name_and_ends_as_without_it()
+ {
+    use super::fixture::{data_opened, laid};
+    let _live = super::fixture::Live::enter();
+    let whole = mappings_bytes();
+    let [beside, plain] = ["displaced-acquire", "displaced-acquire-control"].map(scratch);
+    let displaced = beside.join("mappings.displaced");
+    private(&displaced, &whole);
+    let held = fs::File::open(&displaced).unwrap();
+    let acquired = |dir: &Path| {
+        let kept = OwnerLock::acquire(dir).map(|mut lock| reports(&lock.take_kept()));
+        (kept.map_err(|error| error.kind()), listed(dir))
+    };
+    let mut ended = None;
+    let opened = data_opened(&displaced, || ended = Some(acquired(&beside)));
+    let control = acquired(&plain);
+    let left = (
+        fs::read(&displaced).ok().map(|read| read == whole),
+        laid(&displaced, &held),
+    );
+    let watched = left.0.is_some() && data_opened(&displaced, || drop(fs::read(&displaced)));
+    for dir in [beside, plain] {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let free = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+        (Ok(Vec::<String>::new()), names)
+    };
+    assert_eq!(
+        left,
+        (Some(true), Some((true, 1))),
+        "the displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    assert_eq!(
+        (ended, control),
+        (
+            Some(free(&["bind.lock", "mappings.displaced"])),
+            free(&["bind.lock"])
+        ),
+        "(beside the file, without it): the sweep's report and the directory's names"
+    );
+    assert_eq!(
+        (opened, watched),
+        (false, true),
+        "(whether `acquire` opened the displaced name's file for data, control: whether the watch reports \
+         a read of the file)"
+    );
 }
 
 #[test]

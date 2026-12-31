@@ -17,7 +17,10 @@
 //! request byte. [`Outcome::Unknown`] applies only when the write request may have reached the service
 //! (UNKNOWN-MAY-COMMIT in [`super::contract`]).
 
-use super::{Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version, Write};
+use super::{
+    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Item, Key, Outcome, Pace, ReadFailure, Refusal, Store,
+    Unavailable, Version, Write,
+};
 use crate::failover::records::Namespace;
 
 /// A call that returned no success.
@@ -67,6 +70,42 @@ pub trait Exchange {
             .collect()
     }
 
+    /// `write_asked` is [`Exchange::write_all`] with the last element under the deadline `ask` selects, and
+    /// returns that element's [`Pace`] ([`Store::write_asked`]). An exchange reports [`Pace::Silent`] only for an
+    /// [`Ask::Short`] element whose result is `Err(Fault::Transport)`.
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        _ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        (self.write_all(writes), Pace::Slow)
+    }
+
+    fn request_us(&self) -> Option<u64>;
+
+    fn call_times(&self) -> Option<CallTimes> {
+        None
+    }
+
+    /// [`Dynamo`] delegates [`Store::pause`] to this method.
+    fn pause(&mut self, _us: u64) -> Option<u64> {
+        None
+    }
+
+    /// The client uses `at_once` to size batches for [`Store::read_all`] and [`Store::write_all`].
+    fn at_once(&self) -> usize {
+        AT_ONCE
+    }
+
+    fn call_bytes(&self) -> usize {
+        usize::MAX
+    }
+
+    /// `limit` returns the maximum byte length of `val` for a `write` under `key`.
+    fn limit(&self, _key: &str) -> usize {
+        ITEM_LIMIT
+    }
+
     /// The store-instance identity of the table the exchange read when it was built, with the contract of
     /// `Store::namespace` for that instance. An exchange that addresses its table by name keeps this value after the
     /// name is bound to a restored or repointed table, so its holder builds a new exchange before using the
@@ -83,13 +122,15 @@ impl<X: Exchange> Store for Dynamo<X> {
     }
 
     fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
-        self.0.get(&text(key)).map_err(|fault| match fault {
-            Fault::Error(_) => ReadFailure::Other,
-            Fault::Transport | Fault::Unsent => ReadFailure::Lost,
-        })
+        self.0.get(&text(key)).map_err(|fault| cause(&fault))
     }
 
     fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let read = self.read_all_cause(keys).into_iter();
+        read.map(|item| item.map_err(|_| Unavailable)).collect()
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
         let named: Vec<String> = keys.iter().map(text).collect();
         let mut results = self.0.get_all(&named);
         if results.len() != keys.len() {
@@ -99,7 +140,8 @@ impl<X: Exchange> Store for Dynamo<X> {
         keys.iter()
             .map(|_| match results.next() {
                 Some(Ok(item)) => Ok(item),
-                Some(Err(_)) | None => Err(Unavailable),
+                Some(Err(fault)) => Err(cause(&fault)),
+                None => Err(ReadFailure::Other),
             })
             .collect()
     }
@@ -109,24 +151,67 @@ impl<X: Exchange> Store for Dynamo<X> {
     }
 
     fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
-        let named: Vec<(String, &Write)> = writes
-            .iter()
-            .map(|(key, write)| (text(key), write))
-            .collect();
-        let mut results = self.0.write_all(&named);
-        if results.len() != writes.len() {
-            results.clear();
-        }
-        let mut results = results.into_iter();
-        writes
-            .iter()
-            .map(|_| results.next().map_or(Outcome::Unknown, outcome))
-            .collect()
+        let named = named(writes);
+        outcomes(self.0.write_all(&named), writes.len())
+    }
+
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        let named = named(writes);
+        let (results, pace) = self.0.write_asked(&named, ask);
+        let silent = pace == Pace::Silent
+            && results.len() == writes.len()
+            && matches!(results.last(), Some(Err(Fault::Transport)));
+        let pace = match pace {
+            Pace::Silent if !silent => Pace::Slow,
+            pace => pace,
+        };
+        (outcomes(results, writes.len()), pace)
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.0.call_times()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.0.pause(us)
+    }
+
+    fn at_once(&self) -> usize {
+        self.0.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.0.call_bytes()
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(&text(key))
     }
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
+}
+
+fn named(writes: &[(Key, Write)]) -> Vec<(String, &Write)> {
+    writes
+        .iter()
+        .map(|(key, write)| (text(key), write))
+        .collect()
+}
+
+fn outcomes(mut results: Vec<Result<Version, Fault>>, asked: usize) -> Vec<Outcome> {
+    if results.len() != asked {
+        results.clear();
+    }
+    let mut results = results.into_iter();
+    (0..asked)
+        .map(|_| results.next().map_or(Outcome::Unknown, outcome))
+        .collect()
 }
 
 fn outcome(written: Result<Version, Fault>) -> Outcome {
@@ -135,6 +220,15 @@ fn outcome(written: Result<Version, Fault>) -> Outcome {
         Err(Fault::Error(code)) => classify(&code),
         Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
         Err(Fault::Transport) => Outcome::Unknown,
+    }
+}
+
+/// A read that ended at a transport fault or before its first request byte is lost; a coded reply is the store's
+/// refusal.
+fn cause(fault: &Fault) -> ReadFailure {
+    match fault {
+        Fault::Error(_) => ReadFailure::Other,
+        Fault::Transport | Fault::Unsent => ReadFailure::Lost,
     }
 }
 

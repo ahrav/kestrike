@@ -202,9 +202,34 @@ pub(crate) fn checked_on(
     read_type: ReadType<'_>,
     read_mount: ReadMount<'_>,
 ) -> Result<PathBuf, PathBuf> {
-    let overflow = fs::read_to_string(OVERFLOW_UID).ok();
+    let overflow = overflow_text(Path::new(OVERFLOW_UID));
     distinct_owner(owner, overflow.as_deref()).map_err(|_| PathBuf::from(OVERFLOW_UID))?;
     walked(base, owner, read_type, read_mount)
+}
+
+/// The longest text of a valid overflow user ID: the ten digits of `u32::MAX` and a line feed.
+const OVERFLOW_BYTES: u64 = 11;
+
+/// `overflow_text` returns the text of `path` when it opens as a regular file of at most
+/// [`OVERFLOW_BYTES`] bytes of UTF-8. `O_NONBLOCK` lets `overflow_text` open a FIFO without waiting for a
+/// writer. The type check and the read use the one opened descriptor.
+pub(crate) fn overflow_text(path: &Path) -> Option<String> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !opened.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    let read = opened
+        .take(OVERFLOW_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    u64::try_from(read)
+        .is_ok_and(|read| read <= OVERFLOW_BYTES)
+        .then_some(text)
 }
 
 /// `walked` is the walk of `base` that [`checked_on`] and [`select_on`] take, with their two readers, for an
@@ -324,7 +349,7 @@ pub(crate) fn temp_base(owner: u32) -> PathBuf {
 /// and reports either that `HOME` names no absolute fallback or which
 /// fallback entry [`made_on`] refuses.
 pub(crate) fn select(temp: &Path, home: Option<&Path>, owner: u32) -> Result<PathBuf, String> {
-    let overflow = fs::read_to_string(OVERFLOW_UID).ok();
+    let overflow = overflow_text(Path::new(OVERFLOW_UID));
     select_on(
         temp,
         home,

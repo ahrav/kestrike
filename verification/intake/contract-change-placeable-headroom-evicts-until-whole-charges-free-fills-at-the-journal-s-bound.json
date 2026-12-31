@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-fills-at-the-journal-s-bound",
+  "kind": "contract-change",
+  "changed": "The invariant of placeable-headroom-evicts-until-whole-charges-free states the count its case asserts for the full owner at its journal's bound. Before this change it said that the plan's owner of 4,096 keys publishes 16,387 fills in each of two tenures of 16,387 journal blocks. The case a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds of crates/kestrike/src/host/plan_tests.rs asserts 16,382 fills in each tenure: a PUT is granted while the log has room for a record of the widest body, five blocks, so the last five of the 16,387 blocks take no PUT. Now the invariant says 16,382 fills and names those five blocks. No code and no case changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "The record's invariant states the count that its listed case asserts."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-quorum-unreachable-for-a-lost-owner-the-standby-s-report-is-one-that-the-survey-s-read-supplied-or-kept",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of zone-loop-names-quorum-unreachable-for-a-lost-owner in verification/obligations.json changes, and the code is unchanged: the wait of a lost owner's standby counts by HostView::read in crates/kestrike/src/failover/zone_loop/silent.rs, which a read that answers with another report than the held one does not set, where the clause named any answered read. It read: \"the standby Live with its pair enrolled and its report read answered, that report holding no takeover of the record refused Unfenced and the owner's attach not ended (plan::takes_over), so a survey that reads either host unknown or leaves the standby's report read unanswered adds no time and names no shard by this cause,\" It reads: \"the standby Live with its pair enrolled and the loop holding its last accepted report, which that survey's read supplied or answered Duplicate for under that report's tag (HostView::read), that report holding no takeover of the record refused Unfenced and the owner's attach not ended (plan::takes_over), so a survey that reads either host unknown, or whose read of the standby's report neither supplies the held report nor answers Duplicate for it, adds no time and names no shard by this cause,\"",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-quorum-unreachable-for-a-lost-owner",
+    "reason": "That record states on which surveys the wait of a lost owner's standby counts. No case joins its list: the clause now states the reading that ZoneLoop::silent takes, and zone_loop::tests::successor::a_failed_report_read_counts_no_time_and_names_no_stalled_standby holds that a survey whose read of the report fails counts no time."
+  }
+}

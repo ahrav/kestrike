@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::attach_tests::{CONFIG, Live, recorded_attach, stop};
 use super::connect::{ConnectError, Unready};
-use super::connect_tests::{bound, isolated, reservation_calls};
+use super::connect_tests::{bound, isolated, reservation_calls, restart_records};
 use super::device_request_tests::attach_under_one_controller;
 use super::disk::{
     BoundClaim, HostIdFailure, PICKS_PER_REMOVAL_READ, SpdkAttachError, SpdkDisk, attached,
@@ -20,14 +20,16 @@ use super::disk::{
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, device_handle, ready_masks};
 use super::withheld::{Handed, Pending, StopCause};
 use crate::bind::authority_tests::{Placement, Setup};
-use crate::bind::{DEVICE_LOCKS, DeviceLock, INSTANCE_MARK, InstanceMark};
+use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, INSTANCE_MARK, InstanceMark};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
+use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::ControllerEvent;
 use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange};
+use crate::storage::device::{Exclusion, assume_supplies};
 use crate::storage::gate_fixture::{Ticking, foreign, limits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -36,26 +38,42 @@ use crate::storage::{
 };
 
 const PATIENCE: Duration = Duration::from_secs(5);
+const RESERVES: Exclusion = Exclusion::Reservations;
 
 /// The mark of the bound instance that each case's device entry carries and its host shows for the function.
-const MARK: u64 = 0x5eed;
+pub(super) const MARK: u64 = 0x5eed;
 
 /// Writes the mark the scripted host shows for the function at `bdf`.
-fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
+pub(super) fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
     std::fs::write(host.pci(bdf).join(INSTANCE_MARK), format!("{mark}\n")).unwrap();
 }
 
+pub(super) fn record_mark(state: &Path, mark: u64) {
+    let path = state.join("mappings");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("a record of format 4");
+    std::fs::write(&path, format!("format=5\n{rest}nvme.mark={mark}\n")).unwrap();
+}
+
 /// A bound scripted controller with the environment and the arena of one case.
-struct Rig {
-    setup: Setup,
-    env: Environment,
-    arena: BufferArena<TestPlatform>,
+pub(super) struct Rig {
+    pub(super) setup: Setup,
+    pub(super) env: Environment,
+    pub(super) arena: BufferArena<TestPlatform>,
 }
 
 /// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
 /// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
 /// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
-fn rig(bdf: &str) -> Rig {
+pub(super) fn rig(bdf: &str) -> Rig {
+    let rig = unmarked(bdf);
+    record_mark(&rig.setup.state, MARK);
+    rig
+}
+
+pub(super) fn unmarked(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
     SCRIPT.with_borrow_mut(|script| {
@@ -79,9 +97,17 @@ impl Rig {
 
     /// The withheld attach from the inventory the locked mappings file holds, under the bound claim of its entry,
     /// whose mark the case's host shows, over `registration`.
-    fn attach<'l>(
+    pub(super) fn attach<'l>(
         &'l self,
         registration: &mut ArenaRegistration<'_>,
+    ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
+        self.attach_under(registration, CONFIG)
+    }
+
+    fn attach_under<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+        config: super::disk::SpdkConfig,
     ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
         let claim = self.claim(Some(InstanceMark::of(MARK)))?;
         let inventory = self.setup.lock.mappings().unwrap();
@@ -90,15 +116,26 @@ impl Rig {
             host,
             &self.setup.lock,
             registration,
-            CONFIG,
+            config,
             &inventory,
             (limits(), claim),
         )
     }
 
     /// The attach, the registration's map and verify behind it, and the stage's check.
-    fn checked<'l>(&'l self, registration: &mut ArenaRegistration<'_>) -> Pending<'l, Scripted> {
-        let mut pending = self.attach(registration).unwrap();
+    pub(super) fn checked<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+    ) -> Pending<'l, Scripted> {
+        self.checked_under(registration, CONFIG)
+    }
+
+    fn checked_under<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+        config: super::disk::SpdkConfig,
+    ) -> Pending<'l, Scripted> {
+        let mut pending = self.attach_under(registration, config).unwrap();
         registration.map().unwrap();
         registration.verify().unwrap();
         pending.check(registration).unwrap();
@@ -113,7 +150,7 @@ impl Rig {
 
 /// Stops what was handed back, gives the proof to `registration`, undoes it and detaches the controller: the
 /// proven release, in the order the dataplane's release runs its stages.
-fn released(handed: Handed<'_, '_, Scripted>, mut registration: ArenaRegistration<'_>) {
+pub(super) fn released(handed: Handed<'_, '_, Scripted>, mut registration: ArenaRegistration<'_>) {
     let mut stopped = handed
         .stop(PATIENCE)
         .unwrap_or_else(|unproven| panic!("the stop stayed unproven: {}", unproven.cause));
@@ -256,7 +293,7 @@ fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect
         assert!(!attached().contains(bdf), "{bdf}");
         assert_eq!(registration.devices(), 0, "{bdf}: no controller lease");
         assert!(
-            DeviceLock::acquire(&locks, bdf).is_ok(),
+            crate::bind::fixture::device_acquired_once_free(&locks, bdf).is_ok(),
             "{bdf}: the refusal released the device lock"
         );
     }
@@ -268,7 +305,7 @@ fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect
 /// address within one boot: the host shows another mark for it, and its controller would answer the Identify
 /// with another serial. The claim refuses with `Identity(Instance)`: the serial's check stands behind the
 /// connect, which would have reset the other volume's controller first. A function that shows no mark is
-/// refused the same way, and an entry that carries no mark, as every entry read from a mappings file does, is
+/// refused the same way, and an entry that carries no mark, as one of mappings format 4 does, is
 /// refused ahead of the device lock. Behind each refusal the scripted layer logged no call, the address is not
 /// marked attached and the device lock is free; the withheld attach takes no other claim, so no attach follows.
 /// An entry whose mark the function shows is claimed and connects, as every other case of this file does.
@@ -314,7 +351,9 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
         let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
         match shown {
             Some(mark) => stamp_mark(rig.setup.host(), bdf, mark),
-            None => std::fs::remove_file(rig.setup.host().pci(bdf).join(INSTANCE_MARK)).unwrap(),
+            None => {
+                std::fs::write(rig.setup.host().pci(bdf).join(INSTANCE_MARK), "none\n").unwrap();
+            }
         }
         script_controller(REPLACEMENT, 9);
         let refused = rig.claim(recorded.map(InstanceMark::of)).err();
@@ -330,6 +369,64 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
             "{what}: the device lock is free behind the refusal"
         );
     }
+}
+
+#[test]
+fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refuses_another() {
+    use super::attach_tests::script_controller;
+    use crate::storage::IdentityPart;
+    let bdf = "0000:b9:0c.0";
+    let rig = unmarked(bdf);
+    let written = rig.setup.lock.mappings().unwrap();
+    assert_eq!(written.marks.nvme, None);
+    assert_eq!(
+        rig.claim(written.marks.nvme).err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Unmarked))
+    );
+    record_mark(&rig.setup.state, MARK);
+    let record = rig.setup.lock.mappings().unwrap();
+    assert_eq!(record.marks.nvme, Some(InstanceMark::of(MARK)));
+    assert_eq!(record.nvme, written.nvme);
+    drop(rig.claim(record.marks.nvme).unwrap());
+    stamp_mark(rig.setup.host(), bdf, MARK + 1);
+    script_controller("vol0fedcba9876543210", 9);
+    assert_eq!(
+        rig.claim(record.marks.nvme).err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Instance))
+    );
+    assert!(calls().is_empty(), "{:?}", calls());
+    assert!(!attached().contains(bdf));
+}
+
+/// A bound claim can carry a mark while the locked mappings file stores `None` in `marks.nvme`. `Pending::attach`
+/// then returns `Identity(IdentityPart::Unmarked)` before any native call and releases the claim's lock.
+#[test]
+fn the_withheld_attach_refuses_a_locked_record_that_states_no_mark_under_a_claim_that_states_one() {
+    use crate::storage::IdentityPart;
+    let bdf = "0000:b9:0a.0";
+    let rig = unmarked(bdf);
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut inventory = rig.setup.lock.mappings().unwrap();
+    assert_eq!(inventory.marks.nvme, None, "premise: a record of format 4");
+    inventory.marks.nvme = Some(InstanceMark::of(MARK));
+    let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let claimed = (limits(), claim);
+    let attach =
+        Pending::<Scripted>::attach(host, lock, &mut registration, CONFIG, &inventory, claimed);
+    assert_eq!(
+        attach.err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Unmarked)),
+        "{:?}",
+        calls()
+    );
+    assert!(calls().is_empty(), "no native call: {:?}", calls());
+    assert!(!attached().contains(bdf));
+    let entry = inventory.nvme.as_ref().unwrap();
+    assert!(
+        super::disk::DeviceClaim::acquire(host, entry).is_ok(),
+        "the refusal released the claim's lock"
+    );
 }
 
 #[test]
@@ -776,7 +873,8 @@ fn handed_back_behind_an_unwind(bdf: &str, unwinding: &dyn crate::bind::Metadata
 /// The changed binding: a mappings file rewritten behind the attach, to another device entry or as another boot's,
 /// refuses the install ahead of every command. The rows of another entry pass the admission, which holds the
 /// volume alone, and the install's own read of the file, and refuse where the install holds the entry it read
-/// to the one the attach connected for; the row of another boot refuses inside the restart's admission. The
+/// to the one the attach connected for; the row of another boot refuses inside the restart's admission, as the
+/// stale record it is. The
 /// refusal of the install's own read of the file has a case of its own, over an authority formed before the
 /// file changed.
 #[test]
@@ -797,7 +895,7 @@ fn an_install_over_a_mappings_file_changed_behind_the_attach_refuses_and_hands_t
         (
             "0000:b7:0b.0",
             |mappings| mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into(),
-            SpdkAttachError::Authority(AdmissionError::Binding),
+            SpdkAttachError::Stale,
         ),
     ];
     for (bdf, change, expected) in changes {
@@ -1194,9 +1292,7 @@ fn a_notice_the_driver_cleared_lets_a_later_change_of_its_namespace_end_the_inca
 
 /// What the driver's read of the Changed Namespace List decides. A list that names the driver's namespace, behind
 /// a notice whose refresh left the namespace as accepted, ends the use of the connection: SPDK refreshed its cache
-/// ahead of the read and the driver cannot refresh behind it, so a change between the two would stay hidden. So
-/// does a list that names every namespace, a read the controller fails and a read SPDK refuses, which carries
-/// SPDK's code. An empty list leaves the driver serving. Behind each end the next read and the next write are
+/// ahead of the read and the driver cannot refresh behind it, so a change between the two would stay hidden. An empty list leaves the driver serving. Behind each end the next read and the next write are
 /// refused ahead of the native layer, and a statistics request answers that the device is gone.
 #[test]
 fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_namespace_it_names() {
@@ -1204,37 +1300,98 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
     use super::statistics::StatisticsFailure;
     use crate::storage::device::ControllerEvent;
     const INVALID_FIELD: u16 = 0x0002 << 1;
-    /// A row: the address, its name, what is scripted behind the outstanding page, and the code the driver is
-    /// gone with, where the row ends the connection.
-    type Row = (&'static str, &'static str, fn(), Option<Option<i32>>);
-    let rows: [Row; 5] = [
-        ("0000:b8:19.0", "an empty list", || {}, None),
+    const INVALID_LOG_PAGE: u16 = (1 << 9) | (0x09 << 1);
+    const INTERNAL_ERROR: u16 = 0x0006 << 1;
+    const ABORT_REQUESTED: u16 = 0x0007 << 1;
+    fn fails(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.list_status.push_back(status));
+    }
+    fn refuses(rc: i32) {
+        SCRIPT.with_borrow_mut(|script| script.list_rc.push_back(rc));
+    }
+    enum End {
+        Serves {
+            asks_again: bool,
+        },
+        Gone {
+            event: ControllerEvent,
+            code: Option<i32>,
+        },
+    }
+    let serves = |asks_again| End::Serves { asks_again };
+    let gone = |event, code| End::Gone { event, code };
+    let reset = ControllerEvent::Reset;
+    type Row = (&'static str, &'static str, fn(), End);
+    let rows: [Row; 12] = [
+        ("0000:b8:19.0", "an empty list", || {}, serves(true)),
         (
             "0000:b8:1a.0",
             "a list that names the driver's namespace",
             || notice_at_next_admin_poll(|_| {}),
-            Some(None),
+            gone(reset, None),
         ),
         (
             "0000:b8:1b.0",
             "a list that names every namespace",
             || notice_of_at_next_admin_poll(&[u32::MAX], |_| {}),
-            Some(None),
+            gone(reset, None),
         ),
         (
             "0000:b8:1c.0",
-            "a read the controller fails",
-            || SCRIPT.with_borrow_mut(|script| script.list_status.push_back(INVALID_FIELD)),
-            Some(None),
+            "Invalid Field in Command",
+            || fails(INVALID_FIELD),
+            serves(false),
         ),
         (
             "0000:b8:1d.0",
-            "a read SPDK refuses",
-            || SCRIPT.with_borrow_mut(|script| script.list_rc.push_back(-libc::ENOMEM)),
-            Some(Some(libc::ENOMEM)),
+            "Invalid Log Page",
+            || fails(INVALID_LOG_PAGE),
+            serves(false),
+        ),
+        (
+            "0000:b8:1e.0",
+            "Internal Error",
+            || fails(INTERNAL_ERROR),
+            serves(true),
+        ),
+        (
+            "0000:b8:1f.0",
+            "Command Abort Requested",
+            || fails(ABORT_REQUESTED),
+            gone(ControllerEvent::Abort, None),
+        ),
+        (
+            "0000:b8:1a.1",
+            "a submit refused for a full request pool",
+            || refuses(-libc::ENOMEM),
+            serves(true),
+        ),
+        (
+            "0000:b8:1b.1",
+            "a submit refused for a gone device",
+            || refuses(-libc::ENXIO),
+            gone(reset, Some(libc::ENXIO)),
+        ),
+        (
+            "0000:b8:1c.1",
+            "a failed admin poll",
+            || SCRIPT.with_borrow_mut(|script| script.admin_rc.extend([1, -libc::EIO])),
+            gone(reset, Some(libc::EIO)),
+        ),
+        (
+            "0000:b8:1d.1",
+            "a failed controller",
+            || SCRIPT.with_borrow_mut(|script| script.failed.extend([false, false, true])),
+            gone(reset, None),
+        ),
+        (
+            "0000:b8:1e.1",
+            "a list that names the driver's namespace behind its growth",
+            || notice_at_next_admin_poll(grows),
+            serves(true),
         ),
     ];
-    for (bdf, what, scripted, gone) in rows {
+    for (bdf, what, scripted, end) in rows {
         let rig = rig(bdf);
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let mut disk = polling(&rig, &mut registration);
@@ -1243,24 +1400,40 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
         let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
         scripted();
         disk.service();
-        assert!(
-            calls().contains(&Call::ChangedList),
+        let lists = || {
+            let calls = calls();
+            (calls.iter())
+                .filter(|&&call| call == Call::ChangedList)
+                .count()
+        };
+        assert_eq!(
+            lists(),
+            1,
             "{what}: premise: the driver read the list behind the page"
         );
         disk.service();
-        let Some(code) = gone else {
-            assert!(!disk.lost(), "{what}: the driver serves on");
-            assert_eq!(disk.controller_event(), None, "{what}");
-            assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
-            released(Handed::Driver(disk), registration);
-            continue;
+        let (event, code) = match end {
+            End::Serves { asks_again } => {
+                assert!(!disk.lost(), "{what}: the driver serves on");
+                assert_eq!(disk.controller_event(), None, "{what}");
+                assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
+                let handle = disk.statistics();
+                handle.request();
+                (0..3).for_each(|_| disk.service());
+                assert_eq!(
+                    handle.latest().map(|reading| reading.sequence),
+                    Some(2),
+                    "{what}: the statistics page is asked on"
+                );
+                assert_eq!(lists(), 1 + usize::from(asks_again), "{what}");
+                assert_eq!(handle.notes().list_refused.is_some(), !asks_again, "{what}");
+                released(Handed::Driver(disk), registration);
+                continue;
+            }
+            End::Gone { event, code } => (event, code),
         };
         assert!(disk.lost(), "{what}: the use of the connection ends");
-        assert_eq!(
-            disk.controller_event(),
-            Some(ControllerEvent::Reset),
-            "{what}"
-        );
+        assert_eq!(disk.controller_event(), Some(event), "{what}");
         let logged = calls().len();
         assert_eq!(
             (read(&mut disk, reading), write(&mut disk, writing)),
@@ -1285,6 +1458,139 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
         );
         released(Handed::Driver(disk), registration);
     }
+}
+
+fn grows(script: &mut super::disk_tests::Script) {
+    script.facts.as_mut().unwrap().sectors *= 2;
+    script.namespace_data.as_mut().unwrap().nsze *= 2;
+}
+
+#[test]
+fn a_grown_namespace_serves_on_inside_the_accepted_capacity_and_every_other_change_ends_the_use() {
+    use super::disk_tests::{Script, notice_at_next_admin_poll};
+    use crate::storage::device::spdk::Grown;
+    type Change = fn(&mut Script);
+    let rows: [(&str, &str, Change, bool); 6] = [
+        ("0000:bb:01.0", "twice the capacity", grows, true),
+        (
+            "0000:bb:02.0",
+            "a smaller capacity",
+            |script| {
+                script.facts.as_mut().unwrap().sectors -= 8;
+                script.namespace_data.as_mut().unwrap().nsze -= 8;
+            },
+            false,
+        ),
+        (
+            "0000:bb:03.0",
+            "twice the capacity under another block size",
+            |script| script.facts.as_mut().unwrap().sector_size *= 2,
+            false,
+        ),
+        (
+            "0000:bb:04.0",
+            "twice the capacity under another NGUID",
+            |script| {
+                grows(script);
+                script.namespace_data.as_mut().unwrap().nguid[0] ^= 1;
+            },
+            false,
+        ),
+        (
+            "0000:bb:05.0",
+            "twice the capacity under another EUI64",
+            |script| {
+                grows(script);
+                script.namespace_data.as_mut().unwrap().eui64 ^= 1;
+            },
+            false,
+        ),
+        (
+            "0000:bb:06.0",
+            "a namespace gone from the active list",
+            |script| script.active.clear(),
+            false,
+        ),
+    ];
+    for (bdf, what, change, serves_on) in rows {
+        let rig = rig(bdf);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let mut disk = polling(&rig, &mut registration);
+        let bound = disk.geometry().capacity;
+        let buffer = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(4096).unwrap();
+        notice_at_next_admin_poll(change);
+        disk.service();
+        disk.service();
+        assert_eq!(disk.lost(), !serves_on, "{what}");
+        let handle = disk.statistics();
+        if !serves_on {
+            assert_eq!(handle.notes().grown, None, "{what}");
+            assert_eq!(
+                write(&mut disk, memory),
+                Err(RefusalReason::DeviceGone),
+                "{what}"
+            );
+            released(Handed::Driver(disk), registration);
+            continue;
+        }
+        let now = 2 * bound;
+        assert_eq!(handle.notes().grown, Some(Grown { bound, now }), "{what}");
+        assert_eq!(disk.geometry().capacity, bound, "{what}");
+        let logged = calls().len();
+        let behind = DeviceRange::new(bound, 4096).unwrap();
+        // SAFETY: the driver refuses the command and the buffer stays with the caller.
+        let refused = unsafe { disk.submit_write(CommandToken::from_raw(9), behind, memory) };
+        assert_eq!(
+            refused.map_err(|refusal| refusal.reason),
+            Err(RefusalReason::InvalidRange),
+            "{what}: a write behind the accepted end"
+        );
+        assert_eq!(calls().len(), logged, "{what}: no native call");
+        assert_eq!(write(&mut disk, memory), Ok(()), "{what}");
+        released(Handed::Driver(disk), registration);
+    }
+}
+
+#[test]
+fn a_drive_with_the_instance_store_s_mark_is_asked_for_its_changed_namespaces_alone() {
+    use super::statistics::{StatisticsError, StatisticsFailure};
+    let rig = rig("0000:bb:07.0");
+    let mut page = super::statistics_tests::page(3, &[]);
+    page[..4].copy_from_slice(&0xEC2C_0D7E_u32.to_le_bytes());
+    SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(page)));
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = polling(&rig, &mut registration);
+    let handle = disk.statistics();
+    let asked = || {
+        let calls = calls();
+        [Call::LogPage, Call::ChangedList]
+            .map(|wanted| calls.iter().filter(|&&call| call == wanted).count())
+    };
+    let foreign = Err(StatisticsFailure::Parse(StatisticsError::Magic(
+        0xEC2C_0D7E,
+    )));
+    (0..2).for_each(|_| disk.service());
+    assert_eq!(asked(), [1, 1]);
+    assert!(handle.notes().instance_store);
+    for sequence in 2..=3 {
+        handle.request();
+        disk.service();
+        assert!(disk.service_waits(), "the list is outstanding");
+        disk.service();
+        let latest = handle.latest().expect("a published outcome");
+        assert_eq!((latest.sequence, latest.outcome), (sequence, foreign));
+        assert!(!disk.lost());
+    }
+    assert_eq!(asked(), [1, 3]);
+    handle.request();
+    disk.service();
+    super::disk_tests::notice_at_next_admin_poll(|script| {
+        script.facts.as_mut().unwrap().sectors -= 8;
+    });
+    disk.service();
+    assert!(disk.lost(), "the list's poll meets the changed namespace");
+    released(Handed::Driver(disk), registration);
 }
 
 #[test]
@@ -1322,9 +1628,13 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     let serial = SpdkAttachError::Identity(IdentityPart::Serial {
         read: Some(format!("X{}", &SERIAL[1..])),
     });
-    let rows: [(&str, Change, bool, SpdkAttachError); 8] = [
+    let bounded: Change = |script| script.facts.as_mut().unwrap().boundary = 256;
+    let boundary = SpdkAttachError::Limits(super::limits::LimitsError::Boundary(256));
+    let rows: [(&str, Change, bool, SpdkAttachError); 10] = [
         ("0000:b7:13.0", shrink, false, SpdkAttachError::Geometry),
         ("0000:b7:14.0", shrink, true, SpdkAttachError::Geometry),
+        ("0000:b8:11.0", bounded, false, boundary.clone()),
+        ("0000:b8:13.0", bounded, true, boundary),
         (
             "0000:b8:04.0",
             |script| script.controller.as_mut().unwrap().sn[0] = b'X' as i8,
@@ -1388,31 +1698,21 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     }
 }
 
-/// The limits the attach derived do not hold every fact they were derived from: a namespace whose largest
-/// transfer changes above the driver's largest command, or whose boundary moves within one command's split,
-/// derives the same limits. The install holds the transfer facts the attach kept to the ones it reads: it
-/// refuses a change that stands before the install ahead of the identifier, and one that a notice of its own
-/// admin polls brings at its second read. The rows with no notice change the scripted layer's cache itself, as
-/// in the case above: they hold the compare's two terms.
 #[test]
 fn an_install_refuses_a_transfer_fact_that_changed_under_equal_derived_limits() {
     use crate::storage::IdentityPart;
     type Change = fn(&mut super::disk_tests::Script);
     let larger: Change = |script| script.facts.as_mut().unwrap().max_transfer = 1024 << 10;
-    let moved: Change = |script| script.facts.as_mut().unwrap().boundary = 1024;
-    let rows: [(&str, Change, bool); 4] = [
+    let rows: [(&str, Change, bool); 2] = [
         ("0000:b8:0c.0", larger, false),
-        ("0000:b8:11.0", moved, false),
         ("0000:b8:12.0", larger, true),
-        ("0000:b8:13.0", moved, true),
     ];
     for (bdf, change, noticed) in rows {
         let rig = rig(bdf);
         let record = rig.local();
         let own = record.pair();
         SCRIPT.with_borrow_mut(|script| {
-            let facts = script.facts.as_mut().unwrap();
-            (facts.max_transfer, facts.boundary) = (512 << 10, 512);
+            script.facts.as_mut().unwrap().max_transfer = 512 << 10;
         });
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let pending = rig.checked(&mut registration);
@@ -1473,7 +1773,13 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
         mappings.write(&rig.setup.state.join("mappings")).unwrap();
         let mut disk = pending.into_disk();
         let logged = calls().len();
-        let error = match disk.install(host, lock, &registration, (&entry, CONFIG), authority) {
+        let error = match disk.install(
+            host,
+            lock,
+            &registration,
+            (&entry, CONFIG),
+            (authority, RESERVES),
+        ) {
             Err(InstallRefusal::Unready(Unready::Install(error))) => error,
             Err(InstallRefusal::Unready(other)) => panic!("{bdf}: the install refused {other:?}"),
             Err(InstallRefusal::Controller) => panic!("{bdf}: the install refused the controller"),
@@ -1492,47 +1798,82 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
     }
 }
 
-/// The records and the inputs of a restart over `local`, the state directory's record: a shard record that names
-/// the volume active and a volume record that enrolls the record's pair for this host.
-fn restart_records(
-    local: &LocalRecord,
-) -> (
-    crate::storage::store::sim::Shared,
-    crate::host::inputs::Inputs,
-) {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
-    use crate::failover::restart::tests as restart_tests;
-    let volume = VolumeId::new(&local.binding().volume).unwrap();
-    let holder = Holder {
-        volume,
-        host: restart_tests::host(),
-        instance: InstanceId::new(&local.binding().instance).unwrap(),
+#[test]
+fn an_install_under_another_slice_than_the_attach_s_refuses_as_under_another_queue_depth() {
+    use super::disk::{InstallRefusal, SpdkConfig};
+    use super::limits::Slice;
+    use crate::storage::IdentityPart;
+    let half = Some(Slice {
+        base: 0,
+        length: 1 << 29,
+    });
+    let shallow = SpdkConfig {
+        queue_depth: CONFIG.queue_depth / 2,
+        ..CONFIG
     };
-    let bounds = crate::storage::gate_fixture::bounds_of(limits());
-    let enrolled = VolumeRecord {
-        volume,
-        pairs: Vec::new(),
-        ..restart_tests::volume_record()
+    let sliced = SpdkConfig {
+        slice: half,
+        ..CONFIG
+    };
+    let rows: [(&str, SpdkConfig, SpdkConfig, bool); 4] = [
+        ("0000:bd:01.0", CONFIG, shallow, false),
+        ("0000:bd:02.0", CONFIG, sliced, false),
+        ("0000:bd:03.0", sliced, CONFIG, false),
+        ("0000:bd:04.0", sliced, sliced, true),
+    ];
+    for (bdf, attach, install, installs) in rows {
+        let rig = rig(bdf);
+        let record = rig.local();
+        let own = record.pair();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked_under(&mut registration, attach);
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let entry = lock.mappings().unwrap().nvme.unwrap();
+        assert_eq!(entry.capacity, 1 << 30, "{bdf}: premise");
+        let authority = super::disk::restart_authority(host, lock, record, None)
+            .expect("the admission passes over the file as attached");
+        let mut disk = pending.into_disk();
+        let served = disk.geometry().capacity;
+        assert_eq!(
+            served,
+            attach.slice.map_or(1 << 30, |slice| slice.length),
+            "{bdf}: premise: the driver serves the attach's slice"
+        );
+        let logged = calls().len();
+        let ended = disk.install(
+            host,
+            lock,
+            &registration,
+            (&entry, install),
+            (authority, RESERVES),
+        );
+        let set = calls()[logged..].contains(&Call::SetFeature);
+        if installs {
+            assert_eq!(ended.ok(), Some(own), "{bdf}: the attach's slice installs");
+            assert!(set, "{bdf}");
+            assert_eq!(disk.authority_pair(), Some(own), "{bdf}");
+        } else {
+            let error = match ended {
+                Err(InstallRefusal::Unready(Unready::Install(error))) => error,
+                Err(InstallRefusal::Unready(other)) => panic!("{bdf}: refused {other:?}"),
+                Err(InstallRefusal::Controller) => panic!("{bdf}: refused the controller"),
+                Ok(pair) => panic!(
+                    "{bdf}: the install gave the authority of {pair:?} over a slice of {served} bytes"
+                ),
+            };
+            assert_eq!(
+                error,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+                "{bdf}"
+            );
+            assert!(!set, "{bdf}: the refusal precedes the identifier's set");
+            assert!(disk.medium_withheld(), "{bdf}");
+            assert_eq!(disk.authority_pair(), None, "{bdf}");
+        }
+        assert_eq!(disk.geometry().capacity, served, "{bdf}");
+        released(Handed::Driver(disk), registration);
+        assert!(!attached().contains(bdf));
     }
-    .enroll(holder.host, local.pair(), &bounds)
-    .unwrap()
-    .expect("the own pair enrolls for this host's attach");
-    let shard = ShardRecord {
-        active: volume,
-        ..restart_tests::shard_record(1)
-    };
-    let records = restart_tests::store(shard, enrolled);
-    let inputs = crate::host::inputs::Inputs::new(
-        crate::storage::store_tests::shard(),
-        holder,
-        bounds,
-        limits(),
-        4,
-    )
-    .unwrap();
-    (records, inputs)
 }
 
 /// The restart: its sequence checks the store's records, the binding and the enrollment, and its first device
@@ -1586,6 +1927,238 @@ fn a_restart_reaches_its_fencing_boundary_through_the_install_on_the_withheld_at
     assert!(slot.borrow().is_none() && disk.medium_withheld());
     released(Handed::Driver(disk), registration);
     assert!(!attached().contains("0000:b7:15.0"));
+}
+
+/// A [`Ticking`] clock that, at its first reading behind a restart's first Report, leaves the controller's
+/// next completions unanswered, so the command the restart sends next never completes.
+struct StallsBehindTheReport(Ticking, std::cell::Cell<bool>);
+
+impl crate::storage::ServingClock for StallsBehindTheReport {
+    fn now_us(&self) -> Option<u64> {
+        if !self.1.get() && reservation_calls().len() == 1 {
+            self.1.set(true);
+            SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 1 << 12]));
+        }
+        self.0.now_us()
+    }
+}
+
+/// The stop behind each of two refused restarts is proven, and the controller detaches, which gives the device
+/// lock back. The first restart's install sends a Host Identifier command that outlasts the admin timeout:
+/// the sequence refuses at its host ID step with no flip, and the fencer hands the driver back with the
+/// request still allocated. The second restart's self Preempt-and-Abort never completes: the sequence refuses
+/// `Preempt(Failed(None))` at the preempt's deadline, and the fencer hands back the table that owns the
+/// command. A stop that stayed unproven behind either would keep the owner's process, and no next start
+/// would follow.
+#[test]
+fn the_stop_behind_a_restart_refused_at_its_host_id_step_or_at_its_preempt_is_proven() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::host::HostGate;
+    use crate::host::fencer::{Fencer, Release};
+    use crate::host::inputs::restart;
+    use crate::storage::store_tests::client;
+    for (bdf, stalled_preempt) in [("0000:b9:06.0", false), ("0000:b9:07.0", true)] {
+        let rig = rig(bdf);
+        let local = rig.local();
+        let (records, inputs) = restart_records(&local);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock =
+            StallsBehindTheReport(Ticking::default(), std::cell::Cell::new(!stalled_preempt));
+        let (held, leased) = (&slot, &registration);
+        let connect = move || {
+            SCRIPT.with_borrow_mut(|script| script.set_feature_held = !stalled_preempt);
+            let pending = held.borrow_mut().take().expect("the connect runs once");
+            pending.install_restart(leased, local)
+        };
+        let mut fencer = Fencer::new(
+            &HostGate::qualified(),
+            connect,
+            limits(),
+            &rig.arena,
+            &clock,
+        );
+        let refused = restart(&inputs, &[])
+            .run(&mut client(&records), &rig.setup.lock, &mut fencer)
+            .unwrap_err();
+        assert_eq!(refused.flip, None, "{bdf}");
+        let handed = match (stalled_preempt, fencer.release()) {
+            (false, Release::Driver(disk)) => {
+                assert!(matches!(refused.check, Check::HostId(_)), "{refused:?}");
+                assert_eq!(reservation_calls(), [], "{bdf}");
+                Handed::Driver(disk)
+            }
+            (true, Release::Outstanding(table)) => {
+                assert_eq!(refused.check, Check::Preempt(Failed(None)), "{bdf}");
+                assert_eq!(
+                    reservation_calls(),
+                    [(Call::Report, 0), (Call::Acquire, 2)],
+                    "{bdf}"
+                );
+                Handed::Table(table)
+            }
+            (_, released) => panic!("{bdf}: the fencer released {released:?}"),
+        };
+        released(handed, registration);
+        assert!(!attached().contains(bdf), "{bdf}");
+    }
+}
+
+/// The calls of the made driver that send the device a command: a feature's get or set, a log page, a
+/// reservation command or a submit on the I/O queue.
+const COMMANDS: [Call; 8] = [
+    Call::GetFeature,
+    Call::SetFeature,
+    Call::LogPage,
+    Call::ChangedList,
+    Call::Register,
+    Call::Report,
+    Call::Acquire,
+    Call::Submit,
+];
+
+/// CONNECT-FIRST over a record of the made driver's calls: the record holds one connect, and each command it
+/// holds stands behind that connect.
+///
+/// # Errors
+///
+/// The words of the first breach: a record with no connect or with more than one, and the first command that
+/// stands ahead of the connect, by its name.
+fn connect_first(record: &[Call]) -> Result<(), String> {
+    let connects = record.iter().filter(|call| **call == Call::Connect);
+    let connect = match (
+        connects.count(),
+        record.iter().position(|call| *call == Call::Connect),
+    ) {
+        (1, Some(connect)) => connect,
+        (count, _) => return Err(format!("the record holds {count} connects")),
+    };
+    match record[..connect]
+        .iter()
+        .find(|call| COMMANDS.contains(call))
+    {
+        Some(command) => Err(format!("{command:?} stands ahead of the connect")),
+        None => Ok(()),
+    }
+}
+
+/// CONNECT-FIRST: a start sends the device no command ahead of its connect's return, which is where the
+/// library disables a controller that it finds enabled. The first start, the restart and the start that
+/// follows a refused one each run over the made driver, and in each record of calls the one connect stands
+/// ahead of the first admin command, the first reservation command and the first submit on the I/O queue. The
+/// first start runs the fresh sequence through its install, a Register and an Acquire. The restart runs
+/// through its install, a Report and its self Preempt-and-Abort. The third start follows a restart whose
+/// Host Identifier command outlasted the admin timeout: the refused start's controller is stopped and
+/// detached, and the next start attaches and connects anew ahead of its first command.
+///
+/// Control: the rule refuses a record whose first Report, or whose first submit, a read of the first page,
+/// stands ahead of the connect, and names the call.
+#[test]
+fn each_start_s_connect_stands_ahead_of_its_first_command_of_any_kind() {
+    use crate::host::HostGate;
+    use crate::host::fencer::{Fencer, Release};
+    use crate::host::inputs::restart;
+    use crate::storage::store_tests::client;
+    let behind = |from: usize| calls()[from..].to_vec();
+    let commands = |record: &[Call]| record.iter().filter(|call| COMMANDS.contains(call)).count();
+
+    // The first start: the fresh sequence over a volume with no local record.
+    {
+        use crate::failover::fresh::tests::{shard_record, store, volume_record};
+        let rig = rig("0000:b9:08.0");
+        SCRIPT.with_borrow_mut(|script| script.namespace_data.as_mut().unwrap().nawupf = 7);
+        std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
+        let store = store(shard_record(0), volume_record());
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock = Ticking::default();
+        let (activated, released_by) =
+            fresh_through(&rig, &clock, &store, &slot, &registration, false);
+        assert!(activated.is_ok(), "the first start reaches its boundary");
+        let record = behind(0);
+        assert_eq!(
+            connect_first(&record),
+            Ok(()),
+            "the first start: {record:?}"
+        );
+        assert!(
+            commands(&record) >= 3,
+            "an identifier and two reservation commands: {record:?}"
+        );
+        let Release::Driver(disk) = released_by else {
+            panic!("the activated sequence left nothing outstanding");
+        };
+        released(Handed::Driver(disk), registration);
+    }
+
+    // The restart, refused at its host ID step, and the start that follows it on the same device.
+    let rig = rig("0000:b9:09.0");
+    let local = rig.local();
+    let (records, inputs) = restart_records(&local);
+    let mut from = 0;
+    for refused in [true, false] {
+        SCRIPT.with_borrow_mut(|script| {
+            script.set_feature_held = refused;
+            if from > 0 {
+                script.feature_host_id = [0; 16];
+                script.registers.clear();
+                script.registers.extend([ready_masks(); 2]);
+            }
+        });
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock = Ticking::default();
+        let (held, leased, record_of) = (&slot, &registration, rig.local());
+        let connect = move || {
+            let pending = held.borrow_mut().take().expect("the connect runs once");
+            pending.install_restart(leased, record_of)
+        };
+        let mut fencer = Fencer::new(
+            &HostGate::qualified(),
+            connect,
+            limits(),
+            &rig.arena,
+            &clock,
+        );
+        let restarted =
+            restart(&inputs, &[]).run(&mut client(&records), &rig.setup.lock, &mut fencer);
+        let check = restarted
+            .as_ref()
+            .err()
+            .map(|refusal| refusal.check.clone());
+        assert_eq!(check.is_some(), refused, "refused {refused}: {check:?}");
+        let record = behind(from);
+        assert_eq!(
+            connect_first(&record),
+            Ok(()),
+            "refused {refused}: {record:?}"
+        );
+        let sent = commands(&record);
+        match refused {
+            true => assert_eq!(sent, 1, "the identifier's command alone: {record:?}"),
+            false => assert!(
+                sent >= 4,
+                "an identifier, two Reports and a preempt: {record:?}"
+            ),
+        }
+        let Release::Driver(disk) = fencer.release() else {
+            panic!("refused {refused}: the fencer hands its driver back");
+        };
+        released(Handed::Driver(disk), registration);
+        from = calls().len();
+    }
+
+    for ahead in [Call::Report, Call::Submit] {
+        let planted = [Call::ConnectOptions, ahead, Call::Connect, Call::SetFeature];
+        assert_eq!(
+            connect_first(&planted),
+            Err(format!("{ahead:?} stands ahead of the connect"))
+        );
+    }
+    assert_eq!(
+        connect_first(&[Call::SetFeature]),
+        Err("the record holds 0 connects".to_owned())
+    );
 }
 
 /// The wrong pair: a connect that installs under another record than the one the state directory holds, of
@@ -1801,6 +2374,7 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
     };
     use crate::host::fencer::Release;
     let rig = rig("0000:b7:17.0");
+    SCRIPT.with_borrow_mut(|script| script.namespace_data.as_mut().unwrap().nawupf = 7);
     std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
     let store = store(shard_record(0), volume_record());
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
@@ -1848,32 +2422,39 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
 /// identifier reaches the controller, and the unused connect ends through the proven release.
 #[test]
 fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_for_its_stop() {
-    use crate::failover::fresh::Check;
     use crate::failover::fresh::tests::{shard_now, shard_record, store, volume_record};
+    use crate::failover::fresh::{Check, SETTLE_ROUNDS};
     use crate::host::fencer::Release;
     use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Refusal, StoreError};
+    let landed = Arm::Timeout { commit: true };
+    let unsent = StoreError::Refused(Refusal::Unsent);
     let bumps = [
-        ("0000:b7:18.0", Arm::Unsent, 0),
-        ("0000:b8:01.0", Arm::Timeout { commit: true }, 1),
+        ("0000:b7:18.0", Arm::Unsent, 0, Check::Bump(unsent), 0),
+        ("0000:b8:01.0", landed, 0, Check::Restart, 1),
+        (
+            "0000:b9:0b.0",
+            landed,
+            SETTLE_ROUNDS,
+            Check::Bump(StoreError::Unknown),
+            1,
+        ),
     ];
-    for (bdf, bump, attempts) in bumps {
+    for (bdf, bump, unread, check, attempts) in bumps {
         let rig = rig(bdf);
         std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
         let store = store(shard_record(0), volume_record());
         for arm in [Arm::Pass, Arm::Pass, Arm::Pass, bump] {
             store.schedule(arm);
         }
+        (0..unread).for_each(|_| store.schedule(Arm::Unavailable));
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
         let clock = Ticking::default();
         let (refused, released_by) =
             fresh_through(&rig, &clock, &store, &slot, &registration, false);
-        let refused = refused.expect_err("the bump was refused or its outcome is unknown");
-        assert!(
-            matches!(refused.check, Check::Bump(_)),
-            "{:?}",
-            refused.check
-        );
+        let refused = refused.expect_err("the bump was refused or its reply was lost");
+        assert_eq!(refused.check, check, "{bdf}");
         assert_eq!(shard_now(&store).attempts, attempts, "{bdf}");
         assert!(matches!(released_by, Release::Unconnected));
         assert!(!commanded(), "no identifier and no reservation command");
@@ -1974,35 +2555,158 @@ fn a_driver_whose_stop_proof_an_earlier_stop_took_reports_the_missing_proof_and_
     assert!(!attached().contains("0000:b8:03.0"));
 }
 
-/// The withheld attach is for a kind whose ownership mechanism is NVMe reservations. A locked mappings file that
-/// records a device of another kind, read as it stands and claimed by its stage, refuses ahead of every native
-/// call: no controller is connected, no lease is taken and the refusal drops the claim, so the device lock is
-/// free.
-#[test]
-fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_and_native_call() {
-    const BDF: &str = "0000:b7:1a.0";
-    let local = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
-    let rig = Rig {
-        setup: super::connect_tests::bound_as(BDF, Some(false), Some(local)),
+const SINGLE: [(DeviceKind, (u16, u16), Reach); 2] = [
+    (DeviceKind::Nvme, (0x1d0f, 0xcd01), Reach::Instance),
+    (DeviceKind::Hdd, (0x1d0f, 0x8061), Reach::Attached),
+];
+
+fn single_rig(bdf: &str, row: usize) -> Rig {
+    let setup = super::attach_tests::recorded_owner_attach(row, bdf);
+    stamp_mark(setup.host(), bdf, MARK);
+    record_mark(&setup.state, MARK);
+    SCRIPT.with_borrow_mut(|script| script.registers.extend([ready_masks(); 8]));
+    Rig {
+        setup,
         env: Environment::detached(),
         arena: crate::storage::gate_fixture::arena(),
-    };
-    super::attach_tests::stamp_pci(rig.setup.host(), BDF, local.1);
-    stamp_mark(rig.setup.host(), BDF, MARK);
+    }
+}
+
+#[test]
+fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_and_native_call() {
+    let rows = [(1, SINGLE[0]), (3, SINGLE[1])];
+    for (row, (kind, pci, _)) in rows {
+        let bdf = format!("0000:b7:1a.{row}");
+        let rig = single_rig(&bdf, row);
+        let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+        assert_eq!((entry.kind, entry.pci), (kind, pci), "premise: row {row}");
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let refused = rig.attach(&mut registration).map(|_| ());
+        assert_eq!(
+            refused,
+            Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+            "{kind}"
+        );
+        assert!(calls().is_empty(), "{kind}: {:?}", calls());
+        assert_eq!(registration.devices(), 0, "{kind}: no lease");
+        assert!(!attached().contains(&bdf), "{kind}");
+        assert!(
+            super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
+            "{kind}: the refusal dropped the claim, and the device lock is free"
+        );
+    }
+}
+
+#[test]
+fn a_single_reach_restart_s_install_sends_no_identifier_and_states_the_driver_s_reach() {
+    for (row, (kind, _, reach)) in [(1, SINGLE[0]), (3, SINGLE[1])] {
+        let _assumed = assume_supplies(kind);
+        let rig = single_rig(&format!("0000:b7:1b.{row}"), row);
+        let (record, entry) = (
+            rig.local(),
+            rig.setup.lock.mappings().unwrap().nvme.unwrap(),
+        );
+        let own = record.pair();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let held = (record, reach, &entry);
+        let (disk, pair, _) = pending
+            .install_single_restart(&registration, held)
+            .unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+        assert_eq!((pair, disk.authority_pair()), (own, Some(own)), "{kind}");
+        let connects = calls()
+            .iter()
+            .filter(|call| **call == Call::Connect)
+            .count();
+        assert_eq!((connects, commanded()), (1, false), "{kind}: {:?}", calls());
+        assert!(disk.medium_withheld(), "{kind}");
+        assert_eq!(disk.reservation_limits(), None, "{kind}");
+        let stated = disk
+            .single_reach()
+            .map(|single| (single.own(), single.reach()));
+        assert_eq!(stated, Some((own, reach)), "{kind}");
+        released(Handed::Driver(disk), registration);
+    }
+}
+
+#[test]
+fn an_install_of_one_ownership_mechanism_refuses_an_attachment_of_the_other() {
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let single = single_rig("0000:b7:1c.1", 1);
+    let own = single.local().pair();
+    let mut registration = registration_tests::registered(&single.env, &single.arena);
+    let refused = single
+        .checked(&mut registration)
+        .install_restart(&registration, single.local())
+        .expect_err("a reserving install on a local disk");
+    assert!(!commanded(), "{:?}", calls());
+    let error = install_refusal(handed_back(refused, registration, own, &single.arena));
+    assert_eq!(error, binding, "a reserving install on a local disk");
+
+    let shared = rig("0000:b7:1c.2");
+    let own = shared.local().pair();
+    let entry = shared.setup.lock.mappings().unwrap().nvme.unwrap();
+    let mut registration = registration_tests::registered(&shared.env, &shared.arena);
+    let held = (shared.local(), Reach::Instance, &entry);
+    let refused = shared
+        .checked(&mut registration)
+        .install_single_restart(&registration, held)
+        .map(|_| ())
+        .expect_err("a single-reach install on a shared volume");
+    assert!(!commanded(), "{:?}", calls());
+    let error = install_refusal(handed_back(refused, registration, own, &shared.arena));
+    assert_eq!(error, binding, "a single-reach install on a shared volume");
+}
+
+#[test]
+fn a_withheld_attachment_s_admission_refuses_a_changed_entry_and_an_unwinding_provider_and_keeps_the_handle()
+ {
+    struct Unwinding;
+    impl crate::bind::Metadata for Unwinding {
+        fn get(&self, path: &str) -> std::io::Result<String> {
+            panic!("the metadata provider unwinds at {path}")
+        }
+    }
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let rig = single_rig("0000:b7:1d.1", 1);
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let reach = Reach::Instance;
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
-    let refused = rig.attach(&mut registration).map(|_| ());
+    let pending = rig.checked(&mut registration);
+    let entry = lock.mappings().unwrap().nvme.unwrap();
+    let admitted = pending.admit(&Placement, reach).expect("the bound entry");
+    assert_eq!(admitted.entry(), &entry);
+    let standing = super::connect::admit_fresh(host, lock, &Placement, CONFIG, reach);
+    assert_eq!(standing.map(|_| ()), Err(SpdkAttachError::AlreadyAttached));
+    let unanswered = pending.admit(&Unwinding, reach).map(|_| ());
+    let instance = SpdkAttachError::Authority(AdmissionError::Instance);
+    assert_eq!(unanswered, Err(instance));
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    let other = pending.admit(&Placement, Reach::Attached).map(|_| ());
     assert_eq!(
-        refused,
-        Err(SpdkAttachError::Authority(AdmissionError::Binding))
+        other,
+        Err(binding.clone()),
+        "another reach than the entry's"
     );
-    assert!(calls().is_empty(), "the refusal precedes every native call");
-    assert_eq!(registration.devices(), 0, "a refused attach leases nothing");
-    assert!(!attached().contains(BDF));
-    let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
-    assert!(
-        super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
-        "the refusal dropped the claim, and the device lock is free"
+
+    let mut mappings = lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().original_driver = "other".into();
+    mappings.write(&rig.setup.state.join("mappings")).unwrap();
+    let changed = pending.admit(&Placement, reach).map(|_| ());
+    assert_eq!(
+        changed,
+        Err(binding.clone()),
+        "another entry than the attach's"
     );
+    let own = rig.local().pair();
+    let refused = pending
+        .install_single_fresh(&Placement, &registration, (admitted, reach))
+        .map(|_| ())
+        .expect_err("the admission's entry is no longer the locked file's");
+    assert!(!commanded(), "{:?}", calls());
+    let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
+    assert_eq!(error, binding);
 }
 
 /// The checked inventory: an inventory that differs from the locked mappings file, in its boot or in its device
@@ -2228,6 +2932,7 @@ fn a_withheld_attach_whose_rollback_proves_no_disable_returns_with_its_lease_add
     let inventory = rig.setup.lock.mappings().unwrap();
     let brief = super::disk::SpdkConfig {
         timeout_admin_us: 1,
+        slice: None,
         ..CONFIG
     };
     let refused = Pending::<Scripted>::attach(
@@ -2292,7 +2997,7 @@ fn the_driver_binds_one_disconnect_as_its_only_reset() {
     );
     assert_eq!(disk.matches("Self::start_disable(").count(), 2);
     assert!(
-        within("    fn quiesce(&mut self) -> QuiesceStatus {\n")
+        within("    pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus {\n")
             .contains("Self::start_disable(self.ctrlr)"),
         "the quiesce starts its disable"
     );
@@ -2359,13 +3064,26 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     assert!(
         disk.contains("        let authority = restart_authority(host, lock, record, single)?;\n")
     );
-    assert!(withheld.contains("super::disk::restart_authority(&host, lock, record, None)"));
+    assert!(withheld.contains("super::disk::restart_authority(&host, lock, record, single)"));
+    assert!(
+        withheld.contains(
+            "super::disk::single_authority(&host, lock, metadata, admitted, Some(&entry))"
+        )
+    );
+    assert!(disk.contains(
+        "let authority = single_authority(host, lock, metadata, (admitted, reach), None)?;"
+    ));
     assert!(withheld.contains(
         "            let rule = super::disk::Rule::Serving;\n            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)"
     ));
     assert!(!withheld.contains("prepare_authority(") && !withheld.contains(".restart_authority("));
-    assert_eq!(disk.matches("Self::current_entry(host, lock, ").count(), 2);
-    assert!(disk.contains("        let binding = &Self::current_entry(host, lock, checked)?;\n"));
+    assert_eq!(disk.matches("Self::current_entry(host, lock, ").count(), 3);
+    assert!(disk.contains(
+        "        let (binding, recorded) = &Self::current_entry(host, lock, checked)?;\n"
+    ));
+    assert!(disk.contains(
+        "        let (binding, recorded) = &Self::current_entry(host, lock, read)?;\n        if recorded.is_none() {\n"
+    ));
     assert!(disk.contains("Self::current_entry(host, lock, Checked::Mapped(&authority))"));
     assert_eq!(
         disk.matches(".install_authority(authority.into_record())")
@@ -2377,4 +3095,165 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     assert!(disk.contains(
         "    #[cfg(test)]\n    pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {"
     ));
+}
+
+#[test]
+fn a_pending_controller_states_the_pairs_and_the_commands_it_requested_beside_the_ones_it_holds() {
+    let rows = [
+        (2, Some(1), (2, 1), "0000:bc:11.0"),
+        (2, None, (2, 2), "0000:bc:12.0"),
+        (1, None, (1, 1), "0000:bc:13.0"),
+    ];
+    for (requested, granted, pairs, bdf) in rows {
+        let rig = rig(bdf);
+        SCRIPT.with_borrow_mut(|script| script.granted_pairs = granted);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+        let inventory = rig.setup.lock.mappings().unwrap();
+        let config = super::disk::SpdkConfig {
+            queue_pairs: requested,
+            ..CONFIG
+        };
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let claimed = (limits(), claim);
+        let pending =
+            Pending::<Scripted>::attach(host, lock, &mut registration, config, &inventory, claimed);
+        let mut pending = pending.unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        pending.check(&registration).unwrap();
+        assert_eq!(
+            pending.queues(),
+            (pairs, (CONFIG.queue_depth, CONFIG.queue_depth)),
+            "{requested} pairs requested, the controller grants {granted:?}"
+        );
+        released(Handed::Pending(pending), registration);
+    }
+}
+
+#[test]
+fn a_controller_that_grants_one_queue_pair_of_two_is_installed_and_takes_a_read_and_a_write() {
+    let rig = rig("0000:bc:14.0");
+    SCRIPT.with_borrow_mut(|script| script.granted_pairs = Some(1));
+    let record = rig.local();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+    let inventory = rig.setup.lock.mappings().unwrap();
+    let config = super::disk::SpdkConfig {
+        queue_pairs: 2,
+        ..CONFIG
+    };
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let claimed = (limits(), claim);
+    let pending =
+        Pending::<Scripted>::attach(host, lock, &mut registration, config, &inventory, claimed);
+    let mut pending = pending.unwrap();
+    registration.map().unwrap();
+    registration.verify().unwrap();
+    pending.check(&registration).unwrap();
+    let stated = pending.queues();
+    assert_eq!(stated, ((2, 1), (CONFIG.queue_depth, CONFIG.queue_depth)));
+    let (mut disk, own) = pending.install_restart(&registration, record).unwrap();
+    let pairs = disk.attach_facts().and_then(|facts| facts.identify.queue());
+    assert_eq!(
+        (pairs.map(|queue| queue.pairs), disk.geometry().queue_depth),
+        (Some(stated.0.1), stated.1.1),
+        "one pair of 256 entries holds the 8 commands the attach asked, and the installed driver holds \
+         what the handle stated"
+    );
+    let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+    disk.mark_verified(reading);
+    disk.admit_medium(&Fenced::assumed_for(own));
+    assert_eq!(
+        (read(&mut disk, reading), write(&mut disk, writing)),
+        (Ok(()), Ok(()))
+    );
+    let queues = SCRIPT.with_borrow(|script| {
+        let submits = script.submits.iter().map(|submitted| submitted.qpair);
+        (submits.collect::<Vec<_>>(), script.live_pairs.clone())
+    });
+    let only = std::ptr::NonNull::<spdk_sys::spdk_nvme_qpair>::dangling()
+        .as_ptr()
+        .addr();
+    assert_eq!(
+        queues,
+        (vec![only, only], vec![only]),
+        "the read and the write stand on the controller's one queue"
+    );
+    released(Handed::Driver(disk), registration);
+}
+
+fn owner_run(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike-aws/src/bin/kestrike-owner/run")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once() {
+    let (stage, tenure) = (owner_run("stage.rs"), owner_run("tenure.rs"));
+    assert!(
+        !stage.contains("short_pairs") && !stage.contains(".queues()"),
+        "the stage's check reads no grant of queue pairs, so it refuses none"
+    );
+    let taken = "    let Some(pending) = stage.take() else {\n";
+    let said =
+        "    let ((pairs, granted), (depth, kept)) = pending.queues();\n    said(\n        err,\n";
+    let installed = "    let connected = installed(pending);\n";
+    let at = |text: &str| {
+        assert_eq!(tenure.matches(text).count(), 1, "{text}");
+        tenure.find(text).unwrap()
+    };
+    assert!(
+        at(taken) < at(said) && at(said) < at(installed),
+        "the connect takes the stage's handle once, and says the grant of pairs and of commands behind the \
+         take and ahead of the install"
+    );
+    assert_eq!(tenure.matches(".queues()").count(), 1);
+    let line = "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \\\n             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}";
+    assert_eq!(tenure.matches(line).count(), 1, "the one line of the grant");
+    let part = "    match pending.part_grant() {\n        Some(((read, write), commands)) if read < write => said(\n            err,\n";
+    assert!(
+        at(said) < at(part) && at(part) < at(installed),
+        "the connect says the part length of a kind that sends parts once, ahead of the install"
+    );
+}
+
+#[test]
+fn the_owner_opens_its_client_ahead_of_its_bring_up_and_composes_a_single_reach_device_by_the_mechanism()
+ {
+    let (start, tenure) = (owner_run("start.rs"), owner_run("tenure.rs"));
+    let once = |text: &str, part: &str| {
+        assert_eq!(text.matches(part).count(), 1, "{part}");
+        text.find(part).unwrap()
+    };
+    let client = once(
+        &start,
+        "match lab_client(lock, &nvme, config.store_call_us) {",
+    );
+    let refused = once(
+        &start,
+        "Err(refused) => return short(refused),\n                };\n            let holder",
+    );
+    let brought = once(&start, "let ended = bring_up(");
+    assert!(client < refused && refused < brought);
+    let single = once(&tenure, "Some(Exclusion::SingleReach(reach)) => {");
+    let shared = once(&tenure, "Some(Exclusion::Reservations) | None => {");
+    for part in [
+        "pending.install_single_fresh(metadata, registration, (admission, reach))",
+        "pending.install_single_restart(registration, (record, reach, &built))",
+        "Some(Single { mapped, admit })",
+    ] {
+        let at = once(&tenure, part);
+        assert!(single < at && at < shared, "{part}");
+    }
+    assert!(shared < once(&tenure, "(connect, None))"));
+    once(
+        &tenure,
+        "            clock: fencing,\n            single,\n",
+    );
+    once(&tenure, "execution: run.1.execution(),");
 }

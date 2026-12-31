@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-declared-hold-nominates-on-the-ordinary-quorum-third",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of declared-hold-nominates-on-the-ordinary-quorum in verification/obligations.json, with Agent::beat, Agent::entry and Agent::receive in crates/kestrike/src/host/agent.rs and Watch::observe in crates/kestrike/src/failover/detect/host.rs. Before, an unhealthy heartbeat listed the tenure of each status at most three status periods old whose Report was at most the restart grace old, so a served shard whose status came late left the list three periods on, a shard whose process started again named no tenure and left it at once, and a standby kept a shard only at the tenure of its record. Now the agent keeps, for each volume, the last Report that a status of an activated tenure carried, and an unhealthy heartbeat lists that tenure at that Report's age until it is one restart grace old, while the volume's newest status neither holds nor parks; a healthy heartbeat lists the fresh statuses' own tenures as before. A standby keeps a shard that the heartbeat lists at the tenure of its record or at the tenure of the attempt before it, which the heartbeat names from the bump of an owner process that starts again until that process reports. The sentences that a shard which still loads is nominated with the held one and that a served shard whose status goes stale is nominated are narrowed: the first holds for a shard that has served no tenure on the host, and the second from the age of one restart grace on.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "declared-hold-nominates-on-the-ordinary-quorum",
+    "reason": "Its invariant states the listing by the last Report up to one restart grace, the entry of the attempt before the target's, the late status, the stopped statuses, the three ends of a process that starts again and the fleet's rows at a staleness bound of three rounds and a restart grace of sixty, and its tests list the detector, agent, two-agent and fleet cases that hold each."
+  }
+}

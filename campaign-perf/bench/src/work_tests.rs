@@ -79,6 +79,10 @@ fn the_digest_moves_with_the_seeds_the_workload_and_each_row_s_key_bytes_and_out
             "[3,3,4,\"get\",7,8076,\"error\"]",
         ),
         (
+            "[3,3,4,\"get\",0,8192,\"hit\"]",
+            "[3,3,4,\"get\",0,8192,\"mismatched\"]",
+        ),
+        (
             "[6,7,10,\"get\",0,8192,\"hit\"]",
             "[6,7,10,\"get\",0,8192,\"miss\"]",
         ),

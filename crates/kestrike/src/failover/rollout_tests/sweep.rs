@@ -3,8 +3,10 @@ use super::handover::successor;
 use super::*;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
-use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
+use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate, row};
 use crate::failover::report::{Ended, HostState, Phase, Reader};
+use crate::failover::sim::on_threads;
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::host::HostGate;
 use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, Synced};
@@ -21,7 +23,7 @@ const PERIODS_US: [u64; 4] = [1_000_000, 3_250_000, 5_000_000, 10_000_000];
 struct Seat {
     agent: Agent,
     own: Host,
-    placement: [(Host, Partition); 4],
+    directory: Directory<HostProjection>,
     period_us: u64,
     sealed: Vec<(HostState, Vec<VolumeEntry>)>,
     newest: Option<Vec<VolumeEntry>>,
@@ -45,7 +47,7 @@ impl Seat {
         Self {
             agent,
             own,
-            placement: [1, 2, 3, 4].map(|number| (host(number), Partition(1))),
+            directory: directory(1, &[1, 2, 3, 4].map(|number| (host(number), Partition(1)))),
             period_us,
             sealed: Vec::new(),
             newest: None,
@@ -69,7 +71,7 @@ impl Seat {
             statuses,
             sync: Some(Synced {
                 records: &records,
-                directory: &directory(1, &self.placement),
+                directory: &self.directory,
             }),
             clock: clock(now),
             ..Turn::NONE
@@ -78,7 +80,7 @@ impl Seat {
         assert!(out.refused.is_empty(), "{:?}", out.refused);
         if let Some(report) = out.report {
             let report = Reader::default().accept(&report, reader_key).unwrap();
-            assert_eq!(report.schema, 10);
+            assert_eq!(report.schema, crate::failover::report::SCHEMA);
             let at = self.sealed.len();
             self.sealed.push((report.host, report.entries.clone()));
             if self.lost != Some(at) {
@@ -92,7 +94,7 @@ impl Seat {
         newest.iter().find(|entry| entry.shard == at).copied()
     }
 
-    fn tickets(&self) -> usize {
+    fn tickets(&self, row: &serde_json::Value) -> usize {
         let steps: Vec<controls::Step> = (self.sealed.iter())
             .map(|(state, entries)| controls::Step::Report {
                 host: self.own.get(),
@@ -102,10 +104,7 @@ impl Seat {
             .collect();
         let (inputs, refused) = controls::sealed(&steps);
         assert_eq!(refused, []);
-        let catalog = catalog();
-        let rows = catalog["rows"].as_array().unwrap();
-        let row = (rows.iter()).find(|row| row["id"] == "exit-restarting");
-        evaluate(row.unwrap(), &inputs, Deltas::ResetAware).len()
+        evaluate(row, &inputs, Deltas::ResetAware).len()
     }
 }
 
@@ -132,7 +131,6 @@ enum Twist {
 struct History {
     name: &'static str,
     answer: Answer,
-    short: bool,
     moved: Moved,
     label: Option<Ended>,
     schema: u16,
@@ -165,6 +163,7 @@ fn swept(
     published: &[VolumeEntry],
     (period_us, phase_us): (u64, u64),
     (each, lost): (bool, bool),
+    ticket: &serde_json::Value,
 ) -> Ran {
     let (mut world, mut gate, action) = admitted();
     world.hosts.get_mut(&host(3)).unwrap().schema = history.schema;
@@ -277,21 +276,19 @@ fn swept(
         }
         owner.turn(now, &left, record);
         let mut took = Vec::new();
-        if let Some(behind) = behind.filter(|behind| *behind >= 2 * step && behind % step == 0) {
+        let due = behind.is_some_and(|behind| behind >= 2 * step && behind.is_multiple_of(step));
+        if due && moves {
             let restarts = history.twist == Twist::TargetRestarts;
-            let _ = behind;
-            if moves {
-                took.push(serving(&record, 5, &|entry| {
-                    entry.ended = match restarts {
-                        true => Some(Ended::Rerun),
-                        false => history.label,
-                    };
-                    entry.recovery.kind = Some(match restarts {
-                        true => RecoveryKind::Restart,
-                        false => RecoveryKind::Lineage,
-                    });
-                }));
-            }
+            took.push(serving(&record, 5, &|entry| {
+                entry.ended = match restarts {
+                    true => Some(Ended::Rerun),
+                    false => history.label,
+                };
+                entry.recovery.kind = Some(match restarts {
+                    true => RecoveryKind::Restart,
+                    false => RecoveryKind::Lineage,
+                });
+            }));
         }
         let labelled: Vec<Status> = (took.iter())
             .map(|status| Status {
@@ -337,7 +334,12 @@ fn swept(
             }
             false => Vec::new(),
         };
-        tick(&mut gate, &mut world, commands);
+        let resuming = !commands.is_empty();
+        let outcome = tick(&mut gate, &mut world, commands);
+        if resuming {
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{}", history.name);
+            assert_eq!(gate.halt(), None, "{}: behind the Resume", history.name);
+        }
         let raised = gate.halt().filter(|_| halted.is_none());
         ran.halts += usize::from(raised.is_some());
         ran.takeover += usize::from(raised == Some(Reason::Takeover));
@@ -356,7 +358,7 @@ fn swept(
             gate = reopened;
         }
     }
-    ran.tickets = owner.tickets();
+    ran.tickets = owner.tickets(ticket);
     ran
 }
 
@@ -364,7 +366,6 @@ fn histories() -> Vec<History> {
     let plain = |name, answer, moved, label| History {
         name,
         answer,
-        short: false,
         moved,
         label,
         schema: 10,
@@ -529,13 +530,10 @@ fn histories() -> Vec<History> {
             Twist::OtherOperation,
             plain("another operation", Answer::Commit, transfer, good),
         ),
-        History {
-            short: true,
-            ..twisted(
-                Twist::Resumes,
-                plain("a resume", Answer::Commit, stays, None),
-            )
-        },
+        twisted(
+            Twist::Resumes,
+            plain("a resume", Answer::Commit, stays, None),
+        ),
     ]
 }
 
@@ -564,25 +562,26 @@ fn resumed(published: &[VolumeEntry]) -> Vec<VolumeEntry> {
 enum Releases {
     Every,
     Never,
-    Present,
+    Present([usize; PERIODS_US.len()]),
 }
 
 /// What each history's runs read: its releases, whether every run halts `takeover` once, and whether every run
 /// tickets `exit-restarting` once.
 fn expected(history: &History) -> (Releases, bool, bool) {
-    let exit = |answer| matches!(history.answer, found if found == answer);
-    let overtaken = exit(Answer::TakenOver);
-    let refused = exit(Answer::Moved) || exit(Answer::Unknown { commit: false });
+    let overtaken = history.answer == Answer::TakenOver;
+    let refused = [Answer::Moved, Answer::Unknown { commit: false }].contains(&history.answer);
     let labelled = history.label == Some(Ended::Takeover) && history.schema == 10;
     let halts = labelled || (history.moved == Moved::Takeover && overtaken);
     let tickets = refused && history.twist == Twist::Plain;
     let good = history.moved == Moved::Transfer && history.label == Some(Ended::RoleChanged);
     let releases = match history.twist {
         Twist::OtherOperation | Twist::DiesWithdrawn | Twist::Resumes => Releases::Never,
-        Twist::AgentRestart => Releases::Present,
-        _ if history.moved == Moved::Transfer && history.schema == 9 => Releases::Present,
+        Twist::AgentRestart => Releases::Present([0, 1, 0, 0]),
+        _ if history.moved == Moved::Transfer && history.schema == 9 => {
+            Releases::Present([10, 10, 10, 10])
+        }
         _ if history.moved == Moved::Takeover && history.schema == 9 && !overtaken => {
-            Releases::Present
+            Releases::Present([10, 10, 10, 10])
         }
         _ if good => Releases::Every,
         _ => Releases::Never,
@@ -592,58 +591,64 @@ fn expected(history: &History) -> (Releases, bool, bool) {
 
 #[test]
 fn the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved_the_shard() {
+    let ticket = row(&catalog(), "exit-restarting");
+    // The tenures that publish the entries run here, since their fixture stands on the case's own thread alone.
+    let histories: Vec<(History, Vec<VolumeEntry>)> = (histories().into_iter())
+        .map(|history| {
+            let entries = published(transfer_request, history.answer);
+            let entries = match history.twist {
+                Twist::Resumes => resumed(&entries),
+                _ => entries,
+            };
+            (history, entries)
+        })
+        .collect();
+    let runs = on_threads(histories.len(), |at| {
+        let (history, entries) = &histories[at];
+        swept_over(history, entries, &ticket)
+    });
+    assert_eq!(runs.into_iter().sum::<usize>(), 23 * 308);
+}
+
+/// Holds each run of `history` over the entries `published` to what [`expected`] reads for it, at every report period
+/// and seal phase, and returns the count of the runs.
+fn swept_over(history: &History, published: &[VolumeEntry], ticket: &serde_json::Value) -> usize {
     let mut runs = 0;
-    for history in histories() {
-        let entries = published(transfer_request, history.answer);
-        let entries = match history.short {
-            true => resumed(&entries),
-            false => entries,
-        };
-        let name = history.name;
-        let (releases, halts, tickets) = expected(&history);
-        let mut all = [0_usize; 6];
-        for period_us in PERIODS_US {
-            let phases = period_us / TURN_US;
-            for (each, lost) in [(false, false), (true, false), (false, true), (true, true)] {
-                for phase in 0..phases {
-                    let at = (period_us, phase * TURN_US);
-                    let ran = swept(&history, &entries, at, (each, lost));
-                    let tag =
-                        format!("{name} at {period_us} phase {phase} each {each} lost {lost}");
-                    let moved = history.moved == Moved::Transfer;
-                    let schema_10 = history.schema == 10;
-                    assert!(
-                        moved || !schema_10 || !ran.released,
-                        "STOP: a history verifies in schema 10 where the target's takeover moved the shard: {tag}: {ran:?}"
-                    );
-                    let released = match releases {
-                        Releases::Every => true,
-                        Releases::Never => false,
-                        Releases::Present => ran.present,
-                    };
-                    assert_eq!(ran.released, released, "{tag}: {ran:?}");
-                    assert_eq!(ran.takeover, usize::from(halts), "{tag}: {ran:?}");
-                    assert_eq!(ran.halts, ran.takeover, "{tag}: {ran:?}");
-                    assert_eq!(ran.tickets, usize::from(tickets), "{tag}: {ran:?}");
-                    let counts = [
-                        true,
-                        ran.released,
-                        ran.takeover > 0,
-                        ran.tickets > 0,
-                        ran.present,
-                        ran.released && !moved,
-                    ];
-                    for (total, count) in all.iter_mut().zip(counts) {
-                        *total += usize::from(count);
-                    }
-                }
+    let name = history.name;
+    let (releases, halts, tickets) = expected(history);
+    let mut released_in = [0; PERIODS_US.len()];
+    for (at_period, period_us) in PERIODS_US.into_iter().enumerate() {
+        let phases = period_us / TURN_US;
+        for (each, lost) in [(false, false), (true, false), (false, true), (true, true)] {
+            for phase in 0..phases {
+                let at = (period_us, phase * TURN_US);
+                let ran = swept(history, published, at, (each, lost), ticket);
+                let tag = format!("{name} at {period_us} phase {phase} each {each} lost {lost}");
+                let moved = history.moved == Moved::Transfer;
+                let schema_10 = history.schema == 10;
+                assert!(
+                    moved || !schema_10 || !ran.released,
+                    "STOP: a history verifies in schema 10 where the target's takeover moved the shard: {tag}: {ran:?}"
+                );
+                let released = match releases {
+                    Releases::Every => true,
+                    Releases::Never => false,
+                    Releases::Present(_) => ran.present,
+                };
+                assert_eq!(ran.released, released, "{tag}: {ran:?}");
+                assert_eq!(ran.takeover, usize::from(halts), "{tag}: {ran:?}");
+                assert_eq!(ran.halts, ran.takeover, "{tag}: {ran:?}");
+                assert_eq!(ran.tickets, usize::from(tickets), "{tag}: {ran:?}");
+                released_in[at_period] += usize::from(ran.released);
+                runs += 1;
             }
         }
-        runs += all[0];
-        println!(
-            "SUM\t{name}\truns={}\treleased={}\ttakeover={}\ttickets={}\tpresent={}\tbehind-a-takeover={}",
-            all[0], all[1], all[2], all[3], all[4], all[5]
+    }
+    if let Releases::Present(counts) = releases {
+        assert_eq!(
+            released_in, counts,
+            "{name}: its releases of the 16, 52, 80 and 160 runs at each report period"
         );
     }
-    assert_eq!(runs, 23 * 308);
+    runs
 }

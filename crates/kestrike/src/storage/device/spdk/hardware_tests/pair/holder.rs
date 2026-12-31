@@ -35,9 +35,10 @@ use super::super::{PATIENCE, stop, teardown};
 use super::command::{Untabled, awaited, tabled};
 use super::lines::{Recorded, ending, event_field, register_fields, status_field};
 use super::station::{Console, Station};
-use crate::bind::{Mappings, Metadata};
+use crate::bind::{Mappings, Metadata, NvmeBinding};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
+use crate::storage::device::{Exclusion, exclusion};
 use crate::storage::gate_fixture::bounds_of;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::writable_tests::bytes;
@@ -672,6 +673,16 @@ fn identity<N: Native>(
     )
 }
 
+fn reserved_entry(mappings: &Mappings) -> &NvmeBinding {
+    let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
+    let (kind, (vendor, device)) = (entry.kind.name(), entry.pci);
+    assert!(
+        exclusion(kind, entry.pci) == Some(Exclusion::Reservations),
+        "the holder's gate needs a volume that NVMe reservations guard, and the locked entry of kind {kind} on {vendor:04x}:{device:04x} takes no NVMe reservations"
+    );
+    entry
+}
+
 /// The holder's run over `station`: the production attach under the state directory's records, which `metadata`
 /// confirms, with the device entry of the lock's mappings as the binding it expects (`SpdkDisk::attach_mapped`),
 /// so it admits that entry and no other; then the gate, `bound` of checked reads and writes with the lines of
@@ -706,7 +717,7 @@ pub(super) fn hold<N: Native>(
     let mappings = lock
         .mappings()
         .expect("the owner lock's mappings file reads");
-    let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
+    let entry = reserved_entry(&mappings);
     let admitted = (Some(limits), entry, None);
     let mut disk =
         super::super::super::connect::attach_or_hold(&mut registration, |registration| {
@@ -825,15 +836,15 @@ fn ended<N: Native>(
 ///
 /// The volume must be Multi-Attach io2, bound as a disposable test binding under a state directory outside
 /// `/run`, whose records are this attach entry's or absent: the case refuses a directory that holds another
-/// entry's. The run overwrites the volume's first 32 KiB and leaves its pair registered and holding the type-2
+/// entry's, or records of another volume or instance than the run's.
+/// The run overwrites the volume's first 32 KiB and leaves its pair registered and holding the type-2
 /// reservation: the driver binds no command that releases either.
 #[test]
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the non-holder's host, whose first 32 KiB the run overwrites, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_HOLDER_SECONDS of the module documentation"]
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
-    use super::super::{
-        AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, held_to_entry, recorded,
-    };
+    use super::super::fence_premise::start_behind;
+    use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, locked, recorded_as};
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
     use crate::bind::{Host, Imds};
@@ -843,11 +854,12 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         .unwrap_or_else(|refusal| panic!("{refusal}"));
     // Read ahead of the environment's initialization, so the lines' times count from ahead of it.
     let started = Started::now();
-    let (mut lock, env) = bound();
+    let (mut lock, mappings) = locked();
+    reserved_entry(&mappings);
     let host = Host::system();
-    let metadata = Imds::connect(60).unwrap();
-    recorded(&mut lock, &host, &metadata, 0);
-    held_to_entry(&lock, 0).unwrap_or_else(|why| panic!("{why}"));
+    let check = || recorded_as(&mut lock, &host, 0, || Imds::connect(60).unwrap());
+    let behind = start_behind(check, || super::super::started(&mappings));
+    let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,
@@ -865,6 +877,7 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         limits: limits(),
     };
     let (summary, dropped) = on_stderr(&started, |console| {
+        let metadata = Imds::connect(60).unwrap();
         hold::<Spdk>(station, &metadata, seconds, console)
     });
     drop(guard);

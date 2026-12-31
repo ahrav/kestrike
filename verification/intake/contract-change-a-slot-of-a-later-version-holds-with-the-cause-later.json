@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-slot-of-a-later-version-holds-with-the-cause-later",
+  "kind": "contract-change",
+  "changed": "One clause added to the invariant of the record refused-warm-load-reopens-cold, with three tests. Before, a unit 0 that passed its identity and crc checks and stated a form or a part that this build's decoder leaves out failed its content check as every contradiction of unit 0 does: the load refused StaleWrite with the cause Saved, the decision dropped, and the next incarnation opened cold, so one start of a build below a later version cleared the checkpoint for every build. Now such a unit 0, one whose form word lies above the forms this build reads or whose parts word holds a bit above the eviction hand's, gives the refusal the cause Later (LoadCause::Later of storage/recovery/load_guard.rs, set in SlotDecode::finish of storage/recovery/checkpoint.rs), which LoadCause::droppable leaves out. The decision holds on it, the shard record keeps the checkpoint behind the refused restart and behind a takeover whose refused bring-up calls the fallback, and the owner's open reason reads LoadRefusal::StaleWrite cause=Later. The sealed report codes three causes in the entry's flags byte and holds no code for a fourth, so the entry of such a load reports the refusal with no cause (Owner::refused_load of net/owner.rs). A unit 0 that contradicts itself inside the forms and the parts this build reads keeps the cause Saved and the drop.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "refused-warm-load-reopens-cold",
+    "reason": "A slot that a later build wrote is whole saved state that a build which reads it loads warm. A drop behind it clears the record's checkpoint for that build as well, so a single start of an earlier build, by a road around the deploy gate, costs the volume its warm set until a tenure fills the cache again. The hold keeps the checkpoint at each start until a build that reads the slot starts. The load takes no other slot: the shard record states one cut, the named checkpoint's, and no unit states the cut of the slot before it, so a replay behind an older slot would miss each removal between the two cuts."
+  }
+}

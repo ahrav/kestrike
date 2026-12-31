@@ -48,6 +48,9 @@ use super::{ReadEvent, ReadStatus};
 /// the command, so the read still ends short or failed.
 const MOVED: u32 = 3 * IO_UNIT as u32;
 
+/// The earlier record uses `EARLIER + u64::from(body)` as its seed.
+const EARLIER: u64 = 0x0661;
+
 const _: () = assert!(
     MOVED.is_multiple_of(SECTOR as u32) && CHUNK <= MOVED && MOVED < BUFFER,
     "the faults move whole sectors, a whole window and less than a command"
@@ -60,6 +63,10 @@ pub(super) enum Scene {
     Intact,
     /// One payload byte of this chunk is changed on the device.
     Damaged(u32),
+    /// The device holds the entire earlier record for the same place.
+    Earlier,
+    /// The indexed chunk takes its payload bytes from the corresponding chunk of the earlier record.
+    Older(u32),
     /// The read's command of this index (0 is the first) ends with this fault.
     Faulted(usize, Fault),
 }
@@ -117,7 +124,11 @@ pub(super) fn read(body: u32, scene: Scene, ahead: bool) -> Result<Read, String>
     };
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let mut placed = record(0, 0, body * CHUNK, SESSION, 0x0997 + u64::from(body));
+    let seed = match scene {
+        Scene::Earlier => EARLIER,
+        _ => 0x0997,
+    };
+    let mut placed = record(0, 0, body * CHUNK, SESSION, seed + u64::from(body));
     let (payload, layout) = (placed.payload.clone(), placed.layout);
     let (c, header) = (u64::from(CHUNK), layout.header_bytes() as u64);
     let premise = if BUFFER != 2 * CHUNK || header >= c {
@@ -138,6 +149,24 @@ pub(super) fn read(body: u32, scene: Scene, ahead: bool) -> Result<Read, String>
             ));
         }
         placed.bytes[at as usize] ^= 0x40;
+    }
+    if let Scene::Older(index) = scene {
+        let earlier = record(0, 0, body * CHUNK, SESSION, EARLIER + u64::from(body));
+        let from = if index == 0 {
+            header
+        } else {
+            u64::from(index) * c
+        };
+        let to = ((u64::from(index) + 1) * c).min(header + layout.payload_len());
+        let chunk = from as usize..to as usize;
+        if index >= layout.chunk_count()
+            || earlier.bytes[chunk.clone()] == placed.bytes[chunk.clone()]
+        {
+            return Err(format!(
+                "premise: chunk {index} of the earlier record differs from the later record's"
+            ));
+        }
+        placed.bytes[chunk.clone()].copy_from_slice(&earlier.bytes[chunk]);
     }
     place(&storage, &control, &placed);
     let before = submits(&control);
@@ -349,6 +378,36 @@ fn a_damaged_chunk_zero_hands_off_no_chunk() {
         0,
         "chunk 0 of a record of one window of body",
     );
+}
+
+#[test]
+fn an_earlier_record_s_chunk_under_the_later_record_s_header_ends_the_read_at_that_chunk() {
+    let whole = match read(5, Scene::Earlier, false) {
+        Ok(seen) => seen,
+        Err(text) => panic!("the earlier record: {text}"),
+    };
+    hands_off_exactly_then_done(
+        &whole,
+        whole.payload.len() as u64,
+        ReadStatus::Complete,
+        true,
+        "the earlier record",
+    );
+    for planted in 0..5 {
+        let case = format!("chunk {planted} of the earlier record under the later header");
+        let seen = match read(5, Scene::Older(planted), false) {
+            Ok(seen) => seen,
+            Err(text) => panic!("{case}: {text}"),
+        };
+        assert_ne!(seen.payload, whole.payload, "premise, {case}");
+        hands_off_exactly_then_done(
+            &seen,
+            chunks_before(seen.header, planted),
+            ReadStatus::ChunkMismatch { index: planted },
+            true,
+            &case,
+        );
+    }
 }
 
 /// The control: undamaged records arrive as exactly their payload, in order, and end `Complete` with

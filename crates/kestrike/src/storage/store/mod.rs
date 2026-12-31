@@ -16,7 +16,9 @@ mod sim_tests;
 pub(crate) mod tally_tests;
 mod watermark;
 #[cfg(test)]
-mod watermark_tests;
+mod watermark_presence_tests;
+#[cfg(test)]
+test_module! { mod watermark_tests; }
 
 pub(crate) use client::Naming;
 #[cfg(test)]
@@ -25,13 +27,14 @@ pub(crate) use client::plant;
 pub(crate) use client::probe::volume_decodes;
 pub use client::{
     Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
-    Tally, Tracked, Transferred,
+    Tally, Tracked, Transferred, Watch,
 };
+pub(crate) use client::{Relost, Resends};
 pub use contract::{
-    AT_ONCE, ITEM_LIMIT, Instance, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable,
-    Version, Write,
+    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Instance, Item, Key, Outcome, Pace, ReadFailure, Refusal,
+    SLOW_CALL_US, Store, Unavailable, Version, Write,
 };
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use watermark::Admitted;
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]

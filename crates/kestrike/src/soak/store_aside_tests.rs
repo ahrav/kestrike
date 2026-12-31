@@ -5,7 +5,6 @@ use std::os::unix::fs::DirBuilderExt;
 use super::super::*;
 use super::record_mount::run_over;
 use super::state;
-use crate::bind::move_kept;
 
 #[test]
 fn a_move_leaves_a_staged_watermark_for_the_sweep_that_removes_it_and_takes_one_that_sweep_keeps() {
@@ -67,6 +66,71 @@ fn a_move_leaves_a_staged_watermark_for_the_sweep_that_removes_it_and_takes_one_
     );
 }
 
+/// The store's sweep keeps `label.tmp` when it holds a truncated label record or is a directory, and either
+/// entry refuses the label's next write. Once a move has taken the entry aside, that write succeeds.
+#[test]
+fn a_move_takes_a_staged_label_that_the_store_s_sweep_keeps_and_the_label_s_next_write_succeeds() {
+    let _live = crate::bind::fixture::Live::enter();
+    type Plant = fn(&Path);
+    let rows: [(&str, Plant); 2] = [
+        ("a label cut short", |at| {
+            super::staged(at, b"kestrike-soak-label 1\nnone ")
+        }),
+        ("a directory", |at| {
+            DirBuilder::new().mode(0o700).create(at).unwrap()
+        }),
+    ];
+    for (case, plant) in rows {
+        let root = state("aside-label");
+        let held = root.join("state");
+        let store = held.join(STORE_DIR);
+        for dir in [&held, &store] {
+            DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        super::staged(&held.join("bind.lock"), b"");
+        plant(&store.join("label.tmp"));
+        let planted = fs::symlink_metadata(store.join("label.tmp")).unwrap().ino();
+        let dir = HeldDir::open(&store).unwrap();
+        let swept: Vec<String> = LocalStore::over(dir.clone(), super::owner())
+            .unwrap()
+            .swept()
+            .iter()
+            .map(|kept| kept.located(&store, KEPT_ACT).to_string())
+            .collect();
+        let mut label = VolumeLabel {
+            dir: dir.clone(),
+            owner: super::owner(),
+            kept: StoreLabel::Unrecorded,
+        };
+        let refused = label.write(StoreLabel::Nothing).is_err();
+        let (ended, lines) = run_move(&held);
+        let moved = fs::symlink_metadata(store.join("label.tmp.legacy")).map(|at| at.ino());
+        let wrote = label.write(StoreLabel::Nothing);
+        let read = VolumeLabel::read(&dir, super::owner());
+        let after = names(&store);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            swept.len() == 1
+                && swept[0].starts_with("kept the staging entry \"label.tmp\" in ")
+                && swept[0].ends_with(KEPT_ACT)
+                && refused,
+            "{case}: premise: the sweep keeps the entry, its line names the move's step, and the entry refuses a write of the label: {swept:?}"
+        );
+        assert_eq!(
+            (ended, lines.len(), moved.ok()),
+            (Ok(1), 1, Some(planted)),
+            "{case}: a move that lists the store's keyed records and its watermark alone ends at 0 over the entry the store's sweep keeps and prints no line of it: {lines:?}"
+        );
+        assert!(wrote.is_ok(), "{case}: {wrote:?}");
+        assert_eq!(read.unwrap(), Some(StoreLabel::Nothing), "{case}");
+        assert_eq!(
+            after,
+            ["label", "label.tmp.legacy"].map(OsString::from),
+            "{case}"
+        );
+    }
+}
+
 fn names(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<OsString> = fs::read_dir(dir)
         .unwrap()
@@ -77,9 +141,7 @@ fn names(dir: &Path) -> Vec<OsString> {
 }
 
 fn run_move(held: &Path) -> (Result<usize, crate::bind::Unmoved>, Vec<String>) {
-    let mut lines = Vec::new();
-    let ended = move_kept(held, &mut |line| lines.push(line));
-    (ended, lines)
+    crate::bind::fixture::kept_moved_once_free(held)
 }
 
 fn marks(root: &Path) -> Vec<u8> {
@@ -95,6 +157,7 @@ fn marks(root: &Path) -> Vec<u8> {
 
 #[test]
 fn a_marked_stage_in_a_store_with_no_watermark_and_no_shard_record_refuses_the_run_whole() {
+    use std::os::unix::fs::PermissionsExt;
     let root = state("aside-last");
     let held = root.join("state");
     let store = held.join(STORE_DIR);
@@ -103,29 +166,38 @@ fn a_marked_stage_in_a_store_with_no_watermark_and_no_shard_record_refuses_the_r
     }
     super::staged(&held.join("bind.lock"), b"");
     super::staged(&held.join("mappings.tmp"), b"abc");
-    super::staged(&store.join("watermark.tmp"), &marks(&root));
-    let (ended, lines) = run_move(&held);
-    let after = (names(&held), names(&store));
+    let stage = store.join("watermark.tmp");
+    super::staged(&stage, &marks(&root));
+    let runs = [
+        (0o600, "it holds marks"),
+        (0o644, "it stands at mode 0644, so its marks go unread"),
+    ]
+    .map(|(mode, holds)| {
+        fs::set_permissions(&stage, fs::Permissions::from_mode(mode)).unwrap();
+        (holds, run_move(&held), (names(&held), names(&store)))
+    });
     fs::remove_dir_all(&root).unwrap();
-    let cause = format!(
-        "left the staging entry \"watermark.tmp\" in {store:?}: it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark; {}",
-        crate::bind::ESCALATE
-    );
-    assert_eq!(
-        (ended, lines),
-        (Err(crate::bind::Unmoved::Refused(vec![cause])), Vec::new()),
-        "a move that takes the last marked stage of a store lets the next open start that store with an empty watermark"
-    );
-    assert_eq!(
-        after,
-        (
-            ["bind.lock", "mappings.tmp", STORE_DIR]
-                .map(OsString::from)
-                .to_vec(),
-            vec![OsString::from("watermark.tmp")]
-        ),
-        "a refused run renames nothing in either directory"
-    );
+    for (holds, ended, after) in runs {
+        let cause = format!(
+            "left the staging entry \"watermark.tmp\" in {store:?}: {holds}, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark; {}",
+            crate::bind::ESCALATE
+        );
+        assert_eq!(
+            ended,
+            (Err(crate::bind::Unmoved::Refused(vec![cause])), Vec::new()),
+            "a move that takes the last marked stage of a store lets the next open start that store with an empty watermark"
+        );
+        assert_eq!(
+            after,
+            (
+                ["bind.lock", "mappings.tmp", STORE_DIR]
+                    .map(OsString::from)
+                    .to_vec(),
+                vec![OsString::from("watermark.tmp")]
+            ),
+            "a refused run renames nothing in either directory: {holds}"
+        );
+    }
 }
 
 #[test]

@@ -63,7 +63,7 @@ fn a_load_whose_fills_all_fail_or_are_all_refused_ends_the_run_as_failed_in_the_
             (file.spans.len(), load.end_us, load.rows.len()),
             (1, None, 0)
         );
-        let asked = (rig.puts.len(), rig.gets.len(), rig.turn_ends.len());
+        let asked = (rig.puts.len(), rig.gets().len(), rig.turn_ends().len());
         assert_eq!(asked, (CONCURRENCY, 0, 1), "the client's calls");
     }
 }
@@ -135,8 +135,8 @@ fn one_failed_fill_in_1_000_planned_of_its_size_is_a_row_and_one_past_that_share
             assert!(ended.is_ok(), "edge {at}: {ended:?}");
             let mut reference = Rig::default();
             let clean = case.closes(&mut reference);
-            let asked = (rig.puts.len(), &rig.gets);
-            assert_eq!(asked, (edge.population, &reference.gets), "edge {at}");
+            let asked = (rig.puts.len(), rig.gets());
+            assert_eq!(asked, (edge.population, reference.gets()), "edge {at}");
             assert_eq!((rows.len(), &errors), (edge.population, &failed));
             let outcome = |line: &String| line.replacen("\"error\"", "\"acked\"", 1);
             let written: Vec<String> = file.lines.iter().map(outcome).collect();
@@ -163,7 +163,7 @@ fn one_failed_fill_in_1_000_planned_of_its_size_is_a_row_and_one_past_that_share
         let expected: Vec<u64> = (0..decided).filter(|key| *key != stop).collect();
         assert_eq!(written, expected, "edge {at}");
         assert_eq!(errors, failed[..failed.len() - 1], "edge {at}");
-        assert_eq!((rig.puts.len() as u64, rig.gets.len()), (decided, 0));
+        assert_eq!((rig.puts.len() as u64, rig.gets().len()), (decided, 0));
     }
 }
 

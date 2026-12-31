@@ -17,19 +17,23 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
+use super::arrival::{self, Arrival, Turn};
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
+use super::clocked::{Clocks, Provider};
 use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
-use super::ops::Pattern;
+use super::journal::Word;
+use super::ops::{Class, Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
 };
-use super::phases::{Plan, Ran, Step, ended_behind, gated};
+use super::phases::{End, Plan, Ran, Step, ended_behind, gated_pooled};
 use super::record::{
-    Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended, identity,
+    Attached, Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended,
+    identity,
 };
 use super::samples::Samples;
 use super::shape::{Arena, Record, arena_pages};
@@ -53,7 +57,7 @@ pub(crate) const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 #[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
-const UNPUBLISHED: &str = "the samples file was not published";
+pub(crate) const UNPUBLISHED: &str = "the samples file was not published";
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
@@ -78,10 +82,19 @@ pub(crate) fn load_figures(text: &str) -> Option<String> {
         .then(|| figures.join(" "))
 }
 
-fn opened(path: &Path) -> Option<File> {
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let file = (OpenOptions::new().read(true).custom_flags(flags).open(path)).ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
+/// `opened` returns the regular file at `path`, opened for reading, `Ok(None)` where no entry stands at the path's last name, and an error for any other entry. It takes the entry through [`state::unfollowed`], by the directory ahead of the path's last name and that name: the entry is pinned with no link followed at its last name and nothing opened for data, its type is read on the pin, and a regular file is opened through the pin's descriptor path and handed on only where its device and inode are the pin's. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. For an entry of another type that helper hands on the pin, which `opened` refuses by its own read of the type. A path with no directory ahead of its last name, or whose last name is not UTF-8, is an error.
+fn opened(path: &Path) -> io::Result<Option<File>> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let Some((dir, name)) = path.parent().zip(name) else {
+        return Err(io::Error::other("the path names no entry"));
+    };
+    let Some(file) = state::unfollowed(dir, name)? else {
+        return Ok(None);
+    };
+    match file.metadata()?.is_file() {
+        true => Ok(Some(file)),
+        false => Err(io::Error::other("the entry is no regular file")),
+    }
 }
 
 fn within(file: File, limit: usize) -> Option<Vec<u8>> {
@@ -94,44 +107,57 @@ fn within(file: File, limit: usize) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    within(opened(path)?, limit)
+    within(opened(path).ok()??, limit)
 }
 
-/// `mount` returns the mount id of `file` and whether `file` is the root of that mount.
+/// `mount` returns the mount id of `file` and whether `file` is the root of that mount. A call that returns 0 and wrote no record reads as one that gave no mount id.
 fn mount(file: &File) -> Option<(u64, bool)> {
-    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
-    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    // SAFETY: the path is a NUL-terminated empty string, `file` keeps its descriptor open across the call, and `found` is writable for one `statx` record.
     let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
     if result != 0 {
         return None;
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
     let found = unsafe { found.assume_init() };
     let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
     let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
     known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
 }
 
+/// Whether `file` stands on a file system of the type `own`. A call that returns 0 and wrote no record reads as another type: no type this file asks for is 0.
 fn on(file: &File, own: libc::c_long) -> bool {
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `found` is writable for one `statfs` record.
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `file` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
     if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
         return false;
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: all-zero bytes are a valid `statfs` record, so the zeroed record is initialized whether or not the call wrote to it.
     let found = unsafe { found.assume_init() };
     found.f_type == own
 }
 
-fn base(root: &Path, own: libc::c_long) -> Option<u64> {
-    let root = File::open(root).ok()?;
+/// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long.
+fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    let root = (OpenOptions::new().read(true).custom_flags(flags).open(root)).ok()?;
     let (base, mounted) = mount(&root)?;
-    (!mounted || on(&root, own)).then_some(base)
+    (!mounted || on(&root, own)).then_some((root, base))
 }
 
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    shown_or_absent(root, own, path, limit).ok().flatten()
+}
+
+/// `shown_or_absent` is one checked read of the entry at `path` under `root`, with its three answers kept apart. `Ok(Some)` holds the bytes of a regular file that stands on the mount of `root`, `limit` of them at most. `Ok(None)` is an absent entry: no entry stands at the path's last name in the directory the path leads to, so a caller that needs the kernel's own absence hands a path through a directory it holds by [`held_directory`]. Every other outcome is an error: a root that [`base`] does not admit, a link at the last name, an entry of another type, an entry on another mount than the root's, and a file past `limit` or one that does not read. The steps are [`opened`]'s and the comparison of the two mounts, with the root held across it.
+pub(crate) fn shown_or_absent(
+    root: &Path,
+    own: libc::c_long,
+    path: &Path,
+    limit: usize,
+) -> io::Result<Option<Vec<u8>>> {
     shown_where(root, own, path, limit, |_| true)
 }
 
@@ -141,13 +167,18 @@ fn shown_where(
     path: &Path,
     limit: usize,
     admits: impl FnOnce(&File) -> bool,
-) -> Option<Vec<u8>> {
-    let base = base(root, own)?;
-    let file = opened(path)?;
-    if mount(&file)?.0 != base || !admits(&file) {
-        return None;
+) -> io::Result<Option<Vec<u8>>> {
+    let unshown = |why: &str| io::Error::other(why.to_owned());
+    let (_held, base) = base(root, own).ok_or_else(|| unshown("the root shows no mount"))?;
+    let Some(file) = opened(path)? else {
+        return Ok(None);
+    };
+    if mount(&file).map(|(id, _)| id) != Some(base) || !admits(&file) {
+        return Err(unshown("the entry is on another mount than its root"));
     }
-    within(file, limit)
+    let read = within(file, limit);
+    read.map(Some)
+        .ok_or_else(|| unshown("the entry is past its bound or did not read"))
 }
 
 pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
@@ -155,10 +186,15 @@ pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
 }
 
 fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
+    held_directory(sys, libc::SYSFS_MAGIC, dir)
+}
+
+/// `held_directory` returns the directory at `dir`, opened with no link followed at its last name, where it stands on the mount of `root`, a root that [`base`] admits for the file system type `own`. A name looked up through the returned descriptor is looked up in that directory, whatever `dir` names later, so a name that is missing there is missing from a directory of the root's mount.
+pub(crate) fn held_directory(root: &Path, own: libc::c_long, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
-    let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
-    match found.is_some_and(|(base, (id, _))| base == id) {
+    let found = base(root, own).zip(mount(&opened));
+    match found.is_some_and(|((_held, base), (id, _))| base == id) {
         true => Ok(opened),
         false => Err(io::Error::other("the directory is on another mount")),
     }
@@ -215,6 +251,45 @@ fn unread(short: &str, path: &Path, error: &io::Error) -> String {
 fn recorded(path: &Path) -> Result<Record, String> {
     let bytes = regular(path).map_err(|error| unread("SHAPE", path, &error))?;
     Record::parse(&bytes)
+}
+
+pub(crate) fn shaped(
+    named: Option<&Path>,
+    kind: &str,
+    (clock, rated): (Provider, Option<&binding::Rated>),
+) -> Result<Option<Record>, String> {
+    let selected = Record::selected(kind, rated)?;
+    match named {
+        Some(path) => recorded(path).map(Some),
+        None => Ok(selected.map(|record| paced(record, kind, clock))),
+    }
+}
+
+/// Lays the journal of `word` into the shape of `plan`, and holds the restart's span to twice the checkpoint that the plan's recovery share writes.
+pub(crate) fn journal_laid(
+    word: Word,
+    plan: &mut Plan,
+    (kind, end): (&str, End),
+) -> Result<(), String> {
+    if word == Word::Closed {
+        return Ok(());
+    }
+    let record = plan.shape.record.take();
+    plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency, kind));
+    let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
+    let share = plan
+        .shape
+        .recovery_share()
+        .map_err(|error| refused(&error))?;
+    let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
+    let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
+    if end == End::Refill && plan.restart_span_s < floor {
+        return Err(refused(&format!(
+            "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
+            plan.population
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1756,6 +1831,8 @@ pub(crate) fn tenures<T>(
     })
 }
 
+/// `tenures_by` refuses the tenure ahead of the binder's call where `of.state` does not open as the admitted directory. It hands the binder the path of its own descriptor of that directory, so in the head form of the binding file the owner lock's acquisition acts in the admitted directory whatever takes the name `of.state` behind the comparison. In the start form the lock goes by the path that descriptor resolves to.
+///
 /// `tenures_by` lends the lock to `drive` and holds it through `custody_ended`, keeping the custody mark in the locked directory. If `custody_ended` returns `Ok((_, Stopped::Unproven(_)))`, `tenures_by` transfers the lock to `custody`; otherwise it releases the lock. If `tenure_dir` or `custody_begun` fails after binding, `tenures_by` calls `unbound(env)`.
 pub(crate) fn tenures_by<T>(
     of: &Tenures<'_>,
@@ -1768,9 +1845,12 @@ pub(crate) fn tenures_by<T>(
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
+    let named = admitted_at(of.state, of.admitted).map_err(Untenured::refused)?;
+    let state = super::commands::pinned(&named);
     let (mut lock, env) = of
         .binder
-        .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
+        .bound(&state, of.binding, of.boot, of.shape.cpus)?;
+    drop(named);
     let held = match tenure_dir(&lock, of.state, of.admitted) {
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut).behind(unbound(env))),
@@ -1790,6 +1870,23 @@ pub(crate) fn tenures_by<T>(
     ended
 }
 
+/// The refusal of a tenure in another directory than the admitted one, whether `tenures_by` reads it at the state path ahead of the binder's call or `tenure_dir` reads it from the lock behind that call.
+const ANOTHER: &str =
+    "state-directory: the tenure's owner lock holds another directory than the admitted one";
+
+/// `admitted_at` opens the directory at `state` with `O_PATH`, following no link at its last name, and returns the descriptor where its device and inode are `admitted`, or else the words of the tenure's refusal. The open makes, changes and locks no entry.
+fn admitted_at(state: &Path, admitted: (u64, u64)) -> Result<File, String> {
+    let unread = |error: io::Error| format!("state-directory {:?}", error.kind());
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let named = (OpenOptions::new().read(true).custom_flags(flags)).open(state);
+    let named = named.map_err(unread)?;
+    let meta = named.metadata().map_err(unread)?;
+    match (meta.dev(), meta.ino()) == admitted {
+        true => Ok(named),
+        false => Err(ANOTHER.to_owned()),
+    }
+}
+
 /// `None` indicates that the drive transferred the owner lock to another holder.
 #[cfg(test)]
 pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
@@ -1802,10 +1899,7 @@ pub(crate) fn tenure_dir(
     held_dir(lock, state).map_err(|cut| cut.what)?;
     match state_of(lock) {
         Ok(held) if held == admitted => Ok(binding::held_state(lock)),
-        Ok(_) => Err(
-            "state-directory: the tenure's owner lock holds another directory than the admitted one"
-                .to_owned(),
-        ),
+        Ok(_) => Err(ANOTHER.to_owned()),
         Err(error) => Err(format!("state-directory {:?}", error.kind())),
     }
 }
@@ -1855,6 +1949,8 @@ fn driven<T>(
         cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
+        tick: of.shape.tick(),
+        bounded: of.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -2407,17 +2503,11 @@ pub(crate) fn sealed_by(
     retire: impl FnOnce(&[File]) -> bool,
     settle: impl Fn(&str),
 ) -> Ended {
-    let line = format!("{}\n", ended.record);
-    let (first, published) = publish(line.as_bytes());
+    let (first, published) = publish(ended.text().as_bytes());
     let Err(error) = published else {
         return ended;
     };
-    ended.exit = 1;
-    ended.measures.clear();
-    ended.record["exit"] = 1.into();
-    ended.record["measures"] = 0.into();
-    ended.record["verdict"] = serde_json::Value::Null;
-    ended.record["unsynced"] = format!("{:?}", error.kind()).into();
+    ended.unsynced(error.kind());
     let replaced = |error: &io::Error| {
         let replaced = state::replaced(error);
         if replaced {
@@ -2429,8 +2519,7 @@ pub(crate) fn sealed_by(
     let (second, settled) = match settled || state::foreign_staging(&error) {
         true => (None, settled),
         false => {
-            let amended = format!("{}\n", ended.record);
-            let (second, published) = publish(amended.as_bytes());
+            let (second, published) = publish(ended.text().as_bytes());
             let Err(again) = published else {
                 return ended;
             };
@@ -2506,7 +2595,10 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
             let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
             tagged(out, tag, text)
         })
-        .and_then(|()| tagged(out, "RECORD", &ended.record.to_string()));
+        .and_then(|()| {
+            let mut lines = ended.lines().into_iter();
+            lines.try_for_each(|(tag, line)| tagged(out, tag, &line))
+        });
     match printed {
         Ok(()) => ended.exit,
         Err(error) => {
@@ -2703,7 +2795,7 @@ pub(crate) fn stopped_in(custody: Option<&OwnerLock>, sealed: &Path) -> PathBuf 
 /// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
 pub(crate) fn shed(mut ran: Ran) -> Ran {
     if ran.samples.whole() {
-        ran.samples = Samples::bounded(0);
+        ran.samples = ran.samples.shed();
     }
     ran
 }
@@ -2819,6 +2911,14 @@ pub(crate) struct Checked {
     /// `Err` names the step of the sealed image that was refused.
     pub(crate) tools: Result<Tools, String>,
     pub(crate) shape: Option<serde_json::Value>,
+    pub(crate) compare: Compare,
+    /// The turn and the pace of a run whose fills take their bodies in fragments.
+    pub(crate) arrival: Option<(Turn, u64)>,
+    pub(crate) end: End,
+    pub(crate) clock: Provider,
+    pub(crate) journal: Word,
+    /// The plan's grant for the rates stated of the volume, `None` where none is stated.
+    pub(crate) rated: Option<binding::Rated>,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2852,7 +2952,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-/// Owned top-level names and their staged variants recognized by [`binding::staged_record`] reserve their subtrees under `state`. Ownership includes this process's record and samples aside names ([`state::aside_name`]) because the pre-run sweep removes files at those paths.
+/// Owned top-level names and their staged variants recognized by [`binding::staged_record`] reserve their subtrees under `state`. Ownership includes this process's record and samples aside names ([`state::aside_name`]) because the pre-run sweep removes files at those paths. A first name that [`binding::swept`] accepts as it is spelled, ahead of any strip of a staging suffix, reserves its subtree as well: the acquisition of the owner lock unlinks an eligible file at such a staging name, `mappings.tmp`, `authority.tmp`, and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`, compared byte for byte by the binder's own rule. The start form's `binding::swept` accepts no name, since the start commit's acquisition sweeps nothing.
 pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
@@ -2872,10 +2972,11 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
     first.is_some_and(|first| {
-        let name = first.as_os_str().as_encoded_bytes();
-        let name = binding::staged_record(name).unwrap_or(name);
+        let spelled = first.as_os_str().as_encoded_bytes();
+        let name = binding::staged_record(spelled).unwrap_or(spelled);
         let store = crate::soak::STORE_DIR.as_bytes();
-        own.iter().any(|own| own.as_bytes() == name)
+        binding::swept(spelled)
+            || own.iter().any(|own| own.as_bytes() == name)
             || asides.iter().any(|aside| aside.as_bytes() == name)
             || name.split(|byte| *byte == b'.').next() == Some(store)
     })
@@ -2898,15 +2999,22 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
+/// [`binding::granted`] evaluates the stated volume rates under the owner's reservation limits using `Plan::starting`.
+pub(crate) type Granted = fn(
+    &str,
+    Option<(u64, u64)>,
+    crate::storage::ReservationLimits,
+) -> Result<Option<binding::Rated>, String>;
+
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell, binding::patch_sets())
+    checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)
 }
 
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    checked_over(var, Arena::Stand, binding::patch_sets())
+    checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)
 }
 
 /// A `candidate` run requires matching installed and committed patch sets because its sealed row uses the commit's native library. `patched` accepts every other class.
@@ -2927,14 +3035,81 @@ pub(crate) fn patched(
     ))
 }
 
+/// The attach budget of `kind`. A run of the product's owner, whose record states the engine bytes, attaches no volume of the
+/// cell's, and the owner's plan budgets its own attach.
+fn budget_of(shape: &Shape, kind: &str) -> usize {
+    match shape.record.as_ref().and_then(Record::budget) {
+        Some(_) => usize::MAX,
+        None => binding::attach_budget(kind),
+    }
+}
+
 pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
     sets: (Option<&str>, &str),
+    granted: Granted,
 ) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
+    binding::head_form! {
+        if arena == Arena::Cell {
+            super::counted::owner_worded(var)?;
+        }
+    }
+    let (mut compare, end, clock, fills) = match arena {
+        Arena::Cell => (
+            Compare::named(var)?,
+            End::named(var)?,
+            Provider::named(var)?,
+            fills_named(var)?,
+        ),
+        #[cfg(test)]
+        Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted, None),
+    };
+    let mut budget: Option<usize> = None;
+    binding::head_form! {
+        if matches!(arena, Arena::Cell)
+            && let Some((stated, bytes)) = super::counted::stated(var)?
+        {
+            (compare, budget) = (stated, Some(bytes));
+        }
+    }
+    let gets = match arena {
+        Arena::Cell => gets_named(var)?,
+        #[cfg(test)]
+        Arena::Stand => None,
+    };
+    let journal = match arena {
+        Arena::Cell => Word::named(var)?.beside(clock == Provider::Segment)?,
+        #[cfg(test)]
+        Arena::Stand => Word::Closed,
+    };
+    let bodies = match arena {
+        Arena::Cell => arrival::Word::named(var)?,
+        #[cfg(test)]
+        Arena::Stand => arrival::Word::Whole,
+    };
+    if inputs.class != "characterization" {
+        if bodies == arrival::Word::Fragments {
+            let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+            return Err(Reader::refused(variable, word, arrival::SEALED));
+        }
+        if compare == Compare::Edges {
+            let word = compare.word();
+            return Err(Reader::refused(Compare::VARIABLE, word, SEALED_WHOLE));
+        }
+        if end == End::Saturation {
+            return Err(Reader::refused(End::VARIABLE, "saturation", SEALED_FIVE));
+        }
+        if let Some(fills) = fills {
+            return Err(Reader::refused(FILLS, &fills.word(), SEALED_FILLS));
+        }
+        if let Some(gets) = gets {
+            return Err(Reader::refused(GETS, &gets.word(), SEALED_GETS));
+        }
+    }
     patched(&inputs.class, sets)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -2972,8 +3147,10 @@ pub(crate) fn checked_over(
         .ok_or("the clock")?;
     let bytes =
         regular(&inputs.workload).map_err(|error| unread("WORKLOAD", &inputs.workload, &error))?;
-    let workload =
-        Workload::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+    let plain = binding::composed(var, &bytes).map_err(named)?;
+    let text = plain.as_deref().map_or(&bytes[..], str::as_bytes);
+    let workload = Workload::parse(text).map_err(named)?;
     let seeded = workload.seeds.contains(&inputs.seed);
     Reader::held(
         "SEED",
@@ -2983,13 +3160,80 @@ pub(crate) fn checked_over(
     )?;
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
+    plan.full = plain.is_some();
     let volume = workload.volume_bytes();
     let rule = format!("the workload's volume size, {volume} bytes");
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
-    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    // The storage of the product's owner takes the bytes that its run states.
+    let budgeted = |record: Option<Record>, concurrency: u32| match budget {
+        Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),
+        None => record,
+    };
+    let mut owners = (0, 0);
+    plan.shape.record = budgeted(None, plan.shape.concurrency);
+    let stating = match budget {
+        Some(_) => "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD",
+        None => "KESTRIKE_CELL_WORKLOAD",
+    };
+    (plan.shape.prefix()).map_err(|error| format!("{stating}: {error}"))?;
     workload.held(&plan.shape)?;
-    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
-    super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
+    binding::head_form! {
+        if arena == Arena::Cell {
+            owners = super::counted::owner_planned(var, (&plan, inputs.bytes, &workload.kind))?;
+        }
+    }
+    // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
+    // command's owner serves under: the plan's refusal of the rate, or of the table it derives, ends the run
+    // ahead of the state directory.
+    let limits = match arena {
+        Arena::Cell => binding::bounded_limits(),
+        #[cfg(test)]
+        Arena::Stand => super::device::limits().map_err(|limits| limits.code)?,
+    };
+    let rated = granted(&workload.kind, inputs.volume_rates, limits)?;
+    plan.shape.record = match arena {
+        Arena::Cell => shaped(
+            inputs.shape.as_deref(),
+            &workload.kind,
+            (clock, rated.as_ref()),
+        )?,
+        #[cfg(test)]
+        Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
+    };
+    plan.shape.record = budgeted(plan.shape.record.take(), plan.shape.concurrency);
+    journal_laid(journal, &mut plan, (&workload.kind, end))?;
+    let planned = match (inputs.shape.as_deref(), arena) {
+        (None, Arena::Cell) => (
+            binding::gets(&workload.kind, rated.as_ref())?,
+            binding::puts(&workload.kind, rated.as_ref())?,
+        ),
+        _ => (None, None),
+    };
+    apart(&mut plan, (gets, fills), &inputs.class, planned)?;
+    fills_held(&plan)?;
+    let packets = match bodies {
+        arrival::Word::Fragments => arrival::packets(&plan.shape.classes, super::ops::RUN_BYTES),
+        arrival::Word::Whole => None,
+    };
+    if let Some(packets) = packets {
+        let record = plan.shape.record.take();
+        plan.shape.record = Some(Record::lending(record, plan.shape.concurrency, packets));
+    }
+    let sized = plan.storing();
+    super::shape::dry_checked(&sized, budget_of(&sized, &workload.kind), arena)?;
+    let arrival = match arena {
+        Arena::Cell => {
+            let turn = binding::arrival_turn(&workload.kind);
+            let checks = binding::body_checks(&workload.kind);
+            arrival::asked(var, bodies, compare == Compare::Edges, (turn, checks))?
+        }
+        #[cfg(test)]
+        Arena::Stand => None,
+    };
+    if arrival.is_some() && plan.shape.values().packets.is_none() {
+        let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+        return Err(Reader::refused(variable, word, arrival::HELD));
+    }
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| {
@@ -3006,13 +3250,19 @@ pub(crate) fn checked_over(
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),
+        composed: plan.full,
         ..inputs
     };
     let executable_sha256 =
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
-    let shape = (plan.shape.record.as_ref()).map(Record::json);
+    let read = inputs.shape.as_ref().and(plan.shape.record.as_ref());
+    let shape = read.map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
-    let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
+    let hugepages = hugepaged(
+        inputs.hugepages,
+        (arena.pools(&plan.shape), owners),
+        free_pages,
+    )?;
     Ok(Checked {
         inputs,
         workload,
@@ -3020,6 +3270,12 @@ pub(crate) fn checked_over(
         executable_sha256,
         tools,
         shape,
+        compare,
+        arrival,
+        end,
+        clock,
+        journal,
+        rated,
         cpus,
         step,
         hugepages,
@@ -3041,15 +3297,15 @@ impl StepEnds {
     }
 }
 
-/// `stepping` requires open ends of distinct pipes: read-only `go` and write-only `ready`. It rejects `O_PATH` descriptors and preserves status flags. On failure, it closes both descriptors.
+/// `stepping` requires open ends of distinct pipes: read-only `go` and write-only `ready`. It rejects `O_PATH` descriptors and preserves status flags. A call of `fstat` that returns 0 and wrote no record reads as no pipe end. On failure, it closes both descriptors.
 pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, String> {
     let piped = |fd: i32, mode: libc::c_int| {
-        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let mut found = std::mem::MaybeUninit::<libc::stat>::zeroed();
         // SAFETY: `found` is writable for one `stat` record.
         if unsafe { libc::fstat(fd, found.as_mut_ptr()) } != 0 {
             return None;
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: all-zero bytes are a valid `stat` record, so the zeroed record is initialized whether or not the call wrote to it.
         let found = unsafe { found.assume_init() };
         // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -3076,7 +3332,7 @@ pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, Stri
 const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
 
 /// `taken` uses close-on-exec duplicates for the [`Step`] and leaves `go` and `ready` open.
-fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
+pub(crate) fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     let copied = |fd: i32| {
         // SAFETY: `F_DUPFD_CLOEXEC` takes only the descriptor, command and lowest-number arguments.
         let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
@@ -3111,7 +3367,7 @@ fn free_pages(count: &Path) -> Option<u64> {
 /// `free_pages_of` reads `count` only through a sysfs descriptor on the same mount as `sys`.
 pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
     let sysfs = |file: &File| on(file, libc::SYSFS_MAGIC);
-    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs)?;
+    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs).ok()??;
     let count = String::from_utf8(bytes).ok()?;
     let count = count.trim();
     let canonical = count == "0" || !count.starts_with('0');
@@ -3119,10 +3375,13 @@ pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
     (canonical && digits).then(|| count.parse().ok()).flatten()
 }
 
-/// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
+/// All counts use 2 MiB pages. The rounded-up arena page count and `owners`, the pages of the owners' arenas, must together fit `share`. The arena's pages and `near`, those of the owners' on the same nodes, must fit the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
 pub(crate) fn hugepaged(
     share: Option<u64>,
-    pools: Result<crate::storage::ValidatedBufferConfig, String>,
+    (pools, (owners, near)): (
+        Result<crate::storage::ValidatedBufferConfig, String>,
+        (u64, u64),
+    ),
     free: impl Fn(&Path) -> Option<u64>,
 ) -> Result<Option<serde_json::Value>, String> {
     let Some(share) = share else {
@@ -3130,9 +3389,16 @@ pub(crate) fn hugepaged(
     };
     let pools = pools.map_err(|why| format!("hugepages: {why}"))?;
     let arena = arena_pages(&pools);
-    if arena > share {
+    let (all, takes) = match owners {
+        0 => (arena, "the arena takes"),
+        owners => (
+            arena.saturating_add(owners),
+            "the command's arena and its owners' take",
+        ),
+    };
+    if all > share {
         return Err(format!(
-            "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
+            "hugepages: {takes} {all} pages of 2 MiB, above the share of {share}"
         ));
     }
     let unread = "hugepages: the count of free pages of 2 MiB is unread";
@@ -3151,9 +3417,16 @@ pub(crate) fn hugepaged(
         bound = bound.saturating_add(free);
         named.push(node.to_string());
     }
-    if bound < arena {
+    let (all, take) = match near {
+        0 => (arena, "the arena takes"),
+        near => (
+            arena.saturating_add(near),
+            "the command's arena and its owner's take",
+        ),
+    };
+    if bound < all {
         return Err(format!(
-            "hugepages: {bound} free pages of 2 MiB on the arena's nodes ({}), fewer than the {arena} the arena takes",
+            "hugepages: {bound} free pages of 2 MiB on the arena's nodes ({}), fewer than the {all} {take}",
             named.join(",")
         ));
     }
@@ -3181,6 +3454,42 @@ pub(crate) fn generator(
     clock: Clock<'_>,
 ) -> serde_json::Value {
     generated(samples, buffer_bytes, seed, clock, Pattern::matches)
+}
+
+pub(crate) fn generator_timed(samples: &Samples) -> serde_json::Value {
+    let null = serde_json::Value::Null;
+    let Some(saturation) = samples.spanned("saturation") else {
+        return null;
+    };
+    let span_us = saturation.end_us.saturating_sub(saturation.begin_us);
+    let hit_bytes = saturation.hit_bytes;
+    let (Some(compared_bytes), Some(compare_ns)) =
+        (saturation.compared_bytes, samples.compare_ns())
+    else {
+        return null;
+    };
+    if span_us == 0 || hit_bytes == u64::MAX {
+        return null;
+    }
+    let wide = |value: u64| u128::from(value);
+    let pattern_ns = match compared_bytes {
+        0 => 0,
+        bytes => (wide(compare_ns) * wide(PATTERN_BYTES as u64)).div_ceil(wide(bytes)),
+    };
+    let Ok(pattern_us) = u64::try_from(pattern_ns.div_ceil(1_000).max(1)) else {
+        return null;
+    };
+    match share_ppm(compared_bytes, pattern_us, span_us) {
+        Some(share_ppm) => serde_json::json!({
+            "pattern_bytes": PATTERN_BYTES,
+            "pattern_us": pattern_us,
+            "hit_bytes": hit_bytes,
+            "compared_bytes": compared_bytes,
+            "span_us": span_us,
+            "share_ppm": share_ppm,
+        }),
+        None => null,
+    }
 }
 
 pub(crate) fn generated(
@@ -3234,6 +3543,274 @@ pub(crate) fn generated(
             "share_ppm": share_ppm,
         }),
         None => null,
+    }
+}
+
+pub(crate) const SEALED_WHOLE: &str = "whole beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the whole compare";
+
+pub(crate) const SEALED_FIVE: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from a run of five phases";
+
+pub(crate) const FILLS: &str = "FILLS_IN_FLIGHT";
+
+pub(crate) const GETS: &str = "GETS_IN_FLIGHT";
+
+pub(crate) const FILLS_RULE: &str = "the word plan, or a whole number of digits alone, 1 to 1024";
+
+pub(crate) const SEALED_GETS: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from requests under the workload's one count, rates.concurrency";
+
+pub(crate) const PLANNED: &str = "a count beside a shape record or a workload of a kind the product selects no shape for: the word plan reads the host's plan for the workload's kind";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Count(u32),
+    Plan,
+}
+
+impl Asked {
+    pub(crate) fn word(self) -> String {
+        match self {
+            Self::Count(count) => count.to_string(),
+            Self::Plan => "plan".to_owned(),
+        }
+    }
+
+    pub(crate) fn count(self, name: &str, planned: Option<u32>) -> Result<u32, String> {
+        match self {
+            Self::Count(count) => Ok(count),
+            Self::Plan => planned
+                .filter(|&count| count > 0)
+                .ok_or_else(|| Reader::refused(name, "plan", PLANNED)),
+        }
+    }
+}
+
+pub(crate) const SEALED_FILLS: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from fills at the workload's rates.concurrency";
+
+pub(crate) const FILLS_SHAPED: &str =
+    "a count beside a shape record or a workload of a kind the product selects a shape for";
+
+pub(crate) fn paced(record: Record, kind: &str, clock: Provider) -> Record {
+    match clock {
+        Provider::Segment => record.shared(binding::share(kind)),
+        Provider::Scripted => record,
+    }
+}
+
+pub(crate) fn fills_of(
+    word: Option<u32>,
+    class: &str,
+    slots: u32,
+    puts: Option<u32>,
+) -> Result<Option<u32>, String> {
+    match (word, puts) {
+        (Some(fills), Some(puts)) if fills > puts => {
+            let rule = format!(
+                "a count at or below the {puts} PUTs that the host's plan admits for the workload's kind"
+            );
+            Err(Reader::refused(FILLS, &fills.to_string(), &rule))
+        }
+        (Some(fills), _) => Ok(Some(fills)),
+        (None, Some(puts)) if class == "characterization" && (1..slots).contains(&puts) => {
+            Ok(Some(puts))
+        }
+        (None, _) => Ok(None),
+    }
+}
+
+pub(crate) fn fills_named(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Asked>, String> {
+    asked(var, FILLS)
+}
+
+pub(crate) fn gets_named(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Asked>, String> {
+    asked(var, GETS)
+}
+
+fn asked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<Asked>, String> {
+    let Some(word) = Reader(var).set(name)? else {
+        return Ok(None);
+    };
+    if word == "plan" {
+        return Ok(Some(Asked::Plan));
+    }
+    let plain = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    let count = plain.then(|| word.parse::<u32>().ok()).flatten();
+    let count = count.filter(|count| (1..=super::inputs::CONCURRENCY_MAX).contains(count));
+    count
+        .map(|count| Some(Asked::Count(count)))
+        .ok_or_else(|| Reader::refused(name, &word, FILLS_RULE))
+}
+
+pub(crate) fn apart(
+    plan: &mut Plan,
+    (gets, fills): (Option<Asked>, Option<Asked>),
+    class: &str,
+    (planned_gets, puts): (Option<u32>, Option<u32>),
+) -> Result<(), String> {
+    let slots = plan.shape.concurrency;
+    let stated = fills.map(|fills| fills.count(FILLS, puts)).transpose()?;
+    plan.fills = fills_of(stated, class, slots, puts)?;
+    let asked = gets
+        .map(|gets| gets.count(GETS, planned_gets))
+        .transpose()?;
+    let (name, word) = match (gets, fills) {
+        (None, None) => return Ok(()),
+        (Some(gets), _) => (GETS, gets.word()),
+        (None, Some(fills)) => (FILLS, fills.word()),
+    };
+    let Some(record) = plan.shape.record.as_ref() else {
+        return match gets {
+            Some(gets) => Err(Reader::refused(GETS, &gets.word(), FILLS_SHAPED)),
+            None => Ok(()),
+        };
+    };
+    let (hits, filling) = (asked.unwrap_or(slots), plan.fills.unwrap_or(slots));
+    let read_ops = record.values().read_ops;
+    if asked.is_some() && hits > read_ops {
+        let rule = format!("a count at or below the {read_ops} read operations of the run's shape");
+        return Err(Reader::refused(GETS, &hits.to_string(), &rule));
+    }
+    let limit = super::owner::lease_limit(hits.max(filling) as usize);
+    let held = (hits as usize).saturating_add((filling as usize).saturating_mul(2));
+    if held > limit {
+        let rule = format!(
+            "counts whose requests in flight hold at most the {limit} lease credits of the tenure's storage, twice the larger count and 16: {hits} gets hold one each and {filling} fills two each, {held} together"
+        );
+        return Err(Reader::refused(name, &word, &rule));
+    }
+    plan.shape.record = Some(record.hitting(hits));
+    Ok(())
+}
+
+/// `fills_held` admits a plan whose `fills` is `None`. For `Some(count)` it requires a shape record on the plan, `count` fills of the largest class within `STAGED_LIMIT` bytes, and `Shape::admitted` to pass on the shape [`Plan::storing`] returns.
+///
+/// # Errors
+///
+/// Each refusal identifies the `FILLS` setting, the requested count, and the failed rule.
+pub(crate) fn fills_held(plan: &Plan) -> Result<(), String> {
+    let Some(fills) = plan.fills else {
+        return Ok(());
+    };
+    let refused = |rule: &str| Reader::refused(FILLS, &fills.to_string(), rule);
+    if plan.shape.record.is_none() {
+        return Err(refused(FILLS_SHAPED));
+    }
+    let sizes = plan.shape.classes.iter().map(Class::staged);
+    if let Some(largest) = super::ops::overstaged(fills as usize, sizes) {
+        let bound = super::ops::STAGED_LIMIT;
+        return Err(refused(&format!(
+            "a count whose fills of {largest} bytes stage at most the owner's bound of {bound} bytes together"
+        )));
+    }
+    let sized = plan.storing().admitted();
+    sized.map(drop).map_err(|why| {
+        refused(&format!(
+            "a count whose fills the tenure's storage holds: {why}"
+        ))
+    })
+}
+
+pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edges compare";
+
+pub(crate) const POOL_UNREAD: &str = "pool: no reading of MemAvailable in /proc/meminfo ahead of the draw of the bodies of the edges compare";
+
+pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
+
+/// Runs that supply sealed-row values require a trusted reading from the shipped clock provider before the first device command.
+///
+/// # Errors
+///
+/// If `class` differs from `characterization` and `clocks.ahead()` fails, `clock_ahead` returns a `KESTRIKE_CELL_CLOCK` error with the cause.
+pub(crate) fn clock_ahead(class: &str, clocks: &Clocks) -> Result<(), String> {
+    if class == "characterization" {
+        return Ok(());
+    }
+    clocks.ahead().map_err(|cause| {
+        let rule = format!(
+            "a provider whose reading ahead of the load is trusted, since a run of the class {class} gives a sealed row its values: the reader gave {cause}"
+        );
+        Reader::refused(super::clocked::VARIABLE, "segment", &rule)
+    })
+}
+
+pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
+    if class == "characterization" || clock != "segment-untrusted" {
+        return Ok(());
+    }
+    let cause = cause.unwrap_or("unread");
+    Err(format!(
+        "clock segment-untrusted ({cause}): a run of the class {class} gives a sealed row its values, and a MEASURE line states no clock"
+    ))
+}
+
+pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
+    match mismatched {
+        0 => Ok(Vec::new()),
+        gets => Err(format!("{gets} gets ended mismatched")),
+    }
+}
+
+pub(crate) fn pooled(
+    compare: Compare,
+    seed: u64,
+    plan: &Plan,
+    run: usize,
+) -> Result<Option<Pool>, String> {
+    pooled_within(compare, seed, plan, run, &mem_available)
+}
+
+pub(crate) fn mem_available() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    available_in(&text)
+}
+
+pub(crate) fn available_in(meminfo: &str) -> Option<u64> {
+    let mut lines = meminfo
+        .lines()
+        .filter_map(|line| line.strip_prefix("MemAvailable:"));
+    let (line, None) = (lines.next()?, lines.next()) else {
+        return None;
+    };
+    let digits = line.trim_start().strip_suffix(" kB")?;
+    let plain = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    let kilobytes = plain.then(|| digits.parse::<u64>().ok()).flatten()?;
+    kilobytes.checked_mul(1024)
+}
+
+pub(crate) fn pooled_within(
+    compare: Compare,
+    seed: u64,
+    plan: &Plan,
+    run: usize,
+    available: &dyn Fn() -> Option<u64>,
+) -> Result<Option<Pool>, String> {
+    match compare {
+        Compare::Whole => Ok(None),
+        Compare::Edges => {
+            let longest = plan.shape.largest()?;
+            let shortest = plan.shape.classes.iter().map(Class::staged).min();
+            if shortest.is_some_and(|shortest| shortest < 2 * super::ops::BLOCK) {
+                return Err(POOL_SHORT.to_owned());
+            }
+            let bytes = Pool::bytes(longest, run).ok_or(POOL_REFUSED)?;
+            match available() {
+                Some(free) if free >= bytes as u64 => {}
+                Some(free) => {
+                    return Err(format!(
+                        "pool: the bodies of the edges compare take {bytes} bytes of memory and MemAvailable reads {free}"
+                    ));
+                }
+                None => return Err(POOL_UNREAD.to_owned()),
+            }
+            let pool = Pool::drawn(seed, longest, run).ok_or(POOL_REFUSED)?;
+            Ok(Some(pool))
+        }
     }
 }
 
@@ -3292,6 +3869,12 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         executable_sha256,
         tools,
         shape,
+        compare,
+        arrival,
+        end,
+        clock,
+        journal,
+        rated,
         cpus,
         mut step,
         hugepages,
@@ -3302,6 +3885,8 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
+    let late = Box::new(move || !inside(clock_us(), limit_us));
+    let clocks = Clocks::under(clock, late).rated(rated);
     let host = Host::system();
     if let Some(handed) = inputs.step {
         // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.
@@ -3316,6 +3901,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Err(status) => return status,
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
+    if let Err(reason) = clock_ahead(&inputs.class, &clocks) {
+        return usage(&reason);
+    }
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
@@ -3339,6 +3927,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         }
     };
     let mut cycle = Some(cycle);
+    let (mut pool_bytes, mut arrived) = (None, None);
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -3398,8 +3987,15 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
-                let budget = binding::attach_budget(&workload.kind);
-                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
+                let budget = budget_of(&plan.shape, &workload.kind);
+                super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)
+                    .map_err(Untenured::refused)?;
+                fills_held(&plan).map_err(Untenured::refused)?;
+                let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
+                    .map_err(Untenured::refused)?;
+                pool_bytes = pool.as_ref().map(Pool::run_bytes);
+                let stride = super::owner::BUFFER_BYTES as usize;
+                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
                     .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
@@ -3414,21 +4010,28 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
-                    let ran = gated(
-                        bench.under(budget),
+                    let ran = gated_pooled(
+                        bench.under(budget).bounded(),
                         &inputs.state,
                         &plan,
                         tape,
                         clock_us,
                         step.as_mut(),
+                        (pool.as_ref(), end, Some(&clocks)),
                     );
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
-                    *generated = generator(&ran.samples, buffer, seed, clock);
+                    *generated = match pool.as_ref() {
+                        None => generator(&ran.samples, buffer, seed, clock),
+                        Some(_) => generator_timed(&ran.samples),
+                    };
                     ran
                 };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
-                tenures(&of, &mut provenance.io, &mut custody, run, last)
+                let ran = tenures(&of, &mut provenance.io, &mut custody, run, last);
+                let arrival = pool.as_ref().and_then(|pool| pool.arrival.as_ref());
+                arrived = arrival.map(Arrival::record);
+                ran
             });
             concluded(ran, || {
                 release(&device.serial, Some(&binding), &*binder, || limit_us)
@@ -3443,6 +4046,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     provenance.samples_sha256 = digest;
+    let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());
     let ran = ran.map(shed);
     provenance.load_end = load();
     provenance.limit_reached = !inside(clock_us(), limit_us);
@@ -3450,6 +4054,11 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;
+            if end == End::Saturation {
+                binding::state_held(sealing.as_ref(), &inputs.state)?;
+                return short_held(mismatched);
+            }
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
             let samples = copy.as_ref().map_err(Clone::clone)?.path();
@@ -3466,6 +4075,26 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         released,
         judge,
         provenance,
+        Attached {
+            compare: compare.word(),
+            end,
+            clock: clocks.word(),
+            clock_cause: clocks.cause(),
+            shape_selected: clocks.selected(),
+            compared: clocks.compared(),
+            notes: clocks.notes(),
+            serving: binding::serving_member(),
+            pool_bytes,
+            concurrency: Some(plan.shape.concurrency),
+            fills_in_flight: Some(plan.fills.unwrap_or(plan.shape.concurrency)),
+            gets_in_flight: plan.shape.values().gets,
+            journal,
+            bodies: (
+                arrival.map_or(arrival::Word::Whole, |_| arrival::Word::Fragments),
+                arrived,
+            ),
+            recovery_share: plan.shape.recovery_share().ok(),
+        },
     );
     let locked = sealing.is_some();
     drop(copy);
@@ -3495,6 +4124,11 @@ fn measure() {
 
 pub(crate) fn run() -> ! {
     super::said::entered();
+    super::binding::head_form! {
+        if let Err(why) = super::counted::ahead(&|name| std::env::var_os(name)) {
+            std::process::exit(usage(&why));
+        }
+    }
     // SAFETY: If `KESTRIKE_CELL_STEP` is set, the starter transfers sole ownership of the two descriptors it names to this process. `run` calls `command` once and exits.
     let exit = unsafe { command(&|name| std::env::var_os(name), &ebs) };
     std::process::exit(exit);

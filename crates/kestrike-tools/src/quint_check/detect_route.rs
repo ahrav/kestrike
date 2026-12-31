@@ -25,7 +25,8 @@ pub const BOUND: &str = "7";
 
 /// `WITNESS_REPLAY` binds the witness traces of `WITNESS_FIXTURES`. `detect-replay` and
 /// `route-replay` both bind the whole declaration of `FIXTURES`, the traces of both models; each
-/// counts the steps of its own model's traces and runs its own family's replay test.
+/// counts the steps of its own model's traces, runs its own family's replay test and lists the
+/// other family's model behind its own inputs.
 const WITNESS_REPLAY_TEST: &str =
     "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay";
 const WITNESS_FIXTURES: &str = "crates/kestrike/src/failover/detect_witness_fixtures";
@@ -355,7 +356,81 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     cases.extend(temporal()?);
     cases.extend(mutants()?);
     cases.extend(after_prefixes()?);
+    cases.extend(held_observer()?);
     Ok(cases)
+}
+
+const HEARING_RULE: &str = r#"else if (not(e.healthy)) "ObserverUnhealthy""#;
+const CLOCK_RULE: &str =
+    r#"else if (not(e.clock) or e.clockAge > 3 or e.clockAge < 0) "ClockUntrusted""#;
+const QUORUM_RULE: &str = r#"else if (e.dead < 2 or not(e.distinct)) "Quorum""#;
+const BRAKE_RULE: &str =
+    "pure def braked(e: Evidence): bool = e.declarations + (if (e.held) 1 else 0) >= 3";
+
+fn held_observer() -> Result<Vec<Case>, Refusal> {
+    let probed = owned(&[&DECLARED[..], &[r#"probe("a")"#, r#"probe("b")"#]].concat());
+    let silent = |fields: &str| [owned(&PROBED), vec![nominate(fields)]].concat();
+    let declared = |fields: &str| [probed.clone(), vec![nominate(fields)]].concat();
+    let one_vote = [
+        owned(&SUSPECT),
+        vec![
+            r#"probe("a")"#.to_owned(),
+            nominate("held: true, dead: 1, answers: 1"),
+        ],
+    ]
+    .concat();
+    let one_class = "held: true, declaredVotes: true, second: false";
+    let braked = "held: true, declarations: 2, declaredVotes: true, second: false";
+    let reach = |witness: &str, recipe: Vec<String>| {
+        let mut f = forms::reach("detect", witness)?.fields().clone();
+        let len = recipe.len();
+        f.recipe = recipe;
+        Ok::<_, Refusal>(bounded(f, len + 1))
+    };
+    let mutant = |name: &str, invariant: &str, recipe: Vec<String>, mutation: (&str, &str)| {
+        let len = recipe.len();
+        let f = CaseFields {
+            invariant: Some(invariant.into()),
+            expected: Expected::Violation,
+            recipe,
+            mutations: pairs(&[mutation]),
+            ..fields("detect", format!("detect-mutant-{name}"))
+        };
+        bounded(f, len + 1)
+    };
+    let rows = [
+        reach("witnessHeldNominatesSilent", silent("held: true"))?,
+        reach("witnessHeldNominatesDeclared", declared(one_class))?,
+        reach("witnessBrakedByOwnDeclaration", declared(braked))?,
+        mutant(
+            "suspecting-observer-nominates",
+            "NominationNeedsHearing",
+            silent("held: true, healthy: false"),
+            (HEARING_RULE, r#"else if (false) "ObserverUnhealthy""#),
+        ),
+        mutant(
+            "untrusted-clock-nominates",
+            "NominationNeedsTrustedClock",
+            silent("held: true, clock: false"),
+            (CLOCK_RULE, r#"else if (false) "ClockUntrusted""#),
+        ),
+        mutant(
+            "one-vote-nominates",
+            "NominationNeedsQuorum",
+            one_vote,
+            (QUORUM_RULE, r#"else if (e.dead < 1) "Quorum""#),
+        ),
+        mutant(
+            "brake-ignores-the-observer",
+            "BrakedDeclarationNeedsSecondClass",
+            declared(braked),
+            (
+                BRAKE_RULE,
+                "pure def braked(e: Evidence): bool = e.declarations >= 3",
+            ),
+        ),
+    ];
+    rows.into_iter().map(Case::try_from).collect()
 }
 
 fn temporal() -> Result<Vec<Case>, Refusal> {
@@ -599,7 +674,7 @@ pub(crate) fn trace_case(family: &str, recipe: &[&str]) -> String {
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let family = &case.fields().family;
     let bindings = format!("BOUND = {}", forms::setting(case, "BOUND", BOUND));
-    forms::instance_as(
+    let mut texts = forms::instance_as(
         case,
         source,
         family,
@@ -607,7 +682,20 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         &bindings,
         fixtures::case::grouped,
         super::dispatch::read_model,
-    )
+    )?;
+    // A replay's result rests on each model that a trace it binds names, since the committed
+    // traces are held to those models' digests. So a replay lists each such model, whole, behind
+    // its own inputs.
+    if case.fields().command == Command::Replay {
+        let declared = declaration(case)?;
+        for model in declared.traces().iter().map(Trace::model) {
+            if texts.iter().all(|(file, _)| file != model) {
+                let text = super::dispatch::read_model(&forms::pure_joined(source, model))?;
+                texts.push((model.to_owned(), text));
+            }
+        }
+    }
+    Ok(texts)
 }
 
 fn set(value: &Option<String>) -> Option<String> {
@@ -681,20 +769,19 @@ fn command(
         )));
     };
     let step = passed(f);
-    let mut argv = forms::verify_argv(
+    let verify = if temporal.is_some() {
+        forms::temporal_argv
+    } else {
+        forms::verify_argv
+    };
+    Ok(verify(
         quint,
         directory,
         port,
         "coreCase",
         &property,
         step.as_deref(),
-    );
-    if temporal.is_some()
-        && let Some(flag) = argv.iter_mut().skip(1).find(|arg| *arg == "--invariant")
-    {
-        *flag = "--temporal".into();
-    }
-    Ok(argv)
+    ))
 }
 
 fn declaration(case: &Case) -> Result<Declaration, Refusal> {

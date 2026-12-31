@@ -243,6 +243,10 @@ pub(crate) struct FillControl {
     pub next_serial: NextFillSerial,
     /// The record the next service pass examines first.
     pub cursor: AtomicUsize,
+    /// Every occupied record lies below `top`.
+    pub top: AtomicUsize,
+    /// Every record below `free` is occupied.
+    pub free: AtomicUsize,
 }
 
 /// One shard's fixed custody record: the fill record, attempt serial, candidate, incumbent and phase of the publication in custody, or none.
@@ -325,6 +329,34 @@ impl RootImage {
         reader_limit: usize,
         fills: &[usize],
     ) -> Result<Self, ControlLayoutOverflow> {
+        let mut tables = Vec::with_capacity(fills.len());
+        let image = Self::laid(page_size, reader_limit, fills, |table| tables.push(table))?;
+        Ok(Self {
+            fills: tables.into_boxed_slice(),
+            ..image
+        })
+    }
+
+    /// `extent_of` returns the page-rounded extent that [`RootImage::layout`] computes for the same arguments,
+    /// using stack storage alone.
+    ///
+    /// # Errors
+    ///
+    /// `extent_of` returns `ControlLayoutOverflow` if the page-rounded extent is unrepresentable.
+    pub(crate) fn extent_of(
+        page_size: usize,
+        reader_limit: usize,
+        fills: &[usize],
+    ) -> Result<usize, ControlLayoutOverflow> {
+        Self::laid(page_size, reader_limit, fills, |_| {}).map(|image| image.extent)
+    }
+
+    fn laid(
+        page_size: usize,
+        reader_limit: usize,
+        fills: &[usize],
+        mut table: impl FnMut(Option<FillImage>),
+    ) -> Result<Self, ControlLayoutOverflow> {
         let mut layout = ControlLayout::new();
         let descriptor = layout.field::<RootDescriptor>(1)?;
         let closed = layout.field::<AtomicBool>(1)?;
@@ -337,13 +369,14 @@ impl RootImage {
         let maintenance = layout.field::<Gate>(1)?;
         let grace = layout.field::<GraceCursor>(1)?;
         let registrations = layout.field::<RegistrationRecord>(reader_limit)?;
-        let mut tables = Vec::with_capacity(fills.len());
+        let mut any_fills = false;
         for &records in fills {
             if records == 0 {
-                tables.push(None);
+                table(None);
                 continue;
             }
-            tables.push(Some(FillImage {
+            any_fills = true;
+            table(Some(FillImage {
                 control: layout.field::<FillControl>(1)?,
                 custody: layout.field::<FillCustody>(1)?,
                 states: layout.field::<AtomicU64>(records)?,
@@ -366,8 +399,8 @@ impl RootImage {
             maintenance,
             grace,
             registrations,
-            any_fills: tables.iter().any(Option::is_some),
-            fills: tables.into_boxed_slice(),
+            any_fills,
+            fills: Box::default(),
             extent: layout.extent(page_size)?,
         })
     }
@@ -463,7 +496,8 @@ pub(crate) struct PoolImage {
     pub retired_limit: u64,
     pub apart_limit: u64,
     pub read_limit: u64,
-    pub holder_rights: usize,
+    pub holder_rights: u32,
+    pub kept_bytes: super::kept::KeptBytes,
 }
 
 impl PoolImage {
@@ -503,8 +537,11 @@ impl PoolImage {
             read_limit: volume
                 .maintenance
                 .map_or(u64::MAX, |marks| marks.read_units),
-            holder_rights: config.object_rights()
-                - volume.maintenance.map_or(0, |marks| marks.spare_rights),
+            holder_rights: u32::try_from(
+                config.object_rights() - volume.maintenance.map_or(0, |marks| marks.spare_rights),
+            )
+            .map_err(|_| ControlLayoutOverflow)?,
+            kept_bytes: volume.kept_bytes,
         })
     }
 

@@ -92,6 +92,10 @@ impl Store for Held {
     fn namespace(&self) -> Namespace {
         Namespace::new([1; 16]).unwrap()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 struct Unmarked;
@@ -448,6 +452,24 @@ fn an_unsendable_create_is_unknown_before_any_request() {
 
 /// `admits` reports layout refusals locally using the adapter's `VolumeSpec`, which `create` checks before
 /// sending a request.
+/// The rates a spec states for its volumes, worked by hand from the two
+/// figures `io2` provisions: 0.256 MiB a second for each provisioned IOPS,
+/// 268,435.456 bytes, and at most 4,000 MiB a second, 4,194,304,000 bytes.
+/// 100 IOPS give 26,843,545 bytes with the fraction dropped and 3,000 give
+/// 805,306,368; 15,625 give the most exactly, and 16,000 and 256,000 stay
+/// there. A rate with no most would state 68,719,476,736 bytes for 256,000
+/// IOPS, 16 times what the volume completes.
+#[test]
+fn a_spec_states_the_two_rates_io2_provisions_for_its_iops() {
+    let rates = |iops: u32| VolumeSpec { iops, ..spec() }.rates();
+    assert_eq!(rates(100), (100, 26_843_545));
+    assert_eq!(rates(3_000), (3_000, 805_306_368));
+    assert_eq!(rates(15_624), (15_624, 4_194_035_564));
+    assert_eq!(rates(15_625), (15_625, 4_194_304_000));
+    assert_eq!(rates(16_000), (16_000, 4_194_304_000));
+    assert_eq!(rates(256_000), (256_000, 4_194_304_000));
+}
+
 #[test]
 fn admits_reports_the_refusal_of_a_layout_the_volume_spec_does_not_hold() {
     use kestrike::failover::records::LayoutRefusal;
@@ -2258,16 +2280,23 @@ fn the_adapter_builds_only_for_its_zone_and_an_io2_spec_and_creates_only_a_layou
         iops: 4_000,
         kms_key: None,
     };
-    let mut adapter = VolumeActions::new(offline("us-east-1"), &bounds, four).unwrap();
-    for units in [(4 << 18) - 1, 4 << 18] {
+    // A volume of 4 GiB holds 4 << 18 units, and a layout fits it with two payload units left.
+    for (units, sends) in [(4 << 18, 0), ((4 << 18) - 1, 0), ((4 << 18) - 2, 1)] {
+        let replay = Replay::new([ok(&fixture("create-volume.xml"))]);
+        let mut adapter = actions_with(client(replay.clone(), "fake", DEADLINE), four.clone());
         let layout = Layout {
             units,
             slots: 3,
             slot_units: 3,
             entries: 64,
         };
-        let refused = adapter.create(TOKEN, layout);
-        assert_eq!(refused, Err(CreateError::Unknown), "{units} units");
+        let created = adapter.create(TOKEN, layout);
+        let expected = match sends {
+            0 => Err(CreateError::Unknown),
+            _ => Ok(VolumeId::new(CREATED).unwrap()),
+        };
+        assert_eq!(created, expected, "{units} units");
+        assert_eq!(replay.count(), sends, "{units} units");
     }
 }
 

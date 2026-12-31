@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
@@ -20,8 +20,8 @@ use super::super::cell::owner::{CellRig, ENGINE_BUDGET, FORM, MARKED, Opened, Re
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, endpoint,
-    receive_buffers, records, tenure,
+    Admitting, Attacher, BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Stored, Tenured,
+    admitted, boot_clock, boot_ticks, endpoint, receive_buffers, records, tenure,
 };
 use super::sizing::{self, Pattern, Wide};
 use crate::bind::FreshRecords;
@@ -29,14 +29,16 @@ use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
 use crate::failover::poll::Holder;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{
+    AttachmentEvent, EventKind, Host, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::storage::device::sim::SimDisk;
 use crate::storage::gate_fixture::{self, Control, Reserving, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::{
-    BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation, PoolKind,
-    Refusal, ReservationLimits, ServingAuthority,
+    BootClock, BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation,
+    PoolKind, Refusal, ReservationLimits, ServingAuthority, ServingClock,
 };
 
 thread_local! {
@@ -127,6 +129,31 @@ impl Doubled {
             at_connect: None,
         }
     }
+
+    /// A double whose drivers state `limits`.
+    pub(super) fn limited(limits: ReservationLimits) -> Self {
+        Self {
+            limits,
+            ..Self::new()
+        }
+    }
+
+    /// The double of a rig whose driver's stop is never proven.
+    pub(super) fn unproven_at_stop() -> Self {
+        Self {
+            unstopped: Unstopped::AtStop,
+            ..Self::new()
+        }
+    }
+
+    /// A double over this one's registry whose stop reads as this one's.
+    pub(super) fn again(&self) -> Self {
+        Self {
+            registry: Rc::clone(&self.registry),
+            unstopped: self.unstopped,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -161,6 +188,16 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
         }
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
+    }
+
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
         Ok(())
     }
@@ -177,8 +214,9 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
         let bytes = capped.geometry().capacity;
         let issued = self.pinned.unwrap_or(pair);
-        let doubled =
-            reserving_as(capped.into_inner(), &self.registry, issued, 1).with_limits(self.limits);
+        let doubled = reserving_as(capped.into_inner(), &self.registry, issued, 1)
+            .with_limits(self.limits)
+            .with_medium_open();
         Capped::new(doubled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
     }
 
@@ -214,6 +252,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     Wide {
         shape,
         width: shape.concurrency,
+        cut: None,
     }
 }
 
@@ -294,6 +333,7 @@ pub(super) struct Run<'r> {
     pub(super) limit_s: u64,
     pub(super) opened: &'r dyn Fn(&Setup),
     pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
+    pub(super) serving_clock: &'r dyn Fn() -> Box<dyn ServingClock>,
     pub(super) timed: bool,
     pub(super) time: crate::host::time_namespace::Source<'r>,
     pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
@@ -313,11 +353,93 @@ pub(super) struct Run<'r> {
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
     pub(super) successor: Option<&'r super::successor::Taking>,
+    /// The tenure runs its store lane and its recovery helpers on threads of their own, as a cell's owner does.
+    pub(super) threaded: bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
 pub(super) const KEYS: u64 = 12;
 pub(super) const LIMIT_S: u64 = 60;
+
+/// The largest advance between two consecutive readings of a clock under [`Pace`], in microseconds.
+pub(super) const PACE_US: u64 = 10_000;
+
+/// [`Pace::read`] returns `clock` on the first call. Each later call adds the capped advance to the previous
+/// reading, saturating at `u64::MAX`. One thread calls `read`. [`Pace::spent`] returns the saturating sum of the
+/// capped advances and the advance of `clock` since the last `read`, and 0 ahead of the first `read`. A concurrent
+/// call to `spent` can observe `last` and `counted` from different stages of a `read`.
+#[derive(Default)]
+pub(super) struct Pace {
+    begun: AtomicBool,
+    first: AtomicU64,
+    last: AtomicU64,
+    counted: AtomicU64,
+}
+
+impl Pace {
+    pub(super) fn read(&self, clock: u64, cap: u64) -> u64 {
+        if !self.begun.load(Ordering::Acquire) {
+            self.first.store(clock, Ordering::Release);
+            self.last.store(clock, Ordering::Release);
+            // The release store to `begun` publishes the initialized `last` to a `spent` whose acquire load reads `true`.
+            self.begun.store(true, Ordering::Release);
+        }
+        let was = self.last.swap(clock, Ordering::AcqRel);
+        let counted = self.counted.load(Ordering::Acquire);
+        let counted = counted.saturating_add(clock.saturating_sub(was).min(cap));
+        self.counted.store(counted, Ordering::Release);
+        (self.first.load(Ordering::Acquire)).saturating_add(counted)
+    }
+
+    pub(super) fn spent(&self, clock: u64) -> u64 {
+        if !self.begun.load(Ordering::Acquire) {
+            return 0;
+        }
+        let since = clock.saturating_sub(self.last.load(Ordering::Acquire));
+        (self.counted.load(Ordering::Acquire)).saturating_add(since)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Paced {
+    boot: BootClock,
+    pace: Pace,
+}
+
+impl Paced {
+    pub(super) fn open() -> Box<dyn ServingClock> {
+        Box::new(Self::default())
+    }
+
+    fn paced(&self, boot: u64) -> u64 {
+        self.pace.read(boot, PACE_US)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PacedTicks(Pace);
+
+impl PacedTicks {
+    pub(super) fn read(&self) -> Option<u64> {
+        boot_ticks().map(|boot| self.0.read(boot, PACE_US * 1_000))
+    }
+
+    pub(super) fn spent(&self) -> Duration {
+        boot_ticks().map_or(Duration::MAX, |boot| {
+            Duration::from_nanos(self.0.spent(boot))
+        })
+    }
+}
+
+impl ServingClock for Paced {
+    fn now_us(&self) -> Option<u64> {
+        self.boot.now_us().map(|boot| self.paced(boot))
+    }
+
+    fn clear_suspend(&mut self) {
+        self.boot.clear_suspend();
+    }
+}
 
 impl Run<'_> {
     pub(super) fn of(ordinal: u64) -> Self {
@@ -332,6 +454,7 @@ impl Run<'_> {
             limit_s: LIMIT_S,
             opened: &|_| {},
             ticks_ns: &boot_ticks,
+            serving_clock: &boot_clock,
             timed: true,
             time: crate::host::time_namespace::Source::INITIAL,
             clock_us: &super::super::cell::measure::clock_us,
@@ -348,6 +471,7 @@ impl Run<'_> {
             intake: &|| true,
             endings: None,
             successor: None,
+            threaded: false,
         }
     }
 }
@@ -378,13 +502,23 @@ where
     let wide = Wide {
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
+        cut: None,
     };
-    let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    let _inline = (!run.threaded).then(|| Flag::set(&crate::storage::INLINE_RECOVERY));
+    // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
+    // and the whole span since the last call.
+    let (started, turned) = (Instant::now(), Pace::default());
+    let at_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    turned.read(0, PACE_US);
+    let turn = run.ticks_ns;
+    let ticks = || {
+        turned.read(at_us(), PACE_US);
+        turn()
+    };
     let tenured = std::thread::scope(|threads| {
         threads.spawn(|| {
-            let started = Instant::now();
             while !done.load(Ordering::Acquire) {
-                if started.elapsed() > WATCHDOG {
+                if Duration::from_micros(turned.spent(at_us())) > WATCHDOG {
                     fired.store(true, Ordering::Release);
                     requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
@@ -413,7 +547,8 @@ where
                 ceiling_ns: run.ceiling_ns,
                 opened: &opened,
                 intake: run.intake,
-                ticks_ns: run.ticks_ns,
+                ticks_ns: &ticks,
+                serving_clock: run.serving_clock,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
                 time: &run.time,
@@ -530,6 +665,189 @@ fn seeded_with(
 }
 
 #[test]
+fn a_paced_reading_adds_the_boot_clock_s_advance_up_to_the_pace() {
+    let clock = Paced::default();
+    let start = 5_000_000;
+    assert_eq!(clock.paced(start), start, "the first reading");
+    assert_eq!(clock.paced(start + 400), start + 400, "below the pace");
+    let even = start + 400 + PACE_US;
+    assert_eq!(clock.paced(even), even, "an advance of the pace");
+    let stalled = even + 1_100_000;
+    assert_eq!(clock.paced(stalled), even + PACE_US, "a span of 1.1 s");
+    assert_eq!(
+        clock.paced(stalled + 7),
+        even + PACE_US + 7,
+        "the advance since the boot clock's last reading"
+    );
+    assert_eq!(
+        clock.paced(stalled),
+        even + PACE_US + 7,
+        "a boot reading below the last"
+    );
+}
+
+#[test]
+fn a_pace_spends_its_capped_advances_and_the_whole_span_since_its_last_reading() {
+    let pace = Pace::default();
+    assert_eq!(pace.spent(900), 0, "ahead of the first reading");
+    assert_eq!(pace.read(1_000, 10), 1_000, "the first reading");
+    assert_eq!(pace.spent(1_250), 250, "the span since the last reading");
+    assert_eq!(pace.read(1_250, 10), 1_010, "a reading caps that span");
+    assert_eq!((pace.spent(1_250), pace.spent(1_254)), (10, 14));
+    assert_eq!(pace.spent(1_200), 10, "a clock below the last reading");
+    assert_eq!(pace.read(1_254, 10), 1_014, "an advance below the cap");
+}
+
+/// `spent(CLOCK)` returns 0 before the first `read` and 0 after `read(CLOCK, _)`, so a concurrent call during
+/// that `read` returns 0.
+#[test]
+fn a_thread_beside_a_pace_s_first_reading_reads_nothing_spent_at_that_reading_s_clock() {
+    const CLOCK: u64 = 1 << 40;
+    let paces: Vec<Pace> = (0..1 << 18).map(|_| Pace::default()).collect();
+    let read = AtomicUsize::new(0);
+    let most = std::thread::scope(|threads| {
+        let beside = threads.spawn(|| {
+            let mut most = 0;
+            while let Some(pace) = paces.get(read.load(Ordering::Acquire)) {
+                most = most.max(pace.spent(CLOCK));
+            }
+            most
+        });
+        for (index, pace) in paces.iter().enumerate() {
+            pace.read(CLOCK, PACE_US);
+            read.store(index + 1, Ordering::Release);
+        }
+        beside.join().unwrap()
+    });
+    assert_eq!(most, 0, "the most a thread beside a first reading read");
+}
+
+struct Counted(BootClock, Rc<Cell<u32>>);
+
+impl ServingClock for Counted {
+    fn now_us(&self) -> Option<u64> {
+        self.1.set(self.1.get() + 1);
+        self.0.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
+struct Leapt(BootClock, Rc<Cell<u64>>);
+
+impl ServingClock for Leapt {
+    fn now_us(&self) -> Option<u64> {
+        self.0.now_us().map(|boot| boot + self.1.get())
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
+#[test]
+fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (opened, readings) = (Cell::new(0_u32), Rc::new(Cell::new(0_u32)));
+    let open = || -> Box<dyn ServingClock> {
+        opened.set(opened.get() + 1);
+        Box::new(Counted(BootClock::default(), Rc::clone(&readings)))
+    };
+    let run = Run {
+        serving_clock: &open,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!(opened.get(), 1, "{tenured:?}");
+    assert!(readings.get() > 0, "{tenured:?}");
+}
+
+/// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
+#[test]
+fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_window_and_errs_past_it()
+ {
+    use super::super::cell::channel::Replied;
+    use super::ops::{Link, Plant};
+    use super::ops_tests::{fill, replied, served};
+    let floor = super::owner::DEADLINE_FLOOR_US;
+    let stall = Duration::from_micros(floor + floor / 2);
+    let ahead = Rc::new(Cell::new(0_u64));
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>, leap_us: u64| {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled {
+            limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
+            ..Doubled::new()
+        };
+        let leaping = Rc::clone(&ahead);
+        let link: Link = Box::new(move |(request, ended), _| {
+            if request.is_some() && ended.is_none() {
+                std::thread::sleep(stall);
+                leaping.set(leaping.get() + leap_us);
+            }
+        });
+        let run = Run {
+            serving_clock,
+            ..Run::of(1)
+        };
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let plant = Plant {
+            link: Some(link),
+            seen: Some(Rc::clone(&seen)),
+            ..Plant::default()
+        };
+        let rigged = (&mut rig, &mut doubled, &setup);
+        let (tenured, replies) = served(rigged, run, plant, &[fill(12, 1, 0)]);
+        let seen = seen.borrow().clone();
+        (replied(&replies), seen, tenured)
+    };
+    let (paced, seen, tenured) = filled(&Paced::open, 0);
+    assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock, 0);
+    assert_eq!(boot, [Replied::Acked], "{seen:?} {tenured:?}");
+    let leapt =
+        || -> Box<dyn ServingClock> { Box::new(Leapt(BootClock::default(), Rc::clone(&ahead))) };
+    let (past, seen, tenured) = filled(&leapt, super::owner::WINDOW_US + 1);
+    assert_eq!(past, [Replied::Error], "{seen:?} {tenured:?}");
+}
+
+#[test]
+fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
+    let files = [
+        ("commands_tests.rs", include_str!("commands_tests.rs")),
+        ("reading_tests.rs", include_str!("reading_tests.rs")),
+        ("crash_tests.rs", include_str!("crash_tests.rs")),
+        ("crash_tests/point.rs", include_str!("crash_tests/point.rs")),
+        ("instants_tests.rs", include_str!("instants_tests.rs")),
+    ];
+    for (name, text) in files {
+        let runs: Vec<&str> = (text.split("let run = Run {").skip(1))
+            .filter_map(|rest| rest.split_once("};\n"))
+            .map(|(run, _)| run)
+            .filter(|run| run.contains("200_000"))
+            .collect();
+        assert_eq!(runs.len(), 1, "{name}: {runs:?}");
+        // The turns' clock ends its closure, also behind a hook of the run's own.
+        let clocks = "\n            serving_clock: &Paced::open,\n            ticks_ns: &|| ";
+        let ticks = (runs[0].split_once(clocks))
+            .and_then(|(_, ticks)| ticks.split_once(",\n            "))
+            .map(|(ticks, _)| ticks.trim_end_matches(['}', ' ', '\n']));
+        let paced = ticks.is_some_and(|ticks| ticks.ends_with("turns.read()"));
+        assert!(paced, "{name}: {}", runs[0]);
+    }
+}
+
+#[test]
 fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenure() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -571,11 +889,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(record(&setup, "cell-gated.1"), start);
     assert_eq!(record(&setup, "cell-open.1"), open);
     let expected = serde_json::json!({
-        "form": 1, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
+        "form": 3, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
-        "seed": SEED, "keys": KEYS,
+        "seed": SEED, "keys": KEYS, "queue": null, "ceiling_ns": 1_000_000, "recovery": null,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -600,6 +918,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!((rig.stops, drivers.get(), rig.attached()), (2, 2, false));
     assert_eq!(second.installed, 0);
     let (start, open) = at_open.borrow()[1].clone();
+    assert_eq!(
+        start["recovery"],
+        serde_json::json!({"installed": 0, "omitted": 0, "replayed": 0}),
+        "a warm restart behind a tenure with no act"
+    );
     assert_eq!(
         (&start["checkpoint_named"], &start["seeded"]),
         (&true.into(), &serde_json::json!([]))
@@ -850,6 +1173,11 @@ fn a_restart_over_a_record_that_names_no_checkpoint_states_the_open_as_its_first
     );
     assert_eq!(start["first_publish"]["cause"], "cold-open", "{start}");
     assert!(start["first_publish"]["turn_us"].is_u64(), "{start}");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
@@ -1254,20 +1582,29 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let owner = include_str!("owner.rs");
     let device = include_str!("../cell/device.rs");
 
-    let opens = "\n    let connect = |built: Option<&crate::bind::NvmeBinding>| {\n";
+    let opens = "\n    let connect = |kept: Option<Kept>| {\n";
     let connect = body(owner, opens, "\n    };\n");
-    let handed = "None=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
+    let handed = "_=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
                   started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
-                  Ok((capped,_))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
-                  Ok((Relayed::tapped(capped,tap),pair))}";
+                  Ok((capped,attacher))=>{\
+                  let(stated,_)=queued(json!({}),granted(capped.attach_facts()));\
+                  *scope.queue.lock().unwrap_or_else(PoisonError::into_inner)=stated[\"\"].clone();\
+                  letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((Relayed::tapped(capped,tap,Rc::clone(&replayed)),pair,attacher,))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
     // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
-    let restarted = "letrestart=held.ok().zip(restarting.get()).zip(built);letstarted=matchrestart{\
-                     Some(((record,reach),entry))=>{letheld=(record,reach,entry);letstarted=\
-                     (inside.borrow_mut()).restart(&mut**rig.borrow_mut(),&gated.local,held);";
+    let restarted = "letrestart=held.ok().zip(restarting.get());\
+                     letstarted=match(kept,restart,storage.as_ref()){\
+                     (Some(Kept::Admission(admitted)),_,Ok(storage))=>{\
+                     let(mutinside,mutrig)=(inside.borrow_mut(),rig.borrow_mut());\
+                     inside.fresh(&mut**rig,&gated.local,(admitted,reach),storage)}\
+                     (Some(Kept::Built(entry)),Some((record,reach)),Ok(storage))=>{\
+                     letheld=(record,reach,&entry);\
+                     let(mutinside,mutrig)=(inside.borrow_mut(),rig.borrow_mut());\
+                     letstarted=inside.restart(&mut**rig,&gated.local,held,storage);";
     assert_eq!(connect.matches(restarted).count(), 1, "{connect}");
-    assert_eq!(connect.matches("rig.borrow_mut()").count(), 2, "{connect}");
+    assert_eq!(connect.matches("rig.borrow_mut()").count(), 3, "{connect}");
     assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
@@ -1301,28 +1638,45 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let read = tree.iter().find(|(path, _)| path == "owner.rs");
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
+    // The takeover's adapter hands on its inner adapter's driver behind a look at the driver's queue and cap.
+    let roomed = "{letdisk=self.inner.gated(rig)?;roomy(rig,disk,self.ends)}";
     let (mut starts, mut forwards) = (0, 0);
     let (mut restarts, mut inner_restarts) = (0, 0);
+    let (mut freshes, mut inner_freshes) = (0, 0);
     for (path, source) in &tree {
         assert!(!calls(source, "driver"), "{path}");
         assert!(!calls(source, "canary"), "{path}");
         let text = tokens(source).concat();
+        assert_eq!(text.matches(".start_by(").count(), 0, "{path}");
         starts += text.matches("fngated(").count();
-        forwards += text.matches(forward).count();
+        forwards += text.matches(forward).count() + text.matches(roomed).count();
         restarts += text.matches("fnrestart(").count();
-        inner_restarts += text.matches("{self.inner.restart(rig,local,held)}").count();
+        inner_restarts += text
+            .matches("{self.inner.restart(rig,local,held,storage)}")
+            .count();
+        freshes += text.matches("fnfresh(").count();
+        inner_freshes += text
+            .matches("{self.inner.fresh(rig,local,admitted,storage)}")
+            .count();
     }
     assert_eq!(
+        (freshes, inner_freshes),
+        (9, 6),
+        "the fresh start: the trait's, the device adapter's, the timed start's refusal, and the six adapters \
+         that hand on their inner adapter's"
+    );
+    assert_eq!(
         (restarts, inner_restarts),
-        (5, 3),
-        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
-         inner adapter's"
+        (9, 6),
+        "the restart's start: the trait's, the device adapter's, the timed start's refusal, and the six \
+         adapters that hand on their inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (5, 3),
-        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
-         adapters', which hand on their inner adapter's"
+        (9, 6),
+        "the trait's method, the device adapter's, the late start's own start of a tenure under a timeout, \
+         and the recording, the reading, the returned owner's, the held history's, the takeover's and the \
+         counting adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -1330,21 +1684,59 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         "\n}\n",
     );
     let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
-                   rig.start_gated()}";
+                   letdepth=rig.depth;rig.depth=depth.saturating_add(self.spare);\
+                   letstarted=rig.start_gated();rig.depth=depth;started}";
     assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
-    let restart = "rig.restart_gated(held).map(|disk|(disk,Attacher::Restart))";
+    let admission = "letmappings=(rig.lock.0.mappings()).map_err(|error|format!(\"\"))?;\
+                     letalone=|mapped:&crate::bind::NvmeBinding|{\
+                     crate::bind::identity_reach(mapped.kind,mapped.pci)!=Reach::Shared};\
+                     letmapped=mappings.nvme.filter(alone);\
+                     Ok(mapped.map(|mapped|admitting(mapped,local,rig.depth)))";
+    assert_eq!(direct.matches(admission).count(), 1, "{direct}");
+    let entry = "letpairs=AttachShape::queue_pairs(held.2.kind);\
+                 let(limits,config)=(self.limits,asked_of(rig.depth,Some(pairs)));";
+    assert_eq!(direct.matches(entry).count(), 1, "{direct}");
+    let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
+                 connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
+                 shaped(rig,started?,storage)";
+    assert_eq!(direct.matches(fresh).count(), 1, "{direct}");
+    let restart = "letstarted=connected(rig,RESTART_REFUSED,|host,lock,registration|{\
+                   connect_single_restart(host,lock,registration,config,held,limits)});\
+                   shaped(rig,started?,storage)";
     assert_eq!(direct.matches(restart).count(), 1, "{direct}");
-    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
-    let attach = "letstarted=self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,\
-                  |host,lock,registration,config,_,limits|{\
-                  SpdkDisk::attach_single_restart(&host.0,&lock.0,registration,config,held,limits,)";
-    assert_eq!(
-        kinds.matches(attach).count(),
-        1,
-        "the device rig's restart attach"
+    let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
+    let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
+    assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
+    let kind = "letconfig=asked_of(depth,Some(AttachShape::queue_pairs(mapped.kind)));";
+    assert_eq!(admitting.matches(kind).count(), 1, "{admitting}");
+    let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
+    let steps = [
+        "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
+        "matchconnect(&rig.host.0,lock,&mutregistration){",
+        "Ok((disk,_,compared))=>{rig.started.push(registration.report());Ok((disk,compared))}",
+        "Err(ConnectError::Attach(error))=>{",
+        ".and_then(|watchdog|registration.unregister(&watchdog).ok());\
+         rig.unstopped|=undone.is_none();returnErr(Refused{",
+        "rig.registration=Some(registration);",
+        "returnErr(halted(rig,disk,refused)),",
+        "matchCapped::new(disk,rig.bytes){",
+        "Err((error,disk))=>Err(halted(rig,disk,Refused::new(variant(&error)))),",
+    ];
+    let places = steps.map(|step| connected.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the registration stands in the rig ahead of every stop: {places:?}"
     );
-    assert_eq!(kinds.matches("attach_single_restart(").count(), 1);
-    assert_eq!(kinds.matches(".start_by(").count(), 1);
+    assert_eq!(connected.matches("rig.registration=").count(), 1);
+    let halted = body(owner, "\nfn halted<'l>(", "\n}\n");
+    assert_eq!(
+        halted.matches("rig.stop_driver(whole)").count(),
+        1,
+        "{halted}"
+    );
+    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
+    assert_eq!(kinds.matches("attach_single_restart(").count(), 0);
+    assert_eq!(kinds.matches(".start_by(").count(), 0);
 
     let start = body(
         device,
@@ -1547,6 +1939,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         let wide = Wide {
             shape: &shape,
             width,
+            cut: None,
         };
         sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
     };
@@ -1655,7 +2048,7 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
     assert_eq!(admitted(&key_only, keyed), refused);
 }
 
-fn copied(setup: &Setup) -> DeviceLock {
+pub(super) fn copied(setup: &Setup) -> DeviceLock {
     let dir = crate::scratch::own_dir(&setup.state, "copy", 0o700);
     for entry in std::fs::read_dir(&setup.state).unwrap() {
         let entry = entry.unwrap();
@@ -1678,7 +2071,7 @@ fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
     }
 }
 
-fn device<'a, 'l>(
+pub(super) fn device<'a, 'l>(
     lock: &'l DeviceLock,
     env: &'a crate::native::Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -1700,6 +2093,8 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        tick: shape().tick(),
+        bounded: shape().bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -1780,6 +2175,11 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
     assert!(
         refused.is_err_and(|why| why.starts_with("mappings ")),
         "no mappings behind the lock"
+    );
+    let single = direct().single(&rig, &local);
+    assert!(
+        single.is_err_and(|why| why.starts_with("mappings ")),
+        "the single-reach read of mappings that do not read is an error, where `Ok(None)` names a shared volume"
     );
 }
 
@@ -2071,10 +2471,11 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         "the park published its parked status and ended on the stop the owner's release raised"
     );
     let parked = last.expect("a parked status");
+    let entry = parked.entry.expect("the entry of the tenure that ended");
     assert_eq!(
-        (parked.entry.is_none(), parked.ended.is_some()),
+        (entry.tenure.is_some(), parked.ended.is_some()),
         (true, true),
-        "the gated duties hold no status link, so the parked status carries the exit's label and no entry"
+        "the duties publish through the link, so the parked status keeps the tenure's entry"
     );
     assert_eq!(counts, (1, 0));
 }
@@ -2085,7 +2486,6 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
 #[test]
 fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publishes_no_parked_status()
  {
-    use crate::failover::report::Phase;
     let mut doubled = Doubled {
         unstopped: Unstopped::AtStop,
         ..Doubled::new()
@@ -2097,9 +2497,9 @@ fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publish
         "{tenured:?}"
     );
     assert_eq!(
-        (left, last.map(|status| status.phase)),
-        (None, Some(Phase::Starting)),
-        "no park ran behind the stop the rig could not prove, and the link's cell holds no parked status"
+        (left, last),
+        (None, None),
+        "no park ran behind the stop the rig could not prove, and the serving turns emptied the link's cell"
     );
     assert_eq!(counts, (1, 0), "the driver was stopped once");
 }
@@ -2326,6 +2726,16 @@ impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
         Inside::<Sim<'a>>::gated(&mut *self.doubled, rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
+    }
+
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
         Inside::<Sim<'a>>::binds(&*self.doubled, rig, local)
     }
@@ -2463,7 +2873,7 @@ fn a_shape_of_one_operation_in_flight_opens_fresh_and_then_warm() {
 fn the_bring_up_charges_the_rig_s_attach_budget() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    for (budget, started, charged) in [(1 << 16, 0, false), (1 << 19, 1, true)] {
+    for (budget, started, charged) in [(1 << 16, 0, false), (3 << 19, 1, true)] {
         let (mut rig, drivers) = rig(&arena);
         rig.budget = budget;
         let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
@@ -3276,7 +3686,7 @@ fn identity(path: &std::path::Path) -> (u64, u64) {
 
 /// The file of the host-local record of `setup`: its device and inode, and its bytes. A persist of the record
 /// installs a new file, of another inode, whatever bytes it holds.
-fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
+pub(super) fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
     let path = setup.state.join("authority");
     (identity(&path), std::fs::read(&path).unwrap())
 }
@@ -4736,6 +5146,8 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     };
     let (first, open) = (at("cell-gated.1", true), at("cell-open.1", false));
     assert!(first.is_some() && first < open, "{order:?}");
+    let loaded = at("cell-loaded.1", false);
+    assert!(first < loaded && loaded < open, "{order:?}");
     let opens = order
         .iter()
         .filter(|(name, _)| name == "cell-open.1")
@@ -4861,6 +5273,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         "the session slots within the serve slots",
         (wider(config.caps.slots), wider(config.serve.slots)),
         (40, 40),
+    );
+    within(
+        "a reply for each of the peer's 32 PUTs, a PARKED answer for 2 parked GETs and 2 answers for 6 reading GETs within the reply ring",
+        (32 + 2 + 2, wider(config.serve.replies)),
+        (36, 40),
     );
     let response = arena.config().pool(PoolKind::ReadResponse).count;
     within(
@@ -5217,6 +5634,16 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
         Inside::<Sim<'a>>::gated(&mut self.doubled, rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
+    }
+
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
         self.doubled.binds(rig, local)
     }
@@ -5345,9 +5772,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     );
 }
 
-/// The reading a tenure validates ahead of its recovery is the recovery's start: the incarnation takes no reading
-/// of its own between that one and its sequence. Of the clock's readings the first two, the preflight's and the
-/// recovery's entry, come ahead of the driver's start, and the third finds the driver started.
+/// The driver starts between the third and fourth clock readings.
 #[test]
 fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_driver_started() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -5365,7 +5790,7 @@ fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_drive
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let seen = seen.borrow();
-    assert_eq!(seen[..3], [0, 0, 1], "{seen:?}");
+    assert_eq!(seen[..4], [0, 0, 0, 1], "{seen:?}");
 }
 
 /// A waiting role takes no reading of the turn clock behind the recovery's entry reading: with a clock that
@@ -5677,6 +6102,135 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
         start.get("first_publish"),
         Some(&serde_json::Value::Null),
         "{start}"
+    );
+}
+
+/// What a tenure's end takes for its committed first Publish, by the pointer the store names there. The tenure
+/// is stopped at its first serving turn, behind its accepted open and ahead of any Publish of its own, and the
+/// hook at the lane's end, which runs ahead of the end's read of the shard record, writes a pointer into that
+/// record through the file store. A pointer of the tenure's session that names no unit is one no Publish
+/// submits, so the start's record states no first Publish; under the session's comparison alone the record
+/// states one, with the turn of the end's reading. A pointer of another session is another tenure's. A pointer
+/// of the tenure's session with one unit reads as a Publish of the tenure leaves it, so the first pointer is
+/// refused for its units and for no session the case states wrongly. Each start's record must hold the member
+/// `first_publish`: a record without it fails the case and does not read as one that states none. The
+/// values are compared whole, the third with the turn its own record states, which must be a number.
+///
+/// A fourth tenure is not stopped at its first turn and runs to its first Publish. A serving turn sees that
+/// Publish and hands the open to the writer, whose first update of the start record the case refuses once; the
+/// tenure ends on that, and the hook then lays the pointer of the tenure's session with no unit over the record
+/// that names the Publish. The end's read answers that no first Publish stands there, and the start's record
+/// still states the one the turn saw, as the object the refused update held, with that turn: the end writes the
+/// record again from the turn's observation. An end that takes its read alone for the answer leaves the member
+/// null for a Publish the tenure saw committed.
+#[test]
+fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_publish() {
+    use crate::failover::records::{NamedCheckpoint, Record};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut stated, mut refusals) = (Vec::new(), Vec::new());
+    let rows = [
+        (true, 0, false),
+        (false, 1, false),
+        (true, 1, false),
+        (true, 0, true),
+    ];
+    for (own, units, seen) in rows {
+        let what = format!(
+            "a pointer of the tenure's session {own} with {units} units, behind a Publish a turn saw {seen}"
+        );
+        let setup = Rc::new(owner_setup());
+        let (mut rig, _) = rig(&arena);
+        let stop = Rc::new(AtomicBool::new(false));
+        let raised = Rc::clone(&stop);
+        if !seen {
+            super::owner::DOMAIN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |_| raised.store(true, Ordering::Release)));
+            });
+        }
+        let named_ahead = Rc::new(Cell::new(None));
+        let (held, ahead) = (Rc::clone(&setup), Rc::clone(&named_ahead));
+        super::owner::LANE_ENDS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let read = shard_read(&held);
+                let record = *read.value();
+                ahead.set(Some(record.checkpoint));
+                let attempts = record.attempts + u32::from(!own);
+                let named = NamedCheckpoint {
+                    slot: 0,
+                    session: crate::net::ownership::session_of(
+                        record.generation.get() as u32,
+                        attempts * 2,
+                    ),
+                    capture: record.checkpoint.map_or(1, |named| named.capture + 1),
+                    units,
+                };
+                let written = ShardRecord {
+                    checkpoint: Some(named),
+                    ..record
+                };
+                let key = Key::Shard(record.shard);
+                crate::soak::planted(&held.lock, key, read.version(), written.encode());
+            }));
+        });
+        // The writer's first update of the start record that names a Publish is refused where a turn saw one,
+        // and what it stated is kept.
+        let refused = std::sync::Mutex::new(None);
+        let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            let mut refused = refused.lock().unwrap();
+            if seen && refused.is_none() && names_a_publish(name, bytes) {
+                let start: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                *refused = Some(start["first_publish"].clone());
+                return Err(io::Error::other("the writer's first update"));
+            }
+            put(dir, name, bytes, form)
+        };
+        let run = Run {
+            stop: Some(&stop),
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
+        super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+        let published = (named_ahead.get())
+            .map(|named| named.is_some_and(|named: NamedCheckpoint| named.units != 0));
+        assert_eq!(
+            published,
+            Some(seen),
+            "premise: the lane ended once, over a record that named a Publish where a turn saw one and no \
+             checkpoint else: {tenured:?}"
+        );
+        assert_eq!(
+            shard_record(&setup).checkpoint.map(|named| named.units),
+            Some(units),
+            "premise: the store names the written pointer: {what}"
+        );
+        assert_eq!(tenured.open, Opened::Refused, "{what}: {tenured:?}");
+        let start = record(&setup, "cell-gated.1");
+        let Some(first) = start.get("first_publish") else {
+            panic!("{what}: the record lacks the member: {start}");
+        };
+        stated.push(first.clone());
+        refusals.push(refused.into_inner().unwrap());
+    }
+    let turn = stated[2]["turn_us"].clone();
+    assert!(turn.is_u64(), "the turn of the end's reading: {stated:?}");
+    let object = serde_json::json!({"cause": "cold-open", "turn_us": turn});
+    let seen = refusals.pop().flatten();
+    let seen = seen.expect("premise: the writer's first update of the fourth start was refused");
+    assert!(
+        seen["turn_us"].is_u64(),
+        "the turn that saw the Publish: {seen}"
+    );
+    assert_eq!(
+        stated,
+        [
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            object,
+            seen
+        ],
+        "the first publish each start's record states, by the pointer written"
     );
 }
 
@@ -6502,8 +7056,15 @@ fn a_stored_page_past_its_cap_or_a_record_of_other_pages_is_refused_sizing_pages
 
     let setup = owner_setup();
     let past = u32::try_from(crate::storage::store::ITEM_LIMIT + 1).unwrap();
-    let wide = |record: &mut ShardRecord| record.page_cap = past.try_into().unwrap();
-    seeded_for(&setup, wide, true);
+    seeded_for(&setup, |_| {}, true);
+    let read = shard_read(&setup);
+    let wide = ShardRecord {
+        page_cap: past.try_into().unwrap(),
+        ..*read.value()
+    };
+    let key = Key::Shard(wide.shard);
+    let bytes = crate::failover::records::Record::encode(&wide);
+    crate::soak::planted(&setup.lock, key, read.version(), bytes);
     let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
     assert!(
         (tenured.reason.as_deref())
@@ -7249,7 +7810,7 @@ impl<'a> CellRig<'a> for Replanned<'a> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 
@@ -7279,6 +7840,16 @@ impl<'a> Inside<'a, Replanned<'a>> for Doubled {
 
     fn gated(&mut self, rig: &mut Replanned<'a>) -> Result<Capped<SimDisk>, Refused> {
         Inside::<Sim<'a>>::gated(self, &mut rig.sim)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Replanned<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, rig: &Replanned<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -7460,6 +8031,7 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
     // the 65th reading may come ahead of the open's submission or behind it.
     for (behind, strict) in [(0_u32, true), (1, true), (8, true), (64, false)] {
         let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
         let started = Rc::new(Cell::new(false));
         let seen = Rc::clone(&started);
@@ -8803,4 +9375,100 @@ fn a_seeding_cut_behind_its_volume_record_is_refused_store_at_the_next_start_and
     let (record, judged, _) = judged_return(&setup, 2);
     assert_eq!(record, ("store".to_owned(), None, None));
     assert_eq!(judged, (false, "check:5".to_owned(), None));
+}
+
+pub(super) fn first_attach(setup: &Setup) -> AttachmentEvent {
+    let binding = crate::failover::fresh::tests::local_record()
+        .binding()
+        .clone();
+    let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
+    let volume = Key::Volume(VolumeId::new(&binding.volume).unwrap());
+    let read = client.read::<VolumeRecord>(volume).unwrap();
+    read.value().events[0]
+}
+
+#[test]
+fn a_start_behind_a_seed_that_was_cut_ahead_of_its_bind_binds_the_first_attach_entry() {
+    let instance = InstanceId::new(
+        &crate::failover::fresh::tests::local_record()
+            .binding()
+            .instance,
+    );
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let unnamed = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        let names =
+            name == "cell-gated.1" && !bytes.windows(11).any(|part| part == b"\"seeded\":[]");
+        match names {
+            true => Err(io::ErrorKind::Interrupted.into()),
+            false => put(dir, name, bytes, form),
+        }
+    };
+    let run = Run {
+        publish: &unnamed,
+        ..Run::of(1)
+    };
+    let first = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (first.open, first.code.as_str(), drivers.get()),
+        (Opened::Refused, "record", 0),
+        "{first:?}"
+    );
+    assert_eq!(
+        record(&setup, "cell-gated.1")["seeded"],
+        serde_json::json!([]),
+        "premise: the start record names nothing seeded"
+    );
+    assert_eq!(shard_record(&setup).attempts, 0, "premise: no bump");
+    assert_eq!(first_attach(&setup).instance, None, "premise: no bind");
+    let second = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+    assert_eq!(
+        (second.open, second.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{second:?}"
+    );
+    assert_eq!(first_attach(&setup).instance, instance);
+
+    let planted = owner_setup();
+    seeded_with(&planted, |_, _| {}, (true, true));
+    let (mut rig, _) = self::rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &planted, 1);
+    assert_eq!(
+        first_attach(&planted).instance,
+        None,
+        "a cycle's first start over a standing store: {tenured:?}"
+    );
+
+    let recorded = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        put(dir, name, bytes, form)?;
+        match name == "cell-gated.1" {
+            true => Err(io::ErrorKind::Interrupted.into()),
+            false => Ok(()),
+        }
+    };
+    type Change<'c> = &'c dyn Fn(&mut ShardRecord, &mut VolumeRecord);
+    let rows: [(&str, Change<'_>); 2] = [
+        ("a record of a later generation", &|shard, _| {
+            shard.generation = crate::net::ownership::ShardGeneration::new(2).unwrap()
+        }),
+        ("a first attach entry of another host", &|_, volume| {
+            let (own, era) = (volume.events[0].host, volume.events[0].era);
+            volume.events[0].host = Host::new(u64::from(u32::MAX)).unwrap();
+            volume.push(EventKind::Attach, own, era).unwrap();
+        }),
+    ];
+    for (what, change) in rows {
+        let setup = owner_setup();
+        seeded_with(&setup, change, (true, true));
+        let (mut rig, _) = self::rig(&arena);
+        let run = Run {
+            publish: &recorded,
+            ..Run::of(1)
+        };
+        let first = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        assert_eq!(first.code, "record", "{what}: {first:?}");
+        let second = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+        assert_eq!(first_attach(&setup).instance, None, "{what}: {second:?}");
+    }
 }

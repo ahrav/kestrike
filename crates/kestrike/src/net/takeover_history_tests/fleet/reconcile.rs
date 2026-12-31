@@ -18,7 +18,7 @@ use crate::failover::planned::REQUEST_LEN;
 use crate::failover::planned::RequestKey;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+    Host, Layout, Namespace, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::ReportKey;
 use crate::failover::standbys::{Census, Need, Refusal, Zone, need};
@@ -570,6 +570,10 @@ impl<S: Store> Store for Counted<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl<S: Armed> Armed for Counted<S> {
@@ -953,6 +957,10 @@ impl Store for Crashing {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 impl Armed for Crashing {
@@ -1246,6 +1254,10 @@ impl<S: Store + Armed> Store for Parking<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// The flip the operator made across loop 0's `RecordAttach` step in [`Scenario::StandbyAcrossFlip`]: the shard, the
@@ -1289,16 +1301,16 @@ impl Elapsed for Stopped {
 /// `failover::zone_loop::config::DETACH_SETTLE_FLOOR_US`: as that floor equals the longest listing hold of an owner's
 /// poll (`failover::reconcile::LISTING_HOLD_US`), this one exceeds the longest listing hold of the fleet's duties
 /// ([`super::duty_listing_hold_us`]), so a settle time above it covers every listing a poll judges (RELEASE-SETTLED)
-/// on a tenure that steps every round. The hold is measured on the tenure's clock, which stands still while its host
-/// is paused, so the bound does not reach across a pause.
+/// on a tenure that steps every round.
 pub(crate) const SETTLE_FLOOR_US: u64 = 20 * ROUND_US;
 
 pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     let held = bounds();
+    let window = held.report_period().max(held.report_deadline()) + held.report_deadline() + 1;
     let owner = OwnerBounds {
         registrant_max: held.registrant_max(),
         retry_max: held.retry_max(),
-        window: held.window(),
+        window,
         report_deadline: held.report_deadline(),
         report_period: held.report_period(),
         clock_error: 0,
@@ -1353,7 +1365,7 @@ pub(super) fn zone_double(fleet: &Fleet<'_>, zone: Zone) -> ZoneDouble {
     for cell in fleet
         .cells
         .iter()
-        .filter(|cell| cell.placement.zone == zone)
+        .filter(|cell| cell.placement.zone == zone && cell.reach != Reach::Instance)
     {
         let condition = VolumeCondition {
             state: ListedVolumeState::InUse,
@@ -1364,6 +1376,13 @@ pub(super) fn zone_double(fleet: &Fleet<'_>, zone: Zone) -> ZoneDouble {
             let instance = fleet.topology.members[member].instance;
             double.attach(cell.placement.volume, instance);
         }
+    }
+    let disks = fleet
+        .disks
+        .iter()
+        .map(|disk| (disk, &fleet.topology.members[disk.member]));
+    for (disk, of) in disks.filter(|(_, of)| of.zone == zone) {
+        super::lost::list_volume(&mut double, disk, of.instance);
     }
     double
 }
@@ -1615,13 +1634,13 @@ impl Fleet<'_> {
             zone_hold = began && !ended;
         }
         let listing = Listing {
-            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges,
+            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges + self.disk_edits(),
             zone,
             zone_hold,
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,
-            disks: Vec::new(),
+            disks: self.listed_disks(zone),
         };
         Directory::new(listing, keys).expect("the fleet's directory")
     }
@@ -1807,7 +1826,7 @@ impl Fleet<'_> {
                 && volume.enrolled(standby).is_some()
                 && listed.is_some_and(|entry| entry.host == standby)
         });
-        serving && standby
+        serving && (standby || self.cells[at].reach != Reach::Shared)
     }
 
     pub(crate) fn settled_at(&self, live: &super::Live<'_>, at: usize) -> super::oracles::Settled {
@@ -1869,6 +1888,7 @@ impl Fleet<'_> {
         }
         order.extend(ready);
         self.plant_loss();
+        self.plant_move();
         self.plant_settled_write();
         self.plant_settled_call();
         let mut surveyed = Vec::new();
@@ -2222,7 +2242,9 @@ impl Fleet<'_> {
         for at in (0..self.cells.len()).filter(|&at| after[at] != before[at]) {
             self.reread_hosts(at);
         }
-        self.reconcilers[r].planned = survey.plan().steps.len();
+        let plan = survey.plan();
+        let picked = |step: &&Step| !plan.picks.get(&step.shard()).is_some_and(Result::is_err);
+        self.reconcilers[r].planned = plan.steps.iter().filter(picked).count();
         let enrolled = |state: &ShardState| {
             let phase = EnrollPhase::Enrolled;
             matches!(state, ShardState::Enrolling { phase: at, .. } if *at == phase)
@@ -2288,6 +2310,9 @@ impl Fleet<'_> {
         let aim = match self.config.scenario {
             Scenario::Crash(cell) => self.enroll_aim(cell).map(|aim| (aim, cell.ending)),
             Scenario::Replace(cell) => self.replace_aim(cell).map(|aim| (aim, cell.ending)),
+            Scenario::SingleLoss(super::lost::Case::Stops(written, ending)) => {
+                self.stop_aim(written).map(|aim| (aim, ending))
+            }
             _ => None,
         };
         let Some((aim, ending)) = aim else {
@@ -3009,8 +3034,6 @@ impl Fleet<'_> {
     /// and when it names a blocker it starts the next run there, whichever reconciler's survey either row came from.
     fn collect(&mut self, at: usize, state: ShardState, blocker: Option<Blocker>) {
         let shard = self.cells[at].placement.shard.get();
-        let guard = state == ShardState::NoCandidate && blocker == Some(Blocker::DeviceFailureHold);
-        self.volumes.guarded += u32::from(guard && self.cells[at].device_holds.len() >= 2);
         let round = self.round - self.host_start;
         let runs = &mut self.recon.runs;
         let open = (runs.iter()).rposition(|(of, .., to)| *of == shard && to.is_none());

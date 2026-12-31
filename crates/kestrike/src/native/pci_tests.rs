@@ -21,7 +21,7 @@ pub(super) fn command_at(dir: &Path) -> Option<u16> {
 }
 
 /// Sets or clears Transactions Pending of the scripted function in `dir`, one that [`function_files`] wrote with a capability list, as a function does that has, or no longer has, a request of its own unanswered. The bit is the one of value 0x20 in Device Status, and the register's other bits are written clear.
-pub(super) fn set_pending(dir: &Path, pending: bool) {
+pub(crate) fn set_pending(dir: &Path, pending: bool) {
     set_device_status(dir, if pending { 0x0020 } else { 0 });
 }
 
@@ -98,11 +98,14 @@ impl Drop for Dir {
 /// The scripted function's directory grants group and others nothing and is an entry of the checked scratch base, so no other user can replace its `config` or its `reset`, or rename it or a directory on the path to it, under a case that reads its files.
 #[test]
 fn the_scripted_function_s_directory_is_the_test_user_s_own() {
-    let dir = Dir::new(0x0406, None);
-    let mode = fs::metadata(&dir.0).unwrap().permissions().mode();
-    assert_eq!(mode & 0o077, 0, "the fixture's directory: {mode:o}");
-    let base = crate::bind::fixture::temp_base();
-    assert_eq!(dir.0.parent(), Some(base.as_path()), "the fixture's base");
+    const ID: &str = "native::pci_tests::the_scripted_function_s_directory_is_the_test_user_s_own";
+    super::bringup_tests::also_under_a_refused_temporary_directory(ID, || {
+        let dir = Dir::new(0x0406, None);
+        let mode = fs::metadata(&dir.0).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "the fixture's directory: {mode:o}");
+        let base = crate::bind::fixture::temp_base();
+        assert_eq!(dir.0.parent(), Some(base.as_path()), "the fixture's base");
+    });
 }
 
 /// Clearing bus mastering clears only its bit and reads back; setting it restores the bit; the command reader reports the register either way.

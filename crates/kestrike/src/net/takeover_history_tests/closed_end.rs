@@ -120,7 +120,7 @@ struct Ran {
 }
 
 /// The slot and the device unit of object `n`'s entry in the tenure's index.
-fn placed(serving: &Serving<'_>, n: u8) -> Option<(usize, u64)> {
+pub(super) fn placed(serving: &Serving<'_>, n: u8) -> Option<(usize, u64)> {
     let (_, _, fingerprint) = serving.storage.fingerprint_of(&object_key(n))?;
     let mut facts = Vec::new();
     (serving.storage.slot_facts_into(&mut facts)).expect("premise: a live pool");
@@ -136,7 +136,7 @@ fn lands(world: &World, from: u64, blocks: &[Vec<u8>]) {
 }
 
 /// The tenure's records so far fill one block, which ends at `end`.
-fn seals(c: &mut Serving<'_>, end: u64) {
+pub(super) fn seals(c: &mut Serving<'_>, end: u64) {
     c.capture_pass();
     c.run_until_quiet();
     let durable = c.storage.with_suffix(|log| log.durable());
@@ -144,7 +144,7 @@ fn seals(c: &mut Serving<'_>, end: u64) {
 }
 
 /// C certifies its suffix to `END`, or extends it to `end` blocks when `end` is given.
-fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
+pub(super) fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
     let mut client = store_client(&world.records);
     let key = crate::storage::store::Key::Shard(c.shard);
     let read = (client.read::<ShardRecord>(key)).expect("premise: the record reads");
@@ -264,7 +264,7 @@ fn serve_reading<R>(
 }
 
 /// The next owner's tenure: `host` restarts where the record names it owner, and takes the shard over otherwise.
-fn tenure(world: &World, host: Host) -> Restarted {
+pub(super) fn tenure(world: &World, host: Host) -> Restarted {
     if restart_tests::shard_now(&world.records).owner == host {
         let (restarted, _) = restart_of(world, host);
         return restarted.unwrap_or_else(|refused| panic!("premise: the restart: {refused:?}"));
@@ -320,9 +320,6 @@ impl Arm {
             _ => (Source::Named, State::Whole),
         };
         world.designate_fresh();
-        let owned: Vec<(u32, Vec<u8>)> = (0..BLOCKS)
-            .map(|lsn| (block_unit(lsn), world.unit(block_unit(lsn))))
-            .collect();
         let taken = tenure(world, d_host());
         serve_reading(world, (taken, source), (END, state), |world, d, outcome| {
             let held = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
@@ -335,11 +332,6 @@ impl Arm {
             if self.behind == Behind::Held {
                 return None;
             }
-            if self.behind == Behind::Cold {
-                for (unit, bytes) in &owned {
-                    world.land(*unit, bytes);
-                }
-            }
             d.read_all(world);
             if self.behind == Behind::NoSuffix {
                 return None;
@@ -348,7 +340,13 @@ impl Arm {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds);
+            let opened = match self.behind {
+                Behind::Cold => {
+                    let ends = d.planted_ends(&world.records);
+                    d.opened(&world.records, bounds, &ends, false).unwrap()
+                }
+                _ => d.open_suffix_under_refused_bounds(&world.records, bounds),
+            };
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;

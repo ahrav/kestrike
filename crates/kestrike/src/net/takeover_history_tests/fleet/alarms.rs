@@ -432,7 +432,11 @@ const ZONE_LOST: &[&str] = &[
 /// There the
 /// slot's host and the named standby both hold an attach. The foreign registrant withdraws s0's owner, whose entry
 /// reads the foreign registrant and the retirement request, and the status rows its shard blocked; a zone loss under
-/// impaired evidence rows its shards blocked the same way. The regressed shard-record read puts the store
+/// impaired evidence rows its shards blocked the same way. The regressed coverage read withdraws the faulted tenure
+/// with its client's alarm clear (`withdrawn-regression`): each tenure's duties open a store client over an empty
+/// watermark log, so the page's first version, whose fence is below the tenure's, passes the client and reaches the
+/// fencing. A client that holds the tenure's fence as the page's mark refuses that read as its own regression, which
+/// `store-regression` pages. The regressed shard-record read puts the store
 /// regression watermark on the faulted tenure's entry, and its read under another namespace the store-instance
 /// watermark (`store-instance-change`). A reconciler loop whose read of a shard record returns it under another
 /// namespace, or below a version its client read, withdraws its store client, which its status names
@@ -474,12 +478,6 @@ const ZONE_LOST: &[&str] = &[
 /// not yet read; `fresh-held-zone-host` takes warm-up as a hold guard, so the fresh need that waits there fires no
 /// row of that hold.
 ///
-/// A planned exit through the deploy gate ends the outgoing tenure through the owner's own drain, so its shard has
-/// no live owner from that tenure's end until the next tenure serves, for longer than six statuses
-/// (`shard-silent`): a deploy wave's restarts in place, whose restarted processes also publish no entry until they
-/// run again (`producer-missing`), and the handoff through the gate ([`Scenario::PlannedHandoff`]). The fleet seals
-/// five statuses per report period (`TICK_ROUNDS`, `REPORT_ROUNDS`). The one-host wave triggers `producer-missing`
-/// on roots 1 to 3, and the planned handoff triggers it on root 1.
 /// [`expected_thin`] gives the expected rows for the one-host wave and planned handoff at one status per report
 /// period. In that
 /// handoff's ended form ([`Scenario::PlannedHandoffEnded`]) the target parks (`producer-missing`,
@@ -543,7 +541,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
-        PlannedHandoff if matches!(root, 2 | 3) => &["shard-silent"],
+        PlannedHandoff if matches!(root, 1..=3) => &["shard-silent"],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
@@ -582,11 +580,13 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | StandbyAcrossFlip
         | SupervisedKill
         | ImpairedReread
-        | ColdFallback(_) => {
+        | ColdFallback(_)
+        | SingleLoss(_) => {
             return Expected::NotJudged;
         }
-        Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause
-        | StoreUnknown(_) | PageRegressed => &[],
+        Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | StoreUnknown(_) => &[],
+        OwnerPause => &["serving-window-closed"],
+        PageRegressed => &["withdrawn-regression"],
         OwnerIsolation => &["self-suspect-host"],
         PartitionLossAt => &["self-suspect-host"],
         RecordRegressed => &["store-regression"],
@@ -746,6 +746,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
     use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
+        HandoffFault::StoreDown => &["store-unavailable-rate"],
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &[
             "host-silent",
@@ -755,7 +756,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
             "wave-halted",
         ],
         HandoffFault::TransferUnknown => &["shard-silent"],
-        HandoffFault::Crash(Boundary::Withdrawn | Boundary::TransferSent) => {
+        HandoffFault::Crash(Boundary::Certified | Boundary::Withdrawn | Boundary::TransferSent) => {
             &["producer-missing", "shard-silent", "wave-halted"]
         }
         HandoffFault::UnreadTakeover => &[

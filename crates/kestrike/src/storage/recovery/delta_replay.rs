@@ -4,25 +4,26 @@
 //!
 //! - CHECK-BEFORE-APPLY: a block applies only after its identity, crc, content and continuation checks, and a record
 //!   only when whole; any failed check is a hole.
-//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix
-//!   excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one
-//!   incarnation.
-//! - NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it, each in a whole record
-//!   that passes its own checks, are named as dropped. A hole below the certified end, in a block that passed its
-//!   identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only
-//!   after it, is damage; any other hole is the tail.
+//! - FRONTIER: In any suffix, each REMOVE, including the REMOVE half of a REPLACE, in a record that decodes whole
+//!   excludes its identity before the suffix's first hole and behind a damage hole. An identity names one
+//!   incarnation. A tail hole ends its suffix's exclusions.
+//! - NO-SKIP: An INSERT applies only before its suffix's first hole. A hole is damage below the certified end, in a
+//!   block that passed its identity and crc checks, or where a later block of the suffix passed them and names a
+//!   command that starts above the hole (BLOCK-NAMES-COMMAND of `delta`, COMMAND-START of `suffix`). Every other
+//!   hole is the tail. Replay counts the inserts it drops behind damage and drops the records behind a tail. A block
+//!   that passed its identity and crc checks and fails its content check names its own LSN.
 //! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
 //!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
 //!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
 //!   suffix followed by suffixes of its own session alone, over its whole range.
 //! - ONE-OWNER: the checkpoint is level 0 and suffix `k` level `k + 1`. A later entry of a key supersedes earlier
 //!   ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is
-//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two
-//!   entries of one level sharing a unit or slot, neither superseded, are both withheld. Loss stays local to the
+//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner. Loss stays local to the
 //!   entries a fault names; [`SuffixReport::installable`] states the replay's own condition for installing, and the
 //!   warm install also refuses a load that withheld any entry.
+//!   An entry that a record excluded neither supersedes another entry nor counts as superseded itself.
 //!
-//! [`patch`] replays the suffixes alone and returns a [`Patch`] that gives each checkpoint entry its ONE-OWNER fate
+//! [`Fold`] replays the suffixes alone and returns a [`Patch`] that gives each checkpoint entry its ONE-OWNER fate
 //! separately: checkpoint entries that passed the load guard share no key, slot or unit, so a checkpoint entry is
 //! superseded exactly when it meets a key, slot or unit of a suffix entry no record excluded, and no checkpoint entry
 //! changes a suffix entry's fate.
@@ -36,15 +37,18 @@ use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
 use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
-use super::super::record::{Crc32c, HeaderMismatch, admits};
+use super::super::record::{Crc32c, HeaderMismatch, RecordPricer, admits};
+#[cfg(any(test, fuzzing))]
+use super::super::tail_page::ReadPlaces;
+#[cfg(any(test, fuzzing))]
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, identity_of, open, room, span, verifies,
+    Assembler, Block, BlockHole, Decoded, Identity, Inserted, MOVE, Move, Part, UNIT_LEN, blocks,
+    command, halves, identities, moved, open, span, verifies,
 };
-use super::load_guard::{
-    LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
-};
+use super::held::{Bound, Live, Placed, Table};
+use super::load_guard::{LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range};
+use super::suffix::BOUND_VERSION;
 
 /// A hole in a suffix: the first block that failed and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,22 +62,21 @@ pub struct Hole {
 #[must_use]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SuffixReport {
-    /// Identities a REMOVE or a REPLACE excluded.
-    pub excluded: Vec<Identity>,
-    /// Identities a later entry of their key, or of a later level sharing a unit or slot, superseded.
-    pub superseded: Vec<Identity>,
-    /// Identities withheld because an entry of their level shares a unit or slot.
-    pub withheld: Vec<Identity>,
+    pub excluded: u64,
+    pub superseded: u64,
+    pub withheld: u64,
     /// `withheld_suffixes` lists the ancestry position of each suffix that holds a withheld entry, in ascending order.
     pub withheld_suffixes: Vec<usize>,
-    /// The inserts behind their suffix's first hole, each in a whole record that passes its own checks.
-    pub dropped: Vec<Identity>,
+    pub dropped: u64,
     /// `paired` counts discarded inserts that store a present portable pair.
     pub paired: u64,
     /// The first hole of each suffix that is damage.
     pub damage: Vec<Hole>,
     /// The first hole of each suffix that ends its unflushed tail.
     pub tails: Vec<Hole>,
+    /// `behind` contains `(hole.lsn, count)` for each tail hole when at least one later block in the same suffix
+    /// passes its identity and crc checks; `count` is the number of such blocks.
+    pub behind: Vec<(u64, u64)>,
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
@@ -92,10 +95,12 @@ pub struct SuffixReport {
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
     pub first_missed: Option<u64>,
+    /// `wide` counts otherwise live INSERTs that exceed [`LoadLimits::extents`].
+    pub wide: u64,
+    pub crowded: Option<u64>,
 }
 
 impl SuffixReport {
-    /// The replay entries qualify for installation when `unread`, `damage`, and `other` are all empty.
     /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
@@ -104,7 +109,10 @@ impl SuffixReport {
     /// A dropped insert belongs to a record that passes its checks after the suffix's first hole, so its report
     /// contains damage.
     pub fn installable(&self) -> bool {
-        self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
+        self.unread.is_empty()
+            && self.damage.is_empty()
+            && self.other.is_empty()
+            && self.crowded.is_none()
     }
 
     fn miss(&mut self, lsn: u64) {
@@ -147,11 +155,13 @@ impl SuffixReport {
 
 /// A suffix's first hole, whether it is damage, and whether its block's first failure has class
 /// [`LoadCause::Limit`].
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct FirstHole {
     hole: Hole,
     damaged: bool,
     limited: bool,
+    kept: u64,
+    behind: u64,
 }
 
 /// `Checked` stores one inclusive LSN range for each suffix whose first hole takes its class from other blocks: the
@@ -162,58 +172,13 @@ pub type Checked = Vec<(u64, u64)>;
 thread_local! {
     /// `PROBES` tracks verifications this thread's replays perform under the other block-write encoding.
     pub(crate) static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// Whether a [`shaped`](super::delta::shaped) `entry` fits `limits` for the reader of session `reader`: of a session the reader admits, its
-/// incarnation above 0, its expiry pair absent or well-formed, its
-/// slot below the count, every extent inside the payload area and a last record that fits. A decoded insert is
-/// already shaped; a checkpoint entry is checked for its shape as well.
-///
-/// # Errors
-///
-/// `Limits` when `limits` are invalid.
-fn ranged(
-    limits: &LoadLimits,
-    reader: u64,
-) -> Result<impl Fn(&CaptureEntry) -> Result<(), LoadCause> + '_, LoadRefusal> {
-    let (pricer, _) = checked(*limits)?;
-    Ok(move |entry: &CaptureEntry| {
-        let (identity, extents) = (identity_of(entry), &entry.extents);
-        let pair = (entry.deadline_ns, entry.lifetime_ms);
-        let unissued = AllocationId::of_record_tag(entry.allocation).incarnation() == 0;
-        if !admits(&identity, &identity, reader) || unissued || !absent(pair) && malformed(pair) {
-            return Err(LoadCause::Saved);
-        }
-        let inside = |&bits: &u64| extent_range(bits, limits).is_ok();
-        let last = extents.last().copied().unwrap_or_default();
-        let fits = entry.slot() < limits.slot_count
-            && extents.iter().all(inside)
-            && last_fits(&pricer, last, entry.tail);
-        fits.then_some(()).ok_or(LoadCause::Limit)
-    })
-}
-
-/// The result of a replay over the checkpoint's entries.
-#[cfg(test)]
-#[must_use]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SuffixLoad {
-    /// The live entries, checkpoint order then replay order.
-    pub entries: Vec<CaptureEntry>,
-    pub report: SuffixReport,
-}
-
-#[cfg(test)]
-impl SuffixLoad {
-    pub fn installable(&self) -> bool {
-        self.report.installable()
-    }
+    pub(crate) static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The fields of an identity, in a total order.
-type Fields = ([u8; 32], u64, u64, u64);
+pub(super) type Fields = ([u8; 32], u64, u64, u64);
 
-fn fields(id: Identity) -> Fields {
+pub(super) fn fields(id: Identity) -> Fields {
     (id.key, id.allocation, id.session, id.version)
 }
 
@@ -229,8 +194,11 @@ impl<T: Ord + Copy + Default> Bucketed<T> {
     /// `items` under one bucket per item, rounded up to a power of two, where `key` gives an item's key: a count
     /// of each bucket's items gives its run, each item goes to the next place of its bucket's run, and each run
     /// then sorts.
-    pub(super) fn new(items: impl Iterator<Item = T> + Clone, key: fn(&T) -> &Key) -> Self {
-        let count = items.clone().count();
+    pub(super) fn new(
+        count: usize,
+        items: impl Iterator<Item = T> + Clone,
+        key: fn(&T) -> &Key,
+    ) -> Self {
         let bits = count.next_power_of_two().trailing_zeros();
         let bucket = |item: &T| bucket(key(item), bits);
         let mut ends = vec![0; 1 << bits];
@@ -329,54 +297,65 @@ pub enum Fate {
     Superseded,
 }
 
+/// The filter word of `word` and its three bits there, by multiplicative hashing: the product's top bits select
+/// the filter word and its low eighteen bits the three bits.
+fn probe(word: u64, words: usize) -> (usize, u64) {
+    let hashed = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let at = hashed >> 1 >> (63 - words.trailing_zeros());
+    let bits = 1 << (hashed & 63) | 1 << (hashed >> 6 & 63) | 1 << (hashed >> 12 & 63);
+    (at as usize, bits)
+}
+
 impl Patch {
-    /// The patch of `report`'s exclusions and of `entries`, the suffix entries no record excluded.
-    pub(super) fn new<'a>(
-        report: &SuffixReport,
-        entries: impl Iterator<Item = &'a CaptureEntry> + Clone,
-    ) -> Self {
-        let entries = || entries.clone();
-        let excluded = report.excluded.iter().copied().map(fields);
-        let mut patch = Self {
-            excluded: Bucketed::new(excluded, |fields| &fields.0),
-            keys: Bucketed::new(entries().map(|entry| entry.key), |key| key),
-            slots: entries().map(CaptureEntry::slot).collect(),
-            spans: (entries().flat_map(|entry| entry.extents.iter().map(|&bits| span(bits))))
-                .collect(),
-            ends: Vec::new(),
-            filter: Vec::new(),
-        };
-        patch.slots.sort_unstable();
-        patch.spans.sort_unstable();
-        patch.spans.dedup_by(|later, earlier| {
-            let joins = later.0 <= earlier.1;
-            if joins {
-                earlier.1 = earlier.1.max(later.1);
-            }
-            joins
-        });
-        patch.ends = (patch.spans.iter().step_by(STRIDE).map(|span| span.1)).collect();
-        // The filter over the keys of the excluded identities and of the entries, and over the spans.
-        let keys = patch.excluded.items.iter().map(|fields| &fields.0);
-        let keys = keys.chain(&patch.keys.items);
-        let words: Vec<u64> = (keys.map(key_word))
-            .chain(patch.spans.iter().flat_map(|&span| block_words(span)))
-            .collect();
-        patch.filter = vec![0; (32 * words.len()).next_power_of_two().max(64) / 64];
-        for word in words {
-            let (at, bits) = patch.probe(word);
-            patch.filter[at] |= bits;
-        }
-        patch
+    pub(super) fn empty() -> Self {
+        let excluded = Bucketed::new(0, std::iter::empty(), |fields: &Fields| &fields.0);
+        let keys = Bucketed::new(0, std::iter::empty(), |key| key);
+        Self::new(excluded, keys, Vec::new(), Vec::new())
     }
 
-    /// The filter word of `word` and its three bits there, by multiplicative hashing: the product's top bits select
-    /// the filter word and its low eighteen bits the three bits.
-    fn probe(&self, word: u64) -> (usize, u64) {
-        let hashed = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let at = hashed >> 1 >> (63 - self.filter.len().trailing_zeros());
-        let bits = 1 << (hashed & 63) | 1 << (hashed >> 6 & 63) | 1 << (hashed >> 12 & 63);
-        (at as usize, bits)
+    pub(super) fn new(
+        excluded: Bucketed<Fields>,
+        keys: Bucketed<Key>,
+        slots: Vec<u64>,
+        packed: Vec<u64>,
+    ) -> Self {
+        let mut spans: Vec<(u64, u64)> = Vec::with_capacity(packed.len());
+        for claim in packed {
+            let (start, end) = (claim >> 7, (claim >> 7) + (claim & 127));
+            match spans.last_mut() {
+                Some(earlier) if start <= earlier.1 => earlier.1 = earlier.1.max(end),
+                _ => spans.push((start, end)),
+            }
+        }
+        let mut patch = Self {
+            excluded,
+            keys,
+            slots: slots.into_iter().map(|slot| slot as usize).collect(),
+            ends: (spans.iter().step_by(STRIDE).map(|span| span.1)).collect(),
+            spans,
+            filter: Vec::new(),
+        };
+        // The filter over the keys of the excluded identities and of the entries, and over the spans.
+        let blocks: usize = patch
+            .spans
+            .iter()
+            .map(|&span| block_words(span).count())
+            .sum();
+        let words = patch.excluded.items.len() + patch.keys.items.len() + blocks;
+        patch.filter = vec![0; (32 * words).next_power_of_two().max(64) / 64];
+        let mut filter = std::mem::take(&mut patch.filter);
+        let words = filter.len();
+        let mut set = |word| {
+            let (at, bits) = probe(word, words);
+            filter[at] |= bits;
+        };
+        let keys = patch.excluded.items.iter().map(|fields| &fields.0);
+        keys.chain(&patch.keys.items)
+            .map(key_word)
+            .for_each(&mut set);
+        (patch.spans.iter().flat_map(|&span| block_words(span))).for_each(set);
+        patch.filter = filter;
+        patch
     }
 
     /// The first span that ends past unit `start`. The search starts at the last sampled span that ends at or before
@@ -398,12 +377,12 @@ impl Patch {
     pub fn request(&self, entry: &Identity, extents: &[u64]) {
         let block = extents.first().map_or(0, |&bits| span(bits).0 >> 6);
         for word in [key_word(&entry.key), block ^ 0xA5A5_0000_0000_0000] {
-            hint_read((&raw const self.filter[self.probe(word).0]).cast());
+            hint_read((&raw const self.filter[probe(word, self.filter.len()).0]).cast());
         }
     }
 
     fn hits(&self, word: u64) -> bool {
-        let (at, bits) = self.probe(word);
+        let (at, bits) = probe(word, self.filter.len());
         self.filter[at] & bits == bits
     }
 
@@ -412,16 +391,23 @@ impl Patch {
         self.excluded.items.is_empty() && self.keys.items.is_empty()
     }
 
-    /// Whether a suffix entry names `slot`. `seek` holds where the search of the slot before it ended: a slot at or
-    /// above that one, the order a capture pass emits its members in, is found by stepping forward from there, and a
-    /// lower slot by a search of every slot.
+    /// Whether a suffix entry names `slot`. `seek` holds where the search of the slot before it ended.
     fn names(&self, seek: &mut Seek, slot: usize) -> bool {
-        if seek.below.is_none_or(|below| slot < below) {
-            seek.at = self.slots.partition_point(|&held| held < slot);
+        let below = |&held: &usize| {
+            #[cfg(test)]
+            LOADS.set(LOADS.get() + 1);
+            held < slot
+        };
+        if seek.below.is_none_or(|last| slot < last) {
+            seek.at = self.slots.partition_point(below);
         }
-        while self.slots.get(seek.at).is_some_and(|&held| held < slot) {
-            seek.at += 1;
+        let ahead = &self.slots[seek.at..];
+        let mut reach = 1;
+        while ahead.get(reach - 1).is_some_and(below) {
+            reach *= 2;
         }
+        let last = &ahead[reach / 2..reach.min(ahead.len())];
+        seek.at += reach / 2 + last.partition_point(below);
         seek.below = Some(slot);
         self.slots.get(seek.at) == Some(&slot)
     }
@@ -429,9 +415,7 @@ impl Patch {
     /// The fate of the checkpoint entry of identity `entry` and extents `extents`: `Excluded` when a record excluded
     /// the identity, else `Superseded` when the entry shares a key, a slot or a payload unit with a suffix entry, else
     /// `Kept`: the fate ONE-OWNER gives a checkpoint entry that shares no key, slot or unit with another checkpoint
-    /// entry. A caller passes a run of entries with one `seek`, which makes the slot searches of entries in
-    /// ascending slot order one forward walk; the fate is the same under any `seek` that only this patch's searches
-    /// have moved.
+    /// entry. The fate is the same under any `seek` that only this patch's searches have moved.
     pub fn fate(&self, seek: &mut Seek, entry: &Identity, extents: &[u64]) -> Fate {
         let meets = |&bits: &u64| {
             let (start, end) = span(bits);
@@ -481,6 +465,9 @@ pub(crate) enum Plant {
     OpenTail,
     /// With `HideUnread`, a failed read increments `load.missed` and leaves `load.unread` unchanged.
     HideUnread,
+    DropEarlier,
+    ExcludeBehindHole,
+    ForgetHole,
 }
 
 #[cfg(test)]
@@ -489,7 +476,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn planted(plant: Plant) -> bool {
+pub(super) fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
@@ -532,387 +519,466 @@ pub fn replayed<'a>(
     })
 }
 
-/// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
-/// [`patch`] and [`Patch::fate`]. Only checkpoint entries that pass both `shaped` and [`ranged`] reach [`records`].
-#[cfg(test)]
-pub fn replay(
-    reader: (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
-    mut entries: Vec<CaptureEntry>,
-    cut: u64,
-    ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<SuffixLoad, LoadRefusal> {
-    let ranged = ranged(limits, reader.2)?;
-    let unfit = entries.extract_if(.., |entry| {
-        !(super::delta::shaped(entry) && ranged(entry).is_ok())
-    });
-    let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
-    let (entries, levels, mut report, _) = records(
-        BlockWrite::Atomic,
-        reader,
-        (layout, limits),
-        entries,
-        cut,
-        ancestry,
-        read,
-    )?;
-    report.withheld.splice(0..0, unfit);
-    let fate = keys(&entries, &report.excluded);
-    let entries = resolve(entries, fate, &levels, &mut report);
-    Ok(SuffixLoad { entries, report })
+/// At a warm start, this build charges the full suffix for [`BOUND_VERSION`] values in the inclusive range
+/// `BOUNDS_CHARGED`.
+pub const BOUNDS_CHARGED: (u32, u32) = (1, 2);
+
+const _: () = assert!(BOUNDS_CHARGED.0 <= BOUND_VERSION && BOUND_VERSION <= BOUNDS_CHARGED.1);
+
+#[derive(Debug, Default)]
+struct Open {
+    assembler: Assembler,
+    first: Option<FirstHole>,
+    began: Option<u64>,
+    range: Option<(u64, u64)>,
+    waiting: Vec<Identity>,
 }
 
-/// Replays `ancestry` alone from `cut`, as [`records`] reads it: the suffix's live entries in replay order, its report,
-/// and the patch that gives each checkpoint entry its fate.
-///
-/// # Errors
-///
-/// `Limits` when `limits` are invalid.
-pub fn patch(
+#[derive(Debug)]
+pub struct Fold {
+    crc: Crc32c,
     write: BlockWrite,
-    reader: (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
+    shard: Shard,
+    reader: u64,
+    layout: Layout,
+    limits: LoadLimits,
+    pricer: RecordPricer,
     cut: u64,
-    ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Checked), LoadRefusal> {
-    let (entries, levels, mut report, checked) = records(
-        write,
-        reader,
-        (layout, limits),
-        Vec::new(),
-        cut,
-        ancestry,
-        read,
-    )?;
-    let fate = keys(&entries, &report.excluded);
-    let unexcluded = entries
-        .iter()
-        .zip(&fate)
-        .filter(|(_, fate)| **fate != EXCLUDED);
-    let patch = Patch::new(&report, unexcluded.map(|(entry, _)| entry));
-    let live = resolve(entries, fate, &levels, &mut report);
-    Ok((live, report, patch, checked))
+    ancestry: Vec<Suffix>,
+    level: usize,
+    next: u64,
+    end: u64,
+    open: Open,
+    report: SuffixReport,
+    checked: Checked,
+    table: Option<Table>,
+    ends: Vec<u32>,
+    parts: Vec<Part<'static>>,
+    asked: Vec<usize>,
 }
 
-/// The replay bound for `blocks` blocks counts each block's unit and parts, then charges each payload byte the larger
-/// of two rates: a record's, one insert per `PART_HEADER + INSERT_FIXED` bytes, and an extent's, one per 8 bytes.
-/// A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
-/// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
-/// REMOVE's part covers with the two ends of its identity's bucket. A record holds its entry, its routed copy, its
-/// report identity, its key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch
-/// key and slot, its key's filter word and the two ends of its key's bucket; an extent holds its locator, in its
-/// entry and then in its destination's run, its span sort words, its overlap claim, its patch span and two filter
-/// words, an extent spanning at most `DIRECT_UNITS` units and so two 64-unit blocks. Each vector holds up to twice
-/// its length, each filter word up to eight filter bytes, and a patch up to two buckets per key. `None` when the
-/// bound overflows `usize`.
-pub fn bytes(blocks: u64) -> Option<usize> {
-    let record = 2 * (size_of::<CaptureEntry>() + size_of::<(CaptureEntry, u64)>())
-        + 4 * size_of::<Identity>()
-        + 2 * (size_of::<Key>() + size_of::<usize>())
-        + 2 * size_of::<(usize, usize)>()
-        + 4 * size_of::<u64>()
-        + 1
-        + (size_of::<u64>() + 8)
-        + 2 * size_of::<usize>()
-        + 64;
-    let extent = 2 * size_of::<u64>()
-        + 3 * size_of::<u64>()
-        + size_of::<(u64, usize)>()
-        + 2 * size_of::<(u64, u64)>()
-        + 2 * (size_of::<u64>() + 8);
-    let per_byte = record
-        .div_ceil(PART_HEADER + INSERT_FIXED)
-        .max(extent.div_ceil(8));
-    let parts = size_of::<Part>().div_ceil(PART_HEADER);
-    usize::try_from(blocks)
-        .ok()?
-        .checked_mul(UNIT_LEN + room() * (per_byte + parts))
-}
+pub type Folded = (Live, SuffixReport, Patch, Checked);
 
-/// # Errors
-///
-/// `Limits` when `limits` are invalid.
-fn records(
-    write: BlockWrite,
-    (crc, shard, reader): (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
-    mut entries: Vec<CaptureEntry>,
-    cut: u64,
-    ancestry: &[Suffix],
-    mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport, Checked), LoadRefusal> {
-    let ranged = ranged(limits, reader)?;
-    let mut load = SuffixReport::default();
-    let mut checked = Checked::new();
-    let mut levels = vec![entries.len()];
-    let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
-    for (level, suffix) in ancestry.iter().enumerate() {
-        let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
-        let (mut began, mut range) = (None::<u64>, None::<(u64, u64)>);
-        let (session, region) = (suffix.session, region_end(suffix, layout));
-        load.unread.extend((suffix.end > region).then_some(region));
-        load.overlong += u64::from(suffix.end > region);
-        // CLOSED-TAIL: a later suffix of another session closes this suffix at its certified end.
-        let closed = closed(ancestry, level);
-        for lsn in lsns(suffix, cut, layout) {
-            if closed && lsn >= suffix.certified {
-                let cause = BlockHole::Closed;
-                first.get_or_insert(FirstHole {
-                    hole: Hole { lsn, cause },
-                    damaged: false,
-                    limited: false,
-                });
-                break;
-            }
-            let block = Block {
-                shard,
-                session,
-                lsn,
-            };
-            let below = lsn < suffix.certified;
-            let mut crossed = false;
-            let decoded = if read(lsn, &mut unit) {
-                match open(crc, write, block, reader, &mut unit[..], spare) {
-                    Err(hole @ BlockHole::Header(HeaderMismatch::Key))
-                        if !below || first.is_none() =>
-                    {
-                        #[cfg(test)]
-                        PROBES.with(|probes| probes.set(probes.get() + 1));
-                        crossed = verifies(crc, write.other(), block, reader, &unit[..]);
-                        Err(hole)
-                    }
-                    opened => opened,
-                }
-            } else {
-                Err(BlockHole::Unread)
-            };
-            load.other.extend((crossed && !below).then_some(lsn));
-            let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
-            let opened = decoded.is_ok();
-            let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
-            let ahead = lsn.saturating_sub(1).max(suffix.start.max(cut));
-            let from = opened.then(|| began.unwrap_or(ahead));
-            let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
-            let missed = matches!(failed, Some((BlockHole::Unread, ..)));
-            if missed {
-                load.miss(lsn);
-            }
-            #[cfg(test)]
-            let missed = missed && !planted(Plant::HideUnread);
-            load.unread.extend(missed.then_some(lsn));
-            if let (Some(first), true) = (first.as_mut(), passed) {
-                if !first.damaged && first.hole.cause != BlockHole::Unread {
-                    debug_assert!(
-                        range.is_none(),
-                        "an undamaged first hole has no checked range"
-                    );
-                    range = Some((lsn, lsn));
-                }
-                first.damaged = true;
-            }
-            for (at, &part) in decoded.iter().flatten().enumerate() {
-                let start = began.filter(|_| at == 0).unwrap_or(lsn);
-                let record = match assembler.feed(part) {
-                    Ok(Some(body)) => Record::decode(part.0.kind, &body),
-                    Ok(None) => continue,
-                    Err(_) => None,
-                };
-                let Some(record) = record else {
-                    failed.get_or_insert((BlockHole::Content, false, Some(start)));
-                    assembler.reset();
-                    continue;
-                };
-                let (removed, inserted) = match record {
-                    Record::Insert(entry) => (None, Some(entry)),
-                    Record::Remove { identity, .. } => (Some(identity), None),
-                    Record::Replace { old, new, .. } => (Some(old), Some(new)),
-                };
-                // FRONTIER: a record that decoded whole, one `Record::decode` returned, excludes its removed identity
-                // ahead of the reader's limits and session check of its insert, whatever that check finds.
-                #[cfg(test)]
-                let removed = removed.filter(|_| !planted(Plant::NoExclusion));
-                load.excluded.extend(removed);
-                #[cfg(test)]
-                let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
-                if let Some(cause) = (inserted.as_ref()).and_then(|entry| ranged(entry).err()) {
-                    let limited = cause == LoadCause::Limit;
-                    failed.get_or_insert((BlockHole::Content, limited, Some(start)));
-                    continue;
-                }
-                #[cfg(test)]
-                let first = first.filter(|_| !planted(Plant::SkipHoles));
-                #[cfg(test)]
-                let failed = failed.or_else(|| {
-                    let even = inserted.as_ref().is_some_and(|entry| entry.slot() % 2 == 0);
-                    (planted(Plant::DropIntact) && levels.len() == ancestry.len() && even)
-                        .then_some((BlockHole::Content, false, None))
-                });
-                match inserted {
-                    Some(entry) if first.is_none() && failed.is_none() => entries.push(entry),
-                    Some(entry) => load.dropped.push(identity_of(&entry)),
-                    None => {}
-                }
-            }
-            if let Some((cause, limited, from)) = failed {
-                let (hole, damaged) = (Hole { lsn, cause }, below || passed);
-                if first.is_none() {
-                    range = from.map(|from| (from, lsn));
-                }
-                first.get_or_insert(FirstHole {
-                    hole,
-                    damaged,
-                    limited,
-                });
-                #[cfg(test)]
-                if planted(Plant::PartialRecord) {
-                    load.excluded.extend(assembler.open_removal());
-                }
-                // A record failure resets the assembler at the record; a later record of the block stays open.
-                if decoded.is_err() {
-                    assembler.reset();
-                }
-            }
-            let single = decoded.as_ref().is_ok_and(|parts| parts.len() == 1);
-            began = match assembler.open {
-                Some(_) => began.filter(|_| single).or(Some(lsn)),
-                None => None,
-            };
-            // Collecting in place keeps a decoded block's vector for the next; `decode` clears it, a hole frees it.
-            let parts = decoded.unwrap_or_default().into_iter();
-            spare = parts.map(|(head, _)| (head, &[][..])).collect();
+impl Fold {
+    pub fn new(
+        (crc, write): (Crc32c, BlockWrite),
+        (shard, reader): (Shard, u64),
+        (layout, limits): (&Layout, &LoadLimits),
+        (cut, ancestry): (u64, &[Suffix]),
+    ) -> Result<Self, LoadRefusal> {
+        let (pricer, _) = checked(*limits)?;
+        let bound = Bound::of(ancestry, cut, layout, limits);
+        let table = bound.and_then(|bound| Table::new(&bound));
+        let mut fold = Self {
+            crc,
+            write,
+            shard,
+            reader,
+            layout: *layout,
+            limits: *limits,
+            pricer,
+            cut,
+            ancestry: ancestry.to_vec(),
+            level: 0,
+            next: 0,
+            end: 0,
+            open: Open::default(),
+            report: SuffixReport::default(),
+            checked: Checked::new(),
+            table: Some(table.ok_or(LoadRefusal::Limits)?),
+            ends: Vec::with_capacity(ancestry.len()),
+            parts: Vec::new(),
+            asked: Vec::new(),
+        };
+        fold.records();
+        Ok(fold)
+    }
+
+    pub fn expects(&self) -> Option<u64> {
+        (self.level < self.ancestry.len()).then_some(self.next)
+    }
+
+    pub fn take(&mut self, first: u64, count: u64, bytes: &mut [u8]) {
+        #[cfg(test)]
+        if planted(Plant::ForgetHole) {
+            self.open.first = None;
         }
-        let (lsn, cause) = (suffix.end.min(region).saturating_sub(1), BlockHole::Content);
+        for lsn in first..first.saturating_add(count) {
+            while self.expects().is_some_and(|next| next < lsn) {
+                self.block(None);
+            }
+            if self.expects() == Some(lsn) {
+                let at = (lsn - first) as usize * UNIT_LEN;
+                self.block(bytes.get_mut(at..at + UNIT_LEN));
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> Folded {
+        while self.expects().is_some() {
+            self.block(None);
+        }
+        let (live, patch) = match self.table.take() {
+            Some(table) => table.settle(&self.ends, self.limits.extents, &mut self.report),
+            None => (Live::default(), Patch::empty()),
+        };
+        (live, self.report, patch, self.checked)
+    }
+
+    fn records(&mut self) {
+        while let Some(suffix) = self.ancestry.get(self.level) {
+            let region = region_end(suffix, &self.layout);
+            if suffix.end > region {
+                self.report.unread.push(region);
+                self.report.overlong += 1;
+            }
+            let run = replayed(&self.ancestry, self.cut, &self.layout).nth(self.level);
+            let run = run.unwrap_or_default();
+            (self.next, self.end) = (run.start, run.end);
+            if self.next < self.end {
+                return;
+            }
+            self.leave();
+        }
+    }
+
+    fn leave(&mut self) {
+        let suffix = self.ancestry[self.level];
+        let whole = lsns(&suffix, self.cut, &self.layout);
+        let Open {
+            assembler,
+            mut first,
+            began,
+            mut range,
+            ..
+        } = std::mem::take(&mut self.open);
+        if self.end < whole.end {
+            first.get_or_insert(FirstHole {
+                hole: Hole {
+                    lsn: self.end,
+                    cause: BlockHole::Closed,
+                },
+                damaged: false,
+                limited: false,
+                kept: self.report.dropped,
+                behind: 0,
+            });
+        }
+        let lsn = whole.end.saturating_sub(1);
         match first {
             Some(FirstHole {
                 hole,
                 damaged: true,
                 limited,
+                ..
             }) => {
-                load.damage.push(hole);
-                load.limited.extend(limited.then_some(hole.lsn));
+                self.report.damage.push(hole);
+                self.report.limited.extend(limited.then_some(hole.lsn));
             }
-            Some(FirstHole { hole, .. }) => load.tails.push(hole),
+            Some(FirstHole {
+                hole, kept, behind, ..
+            }) => {
+                self.report.tails.push(hole);
+                let behind = (behind > 0).then_some((hole.lsn, behind));
+                self.report.behind.extend(behind);
+                self.report.dropped = kept;
+            }
             None if assembler.open.is_some() => {
-                load.damage.push(Hole { lsn, cause });
+                let cause = BlockHole::Content;
+                self.report.damage.push(Hole { lsn, cause });
                 range = began.map(|from| (from, lsn));
             }
             None => {}
         }
-        checked.extend(range);
-        levels.push(entries.len());
+        self.checked.extend(range);
+        self.ends.push(self.table.as_ref().map_or(0, Table::order));
+        self.level += 1;
     }
-    Ok((entries, levels, load, checked))
+
+    fn fits(&self, new: &Inserted<'_>) -> Result<(), LoadCause> {
+        let pair = (new.deadline_ns, new.lifetime_ms);
+        let allocation = AllocationId::of_record_tag(new.identity.allocation);
+        let unissued = allocation.incarnation() == 0;
+        if !admits(&new.identity, &new.identity, self.reader)
+            || unissued
+            || !absent(pair) && malformed(pair)
+        {
+            return Err(LoadCause::Saved);
+        }
+        let inside = |bits: u64| extent_range(bits, &self.limits).is_ok();
+        let last = new.extents().fold(0, |_, bits| bits);
+        let fits = allocation.slot_index() < self.limits.slot_count
+            && new.extents().all(inside)
+            && end_fits(&self.pricer, last, new.tail)
+            && new.place.is_none_or(|place| self.holds(place));
+        fits.then_some(()).ok_or(LoadCause::Limit)
+    }
+
+    fn holds(&self, unit: u64) -> bool {
+        (self.limits.payload_start..self.limits.payload_end).contains(&unit)
+    }
+
+    fn shift(&mut self, lsn: u64, moved: &Move) {
+        if self.limits.tails
+            && let Some(table) = &mut self.table
+            && !table.shift(moved)
+        {
+            self.crowd(lsn);
+        }
+    }
+
+    fn exclude(&mut self, lsn: u64, gone: &Identity) {
+        self.report.excluded += 1;
+        let paired = &mut self.report.paired;
+        if let Some(table) = &mut self.table
+            && !table.exclude(gone, paired)
+        {
+            self.crowd(lsn);
+        }
+    }
+
+    fn insert(&mut self, lsn: u64, new: &Inserted<'_>) {
+        let Some(table) = &mut self.table else {
+            return;
+        };
+        #[cfg(test)]
+        if planted(Plant::DropEarlier) {
+            table.drop_key(&new.identity.key);
+        }
+        match table.insert(new, new.place.filter(|_| self.limits.tails)) {
+            Placed::Held => {}
+            Placed::Excluded => {
+                let pair = (new.deadline_ns, new.lifetime_ms);
+                self.report.paired += u64::from(!absent(pair));
+            }
+            Placed::Past => self.crowd(lsn),
+        }
+    }
+
+    fn crowd(&mut self, lsn: u64) {
+        self.report.crowded = Some(lsn);
+        self.table = None;
+    }
+
+    fn block(&mut self, unit: Option<&mut [u8]>) {
+        let lsn = self.next;
+        let suffix = self.ancestry[self.level];
+        let block = Block {
+            shard: self.shard,
+            session: suffix.session,
+            lsn,
+        };
+        let (below, mut crossed, mut named) = (lsn < suffix.certified, false, lsn);
+        let spare = std::mem::take(&mut self.parts);
+        let decoded = match unit {
+            Some(unit) => {
+                named = command(lsn, unit);
+                match open(self.crc, self.write, block, self.reader, unit, spare) {
+                    Err(hole @ BlockHole::Header(HeaderMismatch::Key))
+                        if !below || self.open.first.is_none() =>
+                    {
+                        #[cfg(test)]
+                        PROBES.with(|probes| probes.set(probes.get() + 1));
+                        crossed = verifies(self.crc, self.write.other(), block, self.reader, unit);
+                        Err(hole)
+                    }
+                    opened => opened,
+                }
+            }
+            None => Err(BlockHole::Unread),
+        };
+        self.apply((lsn, named), (below, crossed), decoded);
+        self.next += 1;
+        if self.next >= self.end {
+            self.leave();
+            self.records();
+        }
+    }
+
+    fn apply(
+        &mut self,
+        (lsn, named): (u64, u64),
+        (below, crossed): (bool, bool),
+        decoded: Result<Decoded<'_>, BlockHole>,
+    ) {
+        self.report.other.extend((crossed && !below).then_some(lsn));
+        let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
+        let opened = decoded.is_ok();
+        let assembler = &self.open.assembler;
+        let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
+        let floor = self.ancestry[self.level].start.max(self.cut);
+        let from = opened.then(|| self.open.began.unwrap_or(lsn.saturating_sub(1).max(floor)));
+        let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
+        let missed = matches!(failed, Some((BlockHole::Unread, ..)));
+        if missed {
+            self.report.miss(lsn);
+        }
+        #[cfg(test)]
+        let missed = missed && !planted(Plant::HideUnread);
+        self.report.unread.extend(missed.then_some(lsn));
+        if let Some(first) = self.open.first.as_mut().filter(|_| passed) {
+            first.behind = first.behind.saturating_add(1);
+            if (if opened { named } else { lsn }) > first.hole.lsn {
+                if !first.damaged && first.hole.cause != BlockHole::Unread {
+                    debug_assert!(
+                        self.open.range.is_none(),
+                        "an undamaged first hole has no checked range"
+                    );
+                    self.open.range = Some((lsn, lsn));
+                }
+                first.damaged = true;
+                for gone in std::mem::take(&mut self.open.waiting) {
+                    self.exclude(lsn, &gone);
+                }
+            }
+        }
+        if let (Ok(parts), Some(table)) = (&decoded, &self.table) {
+            self.asked.clear();
+            let named = parts.iter().flat_map(identities);
+            self.asked
+                .extend(named.map(|identity| table.bucket(&identity)));
+            self.asked.iter().for_each(|&bucket| table.request(bucket));
+        }
+        for (at, &part) in decoded.iter().flatten().enumerate() {
+            let start = self.open.began.filter(|_| at == 0).unwrap_or(lsn);
+            let body = self.open.assembler.feed(part);
+            if let (MOVE, Ok(Some(body))) = (part.0.kind, &body) {
+                match moved(body) {
+                    Some(moved) if self.holds(moved.to) => {
+                        if self.open.first.is_none() && failed.is_none() {
+                            self.shift(lsn, &moved);
+                        }
+                    }
+                    moved => {
+                        let limited = moved.is_some();
+                        failed.get_or_insert((BlockHole::Content, limited, Some(start)));
+                    }
+                }
+                continue;
+            }
+            let record = match &body {
+                Ok(Some(body)) => halves(part.0.kind, body),
+                Ok(None) => continue,
+                Err(_) => None,
+            };
+            let Some((removed, inserted)) = record else {
+                failed.get_or_insert((BlockHole::Content, false, Some(start)));
+                self.open.assembler.reset();
+                continue;
+            };
+            #[cfg(test)]
+            let removed = removed.filter(|_| !planted(Plant::NoExclusion));
+            if let Some((gone, _)) = removed {
+                let waits = self.open.first.is_some_and(|first| !first.damaged);
+                #[cfg(test)]
+                let waits = waits && !planted(Plant::ExcludeBehindHole);
+                match waits {
+                    true => self.open.waiting.push(gone),
+                    false => self.exclude(lsn, &gone),
+                }
+            }
+            #[cfg(test)]
+            let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
+            let Some(new) = inserted else {
+                continue;
+            };
+            if let Err(cause) = self.fits(&new) {
+                let limited = cause == LoadCause::Limit;
+                failed.get_or_insert((BlockHole::Content, limited, Some(start)));
+                continue;
+            }
+            let behind = self.open.first.is_some() || failed.is_some();
+            #[cfg(test)]
+            let behind = self.drops_planted(behind, failed.is_some(), &new);
+            match behind {
+                true => self.report.dropped += 1,
+                false => self.insert(lsn, &new),
+            }
+        }
+        if let Some((cause, limited, from)) = failed {
+            if self.open.first.is_none() {
+                self.open.range = from.map(|from| (from, lsn));
+            }
+            #[cfg(test)]
+            if planted(Plant::PartialRecord)
+                && let Some(gone) = self.open.assembler.open_removal()
+            {
+                self.exclude(lsn, &gone);
+            }
+            self.open.first.get_or_insert(FirstHole {
+                hole: Hole { lsn, cause },
+                damaged: below || passed,
+                limited,
+                kept: self.report.dropped,
+                behind: 0,
+            });
+            if decoded.is_err() {
+                self.open.assembler.reset();
+            }
+        }
+        let single = decoded.as_ref().is_ok_and(|parts| parts.len() == 1);
+        self.open.began = match self.open.assembler.open {
+            Some(_) => self.open.began.filter(|_| single).or(Some(lsn)),
+            None => None,
+        };
+        let parts = decoded.unwrap_or_default().into_iter();
+        self.parts = parts.map(|(head, _)| (head, &[][..])).collect();
+    }
+
+    #[cfg(test)]
+    fn drops_planted(&self, behind: bool, failed: bool, new: &Inserted<'_>) -> bool {
+        let slot = AllocationId::of_record_tag(new.identity.allocation).slot_index();
+        let last = self.level + 1 == self.ancestry.len();
+        match PLANT.with(std::cell::Cell::get) {
+            Some(Plant::SkipHoles) => failed,
+            Some(Plant::DropIntact) => behind || last && slot.is_multiple_of(2),
+            _ => behind,
+        }
+    }
 }
 
-/// The fate [`keys`] gives an entry a record excluded.
-const EXCLUDED: u8 = 3;
-
-/// The key fates of `entries`, in replay order, under the identities `excluded` names: [`EXCLUDED`] for an entry
-/// `excluded` names, 2 for an entry a later entry of its key that is not excluded supersedes, and 0 otherwise.
-fn keys(entries: &[CaptureEntry], excluded: &[Identity]) -> Vec<u8> {
-    // Entries, then exclusions, as `fingerprint << bits | index`: a run of one fingerprint holds every identity of a key.
-    let gone = excluded.iter().map(|gone| &gone.key);
-    let ids = entries.iter().map(|entry| &entry.key).chain(gone).zip(0..);
-    let bits = usize::BITS - (entries.len() + excluded.len()).leading_zeros();
-    let at = |key: &u64| (key & ((1 << bits) - 1)) as usize;
-    let mut keys: Vec<u64> = ids.map(|(key, at)| fingerprint(key) << bits | at).collect();
-    let mut aux = vec![0; keys.len()];
-    let keys = sort_high(&mut keys, &mut aux, 0, u64::BITS);
-    let (mut fate, mut named, mut kept) = (vec![0u8; entries.len()], Vec::new(), Vec::new());
-    // A read hint for the entry or exclusion of each key 32 ahead lets the core overlap the cache misses of the runs.
-    let mut ahead = keys.iter().skip(32).map(|key| match entries.get(at(key)) {
-        Some(entry) => (&raw const *entry).cast::<u8>(),
-        None => (&raw const excluded[at(key) - entries.len()]).cast(),
-    });
-    let runs = keys.chunk_by(|a, b| a >> bits == b >> bits);
-    let runs = runs.inspect(|run| ahead.by_ref().take(run.len()).for_each(hint_read));
-    let quad = |id: &Identity| (id.allocation, id.session, id.version, id.key);
-    let named_by = |x: &u64| quad(&excluded[at(x) - entries.len()]);
-    for run in runs.filter(|run| run.len() > 1) {
-        let (members, gone) = run.split_at(run.partition_point(|key| at(key) < fate.len()));
-        // The run's exclusions, sorted for a search, and the keys of its entries with a later entry none names.
-        named.splice(.., gone.iter().map(named_by));
-        named.sort_unstable();
-        kept.clear();
-        for member in members.iter().map(at).rev() {
-            let identity = quad(&identity_of(&entries[member]));
-            let later = 2 * u8::from(kept.contains(&identity.3));
-            fate[member] = named.binary_search(&identity).map_or(later, |_| EXCLUDED);
-            kept.extend((fate[member] == 0).then_some(identity.3));
-        }
+#[cfg(any(test, fuzzing))]
+pub fn patch(
+    write: BlockWrite,
+    (crc, shard, reader): (Crc32c, Shard, u64),
+    (layout, limits, places): (&Layout, &LoadLimits, Option<&ReadPlaces>),
+    cut: u64,
+    ancestry: &[Suffix],
+    mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
+) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Checked), LoadRefusal> {
+    let mut fold = Fold::new(
+        (crc, write),
+        (shard, reader),
+        (layout, limits),
+        (cut, ancestry),
+    )?;
+    let mut unit = Box::new([0; UNIT_LEN]);
+    while let Some(lsn) = fold.expects() {
+        let arrived = read(lsn, &mut unit);
+        fold.take(lsn, 1, if arrived { &mut unit[..] } else { &mut [] });
     }
-    fate
+    let (live, report, patch, checked) = fold.finish();
+    if let Some(places) = places {
+        places.replayed(&live);
+    }
+    Ok((
+        live.iter().map(|member| member.entry()).collect(),
+        report,
+        patch,
+        checked,
+    ))
 }
 
-/// Keeps at most one owner per key, payload unit and slot among the `entries` [`keys`] did not exclude, by ONE-OWNER,
-/// and returns the live ones. `entries` are shaped and in replay order with `levels[k]` entries through level `k`, and
-/// `fate` is their key fate. An entry conflicts with the latest entry of its slot and with every entry whose span
-/// overlaps one of its own.
-fn resolve(
-    mut entries: Vec<CaptureEntry>,
-    mut fate: Vec<u8>,
-    levels: &[usize],
-    load: &mut SuffixReport,
-) -> Vec<CaptureEntry> {
-    // Fates: `EXCLUDED`, 2 for a superseded entry, 1 for a withheld one and 0 for a live one.
-    let rest = || (0..entries.len()).rev().filter(|&at| fate[at] != EXCLUDED);
-    let claims = |at: usize| entries[at].extents.iter().map(|&bits| span(bits));
-    let packed = |at: usize| claims(at).map(move |(start, end)| (start << 7 | (end - start), at));
-    let end = |span: u64| (span >> 7) + (span & 127);
-    // Conflicting pairs, the earlier entry first: each entry of a shared slot with the slot's latest entry, the last of
-    // its run of `(slot, index)` pairs.
-    let mut slots: Vec<(usize, usize)> = rest().map(|at| (entries[at].slot(), at)).collect();
-    slots.sort_unstable();
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for run in slots.chunk_by(|a, b| a.0 == b.0) {
-        let latest = run[run.len() - 1].1;
-        pairs.extend(run[..run.len() - 1].iter().map(|&(_, at)| (at, latest)));
+#[cfg(test)]
+impl Patch {
+    pub(super) fn covers(&self, folded: &Self) {
+        assert_eq!(self.keys, folded.keys, "the keys");
+        assert_eq!(self.slots, folded.slots, "the slots");
+        assert_eq!(self.spans, folded.spans, "the spans");
+        let holds = |fields: &Fields| self.excluded.holds(fields, &fields.0);
+        assert!(
+            folded.excluded.items.iter().all(holds),
+            "an exclusion no record names"
+        );
     }
-    // Each claimed span as `start << 7 | length`.
-    let mut spans: Vec<u64> = rest()
-        .flat_map(|at| packed(at).map(|claim| claim.0))
-        .collect();
-    let spread = u64::BITS - spans.iter().fold(0, |top, span| top | span).leading_zeros();
-    let mut aux = vec![0; spans.len()];
-    let spans = sort_high(&mut spans, &mut aux, 0, spread);
-    // Sorted spans with no neighbors overlapping are disjoint; any other spans are sorted again with their entries.
-    let clear = spans.windows(2).all(|pair| end(pair[0]) <= pair[1] >> 7);
-    let mut owned: Vec<(u64, usize)> = rest().filter(|_| !clear).flat_map(packed).collect();
-    owned.sort_unstable();
-    // Pairs of entries whose claims overlap, earlier first, walked for each rule: n claims of one unit make n(n-1)/2.
-    let after = |at: usize| owned[at + 1..].iter().zip(std::iter::repeat(owned[at]));
-    let lapping = |at: usize| after(at).take_while(|(b, a)| b.0 >> 7 < end(a.0));
-    let ordered = |(b, a): (&(u64, usize), (u64, usize))| (a.1.min(b.1), a.1.max(b.1));
-    let laps = || (0..owned.len()).flat_map(lapping).map(ordered);
-    let clashes = || pairs.iter().copied().chain(laps());
-    // A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer,
-    // except that a later entry that is superseded stays superseded.
-    let higher = |(a, b): (usize, usize)| levels.iter().any(|&end| a < end && end <= b);
-    let superseded = clashes().filter(|&pair| higher(pair));
-    superseded.for_each(|(earlier, _)| fate[earlier] = 2);
-    let peers = clashes().filter(|&pair| !higher(pair));
-    peers.for_each(|(earlier, later)| {
-        if fate[earlier] != 2 {
-            (fate[earlier], fate[later]) = (1, fate[later].max(1));
-        }
-    });
-    let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
-    load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
-    let suffix = |at: usize| levels.partition_point(|&end| end <= at).checked_sub(1);
-    let withheld = (0..fate.len()).filter(|&at| fate[at] == 1);
-    load.withheld_suffixes.extend(withheld.filter_map(suffix));
-    load.withheld_suffixes.dedup();
-    load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
-    let (mut fates, mut at) = (fate.iter(), 0);
-    entries.retain(|entry| {
-        let live = fates.next() == Some(&0);
-        if !live && at >= levels[0] {
-            load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
-        }
-        at += 1;
-        live
-    });
-    entries
 }

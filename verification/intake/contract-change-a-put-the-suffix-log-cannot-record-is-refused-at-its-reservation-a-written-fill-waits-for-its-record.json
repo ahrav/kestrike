@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation-a-written-fill-waits-for-its-record",
+  "kind": "contract-change",
+  "changed": "The invariant of a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation states anew what a fill meets whose log filled behind its reservation. The publication asks the log for room ahead of the fill's end. A fill that finds none keeps its place with its body written, publishes once the journal has room for its record, and ends ObjectPressure at the PUT's deadline, where it ended ObjectPressure at once. The case a_log_that_fills_behind_the_reservation_still_refuses_the_publication_with_object_pressure gives its PUT a deadline of 20 ms and reads the wait, the end and the counts. The other states of the record stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation"
+  }
+}

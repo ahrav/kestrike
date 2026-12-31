@@ -109,8 +109,9 @@ the interrupted start's ordinal, the boot ids of both starts' records and of the
 act's key and version, each null where it was not read. A cycle is checked once: check lodges its report only
 at a free name, and exits 2 ahead of its first request where cell-check.<ordinal> of the last start stands.
 The interrupted start is the latest start below the judged one whose open record reads warm or cold. The
-search for it passes a start with a refused open and a start with neither an open record nor a tenure record,
-and finds none at a start with a tenure record and no open record and at a record that does not read.
+search for it passes a start with a refused open and a start with no owner's record, and finds none at a
+start with a tenure record and no open record, at one with an owner's record and no tenure record and at a
+record that does not read.
 A passed start whose open record names a session or the reason code publication, or does not read, reached
 the disk, and check then reads check:hold-record.
 check chooses between these rules and the cell's own by the open record of the last start, ahead of its
@@ -205,23 +206,25 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
     worded(var).map(|(arm, word)| word.filter(|_| arm == Arm::Event))
 }
 
-/// `Worded` is the owner object of a fixture start: the kind's own, with the two variables of a hold among the
-/// names its unit reads and, for an armed start, among the words its unit gets. Every other call passes to
-/// the kind's object unchanged.
-pub(crate) struct Worded(Box<dyn Owner>, Option<Instant>);
+/// `Worded` is the owner object of a fixture start: the kind's own, with the two variables of a hold and the
+/// exercise's word among the names its unit reads. Its unit gets the hold's two for an armed start and the
+/// exercise's for a start that [`commands::in_service`] admits. Every other call passes to the kind's object
+/// unchanged.
+pub(crate) struct Worded(Box<dyn Owner>, Option<Instant>, bool);
 
-/// `owning` wraps the owner object that `kind` makes with the instant `var` names.
+/// `owning` wraps the owner object that `kind` makes with the instant and the exercise `var` names.
 ///
 /// # Errors
 ///
-/// `owning` returns the errors of [`named`] and of `kind`.
+/// `owning` returns the errors of [`named`], of `kind` and of [`commands::in_service`].
 pub(crate) fn owning<'k>(
     var: Var<'k>,
     kind: Kind<'k>,
 ) -> impl Fn(super::binding::Binder, Option<&str>) -> Result<Box<dyn Owner>, String> + 'k {
     move |binder, word| {
-        let instant = named(var)?;
-        Ok(Box::new(Worded(kind(binder, word)?, instant)))
+        let (instant, owner) = (named(var)?, kind(binder, word)?);
+        let in_service = commands::in_service(var, &*owner)?;
+        Ok(Box::new(Worded(owner, instant, in_service)))
     }
 }
 
@@ -306,12 +309,16 @@ impl Owner for Worded {
             passed.push((Reader::name(ARM), Arm::Event.word().to_owned()));
             passed.push((Reader::name(INSTANT), instant.word().to_owned()));
         }
+        if self.2 {
+            let word = commands::IN_SERVICE.to_owned();
+            passed.push((Reader::name(commands::EXERCISE), word));
+        }
         passed
     }
 
     fn read_names(&self) -> Vec<String> {
         let mut names = self.0.read_names();
-        for name in [Reader::name(ARM), Reader::name(INSTANT)] {
+        for name in [ARM, INSTANT, commands::EXERCISE].map(Reader::name) {
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -1315,6 +1322,7 @@ pub(crate) fn held_check<C: Call>(
     out: &mut impl Write,
     instant: Instant,
 ) -> i32 {
+    let _said = super::said::Deferred::begin();
     let configured = outside_state(&exercise.base.state, &inputs(&exercise));
     let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
         Ok(held) => held,

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::fixture::{BDF, Fixture, group_of};
-use super::super::host::{Kernel, Started};
+use super::super::host::{Census, Kernel, Started};
 use super::{GroupError, VIABLE};
 
 /// What happens to the device's `iommu_group` link while the status request runs.
@@ -50,6 +50,17 @@ impl Kernel for ChangingKernel {
 
     fn start<'k>(&'k self, _: &str, _: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         unreachable!("a guard runs no command")
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+        _: Option<Box<Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        unreachable!(
+            "Kernel::start_settled_listing: a guard runs no command, so it reads no listing"
+        )
     }
 
     fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {

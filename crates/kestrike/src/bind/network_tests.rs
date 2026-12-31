@@ -33,8 +33,11 @@
 //! ([`round_trip_beside_same_key_routes`]): the other device gains them
 //! behind the rebind, as a returned device meets them, and a snapshot of
 //! its own behind that gain holds what the replay must leave unchanged.
-//! Namespace evidence covers the capture and the replay; PCI and VFIO
-//! hardware lie outside it.
+//! The case of the proxy lookup captures and replays nothing: it holds the
+//! lookup of a bind's neighbor read ([`without_proxy`]) to proxy entries
+//! its namespace's kernel holds.
+//! Namespace evidence covers the capture, the replay and that lookup; PCI
+//! and VFIO hardware lie outside it.
 //!
 //! This module's inventory [`REQUIRED`] is frozen here. Every case has a
 //! stable name, a lane and a deadline declared before it runs; a case past
@@ -61,13 +64,14 @@ use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
-use super::eni::{Eni, EniError, NetState};
-use super::fake_links;
+use super::eni::{Eni, EniError, NetState, without_proxy};
+use super::fake_links::{self, Address};
+use super::fake_routes::READ6;
 use super::fixture::{
-    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME,
+    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, executable_beside,
     output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
 };
-use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
+use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
 use super::mappings::{EniBinding, Mappings};
 use crate::exact_child::{self, ExactChild};
@@ -125,15 +129,33 @@ pub(super) struct Attribute {
     pub(super) name: &'static str,
     pub(super) outputs: &'static [(&'static str, &'static str)],
     pub(super) inet6: Option<&'static str>,
+    pub(super) device: Option<fn() -> String>,
     pub(super) detail: &'static str,
 }
 
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+impl Attribute {
+    pub(super) fn planted(&self) -> Vec<(String, String)> {
+        let texts = (self.outputs.iter())
+            .map(|(command, output)| ((*command).to_owned(), (*output).to_owned()));
+        let device = (self.device).map(|device| (fake_links::address_listing("ens6"), device()));
+        texts.chain(device).collect()
+    }
+}
+
+fn leased() -> Address {
+    Address::inet("10.0.1.5", 24, "ens6")
+        .metric(1003)
+        .broadcast("10.0.1.255")
+}
+
+fn listed(link: &fake_links::Link, address: Address) -> String {
+    fake_links::addressed(link, &[address])
+}
+
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 const SHOW_RULE: &str = "ip -4 -o rule show";
-const SHOW_LINK: &str = "ip -6 -o link show dev ens6";
-const SHOW_ROUTE6: &str = "ip -6 -o route show table all dev ens6";
-const SHOW_RULE6: &str = "ip -6 -o rule show";
+const SHOW_ROUTE6: &str = READ6[1];
+const SHOW_RULE6: &str = READ6[2];
 const MAIN_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
 const DEFAULT_RULES: &str =
     "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
@@ -142,47 +164,46 @@ pub(super) const LINK_LOCAL: &str = "fe800000000000000000000000000005 03 40 20 8
 pub(super) const ATTRIBUTES: [Attribute; 13] = [
     Attribute {
         name: "scope",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope link ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().scope("253"))),
         detail: "scope",
     },
     Attribute {
         name: "label",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global ens6:x\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().label("ens6:x"))),
         detail: "label",
     },
     Attribute {
         name: "peer",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5 peer 10.0.1.6/32 scope global ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let peered = Address::inet("10.0.1.5", 32, "ens6").peer("10.0.1.6");
+            listed(&fake_links::ens6(), peered)
+        }),
         detail: "peer",
     },
     Attribute {
         name: "deprecated",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global deprecated dynamic ens6\\       valid_lft 3000sec preferred_lft 0sec\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let deprecated = leased()
+                .flag("deprecated")
+                .flag("dynamic")
+                .lifetimes(3000, 0);
+            listed(&fake_links::ens6(), deprecated)
+        }),
         detail: "deprecated",
     },
     Attribute {
         name: "unrecognized-word",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global tentative ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().flag("tentative"))),
         detail: "addresses",
     },
     Attribute {
@@ -192,6 +213,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.8.0.0/16 via 10.0.1.1 table 7\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -201,6 +223,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\nlocal 10.0.1.9 table local proto kernel scope host src 10.0.1.5\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -210,6 +233,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom 10.0.1.5 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
@@ -219,51 +243,58 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
         name: "rule-altname",
-        outputs: &[
-            (
-                SHOW_LINK,
-                "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\\    altname enp0s6\n",
-            ),
-            (
-                SHOW_RULE,
-                "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
-            ),
-        ],
+        outputs: &[(
+            SHOW_RULE,
+            "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
+        )],
         inet6: None,
+        device: Some(|| {
+            listed(
+                &fake_links::ens6().altname("enp0s6"),
+                fake_links::ens6_address(),
+            )
+        }),
         detail: "rules",
     },
     Attribute {
         name: "ipv6-beyond-link-local",
         outputs: &[],
         inet6: Some("fec00000000000000000000000000005 03 40 40 80     ens6\n"),
+        device: None,
         detail: "ipv6",
     },
     Attribute {
         name: "ipv6-other-table",
         outputs: &[(
             SHOW_ROUTE6,
-            "fe80::/64 proto kernel metric 256 pref medium\n2001:db8::/64 table 7 metric 1024 pref medium\n",
+            "[{\"type\":\"1\",\"dst\":\"fe80::/64\",\"dev\":\"ens6\",\"table\":\"254\",\"protocol\":\"2\",\"scope\":\"0\",\"metric\":256,\"flags\":[],\"pref\":\"medium\"},\
+             {\"type\":\"1\",\"dst\":\"2001:db8::/64\",\"dev\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\",\"scope\":\"0\",\"metric\":1024,\"flags\":[],\"pref\":\"medium\"}]\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
         name: "ipv6-rule-device",
         outputs: &[(
             SHOW_RULE6,
-            "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
+            "[{\"priority\":0,\"src\":\"all\",\"table\":\"255\",\"protocol\":\"2\"},\
+             {\"priority\":32765,\"src\":\"all\",\"iif\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\"},\
+             {\"priority\":32766,\"src\":\"all\",\"table\":\"254\",\"protocol\":\"2\"}]\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
 ];
 
 /// The frozen inventory of the share's cases.
-const REQUIRED: [&str; 35] = [
+const REQUIRED: [&str; 36] = [
     "first-capture/scope",
     "first-capture/label",
     "first-capture/peer",
@@ -299,6 +330,7 @@ const REQUIRED: [&str; 35] = [
     "namespace/partial-batch-and-retry",
     "namespace/label-falsifier",
     "namespace/refusals",
+    "namespace/proxy-lookup",
 ];
 
 const fn scripted(name: &'static str, run: Run) -> Case {
@@ -317,7 +349,7 @@ const fn namespace(name: &'static str, id: &'static str) -> Case {
     }
 }
 
-const CASES: [Case; 35] = [
+const CASES: [Case; 36] = [
     scripted("first-capture/scope", Run::First(&ATTRIBUTES[0])),
     scripted("first-capture/label", Run::First(&ATTRIBUTES[1])),
     scripted("first-capture/peer", Run::First(&ATTRIBUTES[2])),
@@ -415,6 +447,10 @@ const CASES: [Case; 35] = [
     namespace(
         "namespace/refusals",
         "bind::network_tests::a_namespace_refuses_each_unrepresented_attribute",
+    ),
+    namespace(
+        "namespace/proxy-lookup",
+        "bind::network_tests::a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent",
     ),
 ];
 
@@ -595,12 +631,12 @@ fn refused_with(attribute: &Attribute, result: &Result<Mappings, BindError>) -> 
 fn refused_at_first_capture(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
+    for (command, output) in attribute.planted() {
         binder
             .kernel
             .outputs
             .borrow_mut()
-            .insert((*command).into(), Some((*output).into()));
+            .insert(command, Some(output));
     }
     let line = attribute.inet6.unwrap_or_default();
     fixture.file(
@@ -625,15 +661,20 @@ fn refused_at_first_capture(attribute: &'static Attribute) {
 fn refused_between_captures(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
-        let first = binder.kernel.outputs.borrow().get(*command).cloned();
+    for (command, output) in attribute.planted() {
+        // A listing no case scripted reads, at the first capture, as the fixture's own tables
+        // print it, and as an empty text where the fixture holds none for it.
+        let first = binder.kernel.outputs.borrow().get(&command).cloned();
+        let first = first.or_else(|| binder.kernel.listed6(&command).map(Some));
         binder.kernel.queued.borrow_mut().insert(
-            (*command).into(),
-            [first.unwrap_or(Some(String::new())), Some((*output).into())].into(),
+            command,
+            [first.unwrap_or(Some(String::new())), Some(output)].into(),
         );
     }
     let table = fixture.root.join("proc/thread-self/net/if_inet6");
-    fs::write(&table, LINK_LOCAL).unwrap();
+    // Written through the fixture, which lays the route table a kernel holds beside an address
+    // table (`Fixture::routed6`); the write between the captures changes the address table alone.
+    fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL);
     if let Some(line) = attribute.inet6 {
         // The controller's bind to `vfio-pci` falls between the captures of a combined bind.
         binder.kernel.after_write.replace(Some((
@@ -682,9 +723,16 @@ fn supported_bind_and_release() {
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
-        SHOW_ADDR.into(),
-        Some(format!(
-            "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 brd 10.0.1.255 scope global secondary noprefixroute ens6\\       valid_lft forever preferred_lft forever\n"
+        fake_links::address_listing("ens6"),
+        Some(fake_links::addressed(
+            &fake_links::ens6(),
+            &[
+                fake_links::ens6_address(),
+                Address::inet("10.0.1.6", 24, "ens6")
+                    .broadcast("10.0.1.255")
+                    .flag("secondary")
+                    .flag("noprefixroute"),
+            ],
         )),
     );
     outputs.insert(
@@ -758,12 +806,12 @@ fn release_restores_what_the_record_holds() {
         .unwrap();
     for name in ["label", "other-table", "rule-address", "ipv6-other-table"] {
         let attribute = ATTRIBUTES.iter().find(|a| a.name == name).unwrap();
-        for (command, output) in attribute.outputs {
+        for (command, output) in attribute.planted() {
             binder
                 .kernel
                 .outputs
                 .borrow_mut()
-                .insert((*command).into(), Some((*output).into()));
+                .insert(command, Some(output));
         }
     }
     fixture.file(
@@ -818,15 +866,46 @@ const IGNORE: &str =
 
 /// Runs the QEMU inventory's exact namespace members after the binder's
 /// release. Each member completes its own oracle before its guest witness.
+/// A namespace case captures the device's state, and some replay it,
+/// through the binder's runner, which starts the first `ip` of its own
+/// four directories and reads no `PATH`; a case reaches that capture with
+/// no read of the tool's version, which a bind and a release make
+/// themselves. So the campaign first reads `ip -V` through that runner,
+/// holds the line to the listing's admission and prints it: a guest whose
+/// binder would refuse its `ip` for its version fails here, ahead of its
+/// first case, while one whose `ip` of an admitted version prints no
+/// message of the kernel passes here and fails in the case of the proxy
+/// lookup, at that case's premise, and
+/// the lane's record shows the version line of the tool a capture starts.
+/// The cases' own setup commands and snapshots start the `ip` on `PATH`,
+/// so the campaign requires that tool to print the same line ahead of its
+/// ready line. The two lines being one shows one version and not one
+/// file.
 pub(super) fn guest_namespace_campaign() {
-    for (program, args) in [
-        ("ip", &["-Version"][..]),
-        ("unshare", &["--version"][..]),
-        ("mount", &["--version"][..]),
-        ("umount", &["--version"][..]),
-    ] {
-        run(program, args);
+    guest_campaign(&|| SysfsKernel.list("ip", &["-V"], ""));
+}
+
+/// The campaign of [`guest_namespace_campaign`], with `binder_ip` as the
+/// read of `ip -V` through the binder's runner.
+fn guest_campaign(binder_ip: &dyn Fn() -> io::Result<String>) {
+    let version = match binder_ip() {
+        Ok(version) => version,
+        Err(error) => panic!("the binder's runner read no version of the guest's ip: {error}"),
+    };
+    let admitted = super::listing::admitted(&version);
+    assert!(
+        admitted.is_ok(),
+        "the guest's ip is one the binder refuses: {admitted:?} for {version:?}"
+    );
+    println!("guest-binder: ip version {}", version.trim_end());
+    for program in ["unshare", "mount", "umount"] {
+        run(program, &["--version"]);
     }
+    let on_path = run("ip", &["-V"]);
+    assert_eq!(
+        on_path, version,
+        "the ip on PATH prints another version line than the ip the binder starts"
+    );
     println!("guest-binder: namespace tools ready");
     let base = temp_base();
     for (id, deadline) in guest_namespace_cases() {
@@ -902,15 +981,55 @@ impl Drop for Stubs {
     }
 }
 
-/// Missing guest tools fail before namespace success can be reported.
+/// The variable through which a row of the stub case gives the campaign's
+/// child the line its stand-in for the binder's runner reads. A child
+/// without it reads a failed run.
+const BINDER_IP: &str = "KESTRIKE_STUB_BINDER_IP";
+
+/// One row of the stub case: the tool missing from `PATH`, the line the
+/// stand-in for the binder's runner reads (`None` for a failed run), the
+/// line the stub `ip` on `PATH` prints, whether the campaign reports its
+/// tools ready, and words of the campaign's own refusal on its standard
+/// error. The campaign reports the binder's line exactly where the binder
+/// admits it.
+struct ToolsRow {
+    missing: Option<&'static str>,
+    binder: Option<&'static str>,
+    on_path: &'static str,
+    ready: bool,
+    refusal: Option<&'static str>,
+}
+
+/// The campaign reports its tools ready only where the binder's runner
+/// reads a version line the binder admits, each of the four tools stands
+/// on `PATH`, and the `ip` there prints the same line. Each row runs the
+/// campaign over stub tools on `PATH` and a stand-in for the binder's
+/// runner, so the two readings are the row's own and none is the test
+/// host's `ip`: one of the four tools missing; a line of iproute2 6.1.0
+/// from both, and from the binder's runner alone beside an admitted `ip`
+/// on `PATH`, each refused by its number, with a libbpf version and
+/// without one; a failed run of the binder's runner; and two admitted
+/// lines that differ. The campaign reports the line the binder's runner
+/// read, whole, exactly where the binder admits it, and no line
+/// otherwise. The two rows with every tool present and
+/// one admitted line, at the floor and above it with a libbpf version,
+/// report the tools ready and then fail at the first namespace case,
+/// which the stub `unshare` does not run: they show readiness alone.
 #[test]
 fn the_guest_campaign_requires_each_namespace_tool() {
     let id = "bind::network_tests::the_guest_campaign_requires_each_namespace_tool";
     if exact_child::is_child(id) {
-        guest_namespace_campaign();
+        let line = std::env::var(BINDER_IP).ok().map(|line| line + "\n");
+        guest_campaign(&|| {
+            (line.clone()).ok_or_else(|| io::Error::other("the stand-in runner failed"))
+        });
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
+    const AT_THE_FLOOR: &str = "ip utility, iproute2-6.2.0";
+    const ABOVE: &str = "ip utility, iproute2-6.10.0, libbpf 1.3.0";
+    const BELOW: &str = "ip utility, iproute2-6.1.0, libbpf 1.3.0";
+    const BELOW_BARE: &str = "ip utility, iproute2-6.1.0";
+    const REPORT: &str = "guest-binder: ip version ";
     let tools = ["ip", "unshare", "mount", "umount"];
     // The child resolves guest tool names through the stub directory in its `PATH`.
     let base = std::env::var_os("HOME")
@@ -921,24 +1040,85 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     let stubs = Stubs(crate::scratch::own_dir(&base, "guest-tools", 0o700));
     let dir = fs::canonicalize(&stubs.0).unwrap();
     let path = sole_path_entry(&dir).unwrap();
-    for missing in tools {
+    let row = |binder, on_path, ready, refusal| ToolsRow {
+        missing: None,
+        binder,
+        on_path,
+        ready,
+        refusal,
+    };
+    let missing = tools.map(|missing| ToolsRow {
+        missing: Some(missing),
+        ..row(Some(AT_THE_FLOOR), AT_THE_FLOOR, false, None)
+    });
+    let below = Some("Below(Version(6, 1, 0))");
+    let rows = missing.into_iter().chain([
+        row(Some(AT_THE_FLOOR), AT_THE_FLOOR, true, None),
+        row(Some(ABOVE), ABOVE, true, None),
+        row(Some(BELOW), BELOW, false, below),
+        row(Some(BELOW_BARE), BELOW_BARE, false, below),
+        row(Some(BELOW), AT_THE_FLOOR, false, below),
+        row(None, AT_THE_FLOOR, false, Some("read no version")),
+        row(
+            Some(AT_THE_FLOOR),
+            ABOVE,
+            false,
+            Some("another version line"),
+        ),
+    ]);
+    for ToolsRow {
+        missing,
+        binder,
+        on_path,
+        ready,
+        refusal,
+    } in rows
+    {
         for tool in tools {
             let path = dir.join(tool);
-            if tool == missing {
+            if Some(tool) == missing {
                 let _ = fs::remove_file(path);
             } else {
-                fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+                let stub = match tool {
+                    // The stub answers the one call the campaign makes of it, `ip -V`, alone.
+                    "ip" => format!(
+                        "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = -V ] || exit 2\necho '{on_path}'\n"
+                    ),
+                    _ => "#!/bin/sh\nexit 0\n".to_owned(),
+                };
+                executable_beside(&path, &stub, || {});
             }
         }
-        let outcome = ExactChild::spawn(id, &[("PATH", OsStr::new(&path))])
+        let mut env = vec![("PATH", OsStr::new(&path))];
+        env.extend(binder.map(|line| (BINDER_IP, OsStr::new(line))));
+        let outcome = ExactChild::spawn(id, &env)
             .unwrap()
             .finish(Instant::now() + SCRIPTED);
-        assert!(
-            matches!(&outcome, exact_child::Outcome::Failed { stdout, .. }
-                if stdout.iter().all(|line| !line.contains("guest-binder: namespace tools ready"))),
-            "{missing}: {outcome:?}"
+        let named = format!("{missing:?} missing, the binder's {binder:?}, PATH's {on_path:?}");
+        let exact_child::Outcome::Failed { stdout, stderr, .. } = &outcome else {
+            panic!("{named}: {outcome:?}");
+        };
+        let readied =
+            (stdout.iter()).any(|line| line.contains("guest-binder: namespace tools ready"));
+        assert_eq!(readied, ready, "{named}: {outcome:?}");
+        // The first report can stand behind the harness's own words on its line.
+        let reports: Vec<&str> = (stdout.iter())
+            .filter_map(|line| line.split_once(REPORT).map(|(_, reported)| reported))
+            .collect();
+        let admitted: Vec<&str> = (binder.into_iter())
+            .filter(|line| ![BELOW, BELOW_BARE].contains(line))
+            .collect();
+        assert_eq!(
+            reports, admitted,
+            "the campaign reports the line of an ip the binder admits, whole and once: {named}: \
+             {outcome:?}"
         );
+        if let Some(refusal) = refusal {
+            assert!(
+                stderr.iter().any(|line| line.contains(refusal)),
+                "the campaign's own refusal names {refusal:?}: {named}: {outcome:?}"
+            );
+        }
     }
     drop(stubs);
 }
@@ -1235,11 +1415,7 @@ fn snapshot(eni: &str, before: bool) -> Vec<String> {
         ("route4", &["-j", "-4", "route", "show", "table", "all"]),
         ("route6", &["-j", "-6", "route", "show", "table", "all"]),
     ] {
-        let output = run("ip", args);
-        let Ok(Value::Array(items)) = serde_json::from_str(&output) else {
-            panic!("ip {args:?} prints a JSON array: {output}");
-        };
-        for item in items {
+        for item in dumped(args) {
             entries.push(format!("{kind} {}", normalize(item, eni, before)));
         }
     }
@@ -1359,13 +1535,19 @@ fn holders(routes: &[Value], destination: &str, metric: u64) -> Vec<(String, Opt
         .collect()
 }
 
+/// The entries one `ip -j` dump prints, where `args` holds every word
+/// behind `ip`, `-j` among them.
+fn dumped(args: &[&str]) -> Vec<Value> {
+    let output = run("ip", args);
+    let Ok(Value::Array(entries)) = serde_json::from_str(&output) else {
+        panic!("ip {args:?} prints a JSON array: {output}");
+    };
+    entries
+}
+
 /// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
 fn main_routes() -> Vec<Value> {
-    let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
-    let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
-        panic!("ip prints a JSON array: {output}");
-    };
-    routes
+    dumped(&["-j", "-4", "route", "show", "table", "main"])
 }
 
 /// What `ip` prints on standard error for `command`, which must fail.
@@ -1694,6 +1876,18 @@ impl Kernel for Partial {
         self.real.start_listing(program, args, stdout)
     }
 
+    /// A settled listing run is the real kernel's settled listing run,
+    /// which runs `ip` again until two runs that count under `census`
+    /// agree and hold each line of the runs before them.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.real.start_settled_listing(program, args, census)
+    }
+
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.real.solicit(netdev, hop)
     }
@@ -1818,12 +2012,17 @@ fn a_namespace_custom_label_refuses_the_capture() {
 /// Each unrepresented attribute set in the real kernel refuses the capture
 /// with the detail that names it, IPv6 routes and rules and rules naming
 /// the device's altname included, and removing it admits the device again.
+/// Ahead of them, while the namespace holds no IPv6 address, an IPv6 route
+/// that the kernel lists and no listing's `table` word shows refuses with
+/// `tables`, and its removal admits the device
+/// ([`an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address`]).
 #[test]
 #[ignore = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"]
 fn a_namespace_refuses_each_unrepresented_attribute() {
     in_namespace(
         "bind::network_tests::a_namespace_refuses_each_unrepresented_attribute",
         |namespace| {
+            an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace);
             ip(&format!(
                 "link add d0 address {MAC} type dummy
                  link property add dev d0 altname eniA
@@ -2050,6 +2249,255 @@ fn a_namespace_refuses_each_unrepresented_attribute() {
                 ip(remove);
                 assert!(namespace.capture("d0").is_ok(), "{remove}");
             }
+        },
+    );
+}
+
+/// The IPv6 routes of every table of the child's namespace, as one `ip -j`
+/// dump prints them: a route outside the main table holds a `table` member.
+fn routes6() -> Vec<Value> {
+    dumped(&["-j", "-6", "route", "show", "table", "all"])
+}
+
+/// The lines of the kernel's own listing of the routes of every IPv6 table
+/// of the calling thread's namespace that are none of the entries the
+/// kernel keeps at a table's root. A root's entry is read here in every
+/// word but its reference count: the destination `::/0`, no source, no
+/// gateway, the metric `ffffffff`, a use count of zero, the flags of a
+/// reject route with no next hop and the loopback device.
+///
+/// # Panics
+///
+/// `listed_routes6` panics where the listing cannot be read or holds no
+/// root's entry.
+fn listed_routes6() -> Vec<String> {
+    let listing = fs::read_to_string("/proc/thread-self/net/ipv6_route").unwrap();
+    let zero = "0".repeat(32);
+    let root = |line: &&str| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [
+            destination,
+            "00",
+            source,
+            "00",
+            gateway,
+            metric,
+            _,
+            used,
+            flags,
+            "lo",
+        ] = fields[..]
+        else {
+            return false;
+        };
+        [destination, source, gateway] == [zero.as_str(); 3]
+            && [metric, used, flags] == ["ffffffff", "00000000", "00200200"]
+    };
+    assert!(
+        listing.lines().any(|line| root(&line)),
+        "premise: the kernel lists the entry at a table's root: {listing:?}"
+    );
+    (listing.lines().filter(|line| !root(line)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The capture's answers in a namespace that holds no IPv6 address, on a
+/// real kernel: the namespace's loopback is down and the ENI's address
+/// generation is off. The capture judges the IPv6 listings of such a
+/// namespace by the kernel's own listing of its IPv6 routes, and each step
+/// holds, beside the capture's answer, what that listing and an
+/// independent `ip -j` dump print. The steps start in a namespace with no
+/// device but its loopback and leave it so.
+///
+/// With the ENI down the namespace holds no IPv6 route: the kernel lists
+/// the entries at its tables' roots alone, and the capture returns the
+/// record. An `unreachable` route then stands in the main table, on the
+/// loopback device by the kernel's own choice and with the flags of a
+/// root's entry, so no route of the namespace lists a table while the
+/// kernel lists a route: the capture refuses with `tables`, where a
+/// capture that asked nothing of such listings would return the record.
+/// With the ENI up the kernel holds its `multicast ff00::/8` in the local
+/// table and the namespace still no address: that route lists its table,
+/// so the capture returns a record with the `unreachable` route standing.
+/// A route the ENI gains in the main table then refuses with `routes`, and
+/// with that route gone, the ENI down and the `unreachable` route removed,
+/// the capture returns the first record again.
+fn an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace: &Namespace) {
+    let addresses = || fs::read_to_string("/proc/thread-self/net/if_inet6").unwrap();
+    // Whether an `ip -j` dump holds a route to `dst` on `dev` that lists `table`.
+    let dumped_as = |dumped: &[Value], dst: &str, dev: &str, table: Option<&str>| {
+        dumped.iter().any(|route| {
+            ["dst", "dev", "table"].map(|key| route.get(key).and_then(Value::as_str))
+                == [Some(dst), Some(dev), table]
+        })
+    };
+    // Whether the kernel's listing holds a route to `route`, its destination and prefix length in
+    // the listing's words, that ends in `end`.
+    let listed_as = |listed: &[String], route: &str, end: &str| {
+        (listed.iter()).any(|line| line.starts_with(route) && line.ends_with(end))
+    };
+    ip(&format!(
+        "link add d0 address {MAC} type dummy
+         link set d0 addrgenmode none
+         addr add 10.0.1.5/24 dev d0"
+    ));
+    assert_eq!(
+        (addresses(), routes6(), listed_routes6()),
+        (String::new(), Vec::new(), Vec::new()),
+        "premise: the namespace holds no IPv6 address and no IPv6 route"
+    );
+    let first = namespace.capture("d0");
+    assert!(
+        first.is_ok(),
+        "beside the entries at the tables' roots alone: {first:?}"
+    );
+    ip("-6 route add unreachable 2001:db8:9::/64");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        addresses().is_empty()
+            && dumped.len() == 1
+            && dumped_as(&dumped, "2001:db8:9::/64", "lo", None),
+        "premise: the namespace holds no IPv6 address, and its one IPv6 route lists no table: \
+         {dumped:?}"
+    );
+    assert!(
+        listed.len() == 1
+            && listed_as(
+                &listed,
+                "20010db8000900000000000000000000 40 ",
+                " 00200200       lo"
+            ),
+        "premise: the kernel lists that route alone beside its tables' roots, on the loopback \
+         device with the flags of a root's entry: {listed:?}"
+    );
+    assert_eq!(
+        namespace.capture("d0"),
+        Err(EniError::Unverifiable("tables")),
+        "beside a main-table route the kernel lists as {listed:?} and ip as {dumped:?}"
+    );
+    ip("link set d0 up");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        addresses().is_empty()
+            && dumped_as(&dumped, "ff00::/8", "d0", Some("local"))
+            && dumped_as(&dumped, "2001:db8:9::/64", "lo", None),
+        "premise: the ENI, up with no IPv6 address, holds the kernel's multicast entry in the \
+         local table beside the unreachable route: {dumped:?}"
+    );
+    assert!(
+        listed_as(&listed, "ff000000000000000000000000000000 08 ", " d0"),
+        "premise: the kernel lists the ENI's multicast entry: {listed:?}"
+    );
+    let up = namespace.capture("d0");
+    assert!(
+        up.as_ref().is_ok_and(|net| net.up),
+        "beside a route that lists its table: {up:?}"
+    );
+    ip("-6 route add 2001:db8:1::/64 dev d0");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        dumped_as(&dumped, "2001:db8:1::/64", "d0", None)
+            && listed_as(&listed, "20010db8000100000000000000000000 40 ", " d0"),
+        "premise: the ENI gained a main-table route, which ip dumps as {dumped:?} and the kernel \
+         lists as {listed:?}"
+    );
+    assert_eq!(
+        namespace.capture("d0"),
+        Err(EniError::Unverifiable("routes")),
+        "a main-table route the ENI gained, beside listings of every table"
+    );
+    ip("-6 route del 2001:db8:1::/64 dev d0
+        link set d0 down
+        -6 route del unreachable 2001:db8:9::/64");
+    assert_eq!(
+        (addresses(), routes6(), listed_routes6()),
+        (String::new(), Vec::new(), Vec::new()),
+        "premise: the namespace holds no IPv6 address and no IPv6 route again"
+    );
+    assert_eq!(namespace.capture("d0"), first);
+    ip("link del d0");
+}
+
+/// The kernel's own answers to the lookup of a hop's proxy entry, asked
+/// through the system kernel and the binder's `ip` for the device `d0`:
+/// an entry of `d0` and an entry of no device each refuse their hop as
+/// `Neighbor`, and an entry of `d1` alone leaves its hop without one, as
+/// the hop had none ahead of the entries. A run that looks the three up
+/// together names the first of them with an entry, behind the hop that has
+/// none on `d0`, and a run of the two hops that each have one names the
+/// first from its own output. With the two entries gone each hop is shown
+/// absent again. Ahead of the entries and behind them one run looks all
+/// three hops up and shows each absent, the entry of `d1` standing in the
+/// second: this guest's `ip` goes on behind a command that failed and
+/// numbers each failure. A device the namespace lacks refuses with
+/// `neighbors`. The independent `ip` on `PATH` lists the three entries.
+/// This is the one case in which a kernel finds an entry the lookup asks
+/// for: the scripted cases state what `ip` prints for one. Its answers are
+/// those of the guest's own kernel and `ip`. The case's premise is an
+/// `ip` that prints the kernel's message for a request the kernel
+/// refuses, which the version line does not show: it reads that message
+/// for an ordinary entry that is absent.
+#[test]
+#[ignore = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"]
+fn a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent() {
+    in_namespace(
+        "bind::network_tests::a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent",
+        |_| {
+            let hops = [9, 10, 11].map(|last| Ipv4Addr::new(10, 0, 1, last));
+            let [of_device, of_none, of_another] = hops;
+            let each = || hops.map(|hop| without_proxy(&SysfsKernel, "d0", &[hop]));
+            ip(&format!(
+                "link add d0 address {MAC} type dummy
+                 link add d1 type dummy
+                 link set d0 up
+                 link set d1 up"
+            ));
+            let ordinary = ["-4", "neigh", "get", "10.0.1.9", "dev", "d0"];
+            assert_eq!(
+                (SysfsKernel.list("ip", &ordinary, "")).map_err(|said| said.to_string()),
+                Err("Error: Neighbour entry not found.\n".to_owned()),
+                "premise: the guest's ip prints the kernel's message for a request the kernel \
+                 refuses; an ip built without libmnl prints none, and no hop is then shown absent"
+            );
+            assert_eq!(each(), [Ok(()), Ok(()), Ok(())]);
+            assert_eq!(without_proxy(&SysfsKernel, "d0", &hops), Ok(()));
+            assert_eq!(
+                without_proxy(&SysfsKernel, "ks-no-device", &hops),
+                Err(EniError::Unverifiable("neighbors"))
+            );
+            ip("neigh add proxy 10.0.1.9 dev d0
+                neigh add proxy 10.0.1.10
+                neigh add proxy 10.0.1.11 dev d1");
+            let listed = run("ip", &["-4", "neigh", "show", "proxy"]);
+            for hop in hops {
+                assert!(
+                    listed
+                        .lines()
+                        .any(|line| line.starts_with(&format!("{hop} "))),
+                    "premise: the namespace holds a proxy entry of {hop}: {listed}"
+                );
+            }
+            assert_eq!(
+                each(),
+                [
+                    Err(EniError::Neighbor(of_device)),
+                    Err(EniError::Neighbor(of_none)),
+                    Ok(()),
+                ]
+            );
+            assert_eq!(
+                without_proxy(&SysfsKernel, "d0", &[of_another, of_none, of_device]),
+                Err(EniError::Neighbor(of_none))
+            );
+            assert_eq!(
+                without_proxy(&SysfsKernel, "d0", &[of_device, of_none]),
+                Err(EniError::Neighbor(of_device))
+            );
+            ip("neigh del proxy 10.0.1.9 dev d0
+                neigh del proxy 10.0.1.10");
+            assert_eq!(each(), [Ok(()), Ok(()), Ok(())]);
+            assert_eq!(without_proxy(&SysfsKernel, "d0", &hops), Ok(()));
         },
     );
 }

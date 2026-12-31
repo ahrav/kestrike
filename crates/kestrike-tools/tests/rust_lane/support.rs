@@ -143,7 +143,7 @@ fn a_dropped_lane_panics_where_its_directory_is_gone_unless_its_case_unwinds() {
 }
 
 #[test]
-fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_target_runners() {
+fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_build_settings() {
     for (name, held) in [
         ("STUB_EXIT", true),
         ("STUB_ENV_DUMP", true),
@@ -155,7 +155,9 @@ fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_target_r
         ("GITHUB_STEP_SUMMARY", false),
         ("BASH_FUNC_cargo%%", true),
         ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER", true),
-        ("CARGO_TARGET__RUNNER", false),
+        ("RUSTFLAGS", true),
+        ("CARGO_PROFILE_DEV_DEBUG", true),
+        ("CARGO_BUILD_JOBS", false),
         ("CARGO_TARGET_DIR", false),
         ("XCARGO_TARGET_X_RUNNER", false),
         ("STUB", false),
@@ -275,6 +277,28 @@ fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
     let step = lane.run(own);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(ran.exists(), "the lane's own command ran");
+}
+
+#[test]
+fn a_lane_finds_its_stand_ins_and_the_shell_s_programs_and_no_other_tool_of_the_host() {
+    let lane = Lane::new();
+    let mut command = lane.command("bash");
+    command.args([
+        "-c",
+        "compgen -c | sort -u | while read -r name; do type -P \"$name\" || :; done",
+    ]);
+    let step = lane.run(command);
+    assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
+    let found: Vec<&Path> = step.stdout.lines().map(Path::new).collect();
+    for name in ["bin/cargo", "bin/rustc", "shell/git", "shell/sed"] {
+        assert!(
+            found.contains(&lane.path(name).as_path()),
+            "{name}: {found:?}"
+        );
+    }
+    for path in found {
+        assert!(path.starts_with(lane.dir()), "{}", path.display());
+    }
 }
 
 #[test]

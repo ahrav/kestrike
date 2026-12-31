@@ -3,11 +3,12 @@
 //! the first failed check: the record and listing checks, which end with the fencing's own judgment of the shard
 //! record's page cap (`Fencing::page_bytes`); the local record and the enrollment of its pair in the volume record,
 //! both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an acknowledgment; the host ID,
-//! Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the FB value; the activation
+//! Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the FB value; the look at the
+//! volume's root slots and signature places under that value ([`Device::look`]); the activation
 //! record's write and read-back at its unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose
 //! `checkpoint` is `None`, first conditioned on the bump's committed version, so a record unchanged since the bump
-//! confirms on that first write; and the fence of every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a
-//! `Fencing::fence_all` pass. The tenure starts with an empty index and serves misses until `Fencing::coverage`
+//! confirms on that first write; and the fence of every coverage page.
+//! The tenure starts with an empty index and serves misses until `Fencing::coverage`
 //! answers, so every FILL follows the fence of every page.
 //!
 //! Invariants:
@@ -19,10 +20,9 @@
 //!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
 //!   or write: where a caller made one, this host's own controller may have been reset and connected ahead of a
 //!   refusal. At `E > 0` the volume belongs to the restart sequence.
-//! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::write`] and [`Device::read`].
-//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump. A failed bump, a
-//!   timeout and a lost acknowledgment refuse, and a rerun at `E = 1` takes the restart sequence, whose own bump
-//!   activates `a = 4`.
+//! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::look`],
+//!   [`Device::write`] and [`Device::read`].
+//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump.
 //! - FreshIsEmpty, attachment scope: the path continues only on a listing of exactly the own attachment, the
 //!   listing premise of [`poll::fresh`].
 //! - Every refusal issues no later device command. A refusal on records that name this host and this volume active
@@ -80,21 +80,34 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, ShardRecord, VolumeId,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, Record, ShardRecord, VolumeId,
     VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
-use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
+use crate::failover::restart::{Failed, Local, bump_target, enrolled, exhausted, parse};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
+use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
 use crate::storage::activation::{Action, ActivationStep, Command, Fault, RECORD_LEN};
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Bumped, Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
 use crate::storage::{
     ControllerEvent, Crc32c, DeviceStatus, Fenced, ReservationLimits, Session, SessionRefusal,
+    Unwritten,
 };
 
 use crate::failover::admission::AdmissionError;
+
+/// First-bump settlement reads the shard record at most `SETTLE_ROUNDS` times.
+pub const SETTLE_ROUNDS: usize = 10;
+
+/// The pause, in microseconds, ahead of each settling read after the first.
+pub const SETTLE_WAIT_US: u64 = 2_000_000;
+
+/// First-bump settlement starts a later round, and sends a bump, only while less than `SETTLE_SPAN_US` microseconds
+/// have passed since it began. An in-flight call can finish after that limit. The limit applies only when the initial
+/// [`Client::pause`] call and the one before that round or bump both return timestamps.
+pub const SETTLE_SPAN_US: u64 = 20_000_000;
 
 /// Device completions preserve their raw failure status. `Ok` acknowledges the step's completion; Report
 /// supplies the complete extended report used to establish the fencing boundary.
@@ -106,6 +119,15 @@ pub trait Device {
     fn acquire(&mut self, own: Pair) -> Result<(), Failed>;
 
     fn report(&mut self) -> Result<Vec<u8>, Failed>;
+
+    /// Reads the volume's root slots and signature places under `fenced`. `Some` ends the acquisition before its
+    /// activation write.
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &Session,
+    ) -> Result<Option<Unwritten>, Failed>;
 
     fn write(&mut self, fenced: &Fenced, unit: u64, bytes: &[u8; RECORD_LEN])
     -> Result<(), Failed>;
@@ -169,10 +191,12 @@ pub enum Check {
     NotSole(NotSole),
     Write(Failed),
     /// The activation read-back completed with a deposing or controller-event status; any other failed read-back
-    /// counts as a torn read of the step.
+    /// counts as a torn read of the step. A failed root slot read of [`Device::look`] carries its status here.
     Read(Failed),
     /// The activation read-back decoded another volume's or tenure's record, or damage; the activation unit carries
     /// no authority, so the refusal requests no flip (ACTIVATION-INERT).
+    ///
+    /// [`Fault::Held`] carries what [`Device::look`] returned before the activation write.
     Activation(Fault),
     Confirm(StoreError),
     /// The shard record names another `(g, owner, E)` or another active volume.
@@ -181,7 +205,7 @@ pub enum Check {
     Named,
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unresolved after [`FENCE_ROUNDS`] fencing rounds.
+    /// Page `page` remains unfenced when `Fencing::fenced` ends.
     UnresolvedPage {
         page: u16,
     },
@@ -439,6 +463,12 @@ impl Fresh {
         let read = Target::of(shard.value());
         let held = volume.value();
         let host = self.holder.host;
+        if other_instance(&self.holder, held) {
+            return Err(Refused {
+                check: Check::Local(Local::Binding),
+                flip: None,
+            });
+        }
         let Some(key) = held.enrollment_key(host) else {
             let refusal = if held.live(host).is_some() {
                 Enrollment::Key
@@ -453,8 +483,8 @@ impl Fresh {
         let record = local
             .persist(&self.holder, read.attempts, key)
             .map_err(|error| Refused {
+                flip: (!error.reruns()).then_some(read),
                 check: Check::Persist(error),
-                flip: Some(read),
             })?;
         if !self.holder.binds(record.binding()) {
             return Err(Refused {
@@ -478,21 +508,24 @@ impl Fresh {
                 });
             }
         };
-        self.acquire_recorded(client, local, device, &shard, &record, &enrolled)
+        let bumped = self.bump_first(client, plane, local, &shard, &record)?;
+        self.acquire_recorded(client, local, device, bumped, &record, &enrolled)
     }
 
-    fn acquire_recorded<S: Store, L: WatermarkLog>(
+    fn bump_first<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
         local: &mut impl LocalRecords,
-        device: &mut impl Device,
         shard: &Read<ShardRecord>,
         record: &LocalRecord,
-        enrolled: &Read<VolumeRecord>,
-    ) -> Result<Activated, Refused> {
+    ) -> Result<Bumped, Refused> {
         let read = Target::of(shard.value());
-        let own = record.pair();
-        let bumped = client.bump(shard).map_err(|error| {
+        let sent = match client.bump(shard) {
+            Err(StoreError::Unknown) => self.settle(client, plane, shard, record.pair())?,
+            sent => sent,
+        };
+        sent.map_err(|error| {
             let unknown = matches!(error, StoreError::Unknown);
             let refused = Refused {
                 flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
@@ -502,18 +535,27 @@ impl Fresh {
                 true => retained(local, record, refused),
                 false => refused,
             }
-        })?;
-        let own_target = Target {
-            attempts: read.attempts + 1,
-            ..read
-        };
+        })
+    }
+
+    fn acquire_recorded<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &mut impl LocalRecords,
+        device: &mut impl Device,
+        bumped: Bumped,
+        record: &LocalRecord,
+        enrolled: &Read<VolumeRecord>,
+    ) -> Result<Activated, Refused> {
+        let own = record.pair();
+        let committed = bumped.committed().clone();
+        let session =
+            Session::activate(bumped).expect("the record checks refused an exhausted generation");
+        let own_target = session.target();
         let refuse = |check| Refused {
             check,
             flip: Some(own_target),
         };
-        let committed = bumped.committed().clone();
-        let session =
-            Session::activate(bumped).expect("the record checks refused an exhausted generation");
         device
             .set_host_id(own.exhid)
             .map_err(|failed| refuse(Check::HostId(failed)))?;
@@ -521,6 +563,7 @@ impl Fresh {
             .register(own)
             .map_err(|failed| refuse(Check::Register(failed)))?;
         let fenced = self.boundary(device, own, own_target)?;
+        self.look(device, &fenced, (enrolled.value().layout.units, &session))?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, record)?;
         Ok(Activated::of(
@@ -530,6 +573,74 @@ impl Fresh {
             enrolled.value(),
             self.holder.host,
         ))
+    }
+
+    fn settle<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
+        first: &Read<ShardRecord>,
+        own: Pair,
+    ) -> Result<Result<Bumped, StoreError>, Refused> {
+        let started = client.pause(0);
+        let spent = |now: Option<u64>| {
+            let waited = now.zip(started);
+            waited.is_some_and(|(now, from)| now.saturating_sub(from) >= SETTLE_SPAN_US)
+        };
+        for round in 0..SETTLE_ROUNDS {
+            if round > 0 && spent(client.pause(SETTLE_WAIT_US)) {
+                break;
+            }
+            let read = self.reads(client);
+            if let Ok((shard, _)) = &read
+                && first_attempt_over(first.value(), shard.value())
+            {
+                return Err(Refused {
+                    check: Check::Restart,
+                    flip: None,
+                });
+            }
+            let judged = read.and_then(|(shard, volume)| {
+                self.judged(plane, shard.value(), volume.value())?;
+                Ok((shard, volume))
+            });
+            let (read, volume) = match judged {
+                Ok(read) => read,
+                Err(_) if client.withdrawn() => break,
+                Err(Refused {
+                    check: Check::Records(_) | Check::Unobserved,
+                    ..
+                }) => continue,
+                Err(_) => break,
+            };
+            let stands = read.value().succeeds(first.value()).is_ok()
+                && enrolled(&self.holder, volume.value(), own).is_ok();
+            if !stands || spent(client.pause(0)) {
+                break;
+            }
+            match client.bump(&read) {
+                Ok(bumped) => return Ok(Ok(bumped)),
+                Err(error @ (StoreError::Log | StoreError::Regression(_))) => {
+                    return Ok(Err(error));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(Err(StoreError::Unknown))
+    }
+
+    pub(super) fn look(
+        &self,
+        device: &mut impl Device,
+        fenced: &Fenced,
+        (units, session): (u64, &Session),
+    ) -> Result<(), Refused> {
+        let check = match device.look(fenced, units, session) {
+            Ok(None) => return Ok(()),
+            Ok(Some(held)) => Check::Activation(Fault::Held(held)),
+            Err(failed) => Check::Read(failed),
+        };
+        Err(Refused { check, flip: None })
     }
 
     fn boundary(
@@ -599,14 +710,29 @@ impl Fresh {
         let confirmed = self.confirm(client, own_target, committed)?;
         // A fence refusal comes from the shard's record or its coverage pages, which a replacement volume reads
         // unchanged, so it requests no flip, as in the restart and takeover sequences.
-        self.fence(client, confirmed.value(), session)
-            .map_err(|check| Refused { check, flip: None })
+        let fencing = self
+            .fence(client, confirmed.value(), session)
+            .map_err(|check| Refused { check, flip: None })?;
+        close(client, &confirmed).map_err(|error| Refused {
+            check: Check::Confirm(error),
+            flip: None,
+        })?;
+        Ok(fencing)
     }
 
     fn records<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         plane: &mut impl ControlPlane,
+    ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
+        let (shard, volume) = self.reads(client)?;
+        self.judged(plane, shard.value(), volume.value())?;
+        Ok((shard, volume))
+    }
+
+    fn reads<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
     ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
         let unread = |error| Refused {
             check: Check::Records(error),
@@ -618,7 +744,15 @@ impl Fresh {
         let shard = client
             .read::<ShardRecord>(Key::Shard(self.shard))
             .map_err(unread)?;
-        let record = shard.value();
+        Ok((shard, volume))
+    }
+
+    fn judged(
+        &self,
+        plane: &mut impl ControlPlane,
+        record: &ShardRecord,
+        held: &VolumeRecord,
+    ) -> Result<(), Refused> {
         let quiet = |check| Refused { check, flip: None };
         if record.reach != Reach::Shared {
             return Err(quiet(Check::Reach(record.reach)));
@@ -638,7 +772,7 @@ impl Fresh {
         let listed = plane.attachments(&self.holder.volume).ok();
         let reads = Reads {
             shard: Some(record),
-            volume: Some(volume.value()),
+            volume: Some(held),
             listed: listed.as_deref(),
             peers: &[],
         };
@@ -657,7 +791,6 @@ impl Fresh {
             check,
             flip: Some(Target::of(record)),
         };
-        let held = volume.value();
         if held.source != CreationSource::Provisioned || held.lineage != Lineage::None {
             return Err(refuse(Check::Origin));
         }
@@ -666,7 +799,7 @@ impl Fresh {
         if Fencing::page_bytes(record).is_err() {
             return Err(quiet(Check::PageCap));
         }
-        Ok((shard, volume))
+        Ok(())
     }
 
     fn activate(
@@ -714,14 +847,7 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(
-                error,
-                StoreError::Unavailable
-                    | StoreError::Unknown
-                    | StoreError::Refused(_)
-                    | StoreError::Log
-            ))
-            .then_some(own),
+            flip: confirm_flips(&error).then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
             match client.replace(bumped, *bumped.value()) {
@@ -761,12 +887,52 @@ impl Fresh {
     }
 }
 
+/// Before returning a tenure, a start calls `close` to rewrite `written`'s value at `written`'s version.
+///
+/// Precondition: `written` is the start's own last write of the shard record, and `Fencing::fenced` has fenced
+/// every coverage page under the start's session.
+pub(super) fn close<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    written: &Read<ShardRecord>,
+) -> Result<Read<ShardRecord>, StoreError> {
+    client.replace(written, *written.value())
+}
+
+/// Whether `now` holds attempt 1 of the tenure `first` holds, with an empty checkpoint and an empty ancestry.
+fn first_attempt_over(first: &ShardRecord, now: &ShardRecord) -> bool {
+    let attempt = Target {
+        attempts: 1,
+        ..Target::of(first)
+    };
+    now.shard == first.shard
+        && now.active == first.active
+        && Target::of(now) == attempt
+        && now.checkpoint.is_none()
+        && now.ancestry.as_slice().is_empty()
+}
+
 /// `Refusal::Condition` and `Refusal::Unsent` establish that the write remained uncommitted.
 /// When a bump or Confirm returns either refusal, `Refused::flip` is `None`.
 fn uncommitted(error: &StoreError) -> bool {
     matches!(
         error,
         StoreError::Refused(Refusal::Condition | Refusal::Unsent)
+    )
+}
+
+fn confirm_flips(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Throttled
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Regression(_)
+            | StoreError::Withdrawn
+            | StoreError::Namespace
     )
 }
 

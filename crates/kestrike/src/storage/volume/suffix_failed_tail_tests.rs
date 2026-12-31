@@ -31,9 +31,9 @@ use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{Block, BlockHole, open};
-use crate::storage::recovery::delta_tests::packed_at;
+use crate::storage::recovery::delta_tests::{packed_at, renamed};
 use crate::storage::store_tests::{client, shard};
-use crate::storage::volume_fixture::{MAINTENANCE_LEN, read_back};
+use crate::storage::volume_fixture::{MAINTENANCE_LEN, OfKind, read_back};
 use crate::storage::warm_sim::{
     acknowledged_invalidation, append_suffix_to, attach_successor, block_unit, invalidation_of,
     manifest, object_key, removal_of, shard_store, storage, tenure_replacing, tick,
@@ -47,6 +47,7 @@ use super::helpers::PARK;
 use super::warm_sim::predecessor_session;
 
 mod pair_histories;
+mod run_of_16;
 
 /// `COUNT` counts the published objects in A's checkpoint.
 const COUNT: u8 = 6;
@@ -119,6 +120,14 @@ struct History {
     buffer: u32,
     /// `returned(lsn, issue)` names the bytes the block's zero-based read `issue` returns.
     returned: fn(u64, usize) -> Returned,
+    torn: bool,
+    joined: bool,
+    /// `parted` makes the suffix one command of six blocks, three parts of two blocks each, whose middle part
+    /// never landed: blocks 0 and 1 hold the REMOVEs of [`BYSTANDER`] and [`OTHER`], blocks 2 and 3 those of
+    /// objects 2 and 4, block 4 the row's [`Removal`] and block 5 the REMOVE of [`LATER`].
+    parted: bool,
+    run: Option<u64>,
+    kind: Option<crate::bind::DeviceKind>,
 }
 
 /// `AT_REST` is the uncertified suffix of two blocks whose every read returns the bytes at rest.
@@ -127,6 +136,11 @@ const AT_REST: History = History {
     certified: None,
     buffer: 0,
     returned: |_, _| Returned::Rest,
+    torn: false,
+    joined: false,
+    parted: false,
+    run: None,
+    kind: None,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +170,7 @@ struct Seen {
     late: (bool, bool),
     outcome: MetadataOutcome,
     damage: u32,
+    behind: u64,
     tails: u32,
     unread: u64,
     omitted: u64,
@@ -226,11 +241,47 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     if history.later {
         suffix.push(removal_of(captured(LATER)));
     }
+    if history.parted {
+        let last = suffix.remove(1);
+        suffix.extend([OTHER, 2, 4].map(|n| removal_of(captured(n))));
+        suffix.extend([last, removal_of(captured(LATER))]);
+    }
+    if history.run.is_some() {
+        suffix = run_of_16::removals(captured, suffix.remove(1));
+    }
     let written = (START, BlockWrite::Atomic);
     let appended = append_suffix_to(&records, written, &suffix, history.certified);
     for (lsn, bytes) in &appended.blocks {
         let at = block_unit(*lsn) as usize * IO_UNIT;
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
+    }
+    if history.torn {
+        let at = block_unit(START) as usize * IO_UNIT;
+        a.media.borrow_mut()[at..at + IO_UNIT].fill(0);
+    }
+    if history.parted {
+        let session = shard_now(&records).ancestry.as_slice()[0].session;
+        for lsn in START..START + suffix.len() as u64 {
+            let at = block_unit(lsn) as usize * IO_UNIT;
+            let block = Block {
+                shard: shard(),
+                session,
+                lsn,
+            };
+            let named = renamed(block, START, &a.media.borrow()[at..at + IO_UNIT]);
+            let mut medium = a.media.borrow_mut();
+            match (lsn - START) / 2 {
+                1 => medium[at..at + IO_UNIT].fill(0),
+                _ => medium[at..at + IO_UNIT].copy_from_slice(&named[..]),
+            }
+        }
+    }
+    if let Some(missing) = history.run {
+        run_of_16::land(
+            &a.media,
+            shard_now(&records).ancestry.as_slice()[0].session,
+            missing,
+        );
     }
     if removal == Removal::Invalidated {
         acknowledged_invalidation(&records, object_key(NAMED));
@@ -248,6 +299,16 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     }
     let recorded = shard_now(&records).ancestry.as_slice().first().copied();
     let owner = recorded.expect("premise: the record names the owner's suffix");
+    if history.joined {
+        let at = block_unit(LAST) as usize * IO_UNIT;
+        let block = Block {
+            shard: shard(),
+            session: owner.session,
+            lsn: LAST,
+        };
+        let named = renamed(block, START, &a.media.borrow()[at..at + IO_UNIT]);
+        a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&named[..]);
+    }
 
     let unit_at = |lsn: u64| block_unit(lsn) as usize * IO_UNIT;
     let lsns = START..START + suffix.len() as u64;
@@ -273,6 +334,14 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         MAINTENANCE_LEN.with(|len| len.set(history.buffer));
         let buffers = arena_with(4, 9);
         MAINTENANCE_LEN.with(|len| len.set(0));
+        let _kind = history.kind.map(|kind| {
+            let set: fn(&mut crate::storage::AttachFacts) = match kind {
+                crate::bind::DeviceKind::Hdd => |facts| facts.kind = crate::bind::DeviceKind::Hdd,
+                crate::bind::DeviceKind::Ebs => |facts| facts.kind = crate::bind::DeviceKind::Ebs,
+                crate::bind::DeviceKind::Nvme => |facts| facts.kind = crate::bind::DeviceKind::Nvme,
+            };
+            OfKind::hold(set)
+        });
         let (mut volume, control, _) =
             attach_successor(&storage, &buffers, &a.media, authority, own);
         let image = |lsn: u64, issue: usize| match returned(lsn, issue) {
@@ -353,6 +422,7 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
             late,
             outcome,
             damage: warm.suffix_damage,
+            behind: warm.suffix_behind,
             tails: warm.suffix_tails,
             unread: warm.suffix_unread,
             omitted: warm.omitted,
@@ -463,4 +533,157 @@ fn a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_command_of_two_blocks_whose_first_never_landed_is_the_tail_and_a_lost_block_under_a_later_command_is_damage_on_every_kind()
+ {
+    use crate::bind::DeviceKind;
+    for removal in [Removal::Invalidated, Removal::Evicted, Removal::Replaced] {
+        for kind in [DeviceKind::Hdd, DeviceKind::Ebs, DeviceKind::Nvme] {
+            let gone = |joined: bool| {
+                let history = History {
+                    torn: true,
+                    joined,
+                    kind: Some(kind),
+                    ..AT_REST
+                };
+                recovered_under(removal, Tail::Whole, history)
+            };
+            let torn = gone(true);
+            assert!(
+                torn.reserved && torn.sealed == [START, LAST] && torn.certified == Some(START),
+                "premise, {removal:?} {kind}: the owner's uncertified suffix holds sealed blocks 0 and 1: {torn:?}"
+            );
+            assert!(
+                torn.holes == [None, None] && torn.fenced,
+                "premise, {removal:?} {kind}: block 1 passes its checks and C fenced every page: {torn:?}"
+            );
+            assert!(
+                torn.outcome == MetadataOutcome::Open && torn.live,
+                "{removal:?} {kind}: {torn:?}"
+            );
+            assert_eq!(
+                (torn.damage, torn.tails, torn.behind),
+                (0, 1, 1),
+                "{removal:?} {kind}: {torn:?}"
+            );
+            let named = match removal {
+                Removal::Invalidated => Answer::Missing,
+                Removal::Evicted | Removal::Replaced => Answer::Bytes(content(NAMED)),
+            };
+            let answers: Vec<_> = (1..=COUNT)
+                .map(|n| match n {
+                    NAMED => (n, named.clone()),
+                    _ => (n, Answer::Bytes(content(n))),
+                })
+                .collect();
+            assert_eq!(torn.answers, answers, "{removal:?} {kind}");
+            assert_eq!(
+                (torn.omitted, torn.covers),
+                (
+                    u64::from(removal == Removal::Invalidated),
+                    removal == Removal::Invalidated
+                ),
+                "{removal:?} {kind}: {torn:?}"
+            );
+            let lost = gone(false);
+            assert_eq!(
+                (lost.damage, lost.tails, lost.behind),
+                (1, 0, 0),
+                "{removal:?} {kind}: {lost:?}"
+            );
+            assert!(
+                lost.outcome != MetadataOutcome::Open && !lost.live,
+                "{removal:?} {kind}: {lost:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_second_read_that_differs_holds_the_load_behind_a_torn_command_on_hdd() {
+    use crate::bind::DeviceKind;
+    use crate::storage::LoadRefusal;
+    let hole: fn(u64, usize) -> Returned = |lsn, issue| match (lsn, issue) {
+        (START, 1) => Returned::Misread,
+        _ => Returned::Rest,
+    };
+    let behind: fn(u64, usize) -> Returned = |lsn, issue| match (lsn, issue) {
+        (LAST, 1) => Returned::Misread,
+        _ => Returned::Rest,
+    };
+    let differing = [
+        ("the hole's second read", hole),
+        ("the second read of the block behind the hole", behind),
+    ];
+    for (read, returned) in differing {
+        let history = History {
+            torn: true,
+            joined: true,
+            kind: Some(DeviceKind::Hdd),
+            returned,
+            ..AT_REST
+        };
+        let seen = recovered_under(Removal::Evicted, Tail::Whole, history);
+        assert_eq!(
+            seen.issues,
+            [2, 2],
+            "{read}: the hole and the block behind it are each read twice: {seen:?}"
+        );
+        assert_eq!(
+            seen.outcome,
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            "{read}: {seen:?}"
+        );
+        assert!(!seen.live, "{read}: {seen:?}");
+    }
+}
+
+/// A lost owner's last command carried six blocks in three parts, and its middle part never landed. Block 4, in
+/// the part behind the hole, holds the REMOVE of an acknowledged INVALIDATE. The standby's load reads the tail at
+/// block 2: the removals of blocks 0 and 1 apply, the objects of blocks 2, 3 and 5 serve their published bytes,
+/// and the invalidated key answers `Missing` by C's fenced coverage, which also refuses a FILL of its version.
+#[test]
+fn a_takeover_behind_a_command_whose_middle_part_never_landed_keeps_an_acknowledged_invalidate_s_version_out_and_refuses_its_late_fill()
+ {
+    use crate::bind::DeviceKind;
+    for kind in [DeviceKind::Hdd, DeviceKind::Ebs] {
+        let history = History {
+            parted: true,
+            kind: Some(kind),
+            ..AT_REST
+        };
+        let seen = recovered_under(Removal::Invalidated, Tail::Whole, history);
+        let sealed: Vec<u64> = (START..START + 6).collect();
+        assert!(
+            seen.reserved && seen.sealed == sealed && seen.certified == Some(START),
+            "premise, {kind}: the owner's uncertified suffix holds six sealed blocks: {seen:?}"
+        );
+        assert!(
+            seen.holes == [None, None] && seen.fenced,
+            "premise, {kind}: block 1 passes its checks and C fenced every page: {seen:?}"
+        );
+        assert!(
+            seen.outcome == MetadataOutcome::Open && seen.live,
+            "{kind}: {seen:?}"
+        );
+        assert_eq!(
+            (seen.damage, seen.tails, seen.behind, seen.unread),
+            (0, 1, 2, 0),
+            "{kind}: the tail at the first block of the missing part, two landed blocks behind it: {seen:?}"
+        );
+        assert_eq!(
+            (seen.covers, seen.admits, seen.late, seen.omitted),
+            (true, false, (true, false), 1),
+            "{kind}: the coverage holds the invalidated version before and behind the load: {seen:?}"
+        );
+        let answers: Vec<_> = (1..=COUNT)
+            .map(|n| match n {
+                NAMED | BYSTANDER | OTHER => (n, Answer::Missing),
+                _ => (n, Answer::Bytes(content(n))),
+            })
+            .collect();
+        assert_eq!(seen.answers, answers, "{kind}");
+    }
 }
