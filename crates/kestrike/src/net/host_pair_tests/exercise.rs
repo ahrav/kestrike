@@ -4089,14 +4089,15 @@ enum Followed {
     Unmet(String),
 }
 
-/// Whether the child `run` serves now: the record holds no `end` line of it, the phase of its last
-/// status reads `Serving`, and its process runs, as `running` reads it.
+/// Whether the child `run` serves now: the record holds no `end` line of it and no custody line, the
+/// phase of its last status reads `Serving`, and its process runs, as `running` reads it. A child
+/// that printed a custody line keeps its devices and serves nothing, whatever status follows it.
 fn serves_now(
     run: &crate::bind::supervise::Run,
     running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
 ) -> bool {
     let serving = run.phase == Some(crate::failover::report::Phase::Serving);
-    run.end.is_none() && serving && running(run)
+    run.end.is_none() && !run.custody && serving && running(run)
 }
 
 /// The phase that the child `run` reads behind a service that it left with no end: it reached
@@ -5223,6 +5224,9 @@ fn killed_child(
     match (newest.end.as_ref().map(|end| end.waited), killed) {
         (None, true) | (Some(Waited::Signal(libc::SIGKILL)), true) => Ok(()),
         (None, false) if serves_now(newest, running) => Ok(()),
+        (None, false) if newest.custody => Err(format!(
+            "the child keeps its custody and serves nothing: {serving}"
+        )),
         (None, false) if newest.serving_us.is_none() => Err(format!(
             "the record shows no service of the child: {serving}"
         )),
@@ -8262,6 +8266,14 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         served(2)
     );
     let withdrawn = children(&withdrawn);
+    // The record's one child behind a custody line, with a `Serving` status that reached the record
+    // behind it: it keeps its devices and serves nothing.
+    let parked = format!(
+        "{}line volume=vol-0a incarnation=2 at_us=105 text=custody kept\n{}",
+        start(2),
+        "status volume=vol-0a incarnation=2 at_us=110 phase=Serving\n"
+    );
+    let parked = children(&parked);
     let open = |words: &str| format!("open volume=vol-0a incarnation=2 {words}\n").into_bytes();
     let fresh = open("opened fresh tenure=1.2");
     let digest = |digit: &str| digit.repeat(64);
@@ -8366,6 +8378,10 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         (with_runs(Some(&earlier)), format!("{altered}{record} (2)")),
         (with_runs(Some(&other)), format!("{altered}{record} (1)")),
         (with_runs(Some(&none)), format!("{altered}{record} (0)")),
+        (
+            with_runs(Some(&parked)),
+            format!("{altered}the child keeps its custody and serves nothing: {serving}"),
+        ),
         (
             with_runs(Some(&withdrawn)),
             format!(
@@ -9052,6 +9068,15 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         run(&[&second], Some(false), Some(0)),
         (Err(unmet(waited)), 0, 1)
     );
+    // A successor that keeps its custody serves nothing, whatever status follows its custody line.
+    let kept = format!(
+        "{second}line volume=vol-0a incarnation=3 at_us=105 text=custody kept\n{}",
+        serves(3)
+    );
+    assert_eq!(
+        run(&[&kept], Some(false), Some(0)),
+        (Err(unmet(waited)), 0, 1)
+    );
     let stopped = format!("{second}{}", end(3, "signal=15"));
     let looks = [&second[..]; 6];
     let looks = [&looks[..], &[&stopped[..]]].concat();
@@ -9367,6 +9392,14 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         ..kept
     };
     assert_eq!(unserving(&dead), refused);
+    // A child that keeps its custody serves nothing, whatever status follows its custody line.
+    let custody = "line volume=vol-0a incarnation=2 at_us=105 text=custody kept\n";
+    let parked = children(&format!("{}{custody}{}", start(2), serves(2)));
+    let parked = Retained {
+        runs: Some(&parked),
+        ..kept
+    };
+    assert_eq!(unserving(&parked), refused);
     // A warm open: state that is retained, and roots that are not this cycle's. The volume's two
     // rows read `unread` with it: the two files name one volume, and the check that holds them to
     // the child of the readiness line refused.
