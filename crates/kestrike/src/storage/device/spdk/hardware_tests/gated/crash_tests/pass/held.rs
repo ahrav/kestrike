@@ -657,28 +657,38 @@ fn a_capture_whose_pass_passes_its_instant_by_ends_at_its_limit_with_no_line() {
         client.asks_until("the order's effect", |pass| pass.published.is_some())
     });
     stops_clean(&tenured);
-    let mut stray = answer.clone();
-    (stray.instant, stray.ask) = (Stage::UnitsVerified.word().to_owned(), None);
-    stray.pass = Some(Passing {
-        stage: Some(Stage::UnitsVerified),
-        published: None,
-        ..passing(&answer)
-    });
+    let hold = |stage: Stage| {
+        let mut hold = answer.clone();
+        (hold.instant, hold.ask) = (stage.word().to_owned(), None);
+        hold.pass = Some(Passing {
+            stage: Some(stage),
+            published: None,
+            ..passing(&answer)
+        });
+        hold
+    };
     let mut exercise = cycle.exercise.clone();
     exercise.base.limit_s = 2;
     let stands = |record: &Record| {
         let name = record_name("instant", 1);
         state::publish(cycle.dir(), &name, line(record).as_bytes()).unwrap();
     };
-    for (ahead, record) in [(true, &stray), (false, &answer)] {
-        stands(record);
+    for (what, ahead, behind) in [
+        ("a hold ahead", hold(Stage::PublishSubmitted), None),
+        (
+            "another word",
+            answer.clone(),
+            Some(hold(Stage::UnitsVerified)),
+        ),
+    ] {
+        stands(&ahead);
         let mut pause = |pace| {
-            stands(&stray);
+            behind.iter().for_each(&stands);
             std::thread::sleep(pace);
         };
         let (timing, mut out): (Timing<'_>, _) = ((&mut clock_us, &mut pause), Vec::new());
         let exit = capturing(&exercise, own_euid(), timing, &mut out);
-        assert_eq!((exit, out), (1, Vec::new()), "ahead of the order: {ahead}");
+        assert_eq!((exit, out), (1, Vec::new()), "{what}");
     }
 }
 

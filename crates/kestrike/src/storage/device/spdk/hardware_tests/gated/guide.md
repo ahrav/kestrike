@@ -2065,11 +2065,13 @@ alone. Under `event`, set or by default, that case judges the reading under a st
 cell's verdict with the word unset or empty, and exits 2 for a crash's word and for a word of neither
 list; under `control` it reads no instant's word and prints the cell's verdict. `gated::crash::check`
 reads no instant's word. It takes each interrupted start's instant
-from its `cell-armed.<ordinal>` record under either arm, and reads the last start's armed record and the
-record of its owner on every cycle. Where no start was interrupted, the armed record says whether the start
+from its `cell-armed.<ordinal>` record under either arm, and reads the last start's armed record on every cycle
+and, behind one that reads or is absent, the record of its owner. Where no start was interrupted, the armed record
+says whether the start
 was given an instant. A last start whose own record states a pass gives no result where it holds no armed
 record, and behind an interruption in every case, since a start there arms none. One of the two records that
-does not read gives no result either. The crash exercise's `fill`
+does not read gives no result either, but beside a standing `check:1` or `check:2`: that `RESULT` stands, and the
+report's member `refused` states the refusal. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.
 
@@ -2265,7 +2267,9 @@ states no stage. Where the answer fails, no pass starts and a hold stands to the
 ending takes no order and leaves it unanswered. Behind the ordered pass's end, published or abandoned, no later
 pass starts. An order's ask holds the member `launch` as well, the identifier that the start's open record states: an
 owner of another launch answers the ask and lets the order have no effect. Beside one of the five words,
-`KESTRIKE_CELL_CEILING=plan` has an ordered pass wait for a capture ceiling of 60 s in the place of 1 ms. `capture`
+`KESTRIKE_CELL_CEILING=plan` gives the tenure's passes, the ordered one among them, a time trigger of 60 s in the
+place of 1 ms. That time does not begin with the order, and a pass that the journal's bound asks for is due ahead of
+it, so the word sets no least wait behind an order. `capture`
 sends the one `start`, and `settle` the one `release`.
 
 **The record.** On the turn of the hold the owner publishes `cell-instant.<ordinal>` with the instant's word and
@@ -2274,7 +2278,7 @@ a null `ask`, and it answers each later ask in the same record. The record of an
 
 | Member | Value |
 | --- | --- |
-| `stage` | `idle` or one of the five words, and null while the pass moves between two of them. Beside an answer it names the point that the last turn read. A pass that is not held can have left that point since; at the armed word it is held, but for the turn behind a release's answer. |
+| `stage` | `idle` or one of the five words, and null while the pass moves between two of them. Beside an answer it names the point that the last turn read. A pass that is not held can have left that point since; at the armed word it is held, but for the turns behind a release's answer: the released pass is at that word until it leaves it, and at `unit-written` again behind each later unit but the last. |
 | `unit` | beside `unit-written` alone: the stage's units below this index are written and read back |
 | `ahead` | the checkpoint that the store named ahead of the ordered pass, by its `slot`, `session`, `capture` and `units` |
 | `published` | the checkpoint that the ordered pass committed, null ahead of its commit. At `publish-committed` it is the one that the lane's store write returned. |
@@ -2299,18 +2303,23 @@ round, also where the ledger holds a former round's rows.
 `settle`, `kill`, `start`, `reuse`, `check` and `stop`. A cycle with no mutation leaves out the leave word of `fill`
 and the step `mutate`. The recipe starts `capture` beside its later steps, waits for its line `INSTANT` and ends it
 once the owner is killed. Each of the three reads the last start, which was armed at one of the five words and stands
-behind no earlier accepted open; else it exits 2 with no ask and no act.
+behind no earlier accepted open; else it exits 2 with no ask and no act. `settle` in the form `held` is the exception:
+it reads its word and no start, and exits 0.
 
 | Case | What it does |
 | --- | --- |
-| `capture` | Orders the pass, waits for the record of its hold, prints `HELD <record>` and then the line `INSTANT <word>` alone, and waits until it is ended or its limit passes, with exit 0. Where no hold stands inside the limit it prints neither line and exits 1. |
-| `mutate` | Sends the pattern's next acts behind a `fill` under the leave word. At `walk-done` and `units-verified` these are the fill of the last key and the acts through the first refill and the first invalidation of a key that takes no refill, whichever comes later. Each is acknowledged and takes its ledger row, and the case returns once the owner's record counts every acknowledged act as owed. At `publish-submitted` they are that fill, acknowledged and owed, and the next invalidation, which the held lane leaves taken and with no row. The case returns once the record shows its removal persisted or, with exit 0 as well, at its limit with the invalidation taken. It prints `MUTATED <record>`. It exits 2 ahead of its first act at `unit-written` and `publish-committed`, behind other ledger rows, and where the remaining acts lack one of the fates that it sends. |
+| `capture` | Orders the pass, waits for the record of its hold, prints `HELD <record>` and then the line `INSTANT <word>` alone, and waits until it is ended or its limit passes, with exit 0. Where no hold stands inside the limit it prints neither line and exits 1. A hold that stands ahead of its order and one that names another word than the armed one end it so as well. |
+| `mutate` | Sends the pattern's next acts behind a `fill` under the leave word. At `walk-done` and `units-verified` these are the fill of the last key and the acts through the first refill and the first invalidation of a key that takes no refill, whichever comes later. Each is acknowledged and takes its ledger row, and the case returns once the owner's record counts every acknowledged act as owed. At `publish-submitted` they are that fill, acknowledged and owed, and the next invalidation, which the held lane leaves taken and with no row. The case returns once the record shows its removal persisted or, with exit 0 as well, at its limit where the last answer that it read inside the limit shows the invalidation taken. An ask that fails ahead of the limit, and an acknowledgment of that invalidation, end it with exit 1 and no line. It prints `MUTATED <record>`. It exits 2 ahead of its first act at `unit-written` and `publish-committed`, behind other ledger rows, and where the remaining acts lack one of the fates that it sends. |
 | `settle` | Takes the cycle's form from `KESTRIKE_CELL_SETTLE`. `held` does nothing. `published` releases the hold, waits until the record shows the pass ended with its Publish committed and, where the record shows an invalidation taken that has no ledger row, sends it again and appends its row behind the acknowledgment. It exits 1 where the released pass ended with no Publish. |
 
 `mutate`, and `settle` in the form `published`, exit 1 with nothing sent where the owner's record does not show the
 pass at the armed word. A cycle of the form `published` ends its first tenure by `stop` in the place of `kill`, and the
 standing rules judge its next start: behind a `kill` its last record shows the pass at no instant, and `check` then
 gives no result. No cycle whose `mutate` or `settle` exited above 0 is judged.
+
+A `RESULT` does not show that the recipe's `reuse` succeeded. A `reuse` whose read failed exits 1 and leaves a record
+with fewer reads, and `check` takes that record. So whoever runs the recipe requires exit 0 of `reuse` beside the
+`RESULT`, as of every step ahead of it.
 
 **The check.** Behind a kill at one of these words `gated::crash::check` applies three rules to the start that the
 judged start stands behind, and states in the report's member `pass` what it read: the armed `word`, the record's
@@ -2319,22 +2328,26 @@ judged start stands behind, and states in the report's member `pass` what it rea
 
 | Rule | What it reads |
 | --- | --- |
-| no `RESULT`, exit 1 | The owner's record, a hold's or an answer's, does not show the pass at the armed word. |
+| no `RESULT`, exit 1 | The owner's record, a hold's or an answer's, does not show the pass at the armed word. No `reuse` left its record behind the interrupted start. The removal that the record states, with no ledger row, is of a key that the check read no hit and no miss of. The armed record or the owner's record of a start marks a pass, and the start's `cell-open.<ordinal>` does not stand, also where that start ended ahead of its open. |
 | `check:checkpoint` | The judged start did not open warm, or `cell-loaded.<ordinal>` names another checkpoint than the record names for the instant: `published` at `publish-committed`, and `ahead` at the other four. |
 | `check:persisted-removal-served` | The key of an invalidation that the record states under `removal` with `persisted` true, and that has no ledger row, answered a hit. |
 
 The last rule forbids that one hit and no other. Where `persisted` is false the removal's journal record can lie above
 the persisted prefix, so a miss and a hit with the exact bytes both pass. The key of such an invalidation is read from
-the record under either value and left out of the rule on a filled key that misses. `check:1` and `check:2` stand
+the record under either value and left out of the rule on a filled key that misses. No other invalidation is: the
+pattern's next act, which the record does not state as taken, excuses no miss. `check:1` and `check:2` stand
 ahead of the three rules, and the rules of the crash exercise on the cycle's records and rows stand ahead of the
 last two. An answer shows the pass at the armed word as the hold's own record does. The check gives no result where a
-start ahead of the latest interrupted one was armed at one of these words.
+start ahead of the latest interrupted one was armed at one of these words. In the report of a cycle whose record does
+not show the pass at the armed word, `named` is the published checkpoint where the record states one, whatever the
+word.
 
 **The loaded checkpoint.** Ahead of each accepted open, armed or not, a gated owner writes
 `cell-loaded.<ordinal>`: the form, the run, the cycle, the ordinal and `checkpoint`, the checkpoint that the
 shard record named where the start's warm load took it, by the same four members. It is null for a start that
 opened cold or fresh. It states what the load was given and not which slot it read. A gated owner refuses with 2
-ahead of its tenure where an entry stands at that name for its own start.
+ahead of its tenure where an entry stands at that name for its own start. An entry that takes the name behind that look
+is refused under the owner's lock, with exit 1 and no tenure.
 
 ## The point of a crash exercise's kill
 

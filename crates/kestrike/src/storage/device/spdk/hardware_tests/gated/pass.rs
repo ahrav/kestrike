@@ -112,7 +112,8 @@ impl From<NamedCheckpoint> for Named {
 /// `stage` is null while the pass moves between two of its points, and `unit` stands beside `unit-written` alone:
 /// the stage's units below it are written and read back. Beside an answer the two name the point that the last turn
 /// to ask for the hold read, which a pass that is not held can have left. An answer at the armed instant shows the hold
-/// as the hold's own record does, but for the turn behind a release's answer. The
+/// as the hold's own record does, but for the turns behind a release's answer, on which the released pass is at that
+/// instant until it leaves it, and at `unit-written` again behind each later unit but the last. The
 /// answer to a release that the owner takes states neither. `ahead` is the checkpoint of this tenure that the store
 /// named ahead of the ordered pass, and with no pass ordered the one it names. `published` is the checkpoint that
 /// the ordered pass committed: at `publish-committed` by the read that the lane's store write returned, ahead of

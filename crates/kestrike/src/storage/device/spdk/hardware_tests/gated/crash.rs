@@ -194,9 +194,10 @@ use super::takeover::{self, Form, Taken, Taking};
 const SECOND: &str = "second-fill";
 /// The period at which a command reads the state directory for the owner's record.
 pub(super) const WATCH: Duration = Duration::from_millis(10);
-/// The least time between two asks of a command that asks again: a `fill` that waits for every acknowledged act
-/// to be owed, `settle` in the form `settled`, which waits for a record with no command outstanding, and `mutate` and
-/// `settle` of a cycle whose pass is held. A change of the value moves each of these periods.
+/// The least time between two asks of one wait of a command that asks again: a `fill` that waits for every acknowledged
+/// act to be owed, `settle` in the form `settled`, which waits for a record with no command outstanding, and `mutate`
+/// and `settle` of a cycle whose pass is held. The first ask of a wait follows a former wait's answer, or the answer to
+/// a release, with no pause. A change of the value moves each of these periods.
 pub(super) const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks, the settle record that the pass of a first
 /// tenure in the form `killed` writes, and a staging name for each.
@@ -4551,8 +4552,9 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 ///
 /// A session's rows are placed where they number its record's acknowledged acts, and where they number one
 /// fewer and end inside its fill's rows: a kill can cost the ledger the row of the last acknowledgment and no
-/// other. Rows above the acknowledged acts are placed behind an answer to an ask, whose owner served on and
-/// acknowledged more, and are placed nowhere behind a hold's record: a parked owner acknowledges no further
+/// other. Rows above the acknowledged acts are placed behind an answer to an ask and behind the record of a held
+/// pass, whose owner served on and acknowledged more, and are placed nowhere behind the record of a parked owner
+/// ([`Record::parked`]): it acknowledges no further
 /// act in its tenure, so a row above its count is no row of an act it acknowledged. The fill's rows of a
 /// session are the pattern's acts that the ledger holds as its first rows and, behind a pattern that this
 /// session wrote whole, at most the armed rounds of the fill's own stream: a pattern that the ledger holds
