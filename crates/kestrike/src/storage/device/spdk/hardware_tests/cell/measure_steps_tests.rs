@@ -1352,16 +1352,15 @@ fn a_seal_whose_publications_fail_ahead_of_their_renames_removes_the_earlier_rec
 }
 
 /// Behind a first publication that failed at its directory sync, the seal holds the file that publication
-/// wrote, and behind a failed amended publication its removal takes that file only while the record's name
-/// holds it. A file that another writer
+/// wrote, and it publishes no amended record where the record's name holds another. A file that another writer
 /// renamed over the first record stays with its inode and its bytes: the publication's look behind the failed
 /// sync tells it from the written file by device and inode, and no amended record is published over it. A
 /// regular file that the other writer puts at the staging name behind the first rename keeps its inode and its
 /// bytes: neither form of the writer unlinks the staging name behind its rename, and no amended publication
 /// reaches that name.
 #[test]
-fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_behind_a_failed_amended_publication()
- {
+fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_and_amends_no_record()
+{
     use super::binding::RecordStep;
     let end = passing_end(&Scratch::new());
     let held = Scratch::new();
