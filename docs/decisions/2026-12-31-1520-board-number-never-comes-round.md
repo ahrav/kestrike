@@ -27,8 +27,10 @@ path costs and what the check protects. An attachment runs once for
 each namespace built, so the check lands on no path of a frame, a
 completion or a tick, and it needs no measure. What it protects is a
 check that every namespace-taking method relies on. The bound of
-`rx_drawn` protects a count's meaning, and a check of it would run for
-each received frame. So the number is checked and that count is not.
+`rx_drawn` protects a count's meaning, and a check of it would stand
+on the receive path: the native transport raises that count once for
+each receive call, and another transport may raise it for each
+datagram. So the number is checked and that count is not.
 
 A refusal through a new variant of `FetchCoreError` was weighed and
 not taken. It would add an item to the engine client's public errors,
