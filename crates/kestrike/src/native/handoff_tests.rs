@@ -209,26 +209,33 @@ fn no_line_is_written_behind_a_line_the_sink_took_a_part_of() {
 
 /// A handoff that ends while its sink holds a write returns behind its bound with the taken lines unwritten
 /// and keeps the drain thread's handle; once the sink lets the write go, the thread ends and its handle is
-/// joined.
+/// joined. The case runs in a process of its own: the list of kept handles is the process's, and a handoff
+/// of another case can add to it.
 #[test]
 fn a_handoff_that_ends_inside_a_held_write_returns_behind_its_bound_and_keeps_its_thread() {
-    let (sink, begun, say, kept) = gated();
-    let mut handoff = Handoff::over(sink, "handoff-case-held", 4, 64).unwrap();
-    handoff.write_all(b"held\n").unwrap();
-    handoff.write_all(b"queued\n").unwrap();
-    begun.recv_timeout(DEADLINE).expect("the first write began");
-    let ended = handoff.finish(Duration::from_millis(20));
-    assert_eq!(ended, tally(2, 0, 0, 0));
-    assert!(!ended.whole());
-    assert_eq!(UNFINISHED.unfinished(), 1, "the thread's handle is kept");
-    drop(say);
-    let waiting = Instant::now();
-    while UNFINISHED.unfinished() != 0 {
-        assert!(waiting.elapsed() < DEADLINE, "the released thread ended");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    UNFINISHED.join_finished(kept_threads::forget_payload);
-    assert_eq!(kept.text(), "held\nqueued\n");
+    crate::exact_child::run(
+        "native::handoff::tests::a_handoff_that_ends_inside_a_held_write_returns_behind_its_bound_and_keeps_its_thread",
+        DEADLINE,
+        || {
+            let (sink, begun, say, kept) = gated();
+            let mut handoff = Handoff::over(sink, "handoff-case-held", 4, 64).unwrap();
+            handoff.write_all(b"held\n").unwrap();
+            handoff.write_all(b"queued\n").unwrap();
+            begun.recv_timeout(DEADLINE).expect("the first write began");
+            let ended = handoff.finish(Duration::from_millis(20));
+            assert_eq!(ended, tally(2, 0, 0, 0));
+            assert!(!ended.whole());
+            assert_eq!(UNFINISHED.unfinished(), 1, "the thread's handle is kept");
+            drop(say);
+            let waiting = Instant::now();
+            while UNFINISHED.unfinished() != 0 {
+                assert!(waiting.elapsed() < DEADLINE, "the released thread ended");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            UNFINISHED.join_finished(kept_threads::forget_payload);
+            assert_eq!(kept.text(), "held\nqueued\n");
+        },
+    );
 }
 
 /// The child case's test ID, which a parent case starts in a process of its own.
