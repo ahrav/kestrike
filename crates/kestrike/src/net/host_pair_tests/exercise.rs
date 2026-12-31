@@ -6041,8 +6041,9 @@ fn hold_seconds(word: &dyn Fn(&str) -> Option<String>) -> Result<u64, String> {
 const NOMINATE_MINUTE: &str = "KESTRIKE_NOMINATE_MINUTE";
 
 /// The most seconds the standby's case of the form with no stop waits at its waiting point, from its
-/// readiness line to the first second of the minute that [`NOMINATE_MINUTE`] names.
-const NOMINATE_WAIT_SECONDS: u64 = 600;
+/// readiness line to the first second of the minute that [`NOMINATE_MINUTE`] names: what its row's
+/// deadline leaves beside two rounds of the fence, the serve time and the reserve.
+const NOMINATE_WAIT_SECONDS: u64 = 472;
 
 /// The first second of the minute that [`NOMINATE_MINUTE`] names, as `word` gives it; `None` where the
 /// word is unset or holds no character, under which the case has no waiting point.
@@ -8923,8 +8924,9 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
 /// is read from its own profile and held to the kill form's two numbers, which the hold rests on: a
 /// read that took the first line that names the standby's case would read the kill profile's row twice.
 /// The standby's row of the form with no stop holds the same two numbers, and its deadline holds the
-/// most that its case waits at its waiting point, [`NOMINATE_WAIT_SECONDS`], beside the fence's two
-/// settle times, the serve time and the orderly forms' reserve: a wait of 1,200 s would not fit. The
+/// most that its case waits at its waiting point, [`NOMINATE_WAIT_SECONDS`], beside two rounds of the
+/// fence, each the witness's time and two settle times by the nomination's two constants, the serve
+/// time and the orderly forms' reserve: a wait of 600 s leaves a second round no room. The
 /// owner's row of that form holds its hold, its look for a child at work of [`STOP_LOOK_SECONDS`], the
 /// unit's stop timeout and the reserve, and the look stands above the supervisor's backoff at its cap
 /// and the bound of a start, 18 s: a look of 10 s could end inside one wait of the supervisor.
@@ -9046,14 +9048,16 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         (600, 150, 2_820, 120)
     );
     assert_eq!(stopped, (serve + timeout + HOLD_SECONDS + reserve, owner.1));
-    // The form with no stop: the standby's wait at its waiting point, the fence's two settle times of
-    // 300 s, the serve time and the orderly forms' reserve end inside its row's deadline.
+    // The form with no stop: the standby's wait at its waiting point, two rounds of the fence, the
+    // serve time and the orderly forms' reserve end inside its row's deadline.
     let beside = budget(
         "owner-standby-takeover-unstopped",
         "the_standby_of_a_takeover_is_nominated_beside_an_owner_that_runs_serves_and_releases_its_volume",
     );
-    assert_eq!((beside, NOMINATE_WAIT_SECONDS), (standby, 600));
-    assert!(NOMINATE_WAIT_SECONDS + 2 * 300 + serve + reserve <= beside.0);
+    let settle = crate::failover::zone_loop::config::DETACH_SETTLE_US;
+    let round = (crate::bind::supervise::WITNESS_US + 2 * settle) / 1_000_000;
+    assert_eq!((beside, NOMINATE_WAIT_SECONDS, round), (standby, 472, 604));
+    assert!(NOMINATE_WAIT_SECONDS + 2 * round + serve + reserve <= beside.0);
     // The owner's side of that form: its hold, its look for a child at work, the unit's stop timeout and
     // the reserve end inside its row's deadline, and the look stands above the supervisor's longest wait.
     let runs = budget(
@@ -9079,8 +9083,8 @@ fn the_standby_beside_an_owner_that_runs_has_no_waiting_point_where_no_minute_is
     assert_eq!(nominate_minute(&asked), Ok(Some(1_798_742_400)));
 }
 
-/// With a minute given, the case waits to the minute's first second and no longer: 600 s for a minute
-/// that begins 600 s behind the readiness line, and none inside the minute, its last second among
+/// With a minute given, the case waits to the minute's first second and no longer: 472 s for a minute
+/// that begins 472 s behind the readiness line, and none inside the minute, its last second among
 /// them. The word reads its minute through the kill form's reader of a minute ([`minute_of`]), whose
 /// own case holds the calendar's seconds. A value in another form is refused by the
 /// word's name, and so are a day, a month, an hour and a minute that the calendar does not hold: a
@@ -9089,7 +9093,7 @@ fn the_standby_beside_an_owner_that_runs_has_no_waiting_point_where_no_minute_is
 #[test]
 fn the_standby_beside_an_owner_that_runs_waits_to_the_first_second_of_the_minute_it_is_given() {
     let minute = 1_798_742_400;
-    assert_eq!(nominate_wait(minute, minute - 600), Ok(600));
+    assert_eq!(nominate_wait(minute, minute - 472), Ok(472));
     assert_eq!(nominate_wait(minute, minute - 1), Ok(1));
     assert_eq!(nominate_wait(minute, minute), Ok(0));
     assert_eq!(nominate_wait(minute, minute + 59), Ok(0));
@@ -9123,8 +9127,8 @@ fn the_standby_beside_an_owner_that_runs_waits_to_the_first_second_of_the_minute
 #[test]
 fn the_standby_beside_an_owner_that_runs_skips_its_nomination_at_the_limit_of_its_wait() {
     let minute = 1_798_742_400;
-    let beyond = "nominate skipped: the minute begins more than 600 s behind the readiness line";
-    assert_eq!(nominate_wait(minute, minute - 601), Err(beyond.to_owned()));
+    let beyond = "nominate skipped: the minute begins more than 472 s behind the readiness line";
+    assert_eq!(nominate_wait(minute, minute - 473), Err(beyond.to_owned()));
     assert_eq!(nominate_wait(minute, 0), Err(beyond.to_owned()));
     let passed = Err("nominate skipped: the minute has passed".to_owned());
     assert_eq!(nominate_wait(minute, minute + 60), passed);
