@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 133 |
+| Revision | 134 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -404,9 +404,14 @@ the device acceptance record, so no hold stands on that record's refusal.
   as an earlier build printed for host IDs that did not read and for a record of another instance or boot,
   a refusal that names a holder on the host, as `restart::Check::Driver driver=LiveQueues` does for a
   held device address or lock, and a line that names `SpdkAttachError::Geometry`, which the record's own
-  fields alone can raise, with no read of the namespace: an earlier build printed it beside `ready`, and this
-  build reports that refusal as `geometry-mismatch` with the line
-  `restart::Check::Driver driver=GeometryMismatch`, which the passage above routes. Beside a refusal that does name a cause of the device,
+  fields alone can raise, with no read of the namespace. That error has two ends in this build, and an
+  earlier build printed it beside `ready` for both. A restart's attach that refuses with it reports
+  `geometry-mismatch` with the line `restart::Check::Driver driver=GeometryMismatch`, which the passage
+  above routes, and that route stands. An install on a withheld attach that refuses with it
+  (`Pending::install_restart`) reports `ready` with `SpdkAttachError::Geometry` in the owner's line and
+  hands the driver back with its controller attached: it is no refused attach, so it takes no release, by
+  that passage or by any other, and goes to `{escalation_owner}` with the entry, the read and the line.
+  Beside a refusal that does name a cause of the device,
   read the volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open the
   provider case of [step V3](#step-v3-open-the-provider-case) only where those reads show the impairment.
   Where they show none, or one of them gave no answer, open no provider case and escalate the recurring

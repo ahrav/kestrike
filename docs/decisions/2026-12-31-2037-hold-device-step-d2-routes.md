@@ -1,4 +1,4 @@
-# 2026-12-31. Step D2 of RB-hold-device makes no bind and starts no bind unit on a recurring `driver` or `ready`
+# 2026-12-31. Step D2 of RB-hold-device makes no bind and starts no bind unit on a recurring `driver` or `ready`, and makes no release behind an install that refused for the recorded size
 
 This file holds what was decided for the Deviation of step D2 of
 `docs/runbooks/failover/RB-hold-device.md`, with the reason of each part
@@ -28,6 +28,31 @@ This part replaces two sentences of revision 132 of the runbook: the
 order "Make that bind first", with its rule to suspect the device only
 where `driver` recurs behind the bind, and the sentence that sent
 `ready` alone to the read. It replaces no entry of
+[Decisions](../DECISIONS.md).
+
+**No release behind an install that refused for the recorded size.**
+`SpdkAttachError::Geometry` has two ends in this build. A restart's
+attach that refuses with it reports `geometry-mismatch`, and that hold
+keeps its route: beside a shard record of shared reach, a release and a
+new bind by the item of RB-bind-volume step 3. An install on a withheld
+attach that refuses with it reports `ready` with
+`SpdkAttachError::Geometry` in the owner's line and hands the driver
+back with its controller attached. That hold takes no release and goes
+to `{escalation_owner}` with the entry, the read and the line.
+
+Reason: the fencer turns an attach error of its connect into a driver
+condition, and it keeps an install's attach error as the cause behind
+the ready step (`Fencer::connect` in `crates/kestrike/src/host/fencer.rs`
+and the cause that `crates/kestrike/src/host/recover.rs` forms). The
+case `an_install_s_attach_error_is_the_cause_of_the_restart_that_refuses_behind_it`
+of `crates/kestrike/src/host/cause_tests.rs` holds the second end. The
+release of RB-bind-volume's item serves a refused attach. Behind the
+install the attach was made, and the owner's own stop and detach alone
+give the controller up.
+
+This part replaces the clause of revision 133 that read every line
+which names `SpdkAttachError::Geometry` as one that this build reports
+as `geometry-mismatch`. It replaces no entry of
 [Decisions](../DECISIONS.md).
 
 Limits: no run on a host has rehearsed the step. The read shows a state
