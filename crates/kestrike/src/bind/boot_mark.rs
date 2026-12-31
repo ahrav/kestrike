@@ -566,6 +566,19 @@ impl OwnerLock {
         }
     }
 
+    /// Judges each mark of the state directory as [`OwnerLock::admit_boot`] does, in the boot whose id reads
+    /// `boot`, or `None` where the host's boot id was not read, and changes no entry. `Ok` says that the
+    /// directory listed and that no entry was turned down, at the mark's name or at a name of the form a
+    /// removal sets the mark aside to. A stale mark is not turned down and stays where it stands, at either
+    /// kind of name. The reads are no state of the whole directory (REFUSED-BY-BOOT).
+    ///
+    /// # Errors
+    ///
+    /// What the admission's listing and its judgment of an entry return: [`BootMarkRefusal::Step`] for a state
+    /// directory that does not list; [`BootMarkRefusal::Aside`] around the refusal that judging an entry at a
+    /// listed name of the form a removal sets the mark aside to gave; and [`BootMarkRefusal::Unread`],
+    /// [`BootMarkRefusal::Current`], [`BootMarkRefusal::Malformed`], [`BootMarkRefusal::Unbooted`] or `Step`
+    /// for the entry at the mark's name. It returns none of the errors of a removal.
     pub fn unmarked_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
         self.judged_marks(boot).map(drop)
     }
