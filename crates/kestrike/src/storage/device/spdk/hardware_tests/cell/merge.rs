@@ -272,8 +272,9 @@ inode: an entry of another writer that it finds at either name stays there, what
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
 An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
 rename, can be the merge's or another writer's: the merge leaves it and names it as a removal that failed with
-AlreadyExists. Once the last link of the samples file is gone behind the merge's removal, the merge lets that
-file go as well: an entry that it finds at the name then is another writer's, stays, and is named in the same way.
+AlreadyExists. Behind its removal of the samples file the merge lets that file go where its count of links
+reads zero, and keeps it where the count does not read. An entry that it finds at the name once that file is
+gone is another writer's, stays, and is named in the same way.
 Where an earlier write of the record handed it a file and a later one none, an entry that is
 none of its files is named as another writer's, and it can be the merge's own record of exit 1.
 Ahead of each write of the record behind the first the merge looks at the name in the same way, where an
@@ -2919,8 +2920,9 @@ impl Closing<'_, '_> {
         };
         let errors = (self.retire)(self.state, name, held);
         // The volume gets the blocks of an unlinked file back at its last close, and the next record can need them, so the
-        // samples' go once no link of theirs is left. A file that another writer's entry replaced stays for the next look at
-        // the name. The files of the record are small, and the look ahead of its next write compares with them.
+        // samples' go where their count of links reads zero, and an unread count keeps them. A file that another writer's
+        // entry replaced stays for the next look at the name. The files of the record are small, and the look ahead of its
+        // next write compares with them.
         if name == SAMPLES && !errors.first().is_some_and(state::replaced) {
             let unlinked = |file: &File| file.metadata().is_ok_and(|meta| meta.nlink() == 0);
             self.samples.retain(|file| !unlinked(file));
@@ -3017,13 +3019,12 @@ impl Closing<'_, '_> {
         self.written["samples_sha256"] = Value::Null;
         self.written["exit"] = 1.into();
         self.written["refusal"] = self.refusal().into();
-        // The removal behind a rewrite that found another writer's entry names that entry. A look that failed is named by
-        // nothing else.
+        // The removal behind a rewrite that found another writer's entry at the record's name names that entry. A look that
+        // failed and an entry at the staging name are named by nothing else.
         let known = self.foreign;
         let rewrite = self.put();
-        let told = |error: &io::Error| state::replaced(error) || state::foreign_staging(error);
         if let Err(error) = &rewrite
-            && (self.foreign && !known && !told(error))
+            && (self.foreign && !known && !state::replaced(error))
         {
             self.left.push(Note::Rewrite.text(&error.kind()));
         }

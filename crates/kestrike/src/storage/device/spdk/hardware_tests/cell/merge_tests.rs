@@ -6468,38 +6468,46 @@ fn a_merge_holds_its_unlinked_samples_file_open_over_no_later_write_of_its_recor
     }
 }
 
-/// The look ahead of the rewrite that a failed print asks for can fail by itself. The merge then writes no record again and
-/// removes its record and its samples file, and it names that failure beside the print's: with the print alone on standard
-/// error a reader finds no reason for the absent record.
+/// The look ahead of the rewrite that a failed print asks for can fail by itself, and another writer's entry at the record's
+/// staging name can refuse that rewrite. The merge then writes no record again and removes its record and its samples file,
+/// and it names that failure beside the print's: with the print alone on standard error a reader finds no reason for the
+/// absent record.
 #[test]
 fn a_merge_names_a_look_that_failed_ahead_of_its_rewrite_beside_the_failed_print() {
     use std::os::unix::fs::PermissionsExt;
-    if !super::binding_tests::closed_directories_refuse_lookups() {
-        eprintln!(
-            "not run: this process searches a directory of mode 0o000, so no look fails there"
-        );
-        return;
-    }
-    let pair = Pair::golden();
-    let run = pair.run.path();
-    let mode = |mode| std::fs::set_permissions(run, PermissionsExt::from_mode(mode)).unwrap();
-    let mut out = Refusing(|| mode(0o000));
-    let mut records = 0;
-    let mut counted = |_: &Path, name: &str, _: &[u8]| {
-        records += usize::from(name == RECORD);
-        None
-    };
-    let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+    for (staged, writes, failed) in [(false, 1, "PermissionDenied"), (true, 2, "AlreadyExists")] {
+        if !staged && !super::binding_tests::closed_directories_refuse_lookups() {
+            eprintln!(
+                "not run: this process searches a directory of mode 0o000, so no look fails there"
+            );
+            continue;
+        }
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let staging = run.join(format!("{RECORD}.tmp"));
+        let mode = |mode| std::fs::set_permissions(run, PermissionsExt::from_mode(mode)).unwrap();
+        let mut out = Refusing(|| match staged {
+            true => std::fs::write(&staging, "another writer's file\n").unwrap(),
+            false => mode(0o000),
+        });
+        let mut records = 0;
+        let mut counted = |_: &Path, name: &str, _: &[u8]| {
+            records += usize::from(name == RECORD);
+            None
+        };
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            mode(0o700);
+            super::merge::retired(dir, name, held)
+        };
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut counted, &mut retire);
         mode(0o700);
-        super::merge::retired(dir, name, held)
-    };
-    let (exit, notes) = retiring_to(&pair, &mut out, &mut counted, &mut retire);
-    mode(0o700);
-    assert_eq!((exit, records), (1, 1), "{notes:?}");
-    let unlooked = format!("{RECORD}: its rewrite failed: PermissionDenied");
-    assert_eq!(notes, [UNPRINTED, unlooked.as_str()]);
-    assert_eq!(read_file(&pair, RECORD), None);
-    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+        assert_eq!((exit, records), (1, writes), "{notes:?}");
+        let unwritten = format!("{RECORD}: its rewrite failed: {failed}");
+        assert_eq!(notes, [UNPRINTED, unwritten.as_str()]);
+        assert_eq!(read_file(&pair, RECORD), None);
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+        assert_eq!(staging.exists(), staged, "the other writer's file");
+    }
 }
 
 /// A merge clears the names aside of its own process ahead of its first publication. A file that an earlier merge

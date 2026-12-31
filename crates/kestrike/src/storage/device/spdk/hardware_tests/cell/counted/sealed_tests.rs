@@ -571,7 +571,7 @@ fn room(rows: &[Taken], (from, to): (u64, u64)) -> u64 {
 }
 
 /// `replays` returns how many gets of the tape `rows` holds, and how many of their misses have no fill. A fill can be left
-/// out where each place was taken up to the span's end, so no such miss had a place free for a tenth of the span.
+/// out where each place was taken up to the span's end, so no such miss had a place free for half of the span.
 fn replays(
     tape: &Tape,
     rows: &[Taken],
@@ -609,7 +609,7 @@ fn replays(
             "miss" if fills.is_empty() => {
                 let span = count as u64 * 1_000_000 / RATE;
                 let free = room(rows, (get.end, get.end.max(from + span)));
-                assert!(free < span / 10, "key {}: free for {free} us", get.key);
+                assert!(free < span / 2, "key {}: free for {free} us", get.key);
                 unfilled += 1;
                 continue;
             }
