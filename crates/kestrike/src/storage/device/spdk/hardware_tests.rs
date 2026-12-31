@@ -1173,12 +1173,14 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
 /// observed within the window. The contract writes six units of the derived
 /// profile's size, 16 KiB on EBS: one pair near the volume's start, one near
 /// half its capacity and one near its end. The case fails as inconclusive
-/// when the one completion pick before the disable observed every
-/// outstanding write's completion; a completion that pick missed leaves
-/// its write outstanding in the contract's bookkeeping, so a pass shows the
-/// landing checks ran, with the in-flight status of each write at the
-/// disable known only to the device.
-/// Each `observe:` line prints after the assertion it follows passed.
+/// when the one completion pick before the disable returned the completion
+/// of every rewrite, with success or with a failure; a completion that pick
+/// missed leaves its write outstanding in the contract's bookkeeping, so a
+/// pass shows the landing checks ran, with the in-flight status of each
+/// write at the disable known only to the device.
+/// Each `observe:` line prints after the assertion it follows passed. The
+/// lines on the initial pairs and the rewrites print behind the first half,
+/// so a run that fails later has them too.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
@@ -1205,6 +1207,9 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     let expectation =
         unsafe { super::super::persistence_contract::before_stop(&mut disk, &arena, nonce, pause) }
             .unwrap();
+    for line in expectation.lines() {
+        eprintln!("{line}");
+    }
     let report = disk.witness().stop.expect("the disable read the registers");
     assert!(
         report.proven && report.cc & 1 == 0 && report.csts & 1 == 0,
@@ -1225,7 +1230,7 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     drop(guard);
     let landed = landed.unwrap_or_else(|violation| panic!("{}: {violation:?}", violation.label()));
     assert!(
-        super::super::persistence_contract::sometimes_outstanding(&[expectation.outstanding()]),
+        expectation.leaves_one_unreturned(),
         "inconclusive: every outstanding write's completion was observed before the disable"
     );
     let landings: Vec<String> = landed
