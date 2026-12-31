@@ -657,14 +657,14 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
 fn an_entry_at_the_loaded_record_s_name_keeps_its_bytes_and_refuses_the_open_and_a_second_owner() {
     let cycle = Cycle::new();
     let entry = cycle.dir().join(record_name(Loaded::KIND, 1));
-    assert_eq!(Loaded::unwritten(cycle.dir(), 1), Ok(()));
+    assert_eq!(commands::unentered(cycle.dir(), 1), Ok(()));
     std::fs::write(&entry, b"cut").unwrap();
-    let refusal = "an owner of start 1 has run: cell-loaded.1".to_owned();
-    assert_eq!(Loaded::unwritten(cycle.dir(), 1), Err(refusal));
+    let refusal = "an owner of start 1 has run".to_owned();
+    assert_eq!(commands::unentered(cycle.dir(), 1), Err(refusal));
     let link = cycle.dir().join(record_name(Loaded::KIND, 2));
     std::os::unix::fs::symlink("gone", &link).unwrap();
     assert!(
-        Loaded::unwritten(cycle.dir(), 2).is_err(),
+        commands::unentered(cycle.dir(), 2).is_err(),
         "a link to nothing is an entry"
     );
     std::fs::remove_file(link).unwrap();

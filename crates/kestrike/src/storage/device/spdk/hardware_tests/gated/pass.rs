@@ -480,16 +480,6 @@ pub(crate) struct Loaded {
 impl Loaded {
     pub(super) const KIND: &'static str = "loaded";
 
-    /// Refuses a second owner of start `ordinal` where an entry of any type stands at the record's name: one owner
-    /// wrote it behind its first Publish.
-    pub(super) fn unwritten(dir: &Path, ordinal: u64) -> Result<(), String> {
-        let name = record_name(Self::KIND, ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(format!("an owner of start {ordinal} has run: {name}")),
-        }
-    }
-
     /// The record's name and its text for start `ordinal` of `(run, cycle)`.
     pub(super) fn of(
         (run, cycle, ordinal): (&str, u64, u64),
