@@ -235,7 +235,6 @@ use kept_threads::{Kept, forget_payload};
 
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
-use super::host::Host;
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
 };
@@ -437,9 +436,11 @@ struct Taker {
 }
 
 impl Taker {
-    /// The calling process, or `None` where the file of its PID namespace cannot be read.
+    /// The calling process, or `None` where the file of its PID namespace cannot be read. It is the file whose
+    /// inode `Host::in_initial_pid_namespace` reads under its host's `proc` root; a lock reads its own process's,
+    /// under `/proc`.
     fn here() -> Option<Self> {
-        let space = Host::pid_namespace_under(Path::new("/proc")).ok()?;
+        let space = fs::metadata("/proc/self/ns/pid").ok()?.ino();
         let process = std::process::id();
         Some(Self { process, space })
     }

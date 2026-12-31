@@ -55,9 +55,9 @@ lock. `RouteStepHold`, a bind's hold of the route step's lock, keeps no
 such process and is left as it is.
 
 The process is known by two values: its process ID and the inode of its
-PID namespace's file, which `Host::pid_namespace_under` of
-`crates/kestrike/src/bind/host.rs` reads for the lock and for
-`Host::in_initial_pid_namespace`. A process ID is one process's
+PID namespace's file, `/proc/self/ns/pid`, the file that
+`Host::in_initial_pid_namespace` of `crates/kestrike/src/bind/host.rs`
+reads under its host's `proc` root. A process ID is one process's
 within its PID namespace alone: a copy forked as the first process of a
 nested namespace reads process ID 1, as a taker that is the first
 process of its container does. The acquisition reads both values ahead
