@@ -271,7 +271,7 @@ pub struct Program<'p> {
 
 /// What one supervision runs over.
 pub struct Supervision<'s> {
-    /// The state directory, which holds the two record files and the report file.
+    /// The state directory, which holds the record files and the report file.
     pub state: &'s Path,
     /// The volume the directory's owner serves, which every line of the record names.
     pub volume: VolumeId,
