@@ -678,26 +678,30 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
     ];
-    let (mut selected, mut passed_over) = (0, 0);
+    let mut selected = String::new();
     for (what, source, expected) in rows {
         let top = checkout(&[("k/src/lib.rs", source)]);
         let mut reader = Reader::new(&top.0);
         // The expected text is the id's first read here; the admission reads the text first.
         let said = read(&mut reader, "t", "k");
         if selects(&mut reader, "t") {
-            selected += 1;
+            selected.push('s');
             assert_eq!(said, expected, "{what}: {source}");
             continue;
         }
-        passed_over += 1;
+        selected.push('-');
         assert_eq!(said, NoText, "{what}: {source}");
         let source = lexed(source.to_owned(), Path::new("lib.rs")).unwrap();
         let code = rust_text::code(&source);
         let said = item(&source, &code).map(|item| expected_panic(&source, &code, item));
         assert_eq!(said.unwrap_or(NoText), expected, "{what}: {source}");
     }
-    // Which rows the reader selects is a part of the answer, so their count is held.
-    assert_eq!((selected, passed_over), (65, 53));
+    // Which rows the reader selects is a part of the answer, so each row's selection is held, in
+    // the rows' order: `s` for one it selects and `-` for one it passes over.
+    assert_eq!(
+        selected,
+        "sssss-sss-s-sss--ssssssssssss-sssssssssssss--ssssssss-sssssssssssssss-------s--------------------------------s--s-s--s"
+    );
     // The rows of a module. The body of an inline module opens no file, so the compiler discards
     // no line of it, and a body can open with `#!` and a word as the input of a macro that drops
     // the two. The lookup selects no function behind them, since no item starts there. A module file
@@ -853,21 +857,22 @@ fn the_own_text_of_a_declaration_with_no_body_ends_ahead_of_the_next_item() {
             "",
         ),
     ];
-    let mut selected = 0;
+    let mut selected = String::new();
     for (what, source, own) in rows {
         let top = checkout(&[("k/src/lib.rs", source)]);
         let mut reader = Reader::new(&top.0);
         let (k, gate) = (OsStr::new("k"), &mut constant_gate);
         let said = if selects(&mut reader, "t") {
-            selected += 1;
+            selected.push('s');
             let own = reader.own_text_in("t", k, Start::Library, "", gate);
             own.unwrap()
         } else {
+            selected.push('-');
             let item = item(source, &rust_text::code(source)).expect(what);
             own_text(source[item].to_owned(), "t")
         };
         assert_eq!(said, own, "{what}");
     }
-    // Which rows the reader selects is a part of the answer, so their count is held.
-    assert_eq!(selected, 4);
+    // Each row's selection is held, as above.
+    assert_eq!(selected, "------ss-ss");
 }

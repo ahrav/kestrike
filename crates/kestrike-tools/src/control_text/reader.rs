@@ -14,7 +14,9 @@ use super::cases::{table_cases, table_dispatch, table_place};
 use super::declarations::{inline_spans, nested};
 use super::expected::{ExpectedPanic, expected_panic, own_text};
 use super::generated::includes_item;
-use super::items::{Functions, Placed, identifier, one_line_start, placed_functions, placed_items};
+use super::items::{
+    Functions, Placed, headers, identifier, marked, one_line_start, placed_functions, placed_items,
+};
 #[cfg(test)]
 use super::walk::constant_gate;
 use super::walk::{Declared, Gate, Start, scopes_from};
@@ -36,11 +38,18 @@ impl Prepared {
     /// The items of `name` that the build of `gate` holds, or `None` where the reader refuses the
     /// name.
     fn placed(&self, name: &str, gate: &mut Gate<'_>) -> Option<Vec<Placed>> {
+        placed_items(&self.text, &self.code, self.functions(), name, gate)
+    }
+
+    fn functions(&self) -> &Functions {
         let (text, code) = (&self.text, &self.code);
-        let functions = self
-            .functions
-            .get_or_init(|| placed_functions(text, code, &self.modules, &self.groups));
-        placed_items(text, code, functions, name, gate)
+        self.functions
+            .get_or_init(|| placed_functions(text, code, &self.modules, &self.groups))
+    }
+
+    /// The count of the headers of `name` at this scope's outer depth behind the keyword `word`.
+    fn headers(&self, word: &str, name: &str) -> usize {
+        headers(&self.text, &self.code, &self.groups, word, name)
     }
 
     /// The span in this scope's text of each item of `name` that the build of `gate` holds.
@@ -463,9 +472,12 @@ impl<'a> Reader<'a> {
     /// lookup of [`Self::control_text_in`] does not read: behind a module declared in such a form,
     /// in one of two scopes that the module path reaches, as a function of the name that the
     /// lookup refuses or finds twice, or in the file of an `include!` that stays as written in a
-    /// scope with no such module or function. A `false` of [`Self::declares_test_in`] with a `true`
-    /// here is no proof that the build lacks the test. Any other macro call that expands to the
-    /// function is not seen.
+    /// scope with no such module or function. So can a build in whose scope a header of the module
+    /// or of the function stands that the lookup does not see, as one behind another item on its
+    /// line, whatever `cfg` it stands under, and a build whose one function of the name is no
+    /// `#[test]` and has another attribute than `cfg`, which can make it one. A `false` of
+    /// [`Self::declares_test_in`] with a `true` here is no proof that the build lacks the test. Any
+    /// other macro call that expands to the function is not seen.
     ///
     /// # Errors
     ///
@@ -483,13 +495,20 @@ impl<'a> Reader<'a> {
         };
         let scopes = self.rooted(test, crate_name, start, build, gate)?;
         Ok(match &scopes[..] {
-            // The way ends in the last scope that the build holds, whose includes can go on with it.
+            // The way ends in the last scope that the build holds. An include of that scope can go on
+            // with it, and so can a declaration of its next module that no walk sees.
             [] => {
                 let mut way = test;
                 while let Some((above, _)) = way.rsplit_once("::") {
                     let scopes = self.rooted(above, crate_name, start, build, gate)?;
                     if !scopes.is_empty() {
-                        return Ok(scopes.iter().any(|scope| includes_item(&scope.code)));
+                        let module = above.rsplit("::").next().unwrap_or(above);
+                        let declared = &mut self.declared;
+                        return Ok(scopes.iter().any(|scope| {
+                            includes_item(&scope.code)
+                                || scope.headers("mod", module)
+                                    > declared.count(&scope.text, module)
+                        }));
                     }
                     way = above;
                 }
@@ -497,9 +516,13 @@ impl<'a> Reader<'a> {
             }
             [scope] if scope.read => {
                 let items = scope.placed(name, gate);
-                items.is_none_or(|items| match items.len() {
-                    0 => includes_item(&scope.code),
-                    items => items > 1,
+                items.is_none_or(|items| match &items[..] {
+                    [] => {
+                        let seen = scope.functions().get(name).map_or(0, Vec::len);
+                        includes_item(&scope.code) || scope.headers("fn", name) > seen
+                    }
+                    [item] => !item.test && marked(&scope.code[item.span.clone()]),
+                    _ => true,
                 })
             }
             _ => true,

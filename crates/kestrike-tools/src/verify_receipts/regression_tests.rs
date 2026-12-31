@@ -60,14 +60,15 @@ mod lost;
 
 /// The search for a regression test reads each file as the compiler does or takes no test from it.
 /// The interpreter line of a file hides no inner `cfg` below it, and a mark that the lexer reads as a
-/// blank hides none. A cooked `path` with an escape leads to no file, neither to the one of its
-/// written spelling nor to the module's default one, and an `include!` whose name a macro of the
-/// crate can take adds no file. A live test below a plain interpreter line is found.
+/// blank hides none. A cooked `path` with an escape leads to no file: the compiler builds
+/// `named.rs`, and the search takes neither the file of the written spelling nor the module's
+/// default one. The root's own macro takes the bare `include!` and drops its input, so `bare.rs`
+/// declares nothing. A live test below a plain interpreter line is found.
 #[test]
 fn a_test_that_no_build_of_its_crate_holds_is_no_regression_test() {
     let scratch = Scratch::new("regression-forms");
     let test = "#[test]\nfn t() {}\n";
-    let root = "mod lined;\nmod marked;\n#[path = \"n\\x61med.rs\"]\nmod m;\ninclude!(\"bare.rs\");\nmod plain;\n";
+    let root = "macro_rules! include {\n    ($($t:tt)*) => {};\n}\nmod lined;\nmod marked;\n#[path = \"n\\x61med.rs\"]\nmod m;\ninclude!(\"bare.rs\");\nmod plain;\n";
     let lined = format!("#!/bin/tool \"\n#![cfg(any())] // \"\n{test}");
     let marked = format!("#!\u{200e}[cfg(any())]\n{test}");
     let plain = format!("#!/bin/tool\n{test}");
@@ -75,6 +76,7 @@ fn a_test_that_no_build_of_its_crate_holds_is_no_regression_test() {
         ("lib.rs", root),
         ("lined.rs", &lined),
         ("marked.rs", &marked),
+        ("named.rs", test),
         ("n\\x61med.rs", test),
         ("m.rs", test),
         ("bare.rs", "mod beside;\n"),

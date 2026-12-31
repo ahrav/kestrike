@@ -303,6 +303,12 @@ impl Declared {
         self.scanned(body).scan.inner(body).to_owned()
     }
 
+    /// The count of the declarations of `name` in `body`, those that a walk does not follow among
+    /// them.
+    pub(super) fn count(&mut self, body: &str, name: &str) -> usize {
+        self.children(body, name).len()
+    }
+
     /// Each declaration of `name` in `body`, with the run of attributes its header owns.
     fn children(&mut self, body: &str, name: &str) -> Children {
         let scanned = self.scanned(body);

@@ -7,16 +7,11 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::catalog::{Builds, Catalog};
 use super::evidence::read_committed;
 use super::fault::Fault;
-use super::lane::{Arch, LaneRoot, Mode};
-use super::placement::{Place, Resolved};
-use super::quint_cases::Runner;
-use super::quint_declaration::QuintDeclaration;
+use super::lane::{Arch, LaneRoot};
 use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
-use super::starts::Starts;
 use super::values::listed;
 use crate::control_text::{Root, lexed, placed_root, source_root, spliced};
 use crate::json::Value;
@@ -301,7 +296,8 @@ fn holds_test(file: &Path) -> Result<bool, Fault> {
 ///
 /// `witness_sources` propagates directory-listing, file-read, and scope-walk faults and returns
 /// a `ValueError` if `krate` or a module name is empty, equals `.` or `..`, or contains `/` or
-/// NUL.
+/// NUL. The catalog that resolves a test is compiled for Linux alone, so a call elsewhere that
+/// names a test is a `Crash` fault that says so.
 pub fn witness_sources(
     top: &Path,
     krate: &str,
@@ -337,14 +333,26 @@ pub fn witness_sources(
             ));
         }
     }
+    problems.extend(unresolved(top, krate, target, tests)?);
+    Ok(problems)
+}
+
+/// The diagnostics of [`witness_sources`] for its required tests, in their order.
+#[cfg(target_os = "linux")]
+fn unresolved(top: &Path, krate: &str, target: &str, tests: &[&str]) -> Result<Vec<String>, Fault> {
+    use super::catalog::{Builds, Catalog};
+    use super::placement::{Place, Resolved};
+    use super::{lane::Mode, quint_cases::Runner, starts::Starts};
+
     let quint = Runner::new(Starts::own(top));
-    let declaration = QuintDeclaration::new(top);
+    let declaration = super::quint_declaration::QuintDeclaration::new(top);
     let mut catalog = Catalog::new(top, &quint, &declaration, &Value::Null, &[], &[]);
     let (named, held) = (Text::from(krate), Text::from(target));
     let place = Resolved::Target(Place {
         krate: &named,
         target: &held,
     });
+    let mut problems = Vec::new();
     for test in tests {
         let builds = Builds::Each(Mode::Plain);
         if let Some(reason) = catalog.unresolved(&Text::from(*test), place, builds)? {
@@ -352,6 +360,15 @@ pub fn witness_sources(
         }
     }
     Ok(problems)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unresolved(_: &Path, _: &str, _: &str, tests: &[&str]) -> Result<Vec<String>, Fault> {
+    if tests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reason = "a required test is resolved by the catalog, which is compiled for Linux alone";
+    Err(Fault::new("Crash", reason.to_owned()))
 }
 
 /// `compiled_ignores` returns `None` when `compiled` and `declared` contain the same names in

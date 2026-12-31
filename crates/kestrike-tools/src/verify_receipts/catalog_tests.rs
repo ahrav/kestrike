@@ -2030,9 +2030,12 @@ fn a_definition_behind_an_include_of_an_unclear_name_refuses_the_control_of_ever
 /// the file of a cooked path with an escape or under attributes whose `#` stands apart from the `[`,
 /// where the lookup does not read it, in a file that a call of another form than the splice's
 /// includes, as the function alone or with its module, or under a raw name, which libtest lists
-/// without its `r#`. The
+/// without its `r#`. Or it is a test by another attribute than `#[test]`, or its header or its
+/// module's stands where the lookup sees none. The compiler builds each as the test `m::t` that
+/// holds to `two`. The
 /// build that holds it is no build that lacks the test, so the first definition's text stands for no
-/// control. A module that the second build holds with no such test leaves the first text standing.
+/// control. A module that the second build holds with no such test leaves the first text standing, and
+/// so does a function of the name there with no attribute but a `cfg`.
 #[test]
 fn a_definition_that_the_lookup_does_not_read_refuses_the_control_on_another_build_s_text() {
     let held = "#[cfg(target_arch = \"x86_64\")]\nmod m {\n    #[should_panic(expected = \"one\")]\n    #[test]\n    fn t() {\n        panic!(\"one\")\n    }\n}\n#[cfg(target_arch = \"aarch64\")]\n";
@@ -2042,6 +2045,8 @@ fn a_definition_that_the_lookup_does_not_read_refuses_the_control_on_another_bui
     let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
     let inventory = json::parse(&inventory).unwrap();
     let within = format!("mod m {{\n{cases}}}\n");
+    let by = |attribute: &str| format!("mod m {{\n{}}}\n", cases.replace("#[test]", attribute));
+    let line = cases.replace('\n', " ");
     let judged = |second: &str| {
         let root = format!("{held}{second}");
         let mut sources = ROOTED_SOURCES[..2].to_vec();
@@ -2063,11 +2068,59 @@ fn a_definition_that_the_lookup_does_not_read_refuses_the_control_on_another_bui
         "::core::include! (\"held.rs\");\n".to_owned(),
         format!("mod m {{\n{apart}}}\n"),
         format!("mod m {{\n{raw}}}\n"),
+        by("#[cfg_attr(all(), test)]"),
+        by("#[cfg(all())]\n#[cfg_attr(target_arch = \"aarch64\", test)]"),
+        by("#[::core::prelude::v1::test]"),
+        by("#[r#test]"),
+        by("#[ test ]"),
+        by("#[check]").replace("mod m {", "mod m {\nuse core::prelude::v1::test as check;"),
+        within.replace("fn t()", "extern \"Rust\" fn t()"),
+        format!("mod m {{\nfn u() {{}} {line}\n}}\n"),
+        format!("mod n {{}} #[cfg(target_arch = \"aarch64\")] {within}"),
     ] {
         let codes: Vec<String> = judged(&second).into_iter().map(|(code, _)| code).collect();
         assert_eq!(codes, ["missing-violation"], "{second}");
     }
     assert_eq!(judged("mod m {}\n"), []);
+    assert_eq!(judged("mod m {\n#[cfg(all())]\nfn t() {}\n}\n"), []);
+}
+
+/// A test has one definition for each architecture, and the two have one own text and two readable
+/// expected texts: each `should_panic` stands ahead of a blank line, which parts it from the item's
+/// own run. No one text is the test's in the lane, so a control on either is refused for that
+/// reason, though the own text of both holds each. Two definitions that expect one text admit it.
+#[test]
+fn two_builds_that_expect_two_panic_texts_over_one_own_text_leave_the_control_unreadable() {
+    let definition = |arch: &str, text: &str| {
+        format!(
+            "#[cfg(target_arch = \"{arch}\")]\nmod m {{\n#[should_panic(expected = \"{text}\")]\n\n#[test]\nfn t() {{\n    panic!(\"one two\")\n}}\n}}\n"
+        )
+    };
+    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
+    let inventory = json::parse(&inventory).unwrap();
+    let judged = |second: &str, violation: &str| {
+        let root = definition("x86_64", "one") + &definition("aarch64", second);
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend([
+            (
+                "crates/far/Cargo.toml",
+                "[package]\nname = \"far\"\nedition = \"2024\"\n",
+            ),
+            ("crates/far/src/lib.rs", root.as_str()),
+        ]);
+        let records = [cites("a", &["m::t"], &[control("m::t", violation)])];
+        of_record(&judging(&sources, &inventory, &records).unwrap(), "a")
+    };
+    assert_eq!(judged("one", "one"), []);
+    for violation in ["one", "two"] {
+        let found = judged("two", violation);
+        let [(code, reason)] = &found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(code, "missing-violation");
+        let words = "or differs between the places of the function";
+        assert!(reason.contains(words), "{reason}");
+    }
 }
 
 fn held(files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {

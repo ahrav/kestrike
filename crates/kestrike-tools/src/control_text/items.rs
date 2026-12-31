@@ -10,9 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::declarations::{blank, blanks, outermost, spaces, visibility};
 use super::generated::{KEYWORDS, starts_item};
 use super::walk::Gate;
-#[cfg(target_os = "linux")]
-use crate::classes::word_edges;
-use crate::classes::{SPACE, compiled};
+use crate::classes::{SPACE, compiled, word_edges};
 use crate::{production_text::closing, rust_text};
 
 /// The head of a function's header through `fn`, behind spaces and tabs. The blanks between
@@ -423,6 +421,47 @@ pub(super) fn placed_items(
         });
     }
     Some(items)
+}
+
+/// Whether the run of attributes that opens `item`, the masked code of a [`Placed`] item, holds
+/// another attribute than `cfg`. One of these can make the function a test where none is `#[test]`:
+/// a `cfg_attr` that holds it, another path to it or a name that an import gives it.
+pub(super) fn marked(item: &str) -> bool {
+    let mut rest = item.trim_start_matches(blanks);
+    while rest.starts_with("#[cfg(") {
+        let Some(close) = balancing(rest.as_bytes(), 0) else {
+            return true;
+        };
+        rest = rest[close + 1..].trim_start_matches(blanks);
+    }
+    rest.starts_with("#[")
+}
+
+/// The count of the headers at the outer depth of `source` in which the keyword `word`, `fn` or
+/// `mod`, stands ahead of the name that libtest lists as `name`, wherever on its line and behind
+/// whatever qualifier. A raw identifier counts for its word. `code` is the masked code of `source`
+/// and `groups` its outermost delimiter groups. A count above the headers that a read of the scope
+/// takes says that one stands in a form the read does not see.
+pub(super) fn headers(
+    source: &str,
+    code: &str,
+    groups: &[Range<usize>],
+    word: &str,
+    name: &str,
+) -> usize {
+    let bare = name.strip_prefix("r#").unwrap_or(name);
+    let named = |end: usize| {
+        let behind = code[end..].trim_start_matches(blanks).len();
+        identifier(&source[code.len() - behind..])
+            .is_some_and(|(_, written)| written.nfc().eq(bare.chars()))
+    };
+    let found = code.match_indices(word).map(|(at, _)| at);
+    found
+        .filter(|&at| {
+            let end = at + word.len();
+            word_edges(code, at, end) && outermost(groups, at) && named(end)
+        })
+        .count()
 }
 
 /// Whether the brace at `open` in masked `code` opens the input of a macro's call: behind

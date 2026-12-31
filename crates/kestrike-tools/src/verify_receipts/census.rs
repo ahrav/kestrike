@@ -7,10 +7,11 @@
 //! root its caller gives it, and reads no temporary directory of its own.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use super::admit::{WORKFLOW, read_text};
 use super::catalog::{Catalog, workflow_jobs};
@@ -39,9 +40,27 @@ const SHOWN: &str = "bash scripts/tool.sh classify-atomics check";
 /// The bounds of one census: 60 seconds and a document of 1 MiB.
 pub(super) const CENSUS: Limit = Limit::new(NonZeroU32::new(60).unwrap(), 1 << 20);
 
-/// The names of the census's two staged files, each with its option's name and `.json`. No other
-/// entry of the staging directory is removed.
+/// The names of the census's two staged files, each with its option's name and `.json`.
 const INPUTS: [&str; 2] = ["catalog", "inventory"];
+
+/// The entries that one census made, each held open under its path, the directory first. The open
+/// file keeps the entry's inode its own, so an entry that stands at the path later is known for
+/// the one made or for another's.
+type Made = Vec<(PathBuf, File)>;
+
+/// Removes the entry at `path` where it is the one that `made` holds open. Any other entry there
+/// stays, and so does a directory that holds one.
+fn unmade(path: &Path, made: &File) -> io::Result<()> {
+    let (own, found) = (made.metadata()?, fs::symlink_metadata(path)?);
+    if (own.dev(), own.ino()) != (found.dev(), found.ino()) {
+        return Ok(());
+    }
+    if found.is_dir() {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
 
 impl Witness {
     /// `cited` hands `read` a reader of the tests that the records of `catalog` cite, in the
@@ -50,7 +69,8 @@ impl Witness {
     /// panic text: the function's own text in
     /// the build of the record's lane, from the one place that [`Required::resolved`] gives the
     /// test, with its comments blank. It is empty for a test that nothing places, for one of a job
-    /// that the workflow does not hold, for one that
+    /// that the workflow does not hold, for one that the inventory does not declare for the
+    /// record's job and module or that it ignores there, for one that
     /// its target does not declare as a test and for one whose body holds a `cfg`.
     ///
     /// The method stands on the type that the census's judge takes, so the root of this module,
@@ -77,6 +97,10 @@ impl Witness {
                 return Ok(String::new());
             };
             let runner = own.arch;
+            let citable = held.citable(test, job, module);
+            if !citable.map_err(|fault| fault.to_string())? {
+                return Ok(String::new());
+            }
             let resolved = required.resolved(test, job, module);
             let text = held.cited_text(test, job.to_str().unwrap_or_default(), resolved, runner);
             text.map_err(|fault| fault.to_string())
@@ -119,21 +143,25 @@ fn refusals_match(document: &Object, code: u8) -> bool {
 /// `staged` writes `catalog` and `inventory` as JSON into the new files `catalog.json` and
 /// `inventory.json` of `directory` and starts `classify-atomics check --catalog=FILE
 /// --inventory=FILE` through `starts` under [`CENSUS`]. Each path stands in its option's own
-/// word, so the classifier reads a path that begins with `-` as the option's value.
+/// word, so the classifier reads a path that begins with `-` as the option's value. Each file that
+/// it creates goes to `made`, also where the write behind it fails.
 fn staged(
     starts: &Starts,
     directory: &Path,
     catalog: &Value,
     inventory: &Value,
+    made: &mut Made,
 ) -> Result<Ended, Fault> {
     let mut words = vec![OsString::from("check")];
     for (name, value) in INPUTS.into_iter().zip([catalog, inventory]) {
         let path = directory.join(format!("{name}.json"));
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
             .map_err(|error| Fault::system(&path, &error))?;
+        made.push((path.clone(), file));
+        let (_, file) = made.last_mut().expect("the file was just pushed");
         file.write_all(json::line(value).as_bytes())
             .map_err(|error| Fault::system(&path, &error))?;
         let mut word = OsString::from(format!("--{name}="));
@@ -144,8 +172,8 @@ fn staged(
 }
 
 /// `document` installs a [`Terminations`] guard, makes a private directory under `root`,
-/// runs [`staged`] on it, attempts to remove the directory and its
-/// files, ignoring the removal's error, and ends the guard. A signal the guard recorded ends
+/// runs [`staged`] on it, attempts to remove the entries of [`Made`], the directory last,
+/// ignoring a removal's error, and ends the guard. A signal the guard recorded ends
 /// the start, and the guard hands the signal on after the removal attempt.
 /// `document` accepts a JSON object with `refusals` and `reported` arrays when exit 0
 /// accompanies an empty `refusals` array or exit 1 accompanies a nonempty one. A parse of the
@@ -163,11 +191,12 @@ fn document(
     let ran = make_temp_dir(&format!("{TOOL}-"), root)
         .map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))
         .and_then(|directory| {
-            let ran = staged(starts, &directory, catalog, inventory);
-            for name in INPUTS {
-                let _ = fs::remove_file(directory.join(format!("{name}.json")));
+            let held = File::open(&directory).map_err(|error| Fault::system(&directory, &error))?;
+            let mut made: Made = vec![(directory.clone(), held)];
+            let ran = staged(starts, &directory, catalog, inventory, &mut made);
+            for (path, held) in made.iter().rev() {
+                let _ = unmade(path, held);
             }
-            let _ = fs::remove_dir(&directory);
             ran
         });
     let handed = terminations.end();

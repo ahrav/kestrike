@@ -579,6 +579,48 @@ fn a_witness_of_a_job_that_the_workflow_does_not_hold_is_irrelevant() {
     assert_eq!(refused, [("irrelevant-witness".to_owned(), gate)]);
 }
 
+/// A lane under Miri runs the tests that its list selects and no other. The record of the surface's
+/// witness is of such a lane here: the surface stands where the list selects the test, and draws
+/// `irrelevant-witness` where the list does not, though the test's target declares it.
+#[test]
+fn a_witness_that_its_record_s_lane_does_not_run_is_irrelevant() {
+    let corpus = recorded();
+    assert_eq!(standing(&corpus), Ok(()));
+    let named = "a covered surface whose witness asserts what it observes";
+    let row = corpus.rows.iter().find(|row| row.name == named);
+    let row = row.expect("the corpus holds the row");
+    let inventory = "scripts/test-inventory.json";
+    let held = corpus.base.iter().find(|(path, _)| path == inventory);
+    let (_, held) = held.expect("the base holds its inventory");
+    let selects = held.replace("\"lane::interpreted\"", "\"lane::interpreted\", \"stores\"");
+    assert_ne!(selects, *held);
+    let mut found = Vec::new();
+    for listed in [&selects, held] {
+        let mut files = row.files.clone();
+        let catalog = "verification/obligations.json";
+        let record = files.iter_mut().find(|(path, _)| path == catalog);
+        let (_, record) = record.expect("the row holds its catalog");
+        let of_miri = record.replace("\"job\": \"workspace\"", "\"job\": \"miri\"");
+        assert_ne!(of_miri, *record);
+        *record = of_miri;
+        files.push((inventory.to_owned(), listed.clone()));
+        files.push((
+            ".github/workflows/agent-checks.yml".to_owned(),
+            "jobs:\n  miri:\n    runs-on: [self-hosted, linux, arm64]\n".to_owned(),
+        ));
+        let scratch = Scratch::within(scratch_root(), "census-unselected");
+        let top = scratch.0.join("tree");
+        planted(&top, &corpus.base, &files);
+        let (exit, stdout, stderr) = ran(&top, &scratch.0);
+        assert_eq!(String::from_utf8_lossy(&stderr), "");
+        let given = String::from_utf8(stdout).expect("a document");
+        found.push((exit, refused(&given).expect("the refusals")));
+    }
+    let gate = Some("storage/gate word".to_owned());
+    let refused = vec![("irrelevant-witness".to_owned(), gate)];
+    assert_eq!(found, [(0, vec![]), (1, refused)]);
+}
+
 /// `sealed` gives the corpus the digest of its own base and rows, so a changed corpus passes the
 /// digest's check and reaches the checks behind it.
 fn sealed(mut corpus: Corpus) -> Corpus {

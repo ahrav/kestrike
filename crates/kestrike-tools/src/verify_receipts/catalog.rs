@@ -506,6 +506,22 @@ impl<'a> Catalog<'a> {
         Ok((declared, ignored))
     }
 
+    /// Whether a record of `job` and `module` may cite `test` by [`Self::known_tests`]: the
+    /// inventory declares the test for them and does not ignore it.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`Self::known_tests`].
+    pub(super) fn citable(
+        &mut self,
+        test: &Text,
+        job: &Text,
+        module: Option<&Text>,
+    ) -> Result<bool, Fault> {
+        let (declared, ignored) = self.known_tests(job, module)?;
+        Ok(declared.contains(test) && !ignored.contains(test))
+    }
+
     fn runner_cases(&mut self, job: &'static str) -> Result<&HashMap<String, String>, Fault> {
         if !self.runners.contains_key(job) {
             let cases = if job == "tlc" {

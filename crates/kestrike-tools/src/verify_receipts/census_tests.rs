@@ -122,21 +122,34 @@ fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_remo
     assert!(absent(&staged), "{} stands", staged.display());
 }
 
-/// The census removes its two staged files and an empty directory, and no tree: a directory that
-/// stands in the staging directory's place at the classifier's end keeps what it holds.
+/// The census removes the entries that it made and no other. A directory that stands in the staging
+/// directory's place at the classifier's end stays, with what it holds under whatever name and also
+/// where it is empty, and so does a file in the place of a staged one.
 #[test]
 fn the_census_removes_no_entry_that_it_did_not_stage() {
-    let scratch = Scratch::new("census-replaced");
-    let replaced = "d=$(dirname \"${9#--catalog=}\")\n\
-        echo \"$d\" > \"$0.place\"\n\
-        mv \"$d\" \"$0.moved\"\n\
-        mkdir \"$d\"\n\
-        echo kept > \"$d/other\"\n";
-    let starts = stand_in(&scratch, &format!("{replaced}{EMPTY}"));
-    assert_eq!(census(&starts, &scratch.0), Ok((vec![], "[]".to_owned())));
-    let place = fs::read_to_string(scratch.0.join("supervisor.place")).expect("the place");
-    let other = Path::new(place.trim_end()).join("other");
-    assert_eq!(fs::read_to_string(other).expect("the entry"), "kept\n");
+    let moved = "mv \"$d\" \"$0.moved\"\nmkdir \"$d\"\n";
+    let filled = "echo kept > \"$d/other\"\necho kept > \"$d/catalog.json\"\n";
+    let renamed = "mv \"$d/catalog.json\" \"$0.moved\"\necho kept > \"$d/catalog.json\"\n";
+    for (replaced, left) in [
+        (format!("{moved}{filled}"), &["catalog.json", "other"][..]),
+        (moved.to_owned(), &[]),
+        (renamed.to_owned(), &["catalog.json"]),
+    ] {
+        let scratch = Scratch::new("census-replaced");
+        let place = "d=$(dirname \"${9#--catalog=}\")\necho \"$d\" > \"$0.place\"\n";
+        let starts = stand_in(&scratch, &format!("{place}{replaced}{EMPTY}"));
+        assert_eq!(census(&starts, &scratch.0), Ok((vec![], "[]".to_owned())));
+        let place = fs::read_to_string(scratch.0.join("supervisor.place")).expect("the place");
+        let place = Path::new(place.trim_end());
+        let entries = fs::read_dir(place).expect("the directory");
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, left, "{replaced}");
+        for name in left {
+            let held = fs::read_to_string(place.join(name)).expect("the entry");
+            assert_eq!(held, "kept\n", "{replaced}");
+        }
+    }
 }
 
 /// The classifier places a witness by the records it is handed, with the shape check of the

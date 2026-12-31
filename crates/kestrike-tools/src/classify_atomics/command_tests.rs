@@ -187,7 +187,7 @@ fn an_end_of_the_judgment_writes_one_line_and_returns_1() {
 
 #[test]
 fn a_failed_write_returns_120() {
-    let args = [OsString::from("check")];
+    let args = [OsString::from("--help")];
     let mut err = Vec::new();
     assert_eq!(command(&top(), &args, &mut Broken, &mut err), 120);
     assert!(
@@ -200,6 +200,8 @@ fn a_failed_write_returns_120() {
     assert!(out.is_empty());
 }
 
+/// The committed census passes where its witnesses are read, which the check does on Linux alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_path_option_reads_as_its_pure_form_and_reports_the_census_obligations() {
     let census = top().join("verification/atomics/census.json");
