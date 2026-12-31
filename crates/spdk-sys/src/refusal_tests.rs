@@ -40,6 +40,11 @@ fn an_install_no_record_names_is_sent_to_a_regeneration_and_on_x86_64_to_the_por
              PREFIX/lib/pkgconfig"
         )
     );
+    // Another x86-64 target than the one the portable records name is sent to no portable
+    // build: the scripts write records of the GNU triples alone. A text that read the
+    // architecture alone names a build whose install no record of that target can name.
+    let musl = unrecorded(x86, "x86_64-unknown-linux-musl", &[]);
+    assert!(musl.ends_with("on a host with this install"), "{musl}");
     // A sanitized install's portable build takes the sanitizer's option as well. A text that
     // named the plain portable build would send its builder to an install of no sanitizer.
     let sanitized = "Target: x86_64-unknown-linux-gnu. Sanitizer: address. Flags: \

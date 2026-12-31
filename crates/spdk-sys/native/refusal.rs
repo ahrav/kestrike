@@ -7,6 +7,18 @@
 use std::path::Path;
 use std::string::String;
 
+/// The one target whose portable install the records name. `install.sh` and `regenerate.sh`
+/// write records of the GNU triples alone, so the portable build serves no other x86-64 target.
+const PORTABLE_TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// Whether the target line `line` is one of [`PORTABLE_TARGET`].
+fn of_the_portable_target(line: &str) -> bool {
+    let target = line
+        .strip_prefix("Target: ")
+        .and_then(|rest| rest.split_once(". "));
+    target.is_some_and(|(target, _)| target == PORTABLE_TARGET)
+}
+
 /// The option `install.sh build` takes for a sanitized install, or no text for an install of
 /// no sanitizer. A sanitized install's target line holds ` Sanitizer: address. `.
 fn sanitizer(line: &str) -> &'static str {
@@ -31,13 +43,14 @@ fn portable(line: &str) -> String {
 }
 
 /// The build that gives an install of the kind the target line `line` records, as far as the
-/// line shows it: `--target-arch=x86-64-v2` for an x86-64 line whose flags name that core, and
-/// `--enable-asan` for a sanitized one. A build named without them gives a native install of no
-/// sanitizer, which selects another record than the refused install's. The line holds no other
-/// option of the build that made the install, so the text asks for each further one in words.
+/// line shows it: `--target-arch=x86-64-v2` for a line of [`PORTABLE_TARGET`] whose flags name
+/// that core, and `--enable-asan` for a sanitized one. A build named without them gives a
+/// native install of no sanitizer, which selects another record than the refused install's.
+/// The line holds no other option of the build that made the install, so the text asks for
+/// each further one in words.
 fn again(line: &str) -> String {
-    let portable = line.starts_with("Target: x86_64-")
-        && line.split(' ').any(|flag| flag == "-march=x86-64-v2");
+    let portable =
+        of_the_portable_target(line) && line.split(' ').any(|flag| flag == "-march=x86-64-v2");
     let core = if portable {
         " --target-arch=x86-64-v2"
     } else {
@@ -52,10 +65,11 @@ fn again(line: &str) -> String {
 
 /// The refusal of an install of `target` whose flags line `wanted` no record names. `lines` are
 /// the target lines the checkout's records hold for `target`. A regeneration on a host with the
-/// install writes its record. On x86-64 the portable install is a second route, since each
-/// x86-64 host's portable install selects a shipped record.
+/// install writes its record. For [`PORTABLE_TARGET`] the portable install is a second route,
+/// since each x86-64 host's portable install selects a shipped record of that target; another
+/// x86-64 target, as a musl one, has no such record and is not sent to that build.
 pub fn unrecorded(wanted: &str, target: &str, lines: &[&String]) -> String {
-    let portable = if target.starts_with("x86_64-") {
+    let portable = if target == PORTABLE_TARGET {
         std::format!(
             ", or build the portable install, whose record the portable install of every \
              x86-64 host selects, with {}, and set SPDK_PKG_CONFIG_PATH to \
@@ -81,11 +95,11 @@ pub fn unrecorded(wanted: &str, target: &str, lines: &[&String]) -> String {
 /// then writes the lineage of an install that the checkout's own `install.sh build` made; it
 /// refuses an install made by hand and one of another patch set, so the text names it for that
 /// install alone. A record whose flags name `-march=native` holds the headers
-/// of one CPU's build, so for an x86-64 install that selected such a record the text names the
-/// portable build as well.
+/// of one CPU's build, so for an install of [`PORTABLE_TARGET`] that selected such a record the
+/// text names the portable build as well.
 pub fn other_headers(digest: &str, record: &Path, recorded: &str) -> String {
-    let native = recorded.starts_with("Target: x86_64-")
-        && recorded.split(' ').any(|flag| flag == "-march=native");
+    let native =
+        of_the_portable_target(recorded) && recorded.split(' ').any(|flag| flag == "-march=native");
     let portable = if native {
         std::format!(
             ". On x86-64 a -march=native install of another CPU than the record's digests \
