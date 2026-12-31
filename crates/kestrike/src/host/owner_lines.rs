@@ -84,21 +84,6 @@ impl Counted {
         self.view_age_us = self.view_age_us.max(view_age_us);
     }
 
-    /// Takes the views of `duties` and the age that `owner` reads of its latest one.
-    pub fn sample<'a, S, L, P, D, T>(
-        &mut self,
-        owner: &Owner<'_, 'a, '_, P, D, T>,
-        duties: &Duties<'_, S, L, P>,
-    ) where
-        S: Store,
-        L: WatermarkLog,
-        P: Platform,
-        D: Disk,
-        T: Datagrams<'a>,
-    {
-        self.take(duties.views(), owner.authority_report().freshness_age_us);
-    }
-
     /// This count behind the tenure's end, with `last` as the incarnation returned it
     /// ([`Ending::counted`](super::incarnation::Ending::counted)).
     pub fn ended(self, last: Option<(VolumeReport, PutReport)>) -> Self {
@@ -131,5 +116,51 @@ impl fmt::Display for Counted {
             last(|last| last.journal_waits),
             last(|last| last.page_waits)
         )
+    }
+}
+
+/// How often a run of several owners looks at each owner for its lines.
+const LOOK_US: u64 = 10_000;
+
+/// The looks of a run of several owners at one tenure, and the counts they took. A look reads no clock and changes
+/// nothing of the owner: the authority refuses a reading below its latest one, so a reading for a line alone could end
+/// a serving window.
+#[derive(Debug, Default)]
+pub(super) struct Looks {
+    looked: u64,
+    counted: Option<Counted>,
+}
+
+impl Looks {
+    /// Takes the count of views at every call, so that the last one holds each view that was sent. Returns whether a
+    /// look is due at `now`; a due look takes the latest view's age as well, at the authority's latest deadline
+    /// sample.
+    pub(super) fn at<'a, S, L, P, D, T>(
+        &mut self,
+        now: u64,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        duties: &Duties<'_, S, L, P>,
+    ) -> bool
+    where
+        S: Store,
+        L: WatermarkLog,
+        P: Platform,
+        D: Disk,
+        T: Datagrams<'a>,
+    {
+        let counted = self.counted.get_or_insert_default();
+        counted.take(duties.views(), None);
+        if now.saturating_sub(self.looked) < LOOK_US {
+            return false;
+        }
+        self.looked = now;
+        let age = owner.withhold().read_age(owner.serving_sample());
+        counted.take(duties.views(), age);
+        true
+    }
+
+    /// The counts behind the tenure's end ([`Counted::ended`]), `None` where no turn of it served.
+    pub(super) fn ended(self, last: Option<(VolumeReport, PutReport)>) -> Option<Counted> {
+        self.counted.map(|counted| counted.ended(last))
     }
 }

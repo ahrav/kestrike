@@ -87,7 +87,7 @@ reads `unstated` for both, since its start refuses a stated rate ([sizing](../..
 A start of several owners prints the line once for each owner, with the owner's number ahead: `kestrike-owner: run: owner 0: shape=`.
 The numbers begin at 0 and are those of the directories `owner.<k>`. `kestrike-inspect plan --config FILE --owner K` prints the bounds that
 the plan of owner K asks, under the same names. The line behind the end of a tenure, which the next paragraphs state, has the number
-in the same place: `kestrike-owner: run: owner 0: tenure:`. A start of several owners writes no line `pass:`.
+in the same place: `kestrike-owner: run: owner 0: tenure:`. Its `view_age_most_us=` is read at the latest serving-clock sample that the owner had taken. Either numbered line is lost where the process cannot write it, and the exit status shows nothing of that. A start of several owners writes no line `pass:`.
 
 An owner of an `ebs` volume of `keys_max` 1,165,536 with no stated rate prints, where its driver keeps what the plan asks:
 

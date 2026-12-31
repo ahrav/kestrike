@@ -1357,12 +1357,18 @@ mod plan_word {
             None => Plan::starting(&config, CpuSet::empty(), Some(&mapped)),
             Some(index) => Plan::of_owner(&config, CpuSet::empty(), Some(&mapped), index),
         };
-        let plan = plan.map_err(|refused| match (owner, config.owners.checked_sub(1)) {
-            (None, Some(last @ 1..)) => {
-                let named = format!("--owner <k> gives the plan of one owner, 0 to {last}");
-                (true, format!("{refused}; {named}"))
-            }
-            _ => (true, refused.to_string()),
+        let plan = plan.map_err(|refused| {
+            let of_several = owner.is_none()
+                && config.owners > 1
+                && Plan::of_owner(&config, CpuSet::empty(), Some(&mapped), 0).is_ok();
+            let named = match of_several {
+                true => format!(
+                    "; --owner <k> gives the plan of one owner, 0 to {}",
+                    config.owners - 1
+                ),
+                false => String::new(),
+            };
+            (true, format!("{refused}{named}"))
         })?;
         let short = plan.short_open_writes().map_or_else(String::new, |short| {
             format!(" open_writes_at_64_entries={short}")
@@ -1398,10 +1404,10 @@ mod plan_word {
         };
         if let [None, None, None, None, None, None, None, Some(path), owner] = &values {
             let numbered = |given: &OsString| {
-                let number = count(names[8], given, 0)?;
-                u8::try_from(number).map_err(|_| {
-                    format!("{} needs an owner's number, 0 to {}", names[8], u8::MAX - 1)
-                })
+                const LAST: u8 = u8::MAX - 1;
+                let number = u8::try_from(count(names[8], given, 0)?).ok();
+                let number = number.filter(|number| *number <= LAST);
+                number.ok_or_else(|| format!("{} needs an owner's number, 0 to {LAST}", names[8]))
             };
             let owner = owner.as_ref().map(numbered);
             let owner = match owner.transpose() {

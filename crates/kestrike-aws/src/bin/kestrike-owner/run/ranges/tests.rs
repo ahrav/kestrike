@@ -20,7 +20,7 @@ use kestrike::storage::CpuSet;
 
 use super::super::exits::End;
 use super::super::hold::Unproven;
-use super::super::lines::Lines;
+use super::super::lines::{Lines, asided, offered};
 use super::super::start::{Start, Words, finished};
 use super::super::tests::{
     Kept, RUNS, UNCONTAINED, Unread, alone, changed, keyed_host, line, one_case_child, patient,
@@ -530,4 +530,42 @@ fn a_stop_that_is_asked_ahead_of_the_first_device_gives_the_start_back_and_ends_
         child::credited(ASKED_CASE, &outcome),
         "the stop's signal ended the start: {outcome:?}"
     );
+}
+
+/// A sink of the size limit: it takes `room` bytes and refuses every later one.
+struct Full {
+    room: usize,
+}
+
+impl io::Write for Full {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let took = bytes.len().min(self.room);
+        self.room -= took;
+        match took {
+            0 => Err(io::ErrorKind::FileTooLarge.into()),
+            _ => Ok(took),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An owner's line `shape=` or `tenure:` that the process cannot write is lost and changes no status, where the loss of
+/// an open's line still ends a clean stop with status 8.
+#[test]
+fn a_lost_aside_of_an_owner_leaves_a_clean_stop_at_status_0_and_a_lost_open_line_does_not() {
+    let open = "kestrike-owner: run: opened fresh\n".len();
+    for (aside, room, status) in [(true, open, 0), (true, open + 4, 0), (false, open, 8)] {
+        let mut lines = Lines::over(Full { room }, io::sink(), 3).expect("the handoffs");
+        lines.drain = Duration::from_secs(60);
+        assert!(offered(&lines.out, "opened fresh"));
+        match aside {
+            true => assert!(asided(&lines.out, "owner 0: shape={}")),
+            false => assert!(offered(&lines.out, "opened warm")),
+        }
+        let (end, line) = closed(proven(Way::Asked), &Unproven::of(false, &lines.err));
+        assert_eq!(finished(end, line, lines), status, "{aside} {room}");
+    }
 }

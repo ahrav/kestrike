@@ -3584,7 +3584,7 @@ mod plan_word {
 
     /// Writes under `dir` an owner's configuration, with `keys` behind the keys that each case shares, and the mappings
     /// that record the device `volume` of `kind`.
-    fn laid(dir: &Path, (kind, volume): (DeviceKind, &str), keys: &str) {
+    fn laid(dir: &Path, (kind, volume): (DeviceKind, &str), (bytes, keys): (u64, &str)) {
         let (state, file) = (dir.join("state"), &dir.join("owner.conf"));
         if !state.exists() {
             fs::create_dir(&state).unwrap();
@@ -3624,7 +3624,7 @@ mod plan_word {
              hugepages=/dev/hugepages\nno_iommu=0\nregistrant_max=8\nretry_max=3\nwindow_us=10000000\n\
              report_deadline_us=100000\nreport_period_us=90000\nclock_error_us=1000\n\
              preempt_deadline_us=200000\nview_us=50000\nlisting_us=1000000\nstore_deadline_us=5000\n\
-             listing_deadline_us=6000\nvolume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\n\
+             listing_deadline_us=6000\nvolume_bytes={bytes}\nkeys_max=1024\nobject_bytes=253888\n\
              attachment=i-0123456789abcdef0\n{keys}",
             state.display(),
             dir.join("principals").display()
@@ -3642,7 +3642,7 @@ mod plan_word {
         let (state, file) = (dir.join("state"), dir.join("owner.conf"));
         let words = ["--config".as_ref(), file.as_os_str()];
         let asked = |kind: DeviceKind, rates: &str| {
-            laid(&dir, (kind, "vol-0123456789abcdef0"), rates);
+            laid(&dir, (kind, "vol-0123456789abcdef0"), (1 << 30, rates));
             run(&words)
         };
         let line = |kind: DeviceKind, rates: &str| {
@@ -3717,7 +3717,7 @@ mod plan_word {
         let dir = scratch("plan-owner");
         let file = dir.join("owner.conf");
         let on = |drive: &str, owners: &str, owner: &[&str]| {
-            laid(&dir, (DeviceKind::Nvme, drive), owners);
+            laid(&dir, (DeviceKind::Nvme, drive), (1 << 30, owners));
             let mut words = vec!["--config".as_ref(), file.as_os_str()];
             words.extend(owner.iter().map(OsStr::new));
             run(&words)
@@ -3756,6 +3756,27 @@ mod plan_word {
                 "owner {owner} is none of the {owners} owners, or its endpoint number passes 32 bits"
             ))
         };
+        let of_40_gib = |kind: DeviceKind, owners: &str, owner: &[&str]| {
+            laid(&dir, (kind, "vol-0123456789abcd"), (40 << 30, owners));
+            let mut words = vec!["--config".as_ref(), file.as_os_str()];
+            words.extend(owner.iter().map(OsStr::new));
+            run(&words)
+        };
+        assert_eq!(
+            of_40_gib(DeviceKind::Nvme, one, &[]).0,
+            Some(0),
+            "the whole drive holds it"
+        );
+        let past = "the values of volume_bytes are refused: the volume of 42949672960 bytes passes its range of 34359738368 \
+                    bytes: range 1 of 2 of a drive of 68719476736 bytes\n";
+        let second = of_40_gib(DeviceKind::Nvme, two, &["--owner", "1"]);
+        assert_eq!(second, (Some(1), past.to_owned(), String::new()));
+        let (ended, printed, _) = of_40_gib(DeviceKind::Ebs, two, &[]);
+        assert_eq!(ended, Some(1), "{printed}");
+        assert!(
+            !printed.contains("--owner"),
+            "no owner of an ebs volume of two plans: {printed}"
+        );
         assert_eq!(asked(two, &["--owner", "2"]), none(2, 2));
         assert_eq!(asked(one, &["--owner", "1"]), none(1, 1));
         let usage = |sentence: &str| {
@@ -3763,7 +3784,7 @@ mod plan_word {
             (Some(2), String::new(), said)
         };
         for (owner, sentence) in [
-            ("256", "--owner needs an owner's number, 0 to 254"),
+            ("255", "--owner needs an owner's number, 0 to 254"),
             (
                 "01",
                 "--owner needs a decimal count from 0 to 18446744073709551615",

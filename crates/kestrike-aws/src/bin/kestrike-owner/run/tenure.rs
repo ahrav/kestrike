@@ -746,7 +746,8 @@ where
                 }
                 tell(out, &mut told, duties.named_version(owner));
                 tell_passes(err, &mut passed, duties.pass_ends());
-                counted.get_or_insert_default().sample(owner, duties);
+                let age = owner.authority_report().freshness_age_us;
+                counted.get_or_insert_default().take(duties.views(), age);
                 let notes = owner.device_notes();
                 if notes != noted {
                     for line in notes.since(&noted) {

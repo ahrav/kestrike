@@ -21,7 +21,9 @@
 //! - ONE-WRITER: the drain thread alone writes to the descriptor, one taken line at a time, in the order the
 //!   lines were taken. Behind a line the sink may hold a part of, one it refused behind its first byte or
 //!   one whose flush failed, it writes no later line: each is counted as failed, so a reader of lines finds
-//!   no line joined to a part.
+//!   no line joined to a part. A part of an aside stops no later line: the next one leaves behind a line feed.
+//! - ASIDE-DROPS: an aside is written whole, or it is lost and no tally shows it. The queue holds a slot for each
+//!   aside that it takes, beside those of the counted lines, so no aside takes the place of a counted line.
 //! - NO-DETACH: a drain thread's handle is joined once its thread has ended and is never dropped unjoined. A
 //!   handoff that ends while its thread is still inside a write leaves the handle to a list a static holds,
 //!   and each later handoff joins the list's ended threads where it is built and where it ends behind its
@@ -30,7 +32,7 @@
 //!   one for each descriptor it writes lines to, and none for each line.
 
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -105,13 +107,22 @@ impl Counts {
 /// as a line of its own.
 pub struct Handoff {
     /// The queue's sending end; `None` once the handoff has ended.
-    lines: Option<SyncSender<Box<[u8]>>>,
+    lines: Option<SyncSender<Queued>>,
     counts: Arc<Counts>,
+    /// The asides that wait in the queue, and the most that it takes.
+    waiting: Arc<AtomicUsize>,
+    asides: usize,
     /// The longest line the handoff takes, in bytes.
     line_bytes: usize,
     drain: Option<JoinHandle<()>>,
     /// Disconnects when the drain thread's loop has ended.
     ended: Mutex<Receiver<()>>,
+}
+
+/// A line in the queue. An aside is counted in no tally (ASIDE-DROPS).
+struct Queued {
+    line: Box<[u8]>,
+    aside: bool,
 }
 
 #[derive(Clone)]
@@ -161,16 +172,37 @@ impl Handoff {
         lines: usize,
         line_bytes: usize,
     ) -> io::Result<Self> {
+        Self::with_asides(sink, name, (lines, 0), line_bytes)
+    }
+
+    /// [`Handoff::over`] whose queue holds at most `asides` asides beside its `lines` counted lines
+    /// ([`Handoff::aside`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Handoff::over`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Handoff::over`], for the slots of both.
+    pub fn with_asides<W: Write + Send + 'static>(
+        sink: W,
+        name: &str,
+        (lines, asides): (usize, usize),
+        line_bytes: usize,
+    ) -> io::Result<Self> {
         if name.as_bytes().contains(&0) {
             let refused = "a drain thread's name holds no NUL byte";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
         }
         // NO-DETACH: the drain threads of earlier handoffs that ended behind their handoff's end are joined.
         UNFINISHED.join_finished(forget_payload);
-        let (sender, queued) = mpsc::sync_channel::<Box<[u8]>>(lines);
+        let (sender, queued) = mpsc::sync_channel::<Queued>(lines.saturating_add(asides));
         let (ending, ended) = mpsc::sync_channel::<()>(0);
         let counts = Arc::new(Counts::default());
         let counted = Arc::clone(&counts);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let left = Arc::clone(&waiting);
         let drain = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
@@ -181,15 +213,25 @@ impl Handoff {
                 // ONE-WRITER: set by a line the sink may hold a part of, behind which no line is written. A
                 // thread that could not block the write signals writes no line at all.
                 let mut torn = !write_signals_blocked();
-                for line in queued {
-                    let written = !torn
+                // Set by an aside the sink may hold a part of: the next line goes behind a line feed.
+                let mut parted = false;
+                for Queued { line, aside } in queued {
+                    if aside {
+                        left.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    let clear = !torn && (!parted || put(&mut sink, b"\n").is_ok());
+                    parted &= !clear;
+                    let written = clear
                         && match put(&mut sink, &line) {
                             Ok(()) => true,
                             Err(part) => {
-                                torn = part;
+                                *(if aside { &mut parted } else { &mut torn }) = part;
                                 false
                             }
                         };
+                    if aside {
+                        continue;
+                    }
                     let count = if written {
                         &counted.written
                     } else {
@@ -201,6 +243,8 @@ impl Handoff {
         Ok(Self {
             lines: Some(sender),
             counts,
+            waiting,
+            asides,
             line_bytes,
             drain: Some(drain),
             ended: Mutex::new(ended),
@@ -222,7 +266,7 @@ impl Handoff {
             self.counts.refused.fetch_add(1, Ordering::AcqRel);
             Err(kind.into())
         };
-        if line.is_empty() || line.len() > self.line_bytes {
+        if !self.fits(line) {
             return refused(io::ErrorKind::InvalidInput);
         }
         let Some(lines) = &self.lines else {
@@ -230,13 +274,44 @@ impl Handoff {
         };
         // The count rises ahead of the send, so the drain thread's count of a line follows its `taken`.
         self.counts.taken.fetch_add(1, Ordering::AcqRel);
-        let kind = match lines.try_send(line.into()) {
+        let queued = Queued {
+            line: line.into(),
+            aside: false,
+        };
+        let kind = match lines.try_send(queued) {
             Ok(()) => return Ok(line.len()),
             Err(TrySendError::Full(_)) => io::ErrorKind::WouldBlock,
             Err(TrySendError::Disconnected(_)) => io::ErrorKind::BrokenPipe,
         };
         self.counts.taken.fetch_sub(1, Ordering::AcqRel);
         refused(kind)
+    }
+
+    fn fits(&self, line: &[u8]) -> bool {
+        !line.is_empty() && line.len() <= self.line_bytes
+    }
+
+    /// Takes `line`, one line with its line feed, whole and without a wait, or drops it, and returns whether it was
+    /// taken. No tally shows either, and none shows a taken aside that the sink then refuses (ASIDE-DROPS): it is the
+    /// way of a line whose loss is to change no status of the process. A handoff of [`Handoff::over`] takes none.
+    pub fn aside(&self, line: &[u8]) -> bool {
+        let Some(lines) = self.lines.as_ref().filter(|_| self.fits(line)) else {
+            return false;
+        };
+        let slot = |waiting: usize| (waiting < self.asides).then_some(waiting + 1);
+        let slot = (self.waiting).try_update(Ordering::AcqRel, Ordering::Acquire, slot);
+        if slot.is_err() {
+            return false;
+        }
+        let queued = Queued {
+            line: line.into(),
+            aside: true,
+        };
+        let taken = lines.try_send(queued).is_ok();
+        if !taken {
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+        taken
     }
 
     /// Ends the handoff: takes no further line, waits at most `bound` for the drain thread to write the lines

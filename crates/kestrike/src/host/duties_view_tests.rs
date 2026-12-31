@@ -28,6 +28,7 @@ use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::host::fencer_tests::fencer_of;
 use crate::host::lane::tests::bounds;
 use crate::host::lane::{Lane, Plane};
+use crate::host::owner_lines::Looks;
 use crate::host::serve::loop_tests::{ROUND_US, Stage, staged, staged_ahead, staged_over};
 use crate::host::serve::tests::{host_over, warm_volume_certified};
 use crate::host::{Exit, HostGate, Rerun};
@@ -2062,6 +2063,40 @@ fn a_failed_volume_read_still_retires_a_duplicate_own_attachment() {
 
 fn stage_commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(shard()))
+}
+
+/// The counts of an owner of several hold each view that was sent, on a stop between two looks as well, and no look reads
+/// the serving clock. The store counts the views itself. Counts taken at a look alone miss the last view here, and a look
+/// that read the authority's report moves the mark below which the authority refuses a reading.
+#[test]
+fn the_looks_at_an_owner_of_several_count_each_view_sent_and_read_no_clock() {
+    staged(|mut stage| {
+        let (mut duties, store) = view_duties(&stage, Some(Listing::new(&Events::default())));
+        let (reads, clock) = (
+            Rc::clone(&store.shard_reads),
+            Rc::clone(&stage.rounds.clock_reads),
+        );
+        let (mut looks, mut at_look) = (Looks::default(), 0);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let (sent, before) = (reads.borrow().len(), clock.get());
+                let due = looks.at(now, owner, &duties);
+                assert_eq!(clock.get(), before, "a look reads no clock");
+                if due {
+                    at_look = sent;
+                }
+                exit.or((!due && at_look > 0 && sent > at_look).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let sent = reads.borrow().len();
+        assert!(sent > at_look, "a view was sent behind the last look");
+        let counts = looks.ended(None).expect("the tenure served");
+        assert_eq!(counts.views, sent as u64);
+        assert!(counts.view_age_us.is_some(), "{counts}");
+    });
 }
 
 /// A view adopted at or after the next view's due time leaves its adopting turn to the open's write and the listing,

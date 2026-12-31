@@ -60,10 +60,11 @@ impl Lines {
         err: impl Write + Send + 'static,
         writers: usize,
     ) -> io::Result<Self> {
-        let lines = LINES.saturating_mul(writers);
+        // A run of several owners has a writer for each and one of its own. Each owner has an aside on either stream.
+        let lines = (LINES.saturating_mul(writers), writers.saturating_sub(1));
         Ok(Self {
-            out: Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?,
-            err: Handoff::over(err, "owner-lines", lines, LINE_BYTES)?,
+            out: Handoff::with_asides(out, "owner-open-lines", lines, LINE_BYTES)?,
+            err: Handoff::with_asides(err, "owner-lines", lines, LINE_BYTES)?,
             drain: DRAIN,
         })
     }
@@ -155,6 +156,11 @@ pub(super) fn said(mut err: &Handoff, line: impl std::fmt::Display) {
 pub(crate) fn offered(mut out: &Handoff, line: impl std::fmt::Display) -> bool {
     let line = format!("kestrike-owner: run: {line}\n");
     out.write(line.as_bytes()).is_ok()
+}
+
+/// Offers `line` to `to` as an aside, whose loss changes no status of the run, and returns whether `to` took it.
+pub(crate) fn asided(to: &Handoff, line: impl std::fmt::Display) -> bool {
+    to.aside(format!("kestrike-owner: run: {line}\n").as_bytes())
 }
 
 pub(crate) fn kept_places((places, slots): (usize, usize), every: u64) -> String {

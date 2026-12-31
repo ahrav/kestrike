@@ -334,8 +334,9 @@ pub(crate) struct Seen {
     pub(crate) over: Over,
     pub(crate) held: Vec<usize>,
     pub(crate) said: Vec<String>,
-    /// The lines offered to the standard output of the process.
-    offered: Vec<String>,
+    /// The asides to the standard output of the process and to its standard error.
+    shown: Vec<String>,
+    noted: Vec<String>,
     statuses: [Vec<Status>; 2],
     pub(crate) finished: Finished,
 }
@@ -438,11 +439,13 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
         }
         lines.lock().unwrap().push(line);
     };
-    let shown: Mutex<Vec<String>> = Mutex::default();
-    let offered = |line: String| {
-        shown.lock().unwrap().push(line);
+    let asides: [Mutex<Vec<String>>; 2] = Default::default();
+    let aside = |to: &Mutex<Vec<String>>, line| {
+        to.lock().unwrap().push(line);
         true
     };
+    let shown = |line: String| aside(&asides[0], line);
+    let noted = |line: String| aside(&asides[1], line);
     let bind = |_: u32| Ok(None);
     let permitted: Vec<u32> = (0..12).collect();
     let ready = readying(world, &world.setup.state, &permitted);
@@ -490,7 +493,8 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
             out: &out,
             err: &err,
             said: &said,
-            offered: &offered,
+            shown: &shown,
+            noted: &noted,
             pause: &std::thread::sleep,
         }),
         leaks: world.leaks,
@@ -594,7 +598,8 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
         over,
         held,
         said: lines.lock().unwrap().clone(),
-        offered: shown.lock().unwrap().clone(),
+        shown: asides[0].lock().unwrap().clone(),
+        noted: asides[1].lock().unwrap().clone(),
         statuses: statuses.into_inner(),
         finished,
     }
@@ -663,7 +668,7 @@ fn each_owner_of_a_drive_says_its_shape_once_and_its_counts_once_behind_its_numb
         let world = World::new(2);
         let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
         assert_eq!(seen.proven(), Some(Way::Asked), "{:#?}", seen.said);
-        let mut shapes = seen.offered.clone();
+        let mut shapes = seen.shown.clone();
         shapes.sort();
         let drive = world.drive.nvme.as_ref();
         let planned = [0, 1].map(|owner| {
@@ -677,11 +682,11 @@ fn each_owner_of_a_drive_says_its_shape_once_and_its_counts_once_behind_its_numb
         assert_eq!(shapes, planned);
         for owner in 0..2 {
             let opening = format!("owner {owner}: tenure: ");
-            let counts: Vec<&str> = (seen.said.iter())
+            let counts: Vec<&str> = (seen.noted.iter())
                 .filter_map(|line| line.strip_prefix(&opening))
                 .collect();
             let [counts] = counts[..] else {
-                panic!("owner {owner} says its counts once: {:#?}", seen.said);
+                panic!("owner {owner} says its counts once: {:#?}", seen.noted);
             };
             let read = |field: &str| {
                 let (name, count) = field.split_once('=').expect("a named count");
