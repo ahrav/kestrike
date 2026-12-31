@@ -3,9 +3,7 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use super::super::super::drive::Drive;
-use super::super::super::spdk::{
-    EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, RELEASED, Started,
-};
+use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
 use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
@@ -58,14 +56,8 @@ if [ -n "$release" ]; then
       restore
       echo "kestrike-bind: Mappings(Io(Sync))" >&2
       exit 1 ;;
-    kept)
-      restore
-      echo back > "$state/mappings"
-      echo "kestrike-bind: Mappings(Io(Unlink))" >&2
-      exit 1 ;;
     *) restore ;;
   esac
-  echo "${verdict:-released}"
   exit 0
 fi
 [ -e "$state/mappings" ] && { echo "kestrike-bind: AlreadyBound" >&2; exit 1; }
@@ -126,9 +118,6 @@ else
   echo "fio ${name#drive-0-}" >> "$dir/order"
 fi
 "##;
-
-const REBOOT_ASKED: &str =
-    "reboot the host ahead of the next bind, by a platform reset and no kexec";
 
 const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be";
 
@@ -398,50 +387,8 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
             1,
             false,
         ),
-        (
-            "owner lock: kept the staging entry x in /run/s: y; see RB-bind-volume step 3\n\
-             kestrike-bind: identity: in-use device=drive0",
-            1,
-            false,
-        ),
-        (
-            "owner lock: kept the staging entry x in /run/s: y; see RB-bind-volume step 3\n\
-             kestrike-bind: identity: namespaces count=2",
-            1,
-            true,
-        ),
     ] {
         bounded(|settle| told_from_no_answer((said, status, refuses), settle));
-    }
-}
-
-#[test]
-fn a_binder_s_answer_is_read_from_lines_that_a_line_feed_ends() {
-    let refusal = "kestrike-bind: identity: namespaces count=2";
-    for (said, told, refuses) in [
-        (
-            "kestrike-bind: identity: namespaces count=".to_owned(),
-            "kestrike-bind: identity: namespaces count=".to_owned(),
-            false,
-        ),
-        (
-            format!("{refusal}\\nkestrike-bind: cause: a con"),
-            format!("{refusal}; kestrike-bind: cause: a con"),
-            true,
-        ),
-    ] {
-        let cell = seated("measure-raw-cut-answer");
-        let behavior = format!("printf '{said}' >&2; exit 1\n");
-        cell.write("binder-behavior", &behavior);
-        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(&said);
-        let reason = format!("exit status: 1: {told}");
-        let (word, refused) = match refuses {
-            true => ("refuses the drive", text(&reason)),
-            false => ("gives no answer on the drive", Value::Null),
-        };
-        assert_eq!(refusal, format!("kestrike-bind {word}: {reason}"));
-        assert_eq!(*of(&cell.record(), "drives.0.spdk.refused"), refused);
     }
 }
 
@@ -545,8 +492,7 @@ fn a_drive_that_does_not_come_back_is_recorded_with_its_rung_and_by_what_its_bin
     for (lost, stands, directories, grace) in [
         ("refused", "bound", 1, BRIEF),
         ("gone", "unheld", 0, BRIEF),
-        ("unsynced", "unheld", 0, PATIENT),
-        ("kept", "bound", 1, PATIENT),
+        ("unsynced", "kernel", 0, PATIENT),
     ] {
         let cell = seated("measure-raw-lost");
         cell.write("binder-behavior", &format!("lost={lost}\n"));
@@ -556,14 +502,12 @@ fn a_drive_that_does_not_come_back_is_recorded_with_its_rung_and_by_what_its_bin
         let order = ["bind wc-manifest", "fio spdk", "bind release"];
         assert_eq!(lines(&cell, "order"), order, "{refusal}");
         let bound = refusal.contains("may hold a bind of the drive of serial \"SERIAL0\"");
-        assert_eq!(bound, stands == "bound", "{refusal}");
+        assert_eq!(bound, lost == "refused", "{refusal}");
         let failed = refusal.contains("failed: exit status: 1: kestrike-bind: ");
         assert_eq!(failed, lost != "gone", "{refusal}");
         let record = cell.record();
         assert_eq!(*of(&record, "exit"), Value::Integer(1));
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text(stands));
-        let named = cell.at("drive0").display().to_string();
-        assert_eq!(*of(&record, "drives.0.path"), text(&named), "{lost}");
         assert_eq!(
             *of(&record, "rungs.0.requests_per_s"),
             Value::Integer(2_000)
@@ -579,109 +523,6 @@ fn a_drive_that_comes_back_late_is_waited_for() {
     let line = format!("{} {COMMON} {POINT}", cell.drive(0));
     ran(&cell, Word::Point, "spdk", &line).expect("the drive comes back");
     assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("kernel"));
-}
-
-/// Each drive stands at the place of the bound one with its serial and its namespace, under a grace
-/// that a changed drive does not use up.
-#[test]
-fn a_returned_drive_that_reads_otherwise_ends_the_wait_and_is_not_held_again() {
-    let changed = |path: &str, text: &str| {
-        format!("returning='echo \"{text}\" > \"$dir/bound$minor/{path}\"'\n")
-    };
-    let halved = "returning='truncate -s 1073741824 \"$dir/drive$minor\"'\n".to_owned();
-    for (behavior, now) in [
-        (halved, "of 1073741824 now"),
-        (
-            changed("queue/write_cache", "write back"),
-            "write_cache: \"write back\"",
-        ),
-        (changed("device/model", "Another"), "model: \"Another\""),
-        (changed("device/queue_count", "5"), "io_queues: 4 } now"),
-    ] {
-        let cell = seated("measure-raw-changed");
-        cell.write("binder-behavior", &behavior);
-        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        let begun = Instant::now();
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(now);
-        let took = begun.elapsed();
-        assert!(took < Duration::from_secs(30), "{now}: {took:?}");
-        let named = refusal.contains("came back changed") && refusal.contains(now);
-        assert!(named, "{now}: {refusal}");
-        let record = cell.record();
-        assert_eq!(*of(&record, "exit"), Value::Integer(1));
-        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
-    }
-}
-
-/// The drive that stands behind the release has every fact of the bound one, so the binder's verdict
-/// alone tells the two apart.
-#[test]
-fn a_release_that_gives_the_bound_function_not_back_holds_no_drive_of_equal_facts() {
-    let left = "skipped the controller 0000:31:00.0, whose PCI function has left the host";
-    for said in [
-        format!("{left}, and removed the record"),
-        format!("{left} and whose address another PCI function holds, and removed the record"),
-        "cleared the record of the earlier boot b".to_owned(),
-        "release".to_owned(),
-    ] {
-        let cell = seated("measure-raw-skipped");
-        cell.write("binder-behavior", &format!("verdict='{said}'\n"));
-        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(&said);
-        let reason = format!("failed: the binder gave back no drive: {said:?}");
-        assert!(refusal.ends_with(&reason), "{refusal}");
-        assert!(cell.at("dev/drive0").exists(), "a drive stands there");
-        let record = cell.record();
-        let named = cell.at("drive0").display().to_string();
-        assert_eq!(*of(&record, "drives.0.path"), text(&named), "{said}");
-        assert_eq!(*of(&record, "exit"), Value::Integer(1));
-        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
-    }
-}
-
-/// The drive that stands there has every fact of the bound one.
-#[test]
-fn a_bind_whose_record_is_gone_gives_no_drive_back() {
-    let returned = "rm \"$dir\"/run/*/mappings\n\
-                    mv \"$dir/bound0\" \"$dir/sys/dev/block/259:0\"\n\
-                    mv \"$dir/controller0\" \"$dir/sys/class/nvme/nvme0\"\n\
-                    ln \"$dir/drive0\" \"$dir/dev/drive0\"\n\
-                    ln -s ../dev/block/259:0 \"$dir/sys/block/drive0\"\n";
-    let cell = seated("measure-raw-record-gone");
-    cell.write("spdk-behavior", returned);
-    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("no record");
-    let reason = "failed: the record of its bind is gone, so no word of the binder names the function \
-                  that stands there";
-    assert!(refusal.ends_with(reason), "{refusal}");
-    assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
-    let record = cell.record();
-    assert_eq!(*of(&record, "exit"), Value::Integer(1));
-    assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
-    let named = cell.at("drive0").display().to_string();
-    assert_eq!(*of(&record, "drives.0.path"), text(&named));
-    assert_eq!(state_dirs(&cell), 0);
-}
-
-#[test]
-fn drives_that_counted_for_unlike_times_through_spdk_give_no_joint_rate() {
-    for (longest, taken) in [(11_111, true), (11_112, false)] {
-        let cell = seated("measure-raw-apart-spdk");
-        let late = format!("{ENGINE}late=([1]={})\n", longest - 10_000);
-        cell.write("behavior", &late);
-        let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
-        let ran = ran(&cell, Word::Point, "spdk", &line);
-        assert_eq!(ran.is_ok(), taken, "10000 beside {longest} ms: {ran:?}");
-        if let Err(why) = ran {
-            let cause =
-                "one drive counted 10000 ms and another 11112, so no rate is of them together";
-            assert_eq!(why, cause);
-        }
-        let record = cell.record();
-        for stands in ["drives.0.spdk.stands", "drives.1.spdk.stands"] {
-            assert_eq!(*of(&record, stands), text("kernel"), "{stands}");
-        }
-    }
 }
 
 #[test]
@@ -848,7 +689,7 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
         assert_eq!(state.expect("fio's state"), crate::process::Leader::Running);
         let expected = format!(
             "the command reached its {limit} s, and SIGINT did not end fio in 500ms; fio may run as \
-             process {id} on its bound drives: {REBOOT_ASKED}"
+             process {id} on its bound drives: reboot the host ahead of the next bind"
         );
         assert_eq!(refusal, expected);
         let cutoff = Instant::now() + PATIENT;
@@ -1098,7 +939,8 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
             return false;
         }
         let expected = format!(
-            "{cause}; its standard error reads {line:?}, so its drives stay bound: {REBOOT_ASKED}"
+            "{cause}; its standard error reads {line:?}, so its drives stay bound: reboot the host \
+             ahead of the next bind"
         );
         assert_eq!(refusal, expected);
         assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
@@ -1159,8 +1001,10 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         if waits && !cell.at("ready").exists() {
             return false;
         }
-        let expected =
-            format!("{cause} with signal: 9 (SIGKILL), so its drives stay bound: {REBOOT_ASKED}");
+        let expected = format!(
+            "{cause} with signal: 9 (SIGKILL), so its drives stay bound: reboot the host ahead of \
+             the next bind"
+        );
         assert!(refusal.starts_with(&expected), "{refusal}");
         assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
         let record = cell.record();
@@ -1198,11 +1042,7 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
     ];
     let edits = edits.map(|(edit, cause)| {
         let edit = format!("[ \"$1\" = --release ] || trap '{edit} \"$state/mappings\"' EXIT\n");
-        (
-            edit,
-            format!("another drive: its record states {cause}"),
-            "kernel",
-        )
+        (edit, format!("another drive: its record states {cause}"))
     });
     let linked = "[ \"$1\" = --release ] || trap 'mv \"$state/mappings\" \"$dir/copy\"; \
                   ln -s \"$dir/copy\" \"$state/mappings\"' EXIT\n";
@@ -1210,17 +1050,14 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
         (
             linked,
             "the record of the bind: the file is no regular file",
-            "kernel",
         ),
         (
             "[ \"$1\" = --release ] || exit 0\n",
             "the record of the bind",
-            "unheld",
         ),
     ];
-    let others =
-        others.map(|(behavior, cause, stands)| (behavior.to_owned(), cause.to_owned(), stands));
-    for (behavior, cause, stands) in edits.into_iter().chain(others) {
+    let others = others.map(|(behavior, cause)| (behavior.to_owned(), cause.to_owned()));
+    for (behavior, cause) in edits.into_iter().chain(others) {
         let cell = seated("measure-raw-moved");
         cell.write("binder-behavior", &behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
@@ -1229,7 +1066,7 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
         assert!(!lines(&cell, "order").contains(&"fio spdk".to_owned()));
         let record = cell.record();
         assert_eq!(*of(&record, "drives.0.spdk.refused"), Value::Null);
-        assert_eq!(*of(&record, "drives.0.spdk.stands"), text(stands));
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
     }
 }
 
@@ -1353,14 +1190,7 @@ fn a_drive_held_at_another_address_is_not_the_one_that_was_bound() {
     let mut cell = seated("measure-raw-address");
     cell.host.hold = swapped_under_the_hold;
     let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    let begun = Instant::now();
-    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("another drive");
-    assert!(begun.elapsed() < Duration::from_secs(30), "{refusal}");
-    let moved = "address: \"0000:99:00.0\"";
-    assert!(
-        refusal.contains("came back changed") && refusal.contains(moved),
-        "{refusal}"
-    );
+    ran_within(&cell, Word::Point, ("spdk", &line), BRIEF).expect_err("another drive");
     assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("unheld"));
 }
 
@@ -1561,13 +1391,18 @@ fn a_signal_or_a_bound_that_came_ahead_of_fio_s_end_refuses_the_run() {
     let drive = cell.at("drive0").display().to_string();
     let (minute, poll) = (Duration::from_secs(60), crate::process::POLL);
     let ahead = |cause: &str| Err(format!("{cause} ahead of fio's end"));
-    let killed =
-        format!("fio ended with signal: 9 (SIGKILL), so its drives stay bound: {REBOOT_ASKED}");
+    let killed = "fio ended with signal: 9 (SIGKILL), so its drives stay bound: reboot the host \
+                  ahead of the next bind";
     for (script, signal, left, expected) in [
         ("exit 0", Some(15), minute, ahead("signal 15 arrived")),
         ("exit 0", None, Duration::ZERO, ahead("the bound")),
         ("exit 0", None, minute, Ok(ExitStatus::default())),
-        ("kill -KILL $$", Some(15), Duration::ZERO, Err(killed)),
+        (
+            "kill -KILL $$",
+            Some(15),
+            Duration::ZERO,
+            Err(killed.to_owned()),
+        ),
     ] {
         let drives = [
             Drive::marked(&cell.host, &drive, "SERIAL0", (end, "the limit")).expect("the drive"),
@@ -1674,9 +1509,6 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
         "Self::Identity(error) => write!(f, \"identity: {error}\"),",
     );
     holds(&program, "format!(\"kestrike-bind: {error}\\n\")");
-    assert_eq!(RELEASED, "released\n");
-    holds(&program, "Released::Restored => \"released\".to_owned(),");
-    holds(&program, "|verdict| format!(\"{verdict}\\n\")");
     for notice in NOTICES {
         holds(&program, &format!("\"kestrike-bind: {notice}"));
     }

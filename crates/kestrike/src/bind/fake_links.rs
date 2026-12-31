@@ -263,13 +263,17 @@ pub(super) fn addressed(link: &Link, addresses: &[Address]) -> String {
 }
 
 /// Scripts `kernel` to show `link` with `addresses` in a capture's address
-/// listing of that device.
+/// listing of that device, and in the link listing of its program of the
+/// links and the IPv4 rules, which shows the device as the address
+/// listing does until a case scripts that listing itself.
 pub(super) fn script_addresses(kernel: &FakeKernel, link: &Link, addresses: &[Address]) {
     let mut outputs = kernel.outputs.borrow_mut();
     outputs.insert(
         address_listing(&link.name),
         Some(addressed(link, addresses)),
     );
+    let mut shown = kernel.addressed.borrow_mut();
+    shown.insert(link.name.clone(), link.clone());
 }
 
 /// `text` as iproute2's JSON writer prints a string.

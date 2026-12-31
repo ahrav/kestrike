@@ -1215,6 +1215,7 @@ fn a_receipt_the_sweep_cannot_read_holds_the_host_and_its_open_waits_for_no_writ
     for (length, held) in [(budget, false), (budget + 1, true)] {
         let mut text = br#"{"hardware": {"cases": [{"id": "c"}]}}"#.to_vec();
         text.resize(length, b' ');
+        crate::hit_gate::test_support::fitting(&receipt, text.len());
         fs::write(&receipt, text).unwrap();
         assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{length}");
     }

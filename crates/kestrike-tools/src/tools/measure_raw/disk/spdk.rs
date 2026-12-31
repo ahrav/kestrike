@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
 use super::super::state;
-use super::asked::{MIB, REBOOT, Spdk};
+use super::asked::{MIB, Spdk};
 use super::command::{own_s, stated};
-use super::drive::{Away, Controller, Drive, Host};
+use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
 use crate::measure::input;
 use crate::measure::sha256;
@@ -47,10 +47,9 @@ const UNSTOPPED: [&str; 6] = [
     "Failed to read the CSTS register",
     "is still attached at shutdown",
 ];
+const REBOOT: &str = "reboot the host ahead of the next bind";
 pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
 pub(super) const IN_USE: [&str; 2] = ["identity: in-use ", "Identity(OpenFile("];
-/// The whole standard output of a release that gave the recorded function back.
-pub(super) const RELEASED: &str = "released\n";
 pub(super) const REFUSALS: [&str; 3] = [
     "identity: kind-model ",
     "identity: kind-pci ",
@@ -74,8 +73,6 @@ struct Seat {
     serial: Option<String>,
     state: PathBuf,
     stands: Stands,
-    /// The last bind ended well, so a record of it stands until a release takes it away.
-    proven: bool,
     refused: Option<String>,
     asks: u32,
 }
@@ -94,8 +91,6 @@ enum Answer {
     InUse,
     Silent,
     Unknown(u32),
-    /// A release ended well and did not say that it gave the recorded function back.
-    Skipped,
 }
 
 pub(super) struct Seats<'c> {
@@ -205,16 +200,6 @@ impl Started {
         Ok(Started { child, out, err })
     }
 
-    /// `answers` returns the lines of standard error that a line feed ends. A line can hold the mark by
-    /// which `log` joins them.
-    fn answers(&self) -> Vec<String> {
-        let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES);
-        let log = String::from_utf8_lossy(&log.unwrap_or_default()).into_owned();
-        let whole = log.split_inclusive('\n');
-        let whole = whole.filter_map(|line| line.strip_suffix('\n'));
-        whole.map(str::to_owned).collect()
-    }
-
     fn log(&self) -> Result<String, String> {
         let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES)?;
         Ok(String::from_utf8_lossy(&log).trim().replace('\n', "; "))
@@ -248,7 +233,6 @@ impl Seat {
             state,
             volume,
             stands: Stands::Kernel,
-            proven: false,
             refused: None,
             asks: 0,
         })
@@ -280,40 +264,24 @@ impl Seat {
         if asked.allow_no_iommu {
             command.arg("--allow-no-iommu");
         }
-        self.answered(command, asked.answer).map(drop)
+        self.answered(command, asked.answer)
     }
 
-    /// A release exits 0 too where the recorded PCI function has left the host, whatever stands at its
-    /// address, so its verdict is read. It holds up to the binder's own look at that function.
     fn release(&self, asked: &Spdk) -> Result<(), Told> {
         let mut command = Command::new(&asked.bind);
         command.args(["--release", "--volume", &self.volume]);
-        let said = self.answered(command, asked.answer)?;
-        match said == RELEASED {
-            true => Ok(()),
-            false => {
-                let why = format!("the binder gave back no drive: {:?}", said.trim_end());
-                Err((Answer::Skipped, why))
-            }
-        }
+        self.answered(command, asked.answer)
     }
 
-    /// `answered` returns the binder's standard output behind an exit of 0.
-    fn answered(&self, mut command: Command, within: Duration) -> Result<String, Told> {
+    fn answered(&self, mut command: Command, within: Duration) -> Result<(), Told> {
         command.arg("--state-dir").arg(&self.state);
         let started = Started::new(command, &self.state, "kestrike-bind", LOG_ROOM_BYTES);
         let mut binder = started.map_err(|reason| (Answer::Silent, reason))?;
         let unseen = match exited_within(&mut binder.child, within, None) {
-            Ok(Some(status)) if status.success() => {
-                let said = input::file(Path::new(&pinned(&binder.out)), RECORD_MAX_BYTES);
-                let said = said.map(|said| String::from_utf8_lossy(&said).into_owned());
-                return Ok(said.unwrap_or_else(|unread| unread));
-            }
+            Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 let said = binder.log().unwrap_or_else(|unread| unread);
-                let answers = binder.answers();
-                let mut answers = answers.iter().map(String::as_str);
-                let own = answers.find(|line| !opens(line, &NOTICES));
+                let own = said.split("; ").find(|line| !opens(line, &NOTICES));
                 let own = own.filter(|line| {
                     !line.ends_with("unreadable") && !line.ends_with("namespaces count=0")
                 });
@@ -480,9 +448,7 @@ impl<'c> Seats<'c> {
             allowed()?;
             drive.let_go();
             seat.stands = Stands::Bound;
-            let bound = seat.bind(self.asked, allowed);
-            seat.proven = bound.is_ok();
-            let Err((answer, reason)) = bound else {
+            let Err((answer, reason)) = seat.bind(self.asked, allowed) else {
                 seat.holds(drive)?;
                 continue;
             };
@@ -496,7 +462,7 @@ impl<'c> Seats<'c> {
                     seat.stands = Stands::Unknown(id);
                     reason
                 }
-                Answer::InUse | Answer::Silent | Answer::Skipped => {
+                Answer::InUse | Answer::Silent => {
                     format!("kestrike-bind gives no answer on the drive: {reason}")
                 }
             });
@@ -618,49 +584,32 @@ impl<'c> Seats<'c> {
             if seat.stands != Stands::Bound {
                 continue;
             }
-            let state = &seat.state;
             let released = match seat.recorded() {
-                Ok(false) if seat.proven => {
-                    let why = "the record of its bind is gone, so no word of the binder names the \
-                               function that stands there";
-                    Err((Answer::Skipped, why.to_owned()))
-                }
                 Ok(false) => Ok(()),
                 Ok(true) | Err(_) => seat.release(self.asked),
             };
             if let Err((answer, reason)) = released {
+                let state = &seat.state;
                 left.push(format!("the release of {state:?} failed: {reason}"));
-                seat.stands = match (answer, seat.recorded()) {
-                    (Answer::Unknown(id), _) => Stands::Unknown(id),
-                    (_, Ok(false)) => Stands::Unheld,
-                    _ => {
-                        let serial = &drive.facts.serial;
-                        left.push(format!(
-                            "{state:?} may hold a bind of the drive of serial {serial:?}"
-                        ));
-                        Stands::Bound
-                    }
-                };
-                continue;
+                if let Answer::Unknown(id) = answer {
+                    seat.stands = Stands::Unknown(id);
+                    continue;
+                }
             }
             let mut absent = String::new();
             let cutoff = Instant::now() + self.asked.grace;
             let back = until(cutoff, &|| false, || {
-                match drive.retake(self.host, &seat.controller, cutoff) {
-                    Ok(()) => Ok(Some(true)),
-                    Err(Away::Absent(reason)) => {
+                match drive.retake(self.host, &seat.controller.address, cutoff) {
+                    Ok(()) => Ok(Some(())),
+                    Err(reason) => {
                         absent = reason;
                         Ok(None)
-                    }
-                    Err(Away::Changed(reason)) => {
-                        absent = reason;
-                        Ok(Some(false))
                     }
                 }
             });
             let (serial, state) = (&drive.facts.serial, &seat.state);
             seat.stands = match (back, seat.recorded()) {
-                (Ok(Some(true)), _) => {
+                (Ok(Some(())), _) => {
                     returned = true;
                     Stands::Kernel
                 }
