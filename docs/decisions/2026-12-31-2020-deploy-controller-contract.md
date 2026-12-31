@@ -4,7 +4,7 @@ This file is the contract of the deploy controller, the open work that the
 rollout runbooks name O-12. It is a text. Nothing is built by it, nothing is
 activated, and no step of a runbook closes on it. The controller is built
 behind it in parts (clause 5), each in the lab alone. It narrows one entry
-of [Decisions](../DECISIONS.md), by the words of 7.1.
+of [Decisions](../DECISIONS.md), by the words of 7.1, which the judges rule.
 
 How to read it. The eight clauses hold numbered sub-clauses. Each sub-clause
 states its **Rule**; what it **Rests on**, a rule of the gate, a condition of
@@ -41,7 +41,8 @@ build under the lab cfg `kestrike_lab`, which no shipped binary is.
    Its persons decide and sign, and no program does either.
 4. **The result stays not met.** The result that the runbooks' marks
    `TBD - BLOCKS EXECUTION` stand for stays not met until a shipped service
-   runs behind that step. No part takes a mark off a runbook (clause 6).
+   runs behind that step. No part of clause 5 and no lab build takes a
+   mark off a runbook (clause 6).
 
 ## Clause 1. Who may send which order
 
@@ -320,8 +321,8 @@ decision of the first `HostMove` of each host that is left, and not its
 queueing alone, ahead of the `Start` or `Rollback` of the release's next
 color; and it sends `HostMoved` by itself, under the move's identity,
 once the move has ended or the host's restart is proved never to have
-begun, under a stop and under a held or halted gate as well; a move
-whose restart it cannot place stays standing.
+begun, under a held or halted gate as well but under no stop (4.4); a
+move whose restart it cannot place stays standing.
 *What stays unproved.* The listing that shows a move current with no
 refusal is the last read ahead of the host's restart and a reading at one
 tick: an owner can begin a roll behind it. The preconditions that the gate
@@ -893,15 +894,18 @@ entered is not sent.
 ## Clause 4. What the controller reads back, and what it may hold
 
 **4.1 The readback of the gate's state.**
-*Rule.* The loop gives its caller, as reads with no effect, what the
-runbooks read of the open gate: each command's decision with its detail
-and the admitted and abandoned actions (`ZoneLoop::deployed`), the
-unreleased actions with their targets (`ZoneLoop::unreleased`), and beside
-them the gate's host moves, its recorded owners, the members of its wave
-and each row's progress. The controller takes each read behind the gate's
-latest tick and ahead of the loop's next actuation, enters what a step
-asked for, prints it by one word in a stated form, and sends no command
-and no rebuild to learn a state.
+*Rule.* The loop gives its caller a projection of the open gate's state
+that is new with part 5: the gate's host moves, its recorded owners, the
+members of a wave where one stands and each row's progress, each with a
+stated answer for a closed phase and for a gate that has not rebuilt. The
+controller takes it with the outcome and the unreleased actions, behind
+the gate's latest tick and ahead of the loop's next survey, enters what a
+step asked for, and sends no command and no rebuild to learn a state.
+*What it is not.* The decisions with their details and the unreleased
+actions have their reads today (`ZoneLoop::deployed`,
+`ZoneLoop::unreleased`). The projection is a read for a person and not
+the gate's whole state, which `Handover` holds and no caller can read. How
+it is printed is a choice of the lab program.
 *Rests on.* RB-wave's row Required access, which marks the read of each
 command's decision, of the gate's unreleased actions with their targets,
 of its host moves (`Gate::host_moves`) and of its kept owners
@@ -909,117 +913,158 @@ of its host moves (`Gate::host_moves`) and of its kept owners
 step 2 marks; the entry of 2026-12-25 named in 2.4, which gave the loop's
 caller the unreleased actions; the controller's rule of step 3: "It sends
 no command and no rebuild as a probe".
-*What the tree holds today.* `ZoneLoop` gives its caller `deployed`,
-`unreleased`, `rebuilt` and `handover`, whose value no caller can read.
-The host moves, the recorded owners, the members and a row's progress are
-reads of `Gate` that the loop gives to the crate's tests alone. Part 5
-adds them to the loop. The whole handover that the row also marks has no
-printed form under 2.5; the owners, the members, the moves and the rows
-stand in its place.
 *Without it.* A lost answer cannot be read, and the target proof of an
 `Abandon`, the action's id in the gate's list, has no source.
-*Case.* Part 5: over generated histories each read equals the gate's own,
-and a history with the reads taken gives the outcomes of the same history
-without them.
+*Case.* Part 5: over generated histories each answer of the projection
+equals the gate's own reading, a closed phase and a gate in its rebuild
+wait give their stated answers, the lab word prints what the projection
+gave, and a history with the reads taken gives the outcomes of the same
+history without them.
 
 **4.2 The hold. For the judges.**
-*Rule.* Ahead of the last read of the facts that a sending step checks,
-the controller enters a hold that names the step, the facts and the end
-that the step states for it; it sends only while that entry stands, and it
-enters the hold's end at that stated end and not before. The entry is the
-controller's whole part: what keeps another program from a run against the
-store, an attach of a device of the zone or a write of a named format
-while the hold stands belongs to the deployment, and this contract defines
-none of it.
+*Rule.* The hold is the one that RB-wave step 2 and RB-rollback step 2
+state, with its scope, the work admitted ahead of it that has to have
+ended, and the end of each of its restrictions as those steps state them.
+Of its own the controller enters the hold's taking with its scope ahead of
+the last read of the checked facts, enters with it the proof that the step
+asks of earlier work, enters the end of each restriction apart, and sends
+only while the entry stands with that proof.
+*What the entry is not.* An entry made in time is not the hold. What keeps
+another program from a run against the store, an attach of a device of
+the zone or a write of a named format while the hold stands belongs to the
+deployment, and this contract defines none of it.
 *Rests on.* RB-wave step 2: "A controller's hold, taken before the last
 read of the two lists ahead of a send and standing until the end this
-action states for it", which the step marks; condition 7, which counts the
-hold among the preconditions of a move that the controller alone holds.
-*Options.* (a) The controller enters the hold, and its enforcement stays
-the deployment's and stays marked. (b) The tree gains an enforcement: a
-mark that every build of the fleet reads ahead of a run, an attach and a
-write, which is a rule among all builds and a family of its own. (c) No
-hold in the contract, and each send that waits on one stays blocked with
-nothing entered. No rule of the tree asks for (b), and (c) leaves the
-order of the hold and the read unshown. Taken: (a).
+action states for it", which the step marks, with the proofs it asks of
+writes admitted ahead of the hold; condition 7, which counts the hold
+among the preconditions of a move that the controller alone holds.
+*Options.* (a) The controller enters the hold with its scope and proofs,
+and the enforcement stays the deployment's and stays marked. (b) The tree
+gains an enforcement: a mark that every build of the fleet reads ahead of
+a run, an attach and a write, which is a rule among all builds and a
+format of its own. (c) The controller reads a receipt of the deployment
+that the hold stands, with no new format among the builds; the tree names
+no such receipt and no part of the deployment that gives one. (d) No hold
+in the contract, and each send that waits on one stays blocked with
+nothing entered. Taken: (a). Its price: a send of a shipped service stays
+blocked wherever the step's proof of the hold cannot be had.
 *Without it.* The read of the two lists "excludes no later writer": a
 build that the checks ruled out starts between the read and the send.
-*Case.* Part 10, against a double of the deployment: an order whose hold is
-not entered ahead of its last read queues nothing, and no end of a hold is
-entered ahead of the step's end. That a deployment keeps a build out of a
-fleet is shown by no lab build.
+*Case.* Part 10, against a double of the deployment: an order whose hold
+is entered with its scope and its proof of earlier work is queued; one
+whose hold is entered behind its last read, or with earlier work still
+outstanding, queues nothing; a restriction that outlasts the wave stays
+entered behind the wave's end. The case credits the order of the entries
+and nothing of the enforcement, which no lab build shows.
 
-**4.3 Evidence that a checked fact stayed true.**
-*Rule.* For a fact that a step binds to a reading, a `directory_version`
-with its shard list, the two lists of builds or a host's report, the
-controller takes the reading again at the step's stated end and enters
-both. Where the two differ by more than the tree's rule for that reading
-allows, it enters the difference, sends nothing further of that step and
-escalates as the step's Deviation states.
-*Rests on.* Condition 7, which asks for "the evidence that the
-`directory_version` and the shard list of that read stay in force until
-the move has ended"; the entry of 2026-12-26 in Decisions that opens "A
-read that a rollout step binds to a `directory_version` stays in force
-across an edit of the directory in which the `version` and `zone_hold`
-alone differ".
-*Without it.* A step's evidence holds one reading, and a host is moved
-under a directory that changed behind it.
-*Case.* Part 10: an edit that changes the shard list between the two
-readings ends the step with the difference entered, and an edit of
-`version` and `zone_hold` alone does not.
+**4.3 A read that a step binds to a `directory_version`.**
+*Rule.* Such a read stays in force only across edits of the directory that
+the controller's record holds whole: for each edit from one version to
+the next, the two lines that the edit's install printed behind its rename,
+whose first names the raised `version` and `zone_hold` and nothing else,
+and a document that reads the new version. Every other edit, and an edit
+of which the record holds less, ends the read; a second reading at a
+step's end is an audit and proves nothing of the time between.
+*Each other fact.* The directory, the format and the deployment evidence
+that a step asks for ahead of an act are read ahead of it, as the step
+states, and entered with their readings.
+*Rests on.* The entry of 2026-12-26 in Decisions that opens "A read that a
+rollout step binds to a `directory_version` stays in force across an edit
+of the directory in which the `version` and `zone_hold` alone differ", by
+which the controller "records the two lines, the document and the new
+version as the one in force"; RB-rollback step 2 and RB-wave steps 2 to 4,
+which point to it; condition 7.
+*Without it.* A shard's layout that changes and changes back leaves two
+equal readings around an edit that ended the proof.
+*Case.* Part 10: an edit of `version` and `zone_hold` alone, held by its
+two lines and a document, keeps the read. The read ends at an edit that
+changes a shard's layout, also where a later edit restores it; at an edit
+of which the record holds the check's line alone; and at a version for
+which it holds no lines. A controller that compares the two ends of a
+step fails the second of these.
 
 **4.4 The stop and the resume of dispatch.**
-*Rule.* A stop is one entry of the zone's record, for every color, from
-which the controller originates nothing, mints no authorization and queues
-no `Start`, `Rollback`, `Handoff`, `HostMove`, `Resume` or `Abandon`,
-while the loop's surveys and actuations run on. Three things still go out:
-the `HostMoved` of a move that has ended, a `Removed` ordered by RB-wave
-step 8, and the abandons that RB-emergency-stop step 2 orders through the
-stop's own word; the resume is one entry on a person's order, behind the
-accounts of RB-emergency-stop step 4.
-*Beside it.* The controller prints whether a stop stands and each command
-entered with no decision at the stop, and a successor starts under a stop
-that the record holds.
+*Rule.* A stop is one entry of the zone's record, for every color, and it
+ends no survey and no actuation of the loop. While it stands the
+controller originates nothing, mints no authorization, and passes to
+`ZoneLoop::command` only two things: the abandons of RB-emergency-stop
+step 2, by the stop's own word and under that step's conditions, and the
+`Removed` that RB-wave step 4's order asks for, under RB-wave step 8.
+
+| Command | While a stop stands |
+| --- | --- |
+| `Start`, `Rollback`, `Handoff`, `HostMove`, `Resume` | Not queued |
+| `Abandon` by RB-wave step 7 | Not queued |
+| `Abandon` by RB-emergency-stop step 2 | Queued, by the stop's own word |
+| `Removed` | Queued only as RB-wave step 4's order asks for it |
+| `HostMoved` | Not queued: the move stays standing until the resume |
+
+*The `HostMoved`.* RB-emergency-stop step 1 names six commands that stop
+and one other, a `Removed`, that can go out; it says nothing of a
+`HostMoved`. This contract takes the narrower reading. A move that stays
+standing keeps its host in the flight and the gate from admitting beside
+it, which is the safer state under a stop.
+*The accounts and the resume.* The record keeps, for each `Abandon` that a
+gate accepted, the id of the action it ended, the retry's where the gate
+released a retry, with its host and its tenure, until RB-emergency-stop
+step 4's account of it is entered, whatever the log lets go. The resume is
+one entry on an order under that runbook's Decision authority, whose
+bypass covers its steps 1 and 2 alone, and the controller enters none
+while an abandoned action of this wave, of an earlier wave or of an
+earlier gate stands with no account. A successor starts under a stop that
+the record holds.
 *Rests on.* RB-emergency-stop step 1, its Action, its Expected invariant
-and its Rollback or roll-forward; the entry of 2026-12-25 named in 2.4, by
-which a loop that runs no actuation carries out no step of its plan.
+and its Rollback or roll-forward, and its steps 2 and 4; the entry of
+2026-12-25 named in 2.4, by which a loop that runs no actuation carries
+out no step of its plan.
 *Without it.* "A stop that leaves one of those commands able to go out is
 no stop"; and a stop that ended the loop's actuation would give a shard
-that lost its owner no host.
-*Case.* Part 7: over generated histories with a stop entered at any point,
-no command of the six kinds reaches the queue behind the entry, a command
-queued ahead of it is listed with no decision, and the plan's steps go on.
+that lost its standby no new one.
+*Case.* Part 7, in both directions: with a stop entered, an `Abandon` of
+step 2 that meets its entry and the `Removed` of step 4's order are
+queued, and no command of another row is; a command queued ahead of the
+stop is listed with no decision; the plan's steps go on. Behind an end of
+the process, and with an `Abandon` of an earlier wave unaccounted, an
+order to resume enters nothing.
 
 **4.5 The contract adds no command to the gate.**
 *Rule.* The controller uses the eight commands as the gate has them: it
 suspends no installed wave at the gate, cancels no request, stops no
-owner's instance and closes no traffic. Each of those acts waits for a
-change of the gate or of the deployment, which is a decision of its own.
+owner's instance and closes no traffic. Where a runbook marks such an act,
+it waits for a change of the gate or of the deployment, which is a
+decision of its own.
 *Rests on.* RB-wave's code section: "The gate's commands hold no halt and
 no suspension (`Command`)"; steps 3 and 4 of RB-emergency-stop, which mark
 the close of traffic and the stop of an owner's instance.
 *Without it.* A part grows the gate's commands under a contract that rules
 the controller alone.
-*Case.* Part 4's case of 1.2: nothing but the eight commands reaches the
-queue. Clause 6 names the marks that wait for those acts.
+*Case.* Part 4: over generated histories the request sink receives the
+loop's own requests and cancels and nothing that the controller sent
+itself, and the queue receives nothing but the eight commands.
 
 **4.6 A hold on handoffs onto a host.**
-*Rule.* A hold on a host is one entry of the record, from which the
-controller queues no `Handoff` for a shard whose record names that host
-standby, until the entry of its end on a person's order. The hold is
-shared and names no drain; the controller prints the holds that stand,
-and a successor starts under them.
+*Rule.* The hold is the one that RB-handoff step 5 states: shared, ended
+by no step of a drain, and standing for the whole time a host reads
+`draining`. Of its own the controller keeps it as one entry of the record
+for the host, queues no `Handoff` for a shard whose record names that host
+standby while the entry stands, prints the holds that stand, starts under
+them as a successor, and enters a hold's end only on an order whose entry
+shows that no drain and no host replacement still relies on it.
+*Limit.* The gate takes a handoff's target from the record at the tick
+that admits it, so a standby named between the controller's check and
+that tick passes the hold. The directory lock that RB-handoff keeps
+through the decision, and that runbook's corrective handoff, stand as they
+are; the controller's entry of the admitted target (1.10) prevents
+nothing.
 *Rests on.* RB-handoff step 5, the first check of its Precondition, which
 marks the controller's hold "that keeps such handoffs unsent for the whole
 draining state, and its readback".
 *Without it.* The gate accepts a `draining` target, so a `Handoff` sent
 behind the drain's checks makes the drained host an owner.
 *Case.* Part 7: with a hold entered, an order of a `Handoff` whose shard's
-record names the held host standby queues nothing.
-*Limit.* The gate takes a handoff's target from the record at the tick
-that admits it, so a standby named between the controller's check and
-that tick passes the hold. The controller reads the admitted action's
-target, enters it and escalates.
+record names the held host standby queues nothing, and one for another
+shard is queued; the hold stands behind an end of the process; with two
+users of one hold, the order of one to end it enters no end.
 
 ## Clause 5. The parts, in the order they are built
 
@@ -1029,152 +1074,193 @@ which run in the crate's test builds; part 12 alone is a program. A case
 "in the fleet harness" stands under
 `crates/kestrike/src/net/takeover_history_tests/fleet/` and drives the
 controller's own code in the place of the harness's model of a controller
-(CONTROLLER in `waves.rs`).
+(CONTROLLER in `waves.rs`). Where a part's case needs what a later part
+brings, it uses a fixture that it names, a successor's open in part 2, a
+`Start` in the harness's own form ahead of part 4, a hold entered by hand
+ahead of part 10, and the later part puts its own code in the fixture's
+place in the same case. Every case below is owed; none stands today.
 
 1. **The home and the zone's deploy record.** The controller's module
    (7.4); the record's key in the store's contract, its version, its
-   writer and its refusing reader; the write of a phase's start and the
-   read ahead of each send. Carries 1.1, 1.5, 2.2 and 2.7. Shows condition
-   1, by the fleet case of 1.5. Unshown behind it: the requests of the one
-   actuation that 1.5's limit names, and a store other than the harness's
-   double.
-2. **The action log ahead of the send.** The read behind each actuation
-   and the one write ahead of the next, the rules by which a row leaves,
-   and the record's bound. Carries 2.1 and 2.4. Shows condition 2, by the
-   fleet case of 2.4; condition 9, by a fleet case in which a wave's
-   restart, a handoff of the same shard and an end of the controller leave
-   a successor that latches no `takeover` for that shard; condition 12, by
-   the case that every rebuild from the stored log is taken. Unshown: a
-   write that a store service answers unknown.
+   writer and its refusing reader; the reserved start, the read ahead of
+   each send and, under 1.12 as taken, the lock. Carries 1.1, 1.5, 1.12,
+   2.2 and 2.7. Shows the stop on observed displacement, by the fleet case
+   of 1.5. Unshown: that no second sender stands (condition 1), the
+   requests of the one actuation that a displaced holder has entered, and
+   a store other than the harness's double.
+2. **The action log ahead of the send.** The write ahead of each actuation
+   and the tick's reading behind it, a row's end, the rules by which a row
+   leaves, and the record's bound in bytes. Carries 2.1 and 2.4, and of
+   4.1 the read of a row's end. Shows condition 2, by the fleet case of
+   2.4; condition 9, by a fleet case in which a wave's restart, a handoff
+   of the same shard and an end of the controller leave a successor that
+   latches no `takeover` for that shard and still finishes the wave;
+   condition 12 for a log that goes alone, by the case that each rebuild
+   from the stored log is taken with every row that stands. Unshown: a
+   write that a store service answers unknown, and a zone at the
+   directory's bounds in one record.
 3. **Opens, rebuilds and the successor.** The entries of an open and a
-   rebuild, the successor's open with no record, and the one replay.
-   Carries 2.3, 2.5, 3.5 and 3.8. Shows conditions 3 and 4, by the cases
-   of 2.5 and 3.5, and condition 16, by the fleet case of 3.5. Unshown: a
-   stored form of the gate's record, and a reopen (part 11).
+   rebuild, the successor's open with no record, and the replay. Carries
+   2.3, 2.5, 3.5 and 3.8. Shows condition 3, by the case that a successor
+   gives no record, holds the presumed halt and, behind its clearance,
+   takes the first color's `Start` again inside the progress bound;
+   condition 4 for a new process, by the case of 3.5; and what the
+   exclusion of condition 16 prevents, by the fleet case of 3.5. Unshown:
+   a stored form of the gate's record, the freshness of a record kept in
+   memory (part 11), and condition 16's fault itself, which the controller
+   excludes and does not reproduce.
 4. **Commands.** The order entry, what stands ahead of a send, the entry
-   ahead of each command, the decision's read, the copy, the two stops of
-   3.3 and 3.4, the orders, the authorization's end and the repair batch.
-   Carries 1.2, 1.3, 1.4, 1.10, 2.3, 3.1 to 3.4, 3.6 and 4.5, and of 1.6
-   and 1.7 the end, the return and the batch. Shows conditions 8, 11 and
-   14, by the cases of 3.6, 1.6 and 1.7. Unshown: who a person is, beyond
-   the user of the lab host.
-5. **The readback, and the halt a successor takes.** The loop's reads, the
-   record's readings, and the print of what RB-wave step 5 reads. Carries
-   2.6, 3.7 and 4.1, and of 1.7 the two reads. Shows condition 5, by the
-   cases of 2.6 and 3.7. Unshown: a production surface that prints a read,
-   and the grade and the latch of a row, which the gate publishes to
-   nobody.
+   ahead of each command, the decision's read, the copy, the two cuts of
+   3.3 and 3.4, the orders, the authorization's end and the replacement
+   batch. Carries 1.2, 1.3, 1.4, 1.10, 2.3, 3.1 to 3.4, 3.6 and 4.5, and
+   of 1.6 and 1.7 the end, the return and the batch. Shows condition 8,
+   by the case of 3.6; condition 11, by the case that each end stands on
+   the deciding run's `observed_us` with the margin and inside the longest
+   life; condition 14, by the cases of 1.7: each refusal that the second
+   call can meet, the entries' write failing, and a pair that one tick
+   decides in order. Unshown: who a person is, beyond the user of the lab
+   host.
+5. **The readback, and the halt a successor takes.** The loop's
+   projection, the record's readings, the debts and the print of what
+   RB-wave step 5 reads. Carries 2.6, 3.7 and 4.1, and of 1.7 the debts.
+   Shows condition 5, by the cases of 1.7 and 3.7: several opens that
+   named `Unread`, a `Resume` and an installing `Rollback`, each barred
+   while a read is missing or unsatisfied. Unshown: a production surface
+   that prints a read, and the grade and the latch of a row, which no
+   read of the gate gives.
 6. **The checks ahead of a `Start` and a `Rollback`.** The checks of
-   condition 6, over a release as clause 8 cites it, and the color map of
-   1.11. Carries 1.6. Shows condition 6, by one case for each accepted
-   fault. Unshown: every read that step 11 of RB-activation marks, the
-   read that binds a running process to its file among them.
-7. **The stop, the resume and the abandons.** Carries 1.8, 4.4 and 4.6,
-   and of 3.4 the abandon. Shows none of the sixteen conditions: it holds
-   the rules of RB-emergency-stop step 1, of RB-wave step 7 and of the
-   hold of RB-handoff step 5. Unshown: the two forms of an `Abandon` that
-   1.8 withholds, the end of an abandoned action's request, and a handoff
-   whose target the record named behind the hold's check.
+   condition 6 over a release held in memory, as `Release` is today, and
+   the color map of 1.11. Carries 1.6. Shows condition 6, by the cases of
+   1.6 for both commands. Unshown: a release read from a file, which is
+   credited only once the unit of 8.2 has landed and is named; and every
+   read that step 11 of RB-activation marks.
+7. **The stop, the resume, the abandons and the hold on a host.** Carries
+   1.8, 4.4 and 4.6, and of 3.4 the abandoned rows. Shows none of the
+   sixteen conditions: it holds the rules of RB-emergency-stop steps 1, 2
+   and 4, of RB-wave step 7 and of RB-handoff step 5. Unshown: the two
+   forms of an `Abandon` that RB-wave step 7 keeps blocked, the end of an
+   abandoned action's request, and a handoff whose target the record named
+   behind the hold's check.
 8. **The verified inventory in the loop's view.** The survey builds the
    inventory of the zone's shard records that a first `HostMove` is
-   accepted on. Carries the premise of 1.9. Shows, of condition 7, that a
-   first `HostMove` through the loop is decided on its preconditions and
-   no longer reads `inventory` in every case. Unshown: the inventory's
-   read against a store service at a zone's size.
-9. **A host's move.** The identity, the order of the first `HostMove`, the
-   start of the host's restart and the `HostMoved`. Carries 1.9 and, of
-   1.11, the held and halted states. Shows, of the seven preconditions
-   that condition 7 leaves to the controller, four:
-   the fresh report of the moved host, the two lists of builds read again,
-   the record of the format comparison and the check of the deployment.
+   accepted on. The store reads a record by its key and lists no zone, so
+   the part names the source that shows the directory's shard list whole;
+   for the lab's zone that is the lab's own record of the shards it made.
+   Carries the premise of 1.9. Shows, of condition 7, three decisions: a
+   first `HostMove` of an eligible host is `Accepted` on a whole view,
+   refused where a stored record that the directory omits names the host
+   an owner, and refused `inventory` on an inventory that is not whole.
+   Unshown: a source of that inventory for a fleet.
+9. **A host's move.** The identity, the decision of the first `HostMove`
+   ahead of the next color, the start of the host's restart and the
+   `HostMoved`. Carries 1.9 and, of 1.11, the held and halted states.
+   Shows, of the seven preconditions that condition 7 leaves to the
+   controller, four, each varied alone in a case of its own: the fresh
+   report of the moved host, the two lists of builds read again, the
+   record of the format comparison and the check of the deployment.
    Unshown: a restart of a host outside the lab, and the format comparison
    record and the deployment evidence of RB-activation step 11, which the
    cases read as doubles.
-10. **The hold, and the evidence of checked facts.** Carries 4.2 and 4.3.
-    Shows two more of the seven, the hold and the evidence that the
-    `directory_version` and the shard list stay in force, by the cases of
-    4.2 and 4.3. The seventh, that no other writer gives the host a shard
-    before its restart ends, holds for the controller's own loop by the
-    standing move (SERVED); for every other writer it is the deployment's,
-    and no lab build shows it.
+10. **The hold, and the read bound to a `directory_version`.** Carries 4.2
+    and 4.3. Shows two more of the seven, the hold's entry and the chain
+    of installs, by the cases of 4.2 and 4.3. Unshown, and shown by no lab
+    build: the hold's enforcement, and the seventh precondition, that no
+    other writer gives the host a shard before its restart ends. SERVED
+    keeps this loop from giving the host a new role on a view that holds
+    the move, and no more: a write of this loop whose result was unknown,
+    a standby named ahead of the move and every other writer stay
+    unproved.
 11. **The reopen.** The order of a reopen, the reading that counts, the
-    queue's precondition and the rebuild behind it with the record of one
-    reading. Carries 3.9 and the second half of 2.5. Shows conditions 10,
-    12 and 13 for a record that is handed on, by the case of 3.9. Unshown:
-    a record that crosses a process, which 2.5 gives no form.
-12. **The lab program.** One program of a lab build that holds one zone's
-    loop and the controller on the lab host, with its words for an order,
-    the stop, the abandons and the reads. It makes its `StandbyGate` by
-    the lab constructor and runs on the host that built it (BUILT-HERE in
+    queue's precondition and the rebuild behind it with the pair of one
+    reading. Carries 3.9 and the second half of 2.5. Shows, for a record
+    kept in memory, that the pair is of one reading, that the log names
+    only rows that the record holds, by id and logged time, that no
+    unreleased row is left out unapproved, and that no later rebuild of a
+    seeded gate goes from the log alone (conditions 12 and 13). Unshown:
+    condition 10 as the guide words it, a record written with the tick's
+    admissions, which 2.5 does not make.
+12. **The lab program.** A word of the lab build of the owner's program,
+    the one program whose sources the crate's rule lets name the lab cfg
+    (`LAB_SOURCES`), or a program for which the part names the change of
+    that rule and of the lab lane. It holds one zone's loop and the
+    controller on the lab host, with its words for an order, the stop, the
+    abandons and the reads, makes its `StandbyGate` by the lab constructor,
+    and runs on the host that built it (BUILT-HERE in
     `crates/kestrike/src/host/built_here.rs`). Carries the surface of 1.3
     and the second term. Shows no further condition: it is where parts 1
     to 11 are tried together. Unshown: everything that a shipped service
-    shows behind step 13 of RB-activation.
+    shows behind step 13 of RB-activation; BUILT-HERE holds a lab build's
+    devices to its builder and shows nothing of a release.
 
-Each condition of the guide, with its part:
+Each condition of the guide, with its part. A row names a case that a part
+owes and no result.
 
-| Condition | Part | The case |
+| Condition | Part | The case, and what it leaves |
 | --- | --- | --- |
-| 1. One gate acts for each zone | 1 | Fleet harness: two controllers of one zone on two releases |
-| 2. An admitted action is stored ahead of its send | 2 | Fleet harness: the controller ends between an admission and its send |
-| 3. The gate's record has no stored form | 3 | A successor passes no record, opens `Unread`, and its gate delivers no restored restart ahead of the first color's `Start` |
-| 4. A record is as fresh as the controller's last read of it | 3 | `Read` is passed at the zone's first open alone |
-| 5. A successor takes a halt, and a `Resume` reads no cause | 5 | The two reads come from the stored record, and no `Resume` is queued without them |
-| 6. The checks ahead of a `Start` and a `Rollback` | 6 | One case for each of the eight accepted faults |
-| 7. The preconditions of a host's move that the gate does not hold | 8, 9, 10 | The inventory; four preconditions by the move's cases; the hold and the evidence by the cases of 4.2 and 4.3; the seventh for the controller's own loop alone |
-| 8. Orders rise over the controller's own restarts | 4 | Orders rise strictly over ends of the process; no `Start` of the left release |
-| 9. A successor takes the record, and a log that goes alone holds one tenure a shard | 2 | Fleet harness: a restart, a handoff of its shard, an end of the controller |
-| 10. The record and the tick's admissions go in one write | 2, 11 | The tick's rows and marks are one write; at a reopen the record and the log are of one reading |
-| 11. An authorization's end is minted on the clock of the gate that decides it | 4 | No end is minted from a status of another run |
-| 12. The log beside a record names only rows that the record holds | 2, 11 | Every rebuild from the stored log is taken; at a reopen the log names only rows that the record holds |
-| 13. A gate takes a record once | 3, 11 | A successor in a new process passes no record; at a reopen the record is given once |
-| 14. A `Resume` and the `Start` of a repair release are queued together, or neither | 4 | With the queue one place short, neither is queued |
+| 1. One gate acts for each zone | none yet | Credited to no part until the judges rule 1.12. Part 1 shows a stop on observed displacement, and under 1.12 as taken the lock on one host |
+| 2. An admitted action is stored ahead of its send | 2 | Fleet harness: at each delivery the action's row stands committed; the two cuts of 2.4; the successor's wave finishes |
+| 3. The gate's record has no stored form | 3 | A successor gives no record, holds the presumed halt, and behind its clearance takes the first color's `Start` inside the bound |
+| 4. A record is as fresh as the controller's last read of it | 3, 11 | A new process passes `Read` at the zone's first open alone; the freshness of a record kept in memory is part 11's |
+| 5. A successor takes a halt, and a `Resume` reads no cause | 5 | Several `Unread` opens; a `Resume` and an installing `Rollback`; each barred while a read is missing or unsatisfied |
+| 6. The checks ahead of a `Start` and a `Rollback` | 6 | The cases of 1.6, for both commands, with their two controls |
+| 7. The preconditions of a host's move that the gate does not hold | 8, 9, 10 | The three decisions of part 8; four preconditions varied alone; the hold's entry and the chain of installs; the seventh unshown |
+| 8. Orders rise over the controller's own restarts | 4 | New orders rise over ends of the process and a copy keeps its order; no `Start` of the left release |
+| 9. A successor takes the record, and a log that goes alone holds one tenure a shard | 2 | Fleet harness: a restart, a handoff of its shard, an end of the controller; the surviving tenure and the wave's progress are checked |
+| 10. The record and the tick's admissions go in one write | not as worded | The record is never written (2.5). Part 2 shows the tick's rows in one write; part 11 a pair of one reading in memory. 7.5 narrows the sources |
+| 11. An authorization's end is minted on the clock of the gate that decides it | 4 | Each end stands on the deciding run's `observed_us`, with the margin and inside the longest life |
+| 12. The log beside a record names only rows that the record holds | 2, 11 | A log that goes alone is taken whole; at a reopen the log is checked by id, logged time and omission |
+| 13. A gate takes a record once | 3, 11 | A new process gives no record; at a reopen the pair goes until a rebuild succeeds and no log goes alone to a seeded gate |
+| 14. A `Resume` and the `Start` of a repair release are queued together, or neither | 4 | Each refusal of the second call, a failed write of the entries, and a pair that one tick decides in order |
 | 15. A released restart does not prove a warm load of the admitted set | none | See below |
-| 16. Behind an open that named its predecessor read, the log goes alone only over a record with no halt | 3 | Fleet harness: a successor behind a halted gate sends nothing ahead of a person's `Resume` |
+| 16. Behind an open that named its predecessor read, the log goes alone only over a record with no halt | 3 | Excluded, not reproduced: a new process never passes `Read` over a gate that stood. The fleet case forces a `Read` to show what the exclusion prevents |
 
 Condition 15 has no part. The gate's release of a restart does not tell a
 warm load of the admitted set from a warm load of a checkpoint that the
 tenure saved itself, and the host's own record of its recovery, which
 would, is not carried across a process end on this tree. No part of a
 controller can show it. The rule this contract takes from the condition is
-that the controller counts no released restart as warm.
+that the controller counts no released restart as warm, and part 4 holds
+that rule by a case.
 
 ## Clause 6. What a lab build can and cannot take off the runbooks' marks
 
-**6.1 No lab build takes a mark off.**
-*Rule.* A mark `TBD - BLOCKS EXECUTION` is a stop for a person who runs a
-procedure on a fleet, and it leaves a sentence only once a shipped service
-runs behind step 13 of RB-activation and gives that person the command or
-the read. A ruled contract changes the words of a sentence that calls the
-contract open or the owner's, and a lab build shows the form of a command
-or a read beside the mark; neither takes the mark off.
+**6.1 No part and no lab build takes a mark off.**
+*Rule.* No part of clause 5 and no lab build takes a mark
+`TBD - BLOCKS EXECUTION` off a runbook. The change that ships a service
+revises the procedures as RB-activation orders, ahead of that runbook's
+decision; that change is none of this contract's, and a revised sentence
+gives nobody the right to run its step before step 13 is signed.
 *Rests on.* The README of the runbooks: a "command no production binary
 provides reads `TBD - BLOCKS EXECUTION`", and a lab build is no shipped
-binary; the fourth term.
+binary; RB-activation, which asks for a candidate's commands, access and
+approvers ahead of its step 13; the fourth term.
 *Without it.* A person runs a step of a production runbook on the word of
 a program that has run on a lab host alone.
-*Case.* None of a part. The cases that hold the runbooks' words
-(`cargo test -p kestrike-tools --test tools -- readiness_words`) hold each
-marked sentence as it stands.
+*Case.* None of a part. The cases of the runbooks' words
+(`cargo test -p kestrike-tools --test tools -- readiness_words`) hold the
+rows that their tables list, and no part changes one.
 
 **6.2 The marked places, by what each waits for.** The places are those of
-RB-wave, RB-rollback and RB-emergency-stop that wait for the controller. A
-marked place of another runbook that waits for the same thing, as the
-handoff command's access and the controller's hold of RB-handoff step 5,
-falls under the row of the command path.
+RB-wave, RB-rollback and RB-emergency-stop that wait for the controller,
+and those of RB-handoff that 4.6 and 1.10 touch. "Stays" means: until the
+change of a shipped service revises the sentence.
 
 | What the place waits for | Where | A ruled contract | A lab build |
 | --- | --- | --- | --- |
 | A contract: the sentence calls it open, or the owner's | RB-wave's code section on a host that owns no shard; the Action of RB-emergency-stop step 1; the README's Parameters | Changes the sentence, which then cites this file (7.3). The mark stays. | Changes nothing. |
-| The command path, its authentication and a send | RB-wave's Required access; "The send" of RB-wave steps 2 and 6; the Action of steps 7 and 8; the repair batch of step 6; `{controller_stop}` and `{controller_abandon}` in RB-emergency-stop steps 1 and 2 | No change. | Parts 4, 7 and 12 show the entry, the order of write and send and the words. The mark stays until a shipped service. A person's authentication is shown by no lab build (1.3). |
-| A read of the gate: a decision, the unreleased actions, the host moves, the kept owners, the members | RB-wave's Required access and Verification; its steps 2, 3, 4, 5, 7 and 8; RB-emergency-stop steps 1, 2 and 4 | The sentence that asks for the gate's "whole handover" changes: 2.5 gives it no printed form, and 4.1 names what stands in its place. Each mark stays. | Part 5 shows each read's form. The mark stays until a shipped service prints the read. |
-| The controller's record of the loop's calls and of its sends | RB-wave's Required access; the passages of step 3 that read the record; the end of step 2 and of RB-rollback step 2 | The sentence that the record writes no `Start` ahead of its call changes with 2.3 (7.5). Each mark stays. | Parts 3, 4 and 11 show the record. The mark stays until a shipped service. |
-| The hold, and the evidence that a checked fact stays true | The Action of RB-wave step 2; RB-wave step 3 and RB-rollback step 3 on a host's move | No change. | Part 10 shows the entry and its order. The enforcement on other programs: never by a lab build. |
-| The acceptance of a host's move through the loop | RB-wave step 3; RB-rollback step 3 | No change. | Parts 8 and 9 show it on the lab's loop. The mark stays until a shipped service. |
-| The evidence that a loop's configuration names the controller | RB-wave step 3 | No change. | Never by a lab build: the mark waits for the field of the service's configuration and for the status member that the change of the first shipped controller brings. |
-| An act of the gate that no command gives: a suspension of an installed wave with its readback, an `Abandon` refused once the proved operation is replaced, the grade and the latch of a row | RB-wave's Outcome, Required access and Verification; the Action of step 7; the code at step 6 | No change. | Never by a lab build: no part changes the gate's commands (4.5). |
-| An act of the deployment: the stop of an owner's instance or process, the close of writable traffic, a listing of volumes by shard | RB-emergency-stop steps 3 and 4; RB-wave steps 8 and 9 | No change. | Never by a lab build. |
-| A read of a build or of a release: the format comparison record, the release's listed sets, the running build | RB-wave's Required access and steps 1, 2 and 4 | No change: these wait for step 11 of RB-activation (clause 8). | Never by a lab build of the controller. |
+| The command path, its authentication and a send | RB-wave's Required access; "The send" of RB-wave steps 2 and 6; the Action of steps 7 and 8; the replacement batch of step 6; the renewing sends of RB-rollback step 3; `{controller_stop}` and `{controller_abandon}` in RB-emergency-stop steps 1 and 2; the handoff command's access in RB-handoff | No change. | Parts 4, 7 and 12 show the entry, the order of write and send and the words. Stays. A person's authentication is shown by no lab build (1.3). |
+| A read of the gate: a decision, the unreleased actions, the host moves, the kept owners, the members | RB-wave's Required access and Verification; its steps 2, 3, 4, 5, 7, 8 and the Precondition of step 9; RB-rollback step 3; RB-emergency-stop steps 1, 2 and 4 | The row that asks for the gate's "whole handover" changes with 4.1 (7.5). Each mark stays. | Part 5 shows the projection. Stays, until a shipped service gives the read. |
+| The controller's record of the loop's calls and of its sends | RB-wave's Required access; the passages of step 3 that read the record; the end of step 2 and of RB-rollback step 2; the reads of the log in RB-emergency-stop steps 1, 2 and 4 | The sentence that the record writes no `Start` ahead of its call changes with 2.3 (7.5). Each mark stays. | Parts 3, 4 and 11 show the record. Stays. |
+| The hold, and the evidence that a checked fact stays true | The Action of RB-wave step 2 and its step 6; RB-rollback steps 2 and 3; the evidence against a later roll of an owner in RB-wave step 3 and RB-rollback step 3 | No change. | Part 10 shows the entry, its order and the chain of installs. The enforcement, and the evidence that no owner begins a roll: never by a lab build. |
+| The hold on handoffs onto a draining host, with its readback | RB-handoff step 5 | No change. | Part 7 shows the entry and its print. Stays. |
+| The acceptance of a host's move through the loop | RB-wave step 3; RB-rollback step 3 | No change. | Parts 8 and 9 show it on the lab's loop. Stays. |
+| The evidence that a loop's configuration names the controller | RB-wave step 3; RB-rollback step 3 | No change. | Never by a lab build: the mark waits for the field of the service's configuration. |
+| An act of the gate that no command gives: a suspension of an installed wave with its readback, an `Abandon` refused once the proved operation is replaced | RB-wave's Outcome, Required access and Verification; the Action of step 7 | No change. | No part builds it: the contract changes no command of the gate (4.5). |
+| A read that the gate gives nobody: the grade and the latch of a row | RB-wave's code at step 6 | No change. | Not built here. It is a read and no command, and a later decision can add it to the projection of 4.1. |
+| An act of the deployment: the stop of an owner's instance or process, the close of writable traffic | RB-emergency-stop steps 3 and 4; RB-wave step 9 | No change. | Never by a lab build. |
+| A listing of volumes by shard, and which earlier listings a tick judged | RB-wave steps 4 and 8 | No change. | Never by a lab build of the controller. |
+| A read of a build or of a release: a build's printed set, a release's listed sets, the binding of a deployment to a build | RB-wave's Required access and steps 1, 2 and 4 | No change: these wait for step 11 of RB-activation (8.2). | Never by a lab build of the controller. |
+| The bound on a request in transit | The Timeout of RB-emergency-stop step 4 | No change: it waits for step 7 of RB-activation. | Never by a lab build of the controller. |
 
 ## Clause 7. What the contract changes in the tree when it lands
 
@@ -1182,25 +1268,34 @@ This file changes no other file. The list below is for a later change,
 which 7.2, 7.3 and 7.5 bind to the README's rule for a change of a
 runbook: a changed step, or a changed part of the guide under a step,
 raises its runbook's revision, and a sentence moves with the rows of the
-word tables that hold it.
+word tables that hold it. An entry of Decisions keeps its bytes: a later
+decision states its change.
 
-**7.1 The entry of 2026-12-28 is narrowed for a lab build.** The entry
-under "Failover rollout" that opens "The first shipped service that opens
-a deploy phase brings three parts in the same change, and none of them is
-built ahead of that service" keeps its demand on that service: the first
-shipped service that opens a deploy phase ships with the three parts and
-shows them behind step 13 of RB-activation, whether its change builds
-them or takes them as the parts of clause 5 left them. Its clause that
-none of the three is built ahead of that service is narrowed. Behind this
-contract the three parts are built ahead of that service, in the lab
-alone, as parts 1 and 2 of clause 5 with their cases of the fleet
-harness. The entry's reason is kept: a form
-chosen with no contract is a guess that the controller's builder carries
-or replaces. The entry names what that guess would fix, and this contract
-fixes each: which record holds an action (2.2), which writer puts it there
-on which tick (2.4), and how a send reads the zone's open phase (1.5). The
-reason stands for every build that has no ruled contract to build to, and
-for a form that a part would choose beyond these clauses.
+**7.1 The entry of 2026-12-28, narrowed for a lab build. For the judges.**
+*The entry's words.* "The first shipped service that opens a deploy phase
+brings three parts in the same change, and none of them is built ahead of
+that service: the admitted action in the store ahead of its send, one
+record for each zone with the start time of its open deploy phase, and the
+two histories as cases of the fleet harness." Its reason for building none
+ahead: the store's half would fix "which record holds an action, which
+writer puts it there on which tick, and how a send reads the zone's open
+phase", each of which belongs to a controller whose contract is open, "so
+a form chosen today is a guess that the controller's builder then carries
+or replaces".
+*The narrowing's words.* The entry keeps its demand on the first shipped
+service that opens a deploy phase: that service ships with the three
+parts, or with what a ruled 1.12 puts in the second one's place, and
+shows them ahead of step 13 of RB-activation, whether its change builds
+them or takes them as the parts of clause 5 left them. The clause "none of
+them is built ahead of that service" is narrowed: behind a ruled contract
+the parts of clause 5 are built ahead of that service, in the lab alone.
+The reason is kept: it stands for every build that has no ruled contract
+to build to, and for a form that a part would choose beyond these
+clauses. This contract fixes what the reason names: the record (2.2), the
+writer and its tick (2.3, 2.4), and the read ahead of a send (1.5).
+*If the judges say no.* The entry stands whole. The contract is then a
+text, no part of clause 5 is built, and the first shipped service brings
+the three parts in its own change.
 
 **7.2 The guide.** Four sentences of
 `docs/agents/deploy-controller.md` change beside those of 7.5. "The
@@ -1211,108 +1306,129 @@ sentence that each rule of a step is "a statement of the runbook that the
 controller's contract has to take up or replace" names 7.5 as the list of
 what this contract replaces. Condition 6's last sentence, by which the
 file form of a release "is the contract's to define", names the unit of
-clause 8 in the contract's place.
+8.2 in the contract's place.
 
 **7.3 The sentences that say the owner gives the contract.** The tree
 holds four, and each takes this file in the owner's place: in Decisions,
 the entry of 2026-12-25 that opens "A controller tells the open of a
 deploy phase whether it read the gate before it" ("a proposal for the
 controller's contract, which the owner gives (O-12)"), whose proposal 3.5
-takes up in the narrower form that passes `Read` at a zone's first open
-alone; RB-wave's code section ("O-12 leaves the controller's contract to
-the owner"); the Action of RB-emergency-stop step 1 ("until the owner
-fixes the controller's contract (O-12)"); and the README's Parameters
-("fixes the controller's contract"). An entry of Decisions keeps its
-bytes: a later decision states the change.
+takes up in a narrower form; RB-wave's code section ("O-12 leaves the
+controller's contract to the owner"); the Action of RB-emergency-stop
+step 1 ("until the owner fixes the controller's contract (O-12)"); and
+the README's Parameters ("fixes the controller's contract"), whose other
+parameters stay as they are.
 
 **7.4 Where the controller's code lives. For the judges.**
 *Rule.* The controller's code is a module of the cache crate, which part 1
 creates at `crates/kestrike/src/failover/controller/`, beside the gate and
-the loop it drives. The lab program of part 12 stands outside
-`crates/kestrike-reconciler`, and part 12 enters its sources in the
-crate's list of lab sources (`LAB_SOURCES` in
-`crates/kestrike/src/gates_closed_tests.rs`). No source of the reconciler
-service names `open_deploy`, `rebuild_deploy`, `command` or `actuate`, so
+the loop it drives. No source of the reconciler service names
+`open_deploy`, `rebuild_deploy`, `command` or `actuate`, so
 `the_service_opens_no_deploy_phase_and_calls_no_actuation`
 (`crates/kestrike-reconciler/src/status_tests.rs`) stays green, and the
 service keeps `Controller::Absent`
 (`crates/kestrike-reconciler/src/config.rs`).
 *Which configuration compiles it.* The module is declared once, under
-`cfg(any(test, kestrike_lab))`, as `crates/kestrike/src/bind/mod.rs`
-declares the supervisor's shell, and each other line of a part stands
-under that predicate or under the lab cfg: the record's key in the store's
-contract, the loop's reads of part 5 and the survey's inventory of part 8
-among them. No default build compiles a line of the controller, so none
-holds a controller ahead of step 13 of RB-activation, and no part has to
-compile in a default build.
+`cfg(any(test, kestrike_lab))` and under the 64-bit Linux guard that
+`rollout` and `zone_loop` stand under, as
+`crates/kestrike/src/bind/mod.rs` declares the supervisor's shell. Each
+other line of a part stands under the same predicate or under the lab
+cfg: the record's key in the store's contract, the loop's projection of
+part 5 and the survey's inventory of part 8 among them. Each file that
+names the lab cfg is entered in the crate's list of lab sources
+(`LAB_SOURCES` in `crates/kestrike/src/gates_closed_tests.rs`) by the
+part that brings it, from part 1 on. That list admits library files of
+the cache crate and the sources of the owner's program, so the lab
+program of part 12 is a word of that program's lab build, or part 12
+names the change of the rule and of the lab lane.
+*What holds a default build.* The reconciler's case reads its own crate's
+sources alone and would pass a module that every build compiles. So part
+1 brings a case of its own that fails where a default build compiles a
+line of the controller, in the form of the cases that hold `StandbyGate`'s
+constructors.
+*What it costs.* A test build's loop and survey hold items that a default
+build's lack. The parts put the cfg on added items alone and on no line
+that a default build's survey or deploy phase runs, and part 8 holds by a
+case that a survey with no inventory asked for reads and plans as before.
 *Rests on.* The fleet harness stands in the cache crate's tests and has to
 drive the controller's own code; STANDBY-GATE, by which a case makes its
 `StandbyGate` by the test constructor and a program by the lab
-constructor alone; the reconciler's case.
+constructor alone; the second term.
 *Options.* (a) A module of the cache crate, under the test configuration
 and the lab cfg alone. (b) The same module, with the record's key, the
-loop's reads and the survey's inventory compiled in every build: fewer
-lines under a cfg, but a default build would hold the controller's record
-and the loop's inventory ahead of the two-person step. (c) A crate of its
-own, whose cases could make no `StandbyGate` outside a lab build and which
-the fleet harness could not depend on. (d) The tools crate, which holds
-the repository's tools and no part of the fleet. Taken: (a).
-*Without it.* The case of the reconciler fails, or the histories of
-conditions 1 and 2 are shown on a model of the controller and not on its
-code.
-*Case.* The reconciler's case, as it stands; part 1 runs it.
+loop's projection and the survey's inventory compiled in every build:
+fewer lines under a cfg, and a default build that holds the controller's
+record and the loop's inventory ahead of the two-person step. (c) A crate
+of its own: its cases could make no `StandbyGate` outside a lab build,
+and the fleet harness could not depend on it. (d) The tools crate, which
+holds the repository's tools and no harness of the fleet. Taken: (a). No
+part has to compile in a default build.
+*Without it.* The case of the reconciler fails, or the histories of the
+conditions are shown on a model of the controller and not on its code.
+*Case.* Part 1: the reconciler's case as it stands, and the case that a
+default build compiles no line of the module.
 
-**7.5 The sentences that this contract replaces, and the cases it rules
-out.** Each row names a place, the sentence by the words that open it or
-that it holds, and the clause. A replaced sentence takes the clause's
-rule. A sentence whose case is ruled out stays for a controller of another
-shape, and the later change says beside it that this contract rules the
-case out.
+**7.5 The sentences that this contract replaces, narrows or rules out.**
+Each row names a place, the sentence by the words that open it or that it
+holds, and the clause. A sentence whose case is ruled out stays for a
+controller of another shape, and the later change says beside it that
+this contract rules the case out. Where a sentence is mixed, the half
+that the clause does not touch stands.
 
 | Place | The sentence | Clause | What happens |
 | --- | --- | --- | --- |
 | The guide, step 3 of RB-wave, Action | "The record writes ahead each `Resume` and each `Rollback` and no `Start`" | 2.3 | Replaced: every command is written ahead of its call |
-| RB-wave step 2, Action; RB-rollback step 2, Action | "the record writes no `Start` ahead of its call", in the sentence on a record of the controller's sends that cannot rule a command out | 2.3 | Replaced |
-| The guide, step 3 of RB-wave, Action | "That record and that log are one reading, which the controller writes in one write"; "The entry is one write with the `ZoneLoop::handover` reading taken at the same place" | 2.4, 2.5 | Replaced: the log's rows and marks are one write, and the gate's record is kept and never written |
-| The guide, condition 4; RB-wave step 3, Action, "So the controller tells the open what it holds of the gate before it"; the entry of 2026-12-25 named in 7.3 | `Read` where a record and a reading of `ZoneLoop::deployed` were both taken behind the earlier loop's last actuation | 3.5 | Replaced: `Read` at a zone's first open alone, since no record crosses a process |
-| RB-wave step 3, Evidence | "For a successor opened `Read`" | 3.5 | Ruled out but for a zone's first open, which has no earlier gate |
-| The guide, condition 5; RB-wave step 5, Action, last paragraph, with its Timeout and Evidence | Each shard's owner read against the lost gate's last `ZoneLoop::handover` reading | 2.6 | Replaced: behind an end of the process the stored owners stand in that reading's place |
-| RB-wave, Required access | "its kept owners and its whole handover" | 4.1 | Replaced: the owners, the members, the moves and the rows |
-| RB-wave step 3, Action; RB-rollback step 3, Action | "A controller that restarts and finds the loop's phase still open"; "The controller makes that choice from its own record"; "The controller reads whether the phase is open from its own record" | 1.1 | Ruled out: the controller's end is the loop's end, and the phase it finds is the one it opened |
-| The guide, step 3 of RB-wave, Action; RB-wave step 3, Action; RB-rollback step 3, Action | "A read taken behind a later `ZoneLoop::actuate` can lack an action of the displaced phase"; "Where a survey displaced the outcome"; "Where the deploy phase of the next `ZoneLoop::actuate` displaced it"; "Behind such an outcome the controller reads the gate's unreleased actions"; "Behind an outcome that a survey or the deploy phase" | 2.4 | Ruled out: the controller reads each outcome ahead of the loop's next survey, so none is displaced unread |
-| RB-emergency-stop step 1, Action | An `Abandon` that the controller "sends by itself" | 1.2 | Ruled out: each `Abandon` stands on an order entry, which that step's read of the controller's log then reads |
-| The guide, step 1 of RB-emergency-stop, Action | "The controller is outside this repository" | 7.4 | Changes with part 1, not with this file |
+| RB-wave step 2, Action; RB-rollback step 2, Action; RB-rollback step 3, on a `Start` that renews | "the record writes no `Start` ahead of its call" | 2.3 | Replaced |
+| The guide, condition 10 and step 3 of RB-wave, Action; in Decisions, the entries of 2026-12-25 that open "The record and the log that a new deploy gate's first rebuild takes are one reading of one tick" and "The zone loop gives its caller the open gate's unreleased actions" | "That record and that log are one reading, which the controller writes in one write"; "The entry is one write with the `ZoneLoop::handover` reading taken at the same place" | 2.4, 2.5 | Narrowed: the tick's rows are one write; the gate's record is kept in memory, paired with the log at a reopen, and never written |
+| The guide, condition 4; RB-wave step 3, Action, "So the controller tells the open what it holds of the gate before it"; RB-rollback step 3; the entry of 2026-12-25 named in 7.3 | `Read` where a record and a reading of `ZoneLoop::deployed` were both taken behind the earlier loop's last actuation | 3.5 | Narrowed for a new process: `Read` at a zone's first open alone, since no record crosses a process |
+| RB-wave step 3, Evidence | "For a successor opened `Read`" | 3.5 | Ruled out for a successor in a new process |
+| The guide, condition 5; RB-wave step 5, Action, last paragraph, with its Timeout and Evidence; RB-rollback step 2, Precondition | Each shard's owner and tenure read against the lost gate's last `ZoneLoop::handover` reading | 2.6 | Replaced behind an end of the process: the stored owners and tenures stand in that reading's place. RB-wave's code at step 5 already says that a new process holds no such reading |
+| RB-wave, Required access | "its kept owners and its whole handover" | 4.1 | Replaced for the person's read by the projection; the live `Handover` stays unread |
+| The guide, condition 8 and its rules of RB-wave steps 3, 6 and 7; RB-wave's code section (BASELINE, HANDED), its steps 3, 6 and 7; RB-rollback step 3; RB-emergency-stop step 4 | Each sentence by which the controller hands a later gate the record of the gate before it | 2.5 | Narrowed: it holds for a gate of the same process, at a reopen. Across an end of the process no record goes, and 2.6 and 3.4 say what stands in its place |
+| RB-wave step 3, Action; RB-rollback step 3, Action | "A controller that restarts and finds the loop's phase still open" | 1.1 | Ruled out: the controller's end is the loop's end. The ban on a probe in the same passages stands |
+| The guide, step 3 of RB-wave, Action; RB-wave step 3, Action; RB-rollback step 3, Action | "A read taken behind a later `ZoneLoop::actuate` can lack an action of the displaced phase"; "Where a survey displaced the outcome"; "Where the deploy phase of the next `ZoneLoop::actuate` displaced it"; "Behind such an outcome the controller reads the gate's unreleased actions"; "Behind an outcome that a survey or the deploy phase" | 2.4 | Ruled out for an outcome of the controller's own loop, which it reads ahead of the next survey. An outcome whose source the record cannot name is still taken by those passages |
+| RB-emergency-stop step 1, Action | An `Abandon` that the controller "sends by itself" | 1.2, 4.4 | The controller originates none. The step's read of the log for abandons stands, and 4.4 keeps what it reads |
+| RB-emergency-stop step 1, Action | The six commands that stop, and the one other that can go out | 4.4 | A gap filled by the narrower reading: the step says nothing of a `HostMoved`, and under a stop the controller sends none |
+| The guide, step 1 of RB-emergency-stop, Action | "The controller is outside this repository" | 7.4 | Changes with part 1, not with this file; "no production caller" stays true |
 
-**7.6 What does not change.** No mark leaves a runbook (clause 6).
-RB-activation keeps every word. The reconciler's configuration takes no
-field for a controller until a shipped service brings it.
+**7.6 What does not change.** This file adds itself and changes no other
+file. No mark leaves a runbook (clause 6). RB-activation keeps every word.
+The reconciler's configuration takes no field for a controller until a
+shipped service brings it.
 
 ## Clause 8. What the contract leaves to others, and cites
 
-**8.1 A change of the report schema.** How a build that writes another
-report schema than a zone's readers accept rolls out, readers first, is a
-rule of its own decision file. This contract cites that rule by its file's
-name once the file stands, and until then by step 10 of RB-activation,
-which asks for it. The checks of 1.6 read reports under that rule and
-restate none of it.
+**8.1 A change of the report schema.** Step 10 of RB-activation asks a
+change to state how a build that writes another report schema than a
+zone's readers accept rolls out: which side moves first, and what a
+reader does with a schema it does not accept. That rule is a decision
+file's of its own. This contract cites it by that file's name once the
+file stands, and until then by step 10; the checks of 1.6 read reports
+under it and restate none of it.
 
 **8.2 What a release is.** A release is what step 11 of RB-activation
 records: a descriptor whose entry lists the format set that its artifact
 declares, with its format comparison record and its deployment evidence.
-The stored form of a release, with the reader that refuses a faulty one,
-is held by another unit. Part 6 reads a release through that reader and
-defines no form.
+On this tree `Release` is a value in memory and no file form stands. The
+stored form of a release, with the reader that refuses a faulty one, is
+held by another unit, which no file of this tree names yet. Part 6 checks
+a release in memory, and a release read from a file is credited only once
+that unit has landed and is named.
 
 **8.3 The decision to ship.** Step 13 of RB-activation decides whether a
 service that opens a deploy phase ships, and its two persons sign. This
 contract gives that step no input but the cases of its parts.
 
 **8.4 What a shipped service brings.** The surface by which a person's
-order reaches the controller, and how it knows the person (1.3); the
-field of the service's configuration that names the controller, and the
-status member that tells a closed phase from a loop that no controller
-serves; the enforcement of a hold (4.2); and each change of the gate's
-commands (4.5). Each is a decision of its own.
+order reaches the controller, and how it knows the person (1.3), with the
+three site words of the runbooks' parameters (`{deploy_controller}`,
+`{controller_stop}`, `{controller_abandon}`); the field of the service's
+configuration that names the controller, and the status member that tells
+a closed phase from a loop that no controller serves; the verdict `Held`
+with `authorization` for a gate with no wave that holds an unreleased
+restart, which condition 3 gives to the change that ships the first
+controller; and the enforcement of a hold (4.2). Each is a decision of
+its own.
 
 **8.5 The wave's values.** The caps and the times of a wave, the longest
 life of an authorization among them, are parameters of the operator file
