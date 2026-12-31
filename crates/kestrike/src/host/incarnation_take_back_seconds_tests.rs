@@ -5,24 +5,29 @@
 //! falls silent before C serves. A's agent nominates A's process, C is fenced, and A's wait takes the shard back and
 //! ends behind its acknowledged write. A's next start bumps the record and holds behind that bump, at its own
 //! preempt. B then attaches, enrolls and is designated, and each later start of A holds at a connect that refuses,
-//! up to one that serves where a case lays it.
+//! up to one that serves where a case lays it. In one case A's connect refuses from the take-back on, and then no
+//! start of A bumps the record.
 //!
-//! One agent of A's host lives through all of it. The designation of B is an input: a loop that had counted both
-//! moves names no standby (MOVE-BOUND in `failover::zone_loop::slot`), so B's name stands for one that was started
-//! again. The fence of A is the loop's act and an input as well. B's nominations, its wait and its writes are its
-//! host's own.
+//! One agent of A's host lives through all of it, or up to its restart where a case lays one. The designation of B is
+//! an input: a loop that had counted both moves names no standby (MOVE-BOUND in `failover::zone_loop::slot`), so B's
+//! name stands for one that was started again. The fence of A is the loop's act and an input as well. B's
+//! nominations, its wait, its writes and its tenure are its host's own.
 
 use std::ops::Range;
 
 use super::*;
 use crate::failover::detect::beat::BeatError;
 use crate::failover::detect::host::WatchRefusal;
+use crate::failover::detect::{Failure, Liveness};
+use crate::failover::takeover::tests::{b_record, holder_of};
 use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::host::agent::tests::{fired, planted, slices};
 use crate::host::agent_hosts_tests::watch_bounds as second_bounds;
 use crate::host::link::Inbound;
+use crate::host::serve::tests::content;
 use crate::host::standby_tests::waits_on;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US};
+use crate::net::owner_tests::{PRINCIPALS, entries};
 
 /// A's agent reads the record with its serving tenure up to this second.
 const SERVES: u64 = 5;
@@ -43,21 +48,24 @@ const RERUN: u32 = 8;
 /// Where A's agent first reads the record that names A owner again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reads {
-    /// Between the take-back's write and the bump of A's next start, one attempt above the nomination it sent.
+    /// Between the take-back's write and A's next start, one attempt above the nomination it sent.
     AheadOfTheBump,
-    /// Behind that bump, two attempts above it.
+    /// Behind the bump of that start, two attempts above it.
     BehindTheBump,
 }
 
 /// The inputs of one run.
 struct Laid {
-    /// The attach error of the take-back's connect. Without one the take-back stops at A's own holder.
+    /// The attach error of A's connects from its take-back on. Without one the take-back stops at A's own holder and
+    /// A's first start behind it at its own preempt.
     refused: Option<SpdkAttachError>,
     reads: Reads,
     /// The seconds from the first nomination that B's agent sends to the fence of A, and none for no fence.
     fence: Option<u64>,
     /// The seconds in which A's connect is answered. A start of A that falls on one serves to the last of them.
     answers: Range<u64>,
+    /// The second ahead of whose turn A's agent starts again, alone on its host.
+    again: Option<u64>,
     /// B's wait makes its last role read on this second, unless it ends before.
     until: u64,
 }
@@ -81,12 +89,28 @@ struct Peer {
     probes: Vec<Vec<u8>>,
 }
 
+/// The agent of `host`, started at `booted_at_us` with a boot nonce of that start.
+fn agent_of(host: Host, booted_at_us: u64) -> Agent {
+    let mut boot = boot_of(host);
+    boot[..8].copy_from_slice(&booted_at_us.to_le_bytes());
+    Agent::new(
+        (&HostGate::qualified(), &Source::INITIAL),
+        (host, boot, booted_at_us),
+        second_bounds(),
+        keys(host),
+        reporting(host, 10 * STATUS_US),
+    )
+    .expect("an agent")
+}
+
 /// What one second read, behind the take-back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Second {
     at: u64,
     /// The health bit of A's host.
     healthy: bool,
+    /// The failure that B's agent reads A's host dead by.
+    dead: Option<Failure>,
     /// Whether B's agent sent its process a nomination.
     nominates: bool,
     /// The status of B's wait that B's agent took: its phase, and the check its last takeover attempt was refused at.
@@ -138,14 +162,7 @@ impl Seconds {
             hosts.into_iter().zip((1..).map(Partition)).collect();
         let peer = |host: Host| Peer {
             host,
-            agent: Agent::new(
-                (&HostGate::qualified(), &Source::INITIAL),
-                (host, boot_of(host), 1_000),
-                second_bounds(),
-                keys(host),
-                reporting(host, 10 * STATUS_US),
-            )
-            .expect("an agent"),
+            agent: agent_of(host, 1_000),
             link: Rc::default(),
             beats: Vec::new(),
             probes: Vec::new(),
@@ -180,9 +197,9 @@ impl Seconds {
         peer.expect("a host of the timeline")
     }
 
-    /// One second: the start of A that falls on it, and then one turn of each live host's agent. A turn takes what
-    /// the other agents sent in the second before, the statuses its host's process published since, and the record
-    /// as it stands.
+    /// One second: the start of A and the start of its agent that fall on it, and then one turn of each live host's
+    /// agent. A turn takes what the other agents sent in the second before, the statuses its host's process published
+    /// since, and the record as it stands.
     fn second(&mut self) {
         self.at += 1;
         let (at, now) = (self.at, self.at * STATUS_US);
@@ -193,6 +210,7 @@ impl Seconds {
         let mut read = Second {
             at,
             healthy: true,
+            dead: None,
             nominates: false,
             waits: None,
             record: road_of(&record),
@@ -206,6 +224,9 @@ impl Seconds {
                 continue;
             }
             let own = peer.host == a_host();
+            if own && self.laid.again == Some(at) {
+                peer.agent = agent_of(peer.host, now);
+            }
             let fed = self.feed.0.iter().filter(|(on, _)| own && *on == at);
             let mut statuses: Vec<Status> = fed.map(|(_, status)| *status).collect();
             statuses.extend(std::iter::from_fn(|| peer.link.status.take()));
@@ -251,6 +272,10 @@ impl Seconds {
             if peer.host == b_host() {
                 let entry = |status: &Status| status.entry.and_then(|entry| entry.recovery.check);
                 read.waits = statuses.last().map(|status| (status.phase, entry(status)));
+                read.dead = match peer.agent.watch().liveness(a_host()) {
+                    Some(Liveness::Dead(suspicion)) => Some(suspicion.failure),
+                    _ => None,
+                };
             }
         }
         for (to, beat, bytes) in sent {
@@ -265,10 +290,11 @@ impl Seconds {
     }
 
     /// The start of A that falls on this second. The first behind the take-back meets Reservation Conflict at its
-    /// own preempt, behind its bump. A start on a second of `answers` serves, says that it serves one second on, and
-    /// ends in a fault behind the last of them. Each other start meets an attach error at its connect, writes no bump
-    /// and holds within its second. The next follows the supervisor's backoff, which doubles from [`BACKOFF_US`] to
-    /// [`BACKOFF_CAP_US`] and begins again behind a tenure that served.
+    /// own preempt, behind its bump, unless A's connect refuses from the take-back on. A start on a second of
+    /// `answers` serves, says that it serves one second on, and ends in a fault behind the last of them. Each other
+    /// start meets an attach error at its connect, writes no bump and holds within its second. The next follows the
+    /// supervisor's backoff, which doubles from [`BACKOFF_US`] to [`BACKOFF_CAP_US`] and begins again behind a
+    /// tenure that served.
     fn start(&mut self) {
         let Some(due) = self.next.take_if(|due| due.at == self.at) else {
             return;
@@ -287,7 +313,7 @@ impl Seconds {
             });
             return;
         }
-        let bumps = due.run == RERUN;
+        let bumps = due.run == RERUN && self.laid.refused.is_none();
         let (refused, issued) = match bumps {
             true => {
                 self.world.registry.borrow_mut().mutation_status = Some(conflict());
@@ -359,10 +385,100 @@ impl Seconds {
             took,
         }
     }
+
+    /// The production incarnation of B from the next second on, with the fence of [`Seconds::waited`]: its wait, and
+    /// the tenure of the takeover that ends that wait. A client then gets the first object of the warm volume, and the
+    /// incarnation stops at a serving turn behind that GET. B's agent takes the statuses of the wait, one second at a
+    /// time, and those of the tenure come back in the end.
+    fn third_comes_up(&mut self) -> Served {
+        let world = World {
+            store: self.world.store.clone(),
+            registry: Rc::clone(&self.world.registry),
+            media: self.world.media.clone(),
+            other: Some(b_record),
+            ..World::standby()
+        };
+        let ahead = (road(&world.store), commands(&world.registry).len());
+        let link = Rc::clone(&self.peer(b_host()).link);
+        let now = Rc::clone(&self.now);
+        // The fence writes the shard record back, so the count of versions starts at the last view period, behind it.
+        let first = Rc::new(Cell::new(version(&world.store)));
+        let connected = Rc::new(Cell::new(None));
+        let connecting = {
+            let (link, store) = (Rc::clone(&link), world.store.clone());
+            let (first, connected) = (Rc::clone(&first), Rc::clone(&connected));
+            move || {
+                // B's agent turns no more while the tenure runs, so the last status of the wait goes here.
+                let _ = link.status.take();
+                connected.set(Some(version(&store) - first.get()));
+            }
+        };
+        let statuses = RefCell::new(Vec::new());
+        let take = || statuses.borrow_mut().extend(link.status.take());
+        let principals = entries();
+        let keys = Keys {
+            principals: &PRINCIPALS[..1],
+            entries: &principals[..1],
+            epoch: 1,
+            put: &[],
+        };
+        let mut key = [0; KEY_LEN];
+        key.copy_from_slice(principals[0].key);
+        let (fence, periods) = (self.laid.fence, self.laid.until - self.at);
+        let mut park = || {
+            self.waited(b_host(), fence);
+            first.set(version(&world.store));
+        };
+        let drive = Drive {
+            holder: holder_of(b_host()),
+            entered: true,
+            witness_us: Box::new(move || now.get()),
+            park: &mut park,
+            park_periods: periods as u32,
+            connecting: Box::new(connecting),
+            reading: Box::new(|_, _, _| {
+                if connected.get().is_some() {
+                    take();
+                }
+            }),
+            keyed: Some((keys, key)),
+            ..Drive::plain()
+        };
+        let mut ran = incarnation(&world, &link, drive);
+        take();
+        let got = (ran.client, std::mem::take(&mut ran.fetched));
+        let (ends, _) = ends_of(&world, ahead, ran, statuses.take());
+        Served {
+            at: self.at,
+            ends,
+            writes: connected.get(),
+            got,
+        }
+    }
 }
 
-/// The road of the module's text under `laid`, to the designation of B between the bump and the next second. The
-/// seconds it read are those behind the take-back.
+/// The version at which the store holds the shard record.
+fn version(store: &Shared) -> u64 {
+    let current = store.0.borrow().current(&Key::Shard(shard())).cloned();
+    current.expect("the shard record").version.get()
+}
+
+/// What the production incarnation of B left.
+#[derive(Debug, PartialEq)]
+struct Served {
+    /// The second on which it ended, which is that of its takeover: the timeline stands while the tenure runs.
+    at: u64,
+    /// Its end, with the statuses of its tenure.
+    ends: Ends,
+    /// The versions that the shard record rose by from the wait's last view period to the connect of the takeover,
+    /// which follows its compare-and-swap, and none where no takeover connected.
+    writes: Option<u64>,
+    /// The state of the client's session with the outcome of its GET, and the bytes the GET returned.
+    got: (Option<(SessionState, Option<Fetched>)>, Vec<u8>),
+}
+
+/// The road of the module's text under `laid`, to the designation of B one second behind A's first start. The seconds
+/// it read are those behind the take-back.
 fn designated(laid: Laid) -> Seconds {
     let mut run = Seconds::new(laid);
     while run.at < SERVES {
@@ -374,11 +490,14 @@ fn designated(laid: Laid) -> Seconds {
     let answered = designates(&run.world.store, a_host());
     assert_eq!(answered, Ok(successor), "A's designation");
     let refused = run.laid.refused.clone();
+    let (check, device, issued) = match refused {
+        None => (RecoveryCheck::Holder, "driver", &["report"][..]),
+        Some(_) => (RecoveryCheck::Ready, "refused", &[][..]),
+    };
     let taken = run.waits(Identity::owner(), refused, Some(0), 2 * BACK);
     let back: Road = (a_host(), None, 7);
-    let stopped = (back, Some(Exit::Rerun(Rerun::Takeover)), BACK);
-    let ended = (taken.to, taken.took.exit, run.at);
-    assert_eq!(ended, stopped, "the take-back");
+    let stopped = Taken::refused((successor, back), check, device, issued);
+    assert_eq!((taken, run.at), (stopped, BACK), "the take-back");
     run.read.clear();
     run.fenced = None;
 
@@ -392,7 +511,8 @@ fn designated(laid: Laid) -> Seconds {
     run.second();
     run.unread = false;
     run.second();
-    let beside: Road = (a_host(), Some(b_host()), 8);
+    let bumped = u32::from(run.laid.refused.is_none());
+    let beside: Road = (a_host(), Some(b_host()), 7 + bumped);
     let answered = designates(&run.world.store, b_host());
     assert_eq!(answered, Ok(beside), "B's designation");
     run
@@ -434,14 +554,15 @@ fn taken_back_on_seconds(laid: Laid) -> Left {
     }
 }
 
-/// The inputs of the two cases in which each start of A holds. The fence of A falls past the first start of A behind
-/// the restart grace.
+/// The inputs of the two cases in which each start of A holds and one agent of A lives to the end. The fence of A
+/// falls past the first start of A behind the restart grace.
 fn laid(reads: Reads) -> Laid {
     Laid {
         refused: None,
         reads,
         fence: Some(60),
         answers: 0..0,
+        again: None,
         until: END,
     }
 }
@@ -624,4 +745,95 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
     assert_eq!(healthy, turned, "control: the health bit of A's host");
     let first = nominated(&read);
     assert_eq!(first, Some(24), "control: the first nomination");
+}
+
+/// A's take-back stops at a connect that refuses, behind its write and ahead of its preempt, and A's connect refuses
+/// from there on. A's agent reads the record one attempt above the nomination it sent, marks the shard, and its host
+/// reads healthy beside the named standby. Then A's agent alone starts again. The mark ends with the agent that held
+/// it ("The takeover mark" of the runbook `RB-blocker.md`), so the new agent judges the next hold of the same A as
+/// any owner's: the bit falls, B's agent nominates, and once A is fenced B takes the shard over and serves its
+/// retained contents.
+///
+/// The inputs: the start of A's agent on 40, each start of A, the designation of B, and the fence of A 60 seconds
+/// behind the first nomination of B's agent. B's name stands for a loop that was started again. B's side is one
+/// production incarnation: its wait takes the nominations of its own agent, and its takeover goes on to the tenure.
+///
+/// The seconds that the case asserts, by the rules that state them:
+///
+/// - 44, the bit falls. A's start of that second is the first behind the agent's, and it carries the exit label
+///   `held` (HOST-HEALTH in `host::agent`).
+/// - 48, B's agent reads A's host dead by its own declaration. The heartbeat of 44 arrives at 45, and the windows that
+///   close at 46, 47 and 48 read it declared (DECLARED-FRESH in `failover::detect::host`).
+/// - 50, B's agent nominates: a probe and its answer take a second each.
+/// - 52, B's agent takes the refusal of the takeover that the nomination started, since A stands unfenced
+///   (TAKEOVER-FENCE in `failover::takeover`).
+/// - The fence's own second: B's takeover writes the record once, registers B's pair, preempts A's, and serves warm at
+///   the epoch of its attempt.
+/// - One second on: the record names B alone, one attempt up, and A's host owns nothing that could turn its bit.
+#[test]
+fn a_host_whose_agent_alone_starts_again_behind_its_stopped_take_back_loses_the_shard_to_its_named_standby()
+ {
+    let mut run = designated(Laid {
+        refused: Some(SpdkAttachError::Connect),
+        again: Some(40),
+        until: 120,
+        ..laid(Reads::AheadOfTheBump)
+    });
+    let third = run.third_comes_up();
+    run.second();
+    run.second();
+    let (read, fenced) = (run.read, run.fenced.unwrap_or(120));
+    let healthy = changes(&read, |second| second.healthy);
+    let turned = [(15, true), (44, false), (fenced + 1, true)];
+    assert_eq!(healthy, turned, "the health bit of A's host");
+    let dead = read.iter().find(|second| second.dead.is_some());
+    let dead = dead.map(|second| (second.at, second.dead));
+    let declared = Some((48, Some(Failure::Declared)));
+    assert_eq!(dead, declared, "what B's agent reads of A's host");
+    let first = nominated(&read);
+    assert_eq!(first, Some(50), "the first nomination of B's agent");
+    let waits = changes(&read, |second| second.waits);
+    let published = [
+        (15, None),
+        (17, Some((Phase::Starting, None))),
+        (18, Some((Phase::Standby, None))),
+        (52, Some((Phase::Standby, Some(RecoveryCheck::Unfenced)))),
+        (fenced + 1, None),
+    ];
+    assert_eq!(waits, published, "the statuses of B's wait");
+    let beside: Road = (a_host(), Some(b_host()), 7);
+    let completed = Some(RecoveryOutcome::Completed);
+    let entry = (
+        Some((shard_record().generation, epoch(8))),
+        Some(RecordedRole::Owner),
+        Some(State::Serving),
+        Some(RecoveryKind::Takeover),
+        completed,
+    );
+    let ends = Ends {
+        to: (b_host(), None, 8),
+        recovery: (Some(RecoveryKind::Takeover), completed, None, None, None),
+        said: vec![
+            (Phase::Serving, None, None),
+            (Phase::Serving, None, Some(entry)),
+        ],
+        ..Ends::serves(beside, RecoveryKind::Lineage, Label::Rerun)
+    };
+    let served = Served {
+        at: fenced,
+        ends,
+        writes: Some(1),
+        got: (
+            Some((SessionState::Active, Some(Fetched::Complete))),
+            content(1, 1),
+        ),
+    };
+    assert_eq!(third, served, "B's incarnation");
+    let record = changes(&read, |second| second.record);
+    let moved = [
+        (15, (a_host(), None, 7)),
+        (17, beside),
+        (fenced + 1, (b_host(), None, 8)),
+    ];
+    assert_eq!(record, moved, "the shard record");
 }

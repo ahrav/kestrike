@@ -414,8 +414,18 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     };
     let ran = incarnation(world, &link, drive);
     take();
+    ends_of(world, (from, logged), ran, taken.take())
+}
+
+/// How the incarnation `ran` over `world` ended, with the statuses it published. `from` is the shard record's road
+/// ahead of it, `logged` the count of commands the table had logged by then, and `statuses` what its cell gave.
+fn ends_of(
+    world: &World,
+    (from, logged): (Road, usize),
+    ran: Ran,
+    mut statuses: Vec<Status>,
+) -> (Ends, Vec<Status>) {
     let ending = ran.ending.expect("an incarnation ends");
-    let mut statuses = taken.take();
     statuses.extend(ending.unpublished.map(|status| *status));
     let part = ran.status.recovery(0);
     let record = shard_now(&world.store);

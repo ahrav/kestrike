@@ -143,9 +143,9 @@ struct World {
     /// The incarnation runs as C, the warm volume's named standby, in place of the volume's owner: it issues as
     /// C's pair, reads C's local record, and its lookup resolves each host's instance, as a takeover's peers need.
     standby: bool,
-    /// The incarnation runs as D in C's place, a standby attached with no enrolled pair: it issues as the pair of
-    /// D's local record and reads that record.
-    unenrolled: bool,
+    /// The local record of another host, as which the incarnation runs in C's place: it reads that record and issues
+    /// as its pair.
+    other: Option<fn() -> LocalRecord>,
     /// The bytes of a device that awaits its first format, in place of a blank one.
     unformatted: Option<Media>,
 }
@@ -159,7 +159,7 @@ impl World {
             registry: own_holds(),
             media: Some(media),
             standby: false,
-            unenrolled: false,
+            other: None,
             unformatted: None,
         }
     }
@@ -184,7 +184,7 @@ impl World {
             registry: shared_table(Vec::new()),
             media: None,
             standby: false,
-            unenrolled: false,
+            other: None,
             unformatted: None,
         }
     }
@@ -202,11 +202,11 @@ impl World {
     }
 
     fn pair(&self) -> Pair {
-        match self.media {
-            Some(_) if self.unenrolled => crate::host::standby_tests::d_record().pair(),
-            Some(_) if self.standby => c_pair(),
-            Some(_) => own(),
-            None => fresh_own(),
+        match (&self.media, self.other) {
+            (Some(_), Some(other)) => other().pair(),
+            (Some(_), None) if self.standby => c_pair(),
+            (Some(_), None) => own(),
+            (None, _) => fresh_own(),
         }
     }
 
@@ -222,16 +222,16 @@ impl World {
 
     fn local(&self) -> fresh_tests::Records {
         let log = fresh_tests::Log::default();
-        match self.media {
-            Some(_) if self.unenrolled => {
-                fresh_tests::holding(&log, crate::host::standby_tests::d_record())
-            }
-            Some(_) if self.standby => {
+        match (&self.media, self.other) {
+            (Some(_), Some(other)) => fresh_tests::holding(&log, other()),
+            (Some(_), None) if self.standby => {
                 let record = stored_c().0.expect("C's local record");
                 fresh_tests::holding(&log, record)
             }
-            Some(_) => fresh_tests::holding(&log, crate::failover::assignment_tests::record()),
-            None => fresh_tests::records(&log),
+            (Some(_), None) => {
+                fresh_tests::holding(&log, crate::failover::assignment_tests::record())
+            }
+            (None, _) => fresh_tests::records(&log),
         }
     }
 }
@@ -633,6 +633,8 @@ struct Ran {
     duty_ends: Vec<usize>,
     charged: usize,
     client: Option<(SessionState, Option<Fetched>)>,
+    /// The bytes of the client's GET.
+    fetched: Vec<u8>,
     /// The first two fields count `lock_program` calls on the arena's platform as of the first turn-clock
     /// reading and the incarnation's end, respectively. The third is true where the first such call follows
     /// the arena's last map or populate call.
@@ -668,13 +670,13 @@ enum Handed {
     Unwound(bool, usize),
 }
 
-/// Clears the hook a case planted for the points inside an incarnation and its plant of a second write of the
-/// open's line, on return and on unwind.
-struct Planted;
+/// Puts back the hook that stood for the points inside an incarnation, that of an incarnation in whose wait this one
+/// runs or none, and clears a case's plant of a second write of the open's line, on return and on unwind.
+struct Planted(Option<super::Planted>);
 
 impl Drop for Planted {
     fn drop(&mut self) {
-        super::AT.with(|at| drop(at.borrow_mut().take()));
+        super::AT.with(|at| drop(at.replace(self.0.take())));
         super::TWICE.set(false);
     }
 }
@@ -1098,9 +1100,9 @@ fn incarnation_over(
             short();
         }
     };
-    super::AT.with(|at| *at.borrow_mut() = Some(Box::new(planted)));
+    let around = super::AT.with(|at| at.replace(Some(Box::new(planted))));
     super::TWICE.set(twice);
-    let _planted = Planted;
+    let _planted = Planted(around);
     // The driver limits each `park` call to one status period.
     // A standby's wait bounds each call of its view period by half the window the drive tells it
     // and by one microsecond at the least, which is a status period under a plain drive's window.
@@ -1379,6 +1381,7 @@ fn incarnation_over(
         duty_ends: duty_ends.take(),
         charged: budget.used(),
         client: client_end.take(),
+        fetched: fetched.take(),
         locks: (locked_early.get(), locks(), built_then_locked(arena)),
         left,
     };
