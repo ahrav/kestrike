@@ -449,7 +449,13 @@
 //!    that open: of the pair in its local record, of its own pair as the device's Report listed it and of
 //!    the pair that Report named the holder. It names no key, no host identifier, no reservation type and
 //!    no generation. Inside the cut and behind the restore the standby's line names the standby's pair the
-//!    holder, and `check:registrant` holds it.
+//!    holder, and `check:registrant` holds it. One `check` sees one place: that the standby's line reads the
+//!    same inside the cut and behind the restore is the reader's comparison of the two checks' lines.
+//!
+//! Reading 3 alone adds that the standby becomes the volume's one holder while the former owner is cut off
+//! from the network and nothing is done on its host. It shows no command of the live former owner that the
+//! volume turned back, so by itself it is not the witness that the limit of S3 asks. S3 is the supply of
+//! `docs/storage-assumptions.md` under which the device enforces exclusive ownership.
 //!
 //! What a pass states and what it does not. A pass is of one lab cell under the takeover's premise, which
 //! `nominate` prints, with the cut's reach added: the cut takes the store's path from the former owner's
