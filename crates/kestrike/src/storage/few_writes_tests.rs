@@ -9,8 +9,8 @@ use super::publish_tests::{BATCH_MAX, PAGE, budget, index_config, key, storage_c
 use super::record::Crc32c;
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
-    Device, ample_io, attach_shaped, device_byte, extent, maintenance_len, pools_on, record_bytes,
-    settle, step,
+    Device, ample_io, attach_shaped, attach_sized, device_byte, extent, maintenance_len, pools_on,
+    record_bytes, settle, step,
 };
 use super::writable_tests::{bytes, locator_of, reserve};
 use super::{EXTENT_PAYLOAD, Storage, StorageConfig, WritableFill};
@@ -44,7 +44,10 @@ const FAST: u8 = 7;
 const SLOW: u8 = 3;
 
 fn storage_of(read_ahead: u8) -> Storage<TestPlatform> {
-    let units = 720;
+    storage_over(read_ahead, 720)
+}
+
+fn storage_over(read_ahead: u8, units: usize) -> Storage<TestPlatform> {
     let mut volume = super::test_volume(units * IO_UNIT, SLOTS);
     (volume.read_ops, volume.read_commands) = (8, 8);
     volume.read_ahead = read_ahead;
@@ -69,9 +72,13 @@ fn storage_of(read_ahead: u8) -> Storage<TestPlatform> {
 }
 
 fn arena() -> BufferArena<TestPlatform> {
+    arena_of(384)
+}
+
+fn arena_of(packets: u32) -> BufferArena<TestPlatform> {
     pools_on(
         TestPlatform::heap(4096),
-        (384, 65_536),
+        (packets, 65_536),
         (SLOTS as u32 + 33, 262_144),
         maintenance_len(),
     )
@@ -485,5 +492,24 @@ fn a_volume_whose_rates_afford_four_and_a_body_that_joins_a_run_keep_their_comma
         );
         settle(&mut dev.volume, &dev.control);
         assert!(joins.stands_whole(&fast, &dev), "{len} bytes");
+    }
+}
+
+/// A body's place comes free once its writes have ended, while its fill still stands unpublished.
+#[test]
+fn thirty_four_bodies_that_all_stand_unpublished_each_go_in_eight() {
+    let (storage, arena) = (storage_over(FAST, 2_048), arena_of(1_088));
+    let attached = attach_sized(&storage, &arena, DEPTH, 262_144, 16 << 20);
+    let (mut volume, control) = attached.expect("attaches");
+    volume.lend_ahead(true);
+    let mut dev = Device { volume, control };
+    let mut standing = Vec::new();
+    for name in 1..=34 {
+        dev.control.clear_capture();
+        let body = Body::whole(&storage, &arena, &mut dev, name);
+        assert_eq!(body.spans(&storage, &dev.control), EIGHT, "body {name}");
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "body {name}");
+        standing.push(body);
     }
 }
