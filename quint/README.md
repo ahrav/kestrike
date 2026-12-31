@@ -251,12 +251,14 @@ tlaplus commit `bfe0877b3a40` cures. So the runner starts Quint with a `java`
 of the case's own `bin` ahead on `PATH`, which puts that jar ahead of
 Apalache's on the class path of a `tlc2.TLC` start. Apalache's jar stays
 behind it for the modules `Apalache` and `Variants`. A run that selects such a
-case takes the jar's SHA-256 once and ends ahead of its first case where the
-variable names no regular file or a jar other than the declared one. The case's
-result holds the digest as `tools_jar`, and the judge credits a temporal case
-under the declared digest alone, in a single run and in each shard of a join. A
-case with no temporal property runs under the TLC inside Apalache and holds no
-such member.
+case reads the jar once and ends ahead of its first case where the variable
+names no regular file or a jar other than the declared one. It writes the bytes
+that it read into `tla2tools.jar` of its output directory, read-only, and every
+case runs under that copy. The case's result holds the digest as `tools_jar`.
+The judge credits a temporal case under the declared digest alone, in a single
+run and in each shard of a join, and its receipt binds the declaration. A case
+with no temporal property runs under the TLC inside Apalache and holds no such
+member.
 
 Ahead of its first case the runner holds the program behind `--quint` and
 the `java` on `PATH` to `verification/quint/expected.json`, the registry

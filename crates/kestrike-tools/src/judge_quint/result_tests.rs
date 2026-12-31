@@ -12,6 +12,7 @@ use super::result::{Checked, RunnerView, check_result, common_checks};
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Integer, Object, Value};
+use crate::judge_tlc::DeclaredJar;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::{Case, CaseFields, Command, Expected};
@@ -136,8 +137,9 @@ impl RunnerView for View {
         self.answer("judge", self.facts.clone())
     }
 
-    fn tools_jar(&self) -> Result<Value, Error> {
-        self.answer("tools_jar", Value::String("ee".into()))
+    fn tools_jar(&self) -> Result<DeclaredJar, Error> {
+        let (sha256, registry) = ("ee".into(), "ff".into());
+        self.answer("tools_jar", DeclaredJar { sha256, registry })
     }
 
     fn constants(&self, _: &Case) -> Result<Object, Error> {
@@ -420,6 +422,12 @@ fn a_jar_other_than_the_declared_one_of_a_temporal_case_and_any_of_another_case_
             format!("tool failure: {kind} ran under the TLA+ tools jar {ran}, declared {declared}");
         assert_eq!(edited(kind, &[("tools_jar", jar)]), Err(refusal), "{kind}");
     }
+    let unnamed = changed("passing", |made| {
+        let mut fields = made.case.fields().clone();
+        fields.temporal = Some(String::new());
+        made.case = Case::try_from(fields).expect("an empty name counts as unset");
+    });
+    assert_eq!(unnamed.as_deref(), Ok(r#""distinct": 7, "depth": 5"#));
 }
 
 /// The outcome is read ahead of the view's command, and the command ahead of the exit status.

@@ -264,12 +264,12 @@ fn mkdir(path: &Path) -> Result<(), String> {
         .map_err(|e| at(path, e))
 }
 
-fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+fn write_new(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
     let result = (|| {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         let wrote = file.write_all(bytes).and_then(|()| {
-            if executable {
-                file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            if let Some(mode) = mode {
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
             }
             Ok(())
         });
@@ -296,17 +296,21 @@ fn replay_environment(
     Ok(environ)
 }
 
-/// The TLA+ tools jar that `TLA_TOOLS_JAR` names, whose SHA-256 equals the one that
-/// `verification/tlc/expected.json` declares.
+/// The run's own copy of the TLA+ tools jar that `TLA_TOOLS_JAR` names. The copy holds the bytes whose
+/// SHA-256 equals the one that `verification/tlc/expected.json` declares.
 pub(super) struct ToolsJar {
     path: PathBuf,
     digest: String,
 }
 
 impl ToolsJar {
-    pub(super) fn pinned(top: &Path, environ: &Environ) -> Result<Self, String> {
-        let path = crate::tla_check::command::environment_jar(environ)?;
-        let digest = crate::judge_tlc::held_jar(top, &path).map_err(|error| error.to_string())?;
+    /// Writes the copy into the new file `tla2tools.jar` of `output`, at mode 0444.
+    pub(super) fn copied(top: &Path, environ: &Environ, output: &Path) -> Result<Self, String> {
+        let named = crate::tla_check::command::environment_jar(environ)?;
+        let held = crate::judge_tlc::held_jar(top, &named);
+        let (bytes, digest) = held.map_err(|error| error.to_string())?;
+        let path = output.join("tla2tools.jar");
+        write_new(&path, &bytes, Some(0o444))?;
         Ok(Self { path, digest })
     }
 }
@@ -339,7 +343,7 @@ fn first_on_path(
     }
     let bin = directory.join("bin");
     mkdir(&bin)?;
-    write_new(&bin.join(name), script.as_encoded_bytes(), true)?;
+    write_new(&bin.join(name), script.as_encoded_bytes(), Some(0o755))?;
     let mut path = bin.into_os_string();
     path.push(":");
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
@@ -479,10 +483,10 @@ impl<'a> Runner<'a> {
         let dispatch = loaded.dispatch();
         let inputs = dispatch.inputs(case, source).map_err(|e| e.0)?;
         for (name, text) in &inputs {
-            write_new(&directory.join(plain(name)?), text.as_bytes(), false)?;
+            write_new(&directory.join(plain(name)?), text.as_bytes(), None)?;
         }
         let config = format!("{{\"workers\": {workers}}}\n");
-        write_new(&directory.join("tlc.json"), config.as_bytes(), false)?;
+        write_new(&directory.join("tlc.json"), config.as_bytes(), None)?;
         let claim = if f.command == Command::Tlc {
             match claim_port(free_port, self.interrupt)
                 .map_err(|e| format!("{}: cannot claim a loopback port: {e}", f.name))?
@@ -501,7 +505,7 @@ impl<'a> Runner<'a> {
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
         let jar = match self.jar {
-            _ if f.temporal.is_none() => None,
+            _ if f.temporal().is_none() => None,
             None => return Err(format!("{}: the run holds no TLA+ tools jar", f.name).into()),
             held => held,
         };
