@@ -764,24 +764,26 @@ fn a_name_with_an_equals_sign_starts_no_git() {
     assert_eq!(fs::read_to_string(&calls).expect("logged"), "ran\n");
 }
 
-/// The FIFO partner lets the probe finish if opening the FIFO blocks while waiting for a writer.
-/// The watch counts the opens of the test process alone, so its entry is the read's open.
+/// The reader gives none for an entry that is no regular file, and the opener does not open what
+/// its lookup finds to be none: the watch, which counts the opens of the test process alone,
+/// sees no open of the FIFO, and it sees the open of the regular file behind it. The FIFO
+/// partner lets the probe finish if an open of the FIFO waits for a writer.
 #[test]
-fn an_opened_object_of_another_type_gives_none() {
+fn an_object_of_another_type_gives_none_and_is_not_opened() {
     let scratch = Scratch::new("launch-opened");
     let pipe = scratch.0.join("fifo");
     fifo(&pipe);
     let mut opens = Opens::own(&scratch.0);
     let (probe, blocked) = (pipe.clone(), pipe.clone());
     let read = released(
-        "the open of a FIFO without a writer",
+        "the read of a FIFO without a writer",
         move || super::regular_bytes(probe.as_os_str()),
         || partner(&blocked),
     );
     assert_eq!(read, Ok(None));
     assert!(
-        opens.opened().iter().any(|name| name == "fifo"),
-        "the FIFO is opened before its type is read"
+        opens.present().iter().all(|name| name != "fifo"),
+        "the FIFO is opened"
     );
     assert_eq!(super::regular_bytes(OsStr::new("/dev/null")), Ok(None));
     assert_eq!(super::regular_bytes(scratch.0.as_os_str()), Ok(None));
@@ -790,6 +792,10 @@ fn an_opened_object_of_another_type_gives_none() {
     assert_eq!(
         super::regular_bytes(file.as_os_str()),
         Ok(Some(b"format=1\n".to_vec()))
+    );
+    assert!(
+        opens.present().iter().any(|name| name == "m"),
+        "the watch sees the open of a regular file"
     );
 }
 

@@ -12239,3 +12239,34 @@ fn a_root_macro_named_outside_the_four_trees_is_a_problem() {
     over.set_len(268_435_457).expect("the length is set");
     assert!(super::outside_keepers(&scratch.loaded()).is_err());
 }
+
+/// A source's step runs once, and its result serves each later caller with the same text at the same path. A
+/// fault is given with each caller's own words.
+#[test]
+fn a_kept_step_runs_once_for_a_source_and_each_caller_gets_its_own_fault() {
+    let (kept, runs) = (super::PerSource::new(), std::cell::Cell::new(0));
+    let read = |text: &str, file: &str| {
+        let step = || {
+            runs.set(runs.get() + 1);
+            Ok(runs.get())
+        };
+        kept.of(text, Path::new(file), step).ok()
+    };
+    let calls = [
+        ("one", "a.rs", 1),
+        ("two", "a.rs", 2),
+        ("one", "b.rs", 3),
+        ("one", "a.rs", 1),
+        ("two", "a.rs", 2),
+    ];
+    for (text, file, run) in calls {
+        assert_eq!(read(text, file), Some(run), "{text} at {file}");
+    }
+    for top in ["/first", "/second"] {
+        let step = || Err(super::fault(format!("{top}/c.rs: line 1")));
+        let found = kept.of("three", Path::new("c.rs"), step);
+        let words = found.map_err(|error| super::problem_of(&error));
+        let expected = Text::from(format!("unexpected {top}/c.rs: line 1"));
+        assert_eq!(words, Err(expected), "{top}");
+    }
+}
