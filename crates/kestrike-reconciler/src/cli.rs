@@ -21,7 +21,8 @@ use crate::part::Field;
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed, `sealed` printed the zone part of a sealed
-/// status its reader accepted, `report` printed a host report its reader accepted, `format-set` printed the
+/// status its reader accepted or the one member of that part or of the status's stamp that `--field` names,
+/// `report` printed a host report its reader accepted, `format-set` printed the
 /// set its build declares, or `running-file` read every digest it names.
 /// `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file` return [`EXIT_OK`] only if the
 /// report write succeeds ([`reported`]).
