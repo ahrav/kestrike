@@ -5750,7 +5750,8 @@ fn one_patch_of_the_checkout_defines_each_mark_in_the_ena_driver_s_file() {
 /// patch file adds a definition of the row's symbol. `HEADER_HELD` is a named exception: it pairs
 /// a patch file that has neither a check nor a mark with the SHA-256 of the file's bytes, and a
 /// listed file that is absent or digests otherwise fails the case. A name comes onto that list
-/// only with an entry of `docs/DECISIONS.md` that argues that patch.
+/// only with a decision under `docs/decisions/` that argues that patch, as
+/// `docs/decisions/2026-12-31-0046-one-patch-without-check-or-mark.md` argues this one.
 #[test]
 fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
     use crate::metadata::{

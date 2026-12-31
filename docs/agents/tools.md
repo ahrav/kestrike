@@ -7144,8 +7144,8 @@ file, and a debug build goes on and prints the same line once as a `cargo::warni
 build pass, and a bindings-only build, which links no library, reads no archive. An install with a
 further patch passes. `crates/spdk-sys/native/install.sh build PREFIX`, run from the checkout, makes an
 install with every patch, and `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig` names it. A change that
-adds a patch adds its check or its row. One patch has neither, by the decision of 2026-12-31 under
-"Install records" of `docs/DECISIONS.md`, and
+adds a patch adds its check or its row. One patch has neither, by the decision of
+`docs/decisions/2026-12-31-0046-one-patch-without-check-or-mark.md`, and
 `each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows` of
 `crates/spdk-sys/src/select_tests.rs` holds its name and its file's digest; the case fails for any
 other patch file with neither. That patch holds DPDK's lookups of five libraries of the build host
