@@ -580,7 +580,7 @@ fn one(
     enum Sends {
         Read,
         Fill,
-        Journal,
+        Maintenance,
     }
     let (sends, len) = match command {
         'r' => (Sends::Read, TRANSFER),
@@ -589,8 +589,8 @@ fn one(
         'b' => (Sends::Read, 4 * TRANSFER),
         'w' => (Sends::Fill, TRANSFER),
         's' => (Sends::Fill, 4096),
-        'm' => (Sends::Journal, TRANSFER),
-        'j' => (Sends::Journal, 4 * TRANSFER),
+        'm' => (Sends::Maintenance, TRANSFER),
+        'j' | 'u' => (Sends::Maintenance, 4 * TRANSFER),
         other => panic!("no command is named {other}"),
     };
     let (device, memory) = range(0, len, bytes);
@@ -601,7 +601,7 @@ fn one(
     let taken = unsafe {
         match sends {
             Sends::Read => disk.submit_read(token, device, memory),
-            Sends::Fill | Sends::Journal => disk.submit_write(token, device, memory),
+            Sends::Fill | Sends::Maintenance => disk.submit_write(token, device, memory),
         }
     };
     disk.write_lane(None);
@@ -636,7 +636,7 @@ fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_a_pass_s_longest_
         ),
     ];
     for (nth, (order, cut)) in rows.into_iter().enumerate() {
-        for (last, behind) in ["jbm", "bjm", "mjb"].into_iter().enumerate() {
+        for (last, behind) in ["jbm", "bjm", "mjb", "jum"].into_iter().enumerate() {
             let name = format!("shares-{nth}-{last}");
             let taken = laid(&name, 64, &format!("{order}{behind}"));
             let (shared, kept) = taken.split_at(order.len());
