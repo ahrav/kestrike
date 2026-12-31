@@ -93,9 +93,10 @@ pub fn attempt(
             ));
         }
         Err(refusal @ Stop::Refused { .. }) => {
-            // A refusal with another code than the interruption's came with no signal: the open
-            // of one of the attempt's outputs turned the attempt down. Its entry reads as the
-            // record's `result` then opens, with the words of a rejected input.
+            // A refusal with another code than the interruption's is no end by a signal's
+            // record: the open of one of the attempt's outputs turned the attempt down, ahead
+            // of the look at the signal. Its entry reads as the record's `result` then opens,
+            // with the words of a rejected input.
             let status = match refusal {
                 Stop::Refused {
                     code: INTERRUPTED, ..

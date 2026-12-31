@@ -59,9 +59,9 @@ ERROR` for an output and by the record's `save: PATH: ERROR`; a regular file
 that stands there is truncated. An attempt that the open of one of its
 outputs turns down keeps its entry in the record's `attempts`, with the
 `status` `rejected input`, the words the record's `result` then opens with;
-the `status` `interrupted` stands for an attempt that a signal ended. The run
-reads the outputs it judges the same
-way, without a wait and as regular files alone, and within a bound: 64 MiB
+the `status` `interrupted` stands for an attempt that ended as an
+interruption. The run reads the outputs it judges the same way, without a
+wait and as regular files alone, and within a bound: 64 MiB
 of a probe's output, of `cargo metadata`'s, of the build's and of an
 attempt's standard output, and 1 MiB of a listing. An output that is no
 regular file when the run reads it, and one longer than its bound, end the

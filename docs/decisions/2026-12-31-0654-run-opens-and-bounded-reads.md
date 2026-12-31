@@ -23,12 +23,14 @@ A link there sent the lane's truncation and the case's output to the
 file it names. The run's read of a step's output waited the same way
 and took a file of any length whole.
 
-`truncated` takes its caller's path, and each caller in the crate hands
-in a name it composed, in a directory the run made by an exclusive
-`mkdir` or in the row judge's scratch copy; the save composes the
-record's name in the run directory. So an entry at such a name that is
-no regular file, a link among them, was put there behind the
-directory's making, and is refused.
+`truncated` takes its caller's path. The public `supervise` of the
+run's module and a `Start` of the lane's supervision pass on the paths
+they were given. Each command of the crate that reaches them hands in
+names it composed, in a directory the run made by an exclusive `mkdir`
+or in the row judge's scratch copy, and the save composes the record's
+name in the run directory. So in a run of one of the crate's commands
+an entry at such a name that is no regular file, a link among them,
+was put there behind the directory's making, and is refused.
 
 What a user reads differently, for the hardware lane and for the tool
 `reproduce-test` alike, which share the module:

@@ -15,22 +15,27 @@ receipt with the three other names and its fault as `first_failure`.
 The controller read it by the reason of the missing `revision` alone,
 and its reason did not say why the role failed.
 
-The reason goes into the section as each reason of the finish does,
-through `fail` of `crates/kestrike-tools/src/fis_controller/section.rs`,
-which keeps a failure that stands. A role that ends ahead of its read
-of the host's facts ends ahead of its readiness. A whole run of the
-controller has then recorded `the case ended or stalled before its
-readiness` in its readiness window (`ready` of
-`crates/kestrike-tools/src/fis_controller/run.rs`), or its own
-interruption or fault, ahead of the finish that its cleanup calls. So
-in a whole run the section keeps that failure and names the receipt
-under `lane_receipt`, and the role's own failure is read in that
-receipt. The new reason is the section's first failure where
-`Episode::finish` runs with no failure standing. No flow of a whole run
-writes a section in which it is: the run goes on past its readiness
-window only for a role that readied, and that role has stored its
-revision; a run that a bound's error or an overflow ends writes no
-section.
+This reason goes into the section through `fail` of
+`crates/kestrike-tools/src/fis_controller/section.rs`, which keeps a
+failure that stands, of whatever verdict. The lane's own role stores
+its revision ahead of its readiness, so a role of that lane that ends
+ahead of its read of the host's facts ends ahead of its readiness. A
+whole run of the controller over it has then recorded a failure ahead
+of the finish that its cleanup calls: `the case ended or stalled
+before its readiness` in its readiness window (`ready` of
+`crates/kestrike-tools/src/fis_controller/run.rs`), a refused target
+check of that window, or its own interruption or fault. The section
+keeps that failure and names the receipt under `lane_receipt`, and the
+role's own failure is read in that receipt. So with the lane's own
+role no whole run shows the new reason as the section's first failure.
+
+With another lane program it can. The controller starts the program
+that `--lane` names, and its readiness window asks the observer log
+for a `ready` event past the frontier, not the receipt for its
+`revision`. A lane program that readies and then saves an uncredited
+receipt with the three names, no `revision` and a first failure comes
+to the finish through `complete` with no failure standing, and the new
+reason is then the section's first failure.
 
 The lane's writes stay as they are. Its `revision` is the one the
 run's open read by its Git probe, and the open stores it in the run's

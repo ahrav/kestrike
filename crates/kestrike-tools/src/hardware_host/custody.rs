@@ -265,8 +265,9 @@ pub(super) fn pure(path: &Path) -> PathBuf {
 
 /// The bytes of the custody marker at `path`, or none for a marker that cannot be read. The open
 /// goes through the crate's opener, [`open_regular`]: a case that runs as the lane's user can leave
-/// a FIFO at a marker's name, and a plain open of it would hold the census, which runs under no
-/// deadline, until a writer came. A path that holds no entry, an entry that is no regular file, an
+/// a FIFO at a marker's name, and a plain open of it would hold the census until a writer came. A
+/// sweep takes the census at its reservation and the fault controller at its admission, each under
+/// no deadline. A path that holds no entry, an entry that is no regular file, an
 /// error of the opener, a failed read and a failed close each give none.
 fn marker_bytes(path: &Path) -> Option<Vec<u8>> {
     let Ok(Opened::File(file)) = open_regular(path) else {

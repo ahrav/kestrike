@@ -155,8 +155,10 @@ fn a_release_reaches_a_probe_that_blocks_behind_the_bound() {
 /// file: an open that waits for the FIFO's other end fails the case there, and is released by a
 /// reader and a writer of the FIFO. A directory gives no file, and a regular file gives the
 /// file. `what` names the open in a failure. Each open of a run's file that does not go through
-/// [`open_regular`](crate::ownership::open_regular) has a case that calls this, and the row of
-/// the opener in "Rules held twice" of `docs/agents/tools.md` names them.
+/// [`open_regular`](crate::ownership::open_regular) has a case that calls this, but for the
+/// fault controller's open of its case log, which stands behind a whole run and is held by a
+/// case of its own; the row of the opener in "Rules held twice" of `docs/agents/tools.md` names
+/// them.
 pub(crate) fn waits_for_no_end(what: &str, open: impl Fn(&Path) -> bool + Send + Sync + 'static) {
     let scratch = crate::paths::tests::Scratch::new("no-wait-open");
     let (pipe, directory, file) = (

@@ -365,9 +365,11 @@ pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
 /// The open holds the rule of the crate's opener for an open that writes. `O_NONBLOCK`: a FIFO
 /// with no reader at the name fails the open at once with `ENXIO`, where a plain open waits for
 /// a reader. `O_NOFOLLOW`: a link at the name fails it with `ELOOP`, where a plain open
-/// truncates the file the link names; the function takes its caller's path, and each caller in
-/// the crate hands in a name it composed, in a directory the run made or in the row judge's
-/// scratch copy, so a link there was put at the name behind the directory's making.
+/// truncates the file the link names; the function takes its caller's path, and each command of
+/// the crate that reaches it hands in a name it composed, in a directory the run made or in the
+/// row judge's scratch copy, so in such a run a link there was put at the name behind the
+/// directory's making. The public `supervise` and a `Start` of the lane's supervision pass on
+/// the paths they were given.
 /// `O_NOCTTY`: a terminal at the name does not become the controlling terminal. The opened
 /// descriptor decides what stands at the name: a FIFO with a reader and a device are refused.
 /// A socket at the name fails the open itself, with or without the flags.

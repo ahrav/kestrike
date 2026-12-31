@@ -22,8 +22,8 @@
 //! launch's identity, and a receipt that names another is inconclusive and disproves nothing. A
 //! receipt that records the launch's first three names and no `revision`, as a role saves it
 //! where it ends ahead of its read of the host's facts, is inconclusive too, and its reason
-//! carries the receipt's own first failure. That reason, as each reason of the finish, is the
-//! section's first failure only where none stands there. A
+//! carries the receipt's own first failure. That reason goes to the section through `fail` of
+//! the section, which keeps a failure that stands, of whatever verdict. A
 //! credited receipt goes to the judge, which compares the four itself.
 
 use std::fs::File;
@@ -269,13 +269,15 @@ impl<C: Case> Episode<'_, C> {
                 // failure. A receipt that names another launch keeps its sentence alone: its
                 // failure is another run's.
                 //
-                // The reason goes to the section through `Episode::fail`, which keeps a failure
-                // that stands. Such a role ends ahead of its readiness, so a whole run has
-                // recorded `the case ended or stalled before its readiness` in its readiness
-                // window, or its own interruption or fault, ahead of this finish: the section
-                // keeps that failure and names the receipt under `lane_receipt`, in which the
-                // role's own failure is read. The reason is the section's first failure where
-                // the finish runs with none standing.
+                // This reason goes to the section through `Episode::fail`, which keeps a failure
+                // that stands, of whatever verdict. The lane's own role stores its revision
+                // ahead of its readiness, so a whole run over it has recorded a failure ahead
+                // of this finish where the role ends so early: the readiness window's, or the
+                // run's own interruption or fault. The section keeps that failure and names
+                // the receipt under `lane_receipt`, in which the role's own failure is read.
+                // Another lane program that `--lane` names can ready and then save such a
+                // receipt; the finish then runs with no failure standing, and the reason is
+                // the section's first failure.
                 let unrevised = name == "revision" && reading.names[3] == Value::Null;
                 let own = reading.first_failure.as_ref();
                 let reason = match own.filter(|first| unrevised && truthy(first)) {

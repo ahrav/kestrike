@@ -42,8 +42,12 @@ What a user of the lane reads differently:
 - The custody census reads a marker through the opener (`marker_bytes`
   of `crates/kestrike-tools/src/hardware_host/custody.rs`). A FIFO at
   a marker's name, which a case that runs as the lane's user can leave
-  there, held the census that the lane, a sweep and the fault
-  controller take ahead of a case, under no deadline. It now reads as
+  there, held the census under no deadline. A sweep takes that census
+  at its reservation (`reserve` of
+  `crates/kestrike-tools/src/hardware_run/sweep.rs`) and the fault
+  controller at its admission (`checked` of
+  `crates/kestrike-tools/src/fis_controller/entry.rs`); a role that
+  the lane runs by itself takes none. The FIFO now reads as
   a marker that cannot be read, which holds the host by the words it
   had, `<path> (unreadable)`. The boot identity and the records of the
   process table keep their plain open: a host's callers name them under

@@ -489,12 +489,14 @@ impl<'a, C: Clocks> Lane<'a, C> {
     ///
     /// That byte is one of the budget's count, so behind a stream's start a turn's new bytes
     /// are the budget less one: a line of exactly the budget's count of bytes with its line
-    /// feed is relayed at a stream's start and passed over behind it. No observation is that
-    /// long. A line that holds no line feed yet and is shorter than a turn's read is read
-    /// again from its start at each turn until its line feed comes. An observation behind a
-    /// passed line is relayed at a later turn than the one that passed the line, so a case
-    /// that ends ahead of that turn leaves it unrelayed; the read of that transcript behind
-    /// the case fails the role, since the stream is longer than the budget.
+    /// feed is relayed at a stream's start and passed over behind it. The lane's cases write
+    /// no observation of that length; no rule here holds an observation's detail to one. A
+    /// line that holds no line feed yet is read again from its start at each turn until its
+    /// line feed comes or it fills a turn's new bytes. The turn that reads a passed line's
+    /// line feed relays the observations behind it in the same call, and the lane relays once
+    /// more when the case has ended. An observation stays unrelayed where that last turn does
+    /// not reach the line feed of the long line ahead of it; the read of that transcript
+    /// behind the case fails the role, since the stream is longer than the budget.
     ///
     /// # Errors
     ///
