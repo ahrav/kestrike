@@ -183,12 +183,14 @@ fn a_set_that_no_upload_named_is_charged_to_no_client_over_a_table_of_65_536_slo
             volume.count_clients(ClientWrites::new(2, 1 << 16));
         }
         assert_eq!([0, 1].map(|client| volume.writes_of(client)), [0; 2]);
+        assert_eq!(volume.uploads_writing(), 0, "no upload named a set");
         (reservation, set)
     });
     assert_eq!(ClientWrites::bytes(2, 1 << 16), 2 * 65_535 + 2 * 4);
     volume.tag_client(65_534, 1);
     assert!(volume.tag_write(sets[1].1, 65_534));
     assert_eq!([0, 1].map(|client| volume.writes_of(client)), [0, 1]);
+    assert_eq!(volume.uploads_writing(), 1);
     control.set_quiesce(QuiesceMode::Reset);
     let _ = volume.close();
     let mut out = Vec::with_capacity(8);
@@ -197,6 +199,7 @@ fn a_set_that_no_upload_named_is_charged_to_no_client_over_a_table_of_65_536_slo
         assert_eq!(volume.write_outstanding(*set), Some(0), "premise");
     }
     assert_eq!([0, 1].map(|client| volume.writes_of(client)), [0; 2]);
+    assert_eq!(volume.uploads_writing(), 0);
     drop(out);
     assert!(volume.release().is_ok(), "a stopped volume releases");
 }
