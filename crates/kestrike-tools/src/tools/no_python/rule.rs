@@ -195,6 +195,33 @@ fn blank(rest: &[u8]) -> usize {
     }
 }
 
+/// `word` tells whether `byte` belongs to a word of Rust source: an ASCII letter, a digit, `_`
+/// or a byte of a character outside ASCII.
+fn word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+/// `word_end` returns the length of the word that opens the `length` bytes whose byte at an
+/// offset `byte` gives: the offset of the first byte that is no byte of a word by [`word`] or
+/// that opens white space outside ASCII by [`blank`], and `length` where none ends the word.
+/// `byte` is asked for the offsets in their order, for each once at the most, and for none
+/// behind the byte or the white space that ends the word.
+pub fn word_end(length: usize, mut byte: impl FnMut(usize) -> u8) -> usize {
+    let mut last = [0; 3];
+    for at in 0..length {
+        last = [last[1], last[2], byte(at)];
+        if !word(last[2]) {
+            return at;
+        }
+        // White space outside ASCII shows at its last byte, and the word ends ahead of its first.
+        let space = blank(&last).max(blank(&last[1..]));
+        if space > 0 {
+            return at + 1 - space;
+        }
+    }
+    length
+}
+
 /// `quoted` returns how many bytes the body of a raw literal holds, the bytes between its
 /// quotes: the offset of the first quote that `marks` marks `#` follow directly, in the
 /// `length` bytes behind the literal's opening quote, and `length` where no quote closes the
@@ -227,22 +254,6 @@ type Cut<'a> = (Vec<(usize, Piece<'a>)>, Vec<usize>);
 /// each list is charged and reserved ahead of what it takes, and a spent limit or a
 /// refused reserve gives `None`.
 fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
-    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
-    // The length of the word that opens `text`, which ends at white space outside ASCII as well.
-    let run = |text: &[u8]| {
-        let mut wide = false;
-        let goes_on = |byte: &&u8| {
-            wide |= **byte >= 0x80;
-            word(**byte)
-        };
-        let length = text.iter().take_while(goes_on).count();
-        let ends = || (0..length).find(|&at| blank(&text[at..]) > 0);
-        if wide {
-            ends().unwrap_or(length)
-        } else {
-            length
-        }
-    };
     let mut found: Vec<(usize, Piece<'_>)> = Vec::new();
     let (mut literals, mut left) = (Vec::new(), most);
     let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
@@ -283,7 +294,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
             at += literal.unwrap_or_else(|| {
                 // A lifetime or a label: its name is a word, and no prefix of a literal behind it.
                 found.push((at, Piece::Mark(byte)));
-                let name = run(&rest[1..]);
+                let name = word_end(rest.len() - 1, |at| rest[at + 1]);
                 if name > 0 {
                     found.push((at + 1, Piece::Word(&rest[1..=name])));
                 }
@@ -292,7 +303,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
         } else if byte >= 0x80 && blank(rest) > 0 {
             at += blank(rest);
         } else if word(byte) {
-            let length = run(rest);
+            let length = word_end(rest.len(), |at| rest[at]);
             let (name, behind) = rest.split_at(length);
             let marks = behind.iter().take_while(|&&byte| byte == b'#').count();
             if matches!(name, b"b" | b"c") && behind.first() == Some(&b'"') {
@@ -305,8 +316,11 @@ fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
                 let end = quoted(body.len(), marks, |at| body[at]);
                 found.push((at, Piece::Text(&body[..end], false)));
                 at += length + 2 * marks + end + 2;
-            } else if name == b"r" && marks == 1 && run(&behind[1..]) > 0 {
-                let length = run(&behind[1..]);
+            } else if name == b"r"
+                && marks == 1
+                && word_end(behind.len() - 1, |at| behind[at + 1]) > 0
+            {
+                let length = word_end(behind.len() - 1, |at| behind[at + 1]);
                 found.push((at, Piece::Word(&behind[1..=length])));
                 at += 2 + length;
             } else {

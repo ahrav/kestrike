@@ -2,7 +2,7 @@
 
 use kestrike_tools::tools::no_python::{
     self, Finding, Held, LEFT, LEFT_PATH, Spent, bounded, faults_within, invokes, launches,
-    matched, quoted, scanned, spread, starts, valued,
+    matched, quoted, scanned, spread, starts, valued, word_end,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -3023,6 +3023,37 @@ fn a_source_of_declarations_whose_bracket_never_closes_has_its_verdict() {
         "const A: [ ".repeat(1_000)
     );
     assert_eq!(launched(&source), [start]);
+}
+
+/// A word ends at the first byte that is no word byte or that opens white space outside ASCII,
+/// and `word_end` asks for each byte once at the most and for none behind that white space.
+/// The four texts are worked by hand. The letter `a` and U+2028, one hundred times, are 400
+/// bytes: the word is the first `a`, and its end takes four calls at the most, one for the
+/// letter and three for the bytes of the white space. A word of three wide letters runs to its
+/// text's end, seven bytes, each asked for once; two of the letters open with a byte that
+/// opens white space outside ASCII as well. A word that U+0085 ends holds the bytes ahead of
+/// `c2 85`, and an empty text opens with no word. A scan that counts the run of word bytes
+/// ahead of its search for the white space asks for all 400 bytes. One that takes each byte at
+/// or above 0x80 for a word byte and asks for no white space answers 400, and one that ends a
+/// word at its first wide byte answers 0 for the wide letters.
+#[test]
+fn the_end_of_a_word_asks_for_no_byte_behind_the_white_space_that_ends_it() {
+    let ending = |text: &[u8]| {
+        let mut calls = 0;
+        let byte = |at: usize| {
+            calls += 1;
+            text[at]
+        };
+        (word_end(text.len(), byte), calls)
+    };
+    let (end, calls) = ending(&b"a\xe2\x80\xa8".repeat(100));
+    assert_eq!(end, 1);
+    assert!(calls <= 4, "{calls} calls for a word of one byte");
+    let (end, calls) = ending(b"\xc2\xb5\xe2\xb0\x80\xc3\xa9");
+    assert_eq!(end, 7);
+    assert!(calls <= 7, "{calls} calls for 7 bytes");
+    assert_eq!(ending(b"ab\xc3\xa9\xc2\x85c").0, 4);
+    assert_eq!(ending(b"").0, 0);
 }
 
 /// A raw literal ends at the first quote that as many marks follow as open it, and the count
