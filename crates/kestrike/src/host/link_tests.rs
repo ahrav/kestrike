@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use super::{
     INBOX, Inbound, Incarnation, Link, LinkError, Message, NOMINATE_LEN, PEER_LEN, REQUEST_MAX,
@@ -14,10 +15,35 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 thread_local! {
     static TRAILING: Cell<bool> = const { Cell::new(false) };
+    static PLANTED: RefCell<Vec<(Between, Box<dyn FnOnce()>)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn trailing() -> bool {
     TRAILING.with(Cell::get)
+}
+
+/// The places of a call of the status cell between two of its acts on the slots' locks and flags, in the call's
+/// order: a take behind its try of the second slot, behind its load of the first slot's flag and behind its release
+/// of the first slot; a publication into the first slot behind its store there and behind its raise of the
+/// superseded incarnation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Between {
+    SecondTried,
+    FullRead,
+    FirstLeft,
+    FirstStored,
+    Raised,
+}
+
+/// Runs what a case planted at `place`, in the order it was planted. A planted call passes its own places with nothing
+/// planted there.
+pub(super) fn between(place: Between) {
+    let (here, later): (Vec<_>, Vec<_>) =
+        (PLANTED.take().into_iter()).partition(|(at, _)| *at == place);
+    for (_, run) in here {
+        run();
+    }
+    PLANTED.set(later);
 }
 
 /// The incarnation `pid + 1`, which a test gives the run of process `pid`, so a test's runs of one volume order as
@@ -533,120 +559,277 @@ fn a_concurrent_take_sees_rising_statuses_and_the_last_one() {
 
 /// The `Starting` status of the run of process `pid`, and that run's final status for a hold on a collided load,
 /// which waits in the cell's second slot.
-fn starting_and_final(pid: u32) -> (Status, Status) {
+fn starting_and_final(pid: u32) -> [Status; 2] {
     use crate::host::agent::tests::{OWN, collided_load_final, record};
     let last = collided_load_final(&record(1, OWN, None), run(pid));
     let starting = Status::idle(last.shard, last.volume, run(pid), Phase::Starting);
-    (starting, last)
+    [starting, last]
 }
 
-/// Runs `act` while another thread holds the second slot of `cell`. The hold stands for a publication of a final
-/// status under way beside a take, and for a take under way beside a publication or beside another take.
-fn beside_a_held_second_slot<T>(cell: &StatusCell, act: impl FnOnce() -> T) -> T {
-    let (holds, held) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _second = cell.hold_second();
-            holds.send(()).unwrap();
-            let _ = released.recv_timeout(PATIENCE);
+/// A call of the status cell.
+#[derive(Debug, Clone, Copy)]
+enum Call {
+    Publish(Status),
+    Take,
+}
+
+/// What a call gave.
+#[derive(Clone, Copy)]
+enum Gave {
+    Published(Status, bool),
+    Took(Option<Status>),
+}
+
+impl std::fmt::Debug for Gave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let named = |status: &Status| (status.pid, status.phase);
+        match self {
+            Self::Published(status, true) => write!(f, "published {:?}", named(status)),
+            Self::Published(status, false) => write!(f, "refused {:?}", named(status)),
+            Self::Took(taken) => write!(f, "took {:?}", taken.as_ref().map(named)),
+        }
+    }
+}
+
+fn made(cell: &StatusCell, call: Call) -> Gave {
+    match call {
+        Call::Publish(status) => Gave::Published(status, cell.publish(status)),
+        Call::Take => Gave::Took(cell.take()),
+    }
+}
+
+/// Makes `call` and, where it reaches each place of `others`, the call planted there. A try of a lock that the
+/// running thread holds is refused as a try of another thread's is, so each planted call overlaps `call` at its
+/// place. `None` where `call` did not reach each place.
+fn overlapped(
+    cell: &StatusCell,
+    call: Call,
+    others: &[(Between, Call)],
+) -> Option<(Gave, Vec<Gave>)> {
+    let gave = Rc::new(RefCell::new(Vec::new()));
+    PLANTED.set(
+        (others.iter())
+            .map(|&(place, other)| {
+                let (cell, gave) = (cell.clone(), Rc::clone(&gave));
+                let run = move || gave.borrow_mut().push(made(&cell, other));
+                (place, Box::new(run) as Box<dyn FnOnce()>)
+            })
+            .collect(),
+    );
+    let own = made(cell, call);
+    let reached = PLANTED.take().is_empty();
+    reached.then(|| (own, gave.take()))
+}
+
+/// The rule of the status cell under one lock, where calls take effect one behind another: a final status waits
+/// behind the other statuses, and each other status drops one of an earlier incarnation.
+#[derive(Clone, Copy, Default)]
+struct OneLock {
+    status: Option<Status>,
+    last: Option<Status>,
+}
+
+impl OneLock {
+    fn publish(&mut self, status: Status) {
+        if status.phase == Phase::Held {
+            self.last = Some(status);
+            return;
+        }
+        if (self.last).is_some_and(|last| last.incarnation < status.incarnation) {
+            self.last = None;
+        }
+        self.status = Some(status);
+    }
+
+    fn take(&mut self) -> Option<Status> {
+        self.status.take().or_else(|| self.last.take())
+    }
+
+    /// Whether this cell gives what `calls` gave in their order, and then `left`. A refused call has no effect, and
+    /// a take that gave nothing can have been refused.
+    fn gives<'g>(mut self, calls: impl IntoIterator<Item = &'g Gave>, left: &[Status]) -> bool {
+        let given = calls.into_iter().all(|gave| match *gave {
+            Gave::Published(status, accepted) => {
+                if accepted {
+                    self.publish(status);
+                }
+                true
+            }
+            Gave::Took(None) => true,
+            Gave::Took(taken) => self.take() == taken,
         });
-        (held.recv_timeout(PATIENCE)).expect("the other thread holds the second slot");
-        let acted = act();
-        drop(release);
-        acted
-    })
+        given && std::iter::from_fn(|| self.take()).eq(left.iter().copied())
+    }
+}
+
+/// Every sequence of at most `most` items of `alphabet`, the empty one first.
+fn sequences<T: Copy>(alphabet: &[T], most: usize) -> Vec<Vec<T>> {
+    let mut every = vec![vec![]];
+    let mut from = 0;
+    for _ in 0..most {
+        let to = every.len();
+        for at in from..to {
+            for &item in alphabet {
+                every.push([&every[at][..], &[item]].concat());
+            }
+        }
+        from = to;
+    }
+    every
+}
+
+/// Overlapping calls of the cell give what a cell of one lock gives for one order of them, and leave what it leaves.
+/// Every history of at most two publications of two incarnations' statuses and final statuses stands ahead of a
+/// take or of a publication, and at most three calls stand at the places inside it: publications and takes inside a
+/// take, since a park takes on the publisher's thread, and takes inside a publication. The calls run on one thread,
+/// so no run shows a load that reads an older value than the last store.
+#[test]
+fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
+    use Between::{FirstLeft, FirstStored, FullRead, Raised, SecondTried};
+    let publications = [starting_and_final(7), starting_and_final(8)]
+        .concat()
+        .into_iter()
+        .map(Call::Publish)
+        .collect::<Vec<_>>();
+    let every = [&publications[..], &[Call::Take]].concat();
+    let at = |places: &[Between], calls: &[Call]| -> Vec<(Between, Call)> {
+        let placed = |&place| calls.iter().map(move |&call| (place, call));
+        places.iter().flat_map(placed).collect()
+    };
+    let order = [SecondTried, FullRead, FirstLeft, FirstStored, Raised];
+    let rank = |place: Between| order.iter().position(|at| *at == place);
+    let in_order = |others: &Vec<(Between, Call)>| others.is_sorted_by_key(|(at, _)| rank(*at));
+    let planted = |places: &[Between], calls: &[Call], most: usize| -> Vec<Vec<(Between, Call)>> {
+        let others = sequences(&at(places, calls), most);
+        others.into_iter().filter(in_order).collect()
+    };
+    let in_a_take = planted(&[SecondTried, FullRead, FirstLeft], &every, 3);
+    let in_a_publication = planted(&[FirstStored, Raised], &[Call::Take], 3);
+    let mut reached = 0;
+    for before in sequences(&publications, 2) {
+        for &call in &every {
+            let inside = match call {
+                Call::Take => &in_a_take,
+                Call::Publish(_) => &in_a_publication,
+            };
+            for others in inside {
+                let (cell, mut one_lock) = (StatusCell::default(), OneLock::default());
+                for &published in &before {
+                    if let Gave::Published(status, true) = made(&cell, published) {
+                        one_lock.publish(status);
+                    }
+                }
+                let Some((own, gave)) = overlapped(&cell, call, others) else {
+                    continue;
+                };
+                reached += 1;
+                let left: Vec<Status> = std::iter::from_fn(|| cell.take()).collect();
+                let ordered = (0..=gave.len()).any(|at| {
+                    let (ahead, behind) = gave.split_at(at);
+                    one_lock.gives(ahead.iter().chain([&own]).chain(behind), &left)
+                });
+                let places: Vec<Between> = others.iter().map(|(place, _)| *place).collect();
+                assert!(
+                    ordered && !cell.waiting(),
+                    "behind {:?}: {own:?} with {gave:?} at {places:?}, and {:?} left",
+                    before
+                        .iter()
+                        .map(|&call| made(&StatusCell::default(), call))
+                        .collect::<Vec<_>>(),
+                    left.iter()
+                        .map(|&status| Gave::Took(Some(status)))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+    println!("{reached} schedules");
+    assert!(reached > 10_000, "{reached} schedules");
 }
 
 /// A take beside a held second slot gives the status that waits in the first slot. It gives no final status, with
-/// one waiting behind that status and with one waiting alone, and the final status stays for a later take. The
-/// channel puts the hold ahead of the take, so the case shows that overlap and explores no other interleaving.
+/// one waiting behind that status and with one waiting alone, and the final status stays for a later take.
 #[test]
 fn a_take_beside_a_held_second_slot_gives_the_first_slot_s_status_and_no_final_status() {
-    let (starting, last) = starting_and_final(7);
+    let [starting, last] = starting_and_final(7);
     let cell = StatusCell::default();
-    assert!(cell.publish(starting));
-    let taken = beside_a_held_second_slot(&cell, || cell.take());
-    assert_eq!((taken, cell.waiting()), (Some(starting), false));
     assert!(cell.publish(starting) && cell.publish(last));
-    let taken = beside_a_held_second_slot(&cell, || [cell.take(), cell.take()]);
-    assert_eq!((taken, cell.waiting()), ([Some(starting), None], true));
+    let second = cell.0.second.lock().unwrap();
+    assert_eq!([cell.take(), cell.take()], [Some(starting), None]);
+    drop(second);
+    assert!(cell.waiting());
     assert_eq!((cell.take(), cell.waiting()), (Some(last), false));
 }
 
-/// The cell accepts a successor's `Starting` status while a take of a lone waiting final status holds the second
-/// slot. The final status is an earlier incarnation's, so the take that gives the successor's status discards it:
-/// the take behind that one gives nothing. The channel puts the hold ahead of the publication, so the case shows
-/// that overlap and explores no other interleaving.
+/// The cell accepts a successor's `Starting` status at each place of a take of a lone waiting final status. The
+/// final status is an earlier incarnation's, so no take gives it: the takes give the successor's status alone, and
+/// nothing where the publisher's own take has it back ahead of them.
 #[test]
-fn a_successor_s_status_published_beside_a_held_second_slot_is_accepted_and_taken_alone() {
-    let (_, last) = starting_and_final(7);
-    let (successor, _) = starting_and_final(8);
-    let cell = StatusCell::default();
-    assert!(cell.publish(last));
-    assert!(beside_a_held_second_slot(&cell, || cell.publish(successor)));
-    assert_eq!((cell.take(), cell.waiting()), (Some(successor), false));
-    assert_eq!(cell.take(), None);
-}
-
-/// Publishes each of `runs` incarnations' `Starting` status and then its final status from one thread, which retries
-/// each refusal, and takes from another. No taken status stands behind the final status of its own incarnation, and
-/// the last final status is taken last.
-fn takes_beside_a_publisher(runs: u32) {
-    let cell = StatusCell::default();
-    let (starting, last) = starting_and_final(1);
-    let deadline = std::time::Instant::now() + PATIENCE;
-    let mut taken: Vec<(Incarnation, Phase)> = Vec::new();
-    let read = |status: Status| (status.incarnation, status.phase);
-    std::thread::scope(|scope| {
-        let publisher = scope.spawn(|| {
-            for (pid, incarnation) in (1..=runs).map(run) {
-                for status in [starting, last] {
-                    let status = Status {
-                        pid,
-                        incarnation,
-                        ..status
-                    };
-                    while !cell.publish(status) {
-                        if std::time::Instant::now() >= deadline {
-                            return;
-                        }
-                        std::thread::yield_now();
-                    }
-                }
-            }
-        });
-        while !publisher.is_finished() {
-            taken.extend(cell.take().map(read));
-        }
-    });
-    taken.extend([cell.take(), cell.take()].into_iter().flatten().map(read));
-    let mut ended = std::collections::HashSet::new();
-    for &(incarnation, phase) in &taken {
-        assert!(
-            !ended.contains(&incarnation),
-            "{phase:?} of {incarnation:?} behind its final status"
-        );
-        if phase == Phase::Held {
-            ended.insert(incarnation);
+fn a_successor_s_status_is_accepted_at_each_place_of_a_take_of_a_lone_final_status() {
+    let [_, last] = starting_and_final(7);
+    let [successor, _] = starting_and_final(8);
+    let publish = Call::Publish(successor);
+    for place in [Between::SecondTried, Between::FullRead, Between::FirstLeft] {
+        for (calls, given) in [
+            (&[publish][..], &[successor][..]),
+            (&[publish, Call::Take], &[]),
+        ] {
+            let cell = StatusCell::default();
+            assert!(cell.publish(last));
+            let others: Vec<_> = calls.iter().map(|&call| (place, call)).collect();
+            let (own, gave) = overlapped(&cell, Call::Take, &others).expect("the take passes it");
+            assert!(
+                matches!(gave[0], Gave::Published(_, true)),
+                "{place:?}: {gave:?}"
+            );
+            let Gave::Took(taken) = own else {
+                unreachable!("the call is a take");
+            };
+            let taken: Vec<Status> = [taken, cell.take(), cell.take()]
+                .into_iter()
+                .flatten()
+                .collect();
+            assert_eq!(
+                (&taken[..], cell.waiting()),
+                (given, false),
+                "{place:?}: {gave:?}"
+            );
         }
     }
-    assert_eq!(taken.last(), Some(&(incarnation(runs), Phase::Held)));
 }
 
-/// A take that looked at the first slot ahead of its hold of the second could give a status behind its
-/// incarnation's final status. It goes wrong only where both are published between its two looks, so four pairs of a
-/// publisher and a taker run for each processor at once: a taker then loses its processor between the looks in most
-/// runs. The run samples the schedules the host produces; it explores no chosen interleaving.
+/// A take that a publication into the first slot refuses gives nothing, and the next take gives what waits: the
+/// published status, and no final status that it superseded.
 #[test]
-fn a_concurrent_take_gives_no_status_behind_its_incarnation_s_final_status() {
-    const RUNS: u32 = 40_000;
-    let pairs = 4 * std::thread::available_parallelism().map_or(1, usize::from);
-    std::thread::scope(|scope| {
-        for _ in 0..pairs {
-            scope.spawn(|| takes_beside_a_publisher(RUNS));
-        }
-    });
+fn a_take_refused_by_a_publication_leaves_its_status_to_the_next_take() {
+    let [_, last] = starting_and_final(7);
+    let [successor, _] = starting_and_final(8);
+    for place in [Between::FirstStored, Between::Raised] {
+        let cell = StatusCell::default();
+        assert!(cell.publish(last));
+        let gave = overlapped(&cell, Call::Publish(successor), &[(place, Call::Take)]);
+        let refused = matches!(&gave, Some((Gave::Published(_, true), gave)) if matches!(gave[..], [Gave::Took(None)]));
+        assert!(refused, "{place:?}: {gave:?}");
+        assert_eq!(
+            (cell.take(), cell.waiting()),
+            (Some(successor), false),
+            "{place:?}"
+        );
+    }
+}
+
+/// A final status that the cell takes behind a later incarnation's status is not superseded: two takes give both, in
+/// the slots' order. A successor of both supersedes it.
+#[test]
+fn a_final_status_published_behind_a_later_incarnation_s_status_waits_behind_it() {
+    let [_, late] = starting_and_final(7);
+    let [starting, _] = starting_and_final(8);
+    let [successor, _] = starting_and_final(9);
+    let cell = StatusCell::default();
+    assert!(cell.publish(starting) && cell.publish(late));
+    assert_eq!([cell.take(), cell.take()], [Some(starting), Some(late)]);
+    assert!(cell.publish(starting) && cell.publish(late) && cell.publish(successor));
+    assert_eq!((cell.take(), cell.waiting()), (Some(successor), false));
 }
 
 #[test]
