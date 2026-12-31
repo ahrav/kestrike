@@ -348,3 +348,45 @@ fn stalled_uploads_join_on_an_ebs_volume_that_states_fewer_than_64_000_operation
     let direct = [DeviceKind::Nvme, DeviceKind::Hdd];
     assert_eq!(direct.map(|kind| joins(kind, None)), [false, false]);
 }
+
+/// Eighteen small uploads of two clients by turns, on volumes whose stalled uploads join no write. The rows are the
+/// writes of an owner without the joins, in their order. With the joins, one write behind the first end carries the
+/// uploads that wait on the `ebs` volume.
+#[test]
+fn a_fast_ebs_volume_and_an_nvme_drive_send_what_they_sent_without_the_joins() {
+    type Sent = (&'static [Write], [&'static [Write]; 4]);
+    let fast = On::Ebs(64_000);
+    let rows: [((On, u32, u64), Sent); 4] = [
+        (
+            (fast, 6, 3),
+            (
+                &[(0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1)],
+                [&[(17, 1)], &[(6, 1)], &[], &[(7, 1), (8, 1), (9, 8)]],
+            ),
+        ),
+        (
+            (fast, 6, 0),
+            (&[(0, 6), (7, 6), (13, 4), (-1, 1), (6, 1)], [&[]; 4]),
+        ),
+        (
+            (On::Nvme, 24, 3),
+            (&[(0, 1), (1, 1), (2, 1)], [&[(3, 15)], &[], &[], &[]]),
+        ),
+        (
+            (On::Nvme, 24, 0),
+            (
+                &[(0, 6), (7, 6), (13, 4), (-1, 1)],
+                [&[], &[(6, 1)], &[], &[]],
+            ),
+        ),
+    ];
+    let line = [(0, SMALL), (1, SMALL)].repeat(9);
+    for (on, (ahead, behind)) in rows {
+        let sent = sent_behind_each_end(on, &line, behind.len());
+        assert_eq!(
+            (&sent.0[..], &sent.1[..]),
+            (ahead, &behind.map(<[Write]>::to_vec)[..]),
+            "{on:?}"
+        );
+    }
+}
