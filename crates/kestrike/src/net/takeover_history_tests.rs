@@ -2993,7 +2993,8 @@ impl<'w> Serving<'w> {
     /// with it: the emptied capture then agrees with the device's own counts, and the tenure's count is the one
     /// the rebase does not reset. [`report_match::Load::noted`] takes the capture of such a device as not whole.
     /// A rebase behind which the device accepts, ahead of the tenure's next read of the count, as many commands
-    /// as the tenure had read of it leaves no lower count to read.
+    /// as the tenure had read of it leaves no lower count to read. The note reads that rebase from the count of
+    /// the commands the device accepted since it was built (`SimControl::accepted_since_built`).
     fn rebased(&self) -> bool {
         self.fell || accepted_by(&self.control) < self.accepted
     }
