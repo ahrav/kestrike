@@ -6863,6 +6863,27 @@ fn a_withdrawn_client_sends_neither_the_held_page_writes_nor_the_record_write() 
     );
 }
 
+/// The lead's own read withdraws the client while two page writes are held. A client that has withdrawn writes nothing
+/// more, so the held writes end `Withdrawn` and no store call carries them.
+#[test]
+fn held_page_writes_leave_in_no_call_behind_a_lead_that_withdrew_the_client() {
+    let store = Shared::new();
+    let (mut owner, keys, reads, _, calls, log) = beside(&store, 3);
+    let commits = |key: &Key| store.0.borrow().commit_count(key);
+    let before = [commits(&keys[0]), commits(&keys[1])];
+    let (pages, led) = owner.replace_beside(fenced(&reads[..2]), |client| {
+        log.log.fail.set(true);
+        advance(&store, keys[2]);
+        client.read::<CoveragePage>(keys[2]).map(drop)
+    });
+    let pages: Vec<_> = pages.into_iter().map(|page| page.map(drop)).collect();
+    assert_eq!(led, Err(StoreError::Log), "premise: the lead withdraws it");
+    assert!(owner.withdrawn());
+    assert_eq!(pages, [Err(StoreError::Withdrawn); 2]);
+    assert_eq!(sizes(&calls), Vec::<usize>::new());
+    assert_eq!([commits(&keys[0]), commits(&keys[1])], before);
+}
+
 #[test]
 fn a_lead_that_unwinds_drops_the_held_page_writes_and_the_next_record_write_leaves_alone() {
     let store = Shared::new();

@@ -4014,6 +4014,122 @@ fn turns_a_microsecond_apart_read_the_log_for_a_publication_ahead_in_every_twent
     });
 }
 
+/// While a publication is due and its start is held, the turns read no log for one ahead.
+#[test]
+fn turns_behind_a_due_publication_whose_start_is_held_read_no_log_for_one_ahead() {
+    use super::step_tests::idle;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let mut counted = Vec::new();
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    if exit.is_some()
+                        || published(&duties) == 0
+                        || !idle(&duties)
+                        || !log_open(storage)
+                    {
+                        return exit;
+                    }
+                    for due in [false, true] {
+                        let capture = duties.capture.as_mut().unwrap();
+                        (capture.publish_due, capture.start_at) = (due, now + 1_000);
+                        super::capture::AHEAD_READS.take();
+                        for at in 1..=100 {
+                            let at = now + 100 * u64::from(due) + at;
+                            assert_eq!(duties.turn(owner, at), None);
+                        }
+                        counted.push(super::capture::AHEAD_READS.take());
+                        let capture = duties.capture.as_ref().unwrap();
+                        let held = (capture.publish_due, capture.start_at);
+                        assert!(
+                            idle(&duties) && held == (due, now + 1_000),
+                            "premise: {held:?}"
+                        );
+                    }
+                    Some(Exit::Stopped)
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(
+            counted[0] > 0,
+            "premise: a turn with no publication due reads the log"
+        );
+        assert_eq!(
+            counted[1], 0,
+            "readings of the log while a due start is held"
+        );
+    });
+}
+
+/// The measure of a pass counts the time from its end until the log has the room that the pass freed. Here that room
+/// comes at the first turn a millisecond or more behind the end. The first reading of the open log behind it adds the
+/// time from the pass's end to that reading, and the reading behind that one adds nothing.
+#[test]
+fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
+    use super::step_tests::Churn;
+    const RISES_US: u64 = 1_000;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let capacity = || storage.with_suffix(|log| log.capacity()).unwrap();
+        let (mut churn, mut ended, mut waits) = (Churn::new(), None, None);
+        let mut readings = Vec::new();
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if let Some(exit) = duties.turn(owner, now) {
+                        return Some(exit);
+                    }
+                    let capture = duties.capture.as_ref().unwrap();
+                    // A reading of an open log moves `ahead_at` to the end of its rest.
+                    let (measured, ahead_at) = (capture.measured, capture.ahead_at);
+                    churn.step(owner, storage, now);
+                    let (end, pass) = *ended.get_or_insert((now, measured?));
+                    let Some((since, read_at)) = waits else {
+                        assert_eq!(measured, Some(pass), "{} behind the end", now - end);
+                        if now >= end + RISES_US {
+                            let before = capacity();
+                            storage.with_suffix(|log| log.covered(u64::MAX)).unwrap();
+                            assert!(capacity() > before, "premise: the room rises");
+                            waits = Some((now, ahead_at));
+                        }
+                        return None;
+                    };
+                    if ahead_at == read_at {
+                        assert!(
+                            now <= since + RISES_US,
+                            "the log is read within a millisecond of the rise, and of the reading ahead"
+                        );
+                        return None;
+                    }
+                    waits = Some((now, ahead_at));
+                    readings.push((now - end, measured));
+                    (readings.len() == 2).then_some(Exit::Stopped)
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        let (_, (run_us, beside_us)) = ended.expect("a measured pass");
+        let [(behind_us, first), (later_us, second)] = readings[..] else {
+            panic!("two readings behind the rise: {readings:?}");
+        };
+        let counted = Some((run_us, beside_us + behind_us));
+        assert_eq!(first, counted, "{behind_us} us behind the end");
+        assert_eq!(
+            second, counted,
+            "{later_us} us behind the end, over the same room"
+        );
+    });
+}
+
 /// The projection of a pass prices a turn by the time between two turns, which is a microsecond here, and the turns
 /// that rest from reading the log count in it: a price from the turns that read alone is 20.
 #[test]
