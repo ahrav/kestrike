@@ -10,13 +10,16 @@ use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
 use super::client::{Objects, TapeClient};
-use super::client_tests::{SEED, WAIT_US, frames, mixed, now_us, request, standing, watched};
+use super::client_tests::{
+    SEED, WAIT_US, frames, mixed, now_us, planned, request, standing_over, watched_over,
+};
 use super::front::{Front, Tape, answered};
 use super::host_form;
-use super::sizing::Plan;
+use super::sizing::{Plan, Stated};
 use crate::net::link::Net;
 use crate::net::{Header, Kind, Status};
 
+/// The load of each plan that `mixed` sizes, and so the flights of a front of that plan.
 const FLIGHTS: usize = 8;
 /// The class beside those of `mixed`, and its index.
 const OTHER: (usize, Class) = (
@@ -184,10 +187,10 @@ struct Played {
 }
 
 /// Loads the first `population` of the keys that `mixed(keys)` sizes, through a front, and plays the stretches of `tape`
-/// behind it in turn, each through a front of its own of `flights` flights. Each stretch is checked ahead of the tenure, and
-/// its begin is read directly ahead of the front that it arms. It plays until the owner's report has named
-/// two new checkpoints of the tenure since the tape began and a get has hit a key that the tape filled, or no stretch is
-/// left. All of it is one tenure over the simulated rig. The tape's rows can name one class more than the load's,
+/// behind it in turn, each through a front of its own that is limited to `flights` flights. Each stretch is checked ahead
+/// of the tenure, and its begin is read directly ahead of the front that it arms. It plays until the owner's report has
+/// named two new checkpoints of the tenure since the tape began and a get has hit a key that the tape filled, or no stretch
+/// is left. All of it is one tenure over the simulated rig. The tape's rows can name one class more than the load's,
 /// [`OTHER`], whose objects have the length of the first class under another split.
 ///
 /// # Panics
@@ -210,7 +213,8 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
     // part in what any other case reads.
     let mut load: Vec<Row> = (0..population).map(fill).collect();
     load.sort_by_key(|row| row.request.class == 3);
-    let mut front = Front::load(&load, objects, FLIGHTS);
+    let plan = planned(&sized);
+    let mut front = Front::load(&load, objects, &plan);
     let checked = tape.iter().map(|rows| Tape::checked(rows).unwrap());
     let checked: Vec<Tape<'_>> = checked.collect();
     let (clock, mut rest) = (Ticking::default(), checked.into_iter());
@@ -220,7 +224,7 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
         checkpoints: 0,
         wired: Default::default(),
     };
-    watched(&sized, &mut |turn| {
+    watched_over(&plan, &mut |_| {}, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let named = turn.checkpoint();
         let named = named.filter(|named| named.session == turn.session);
@@ -289,7 +293,8 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
             return true;
         };
         let begin_us = clock.read(received()).unwrap();
-        front = Front::tape((rows, begin_us), objects, flights).unwrap();
+        let armed = Front::tape((rows, begin_us), objects, &plan).unwrap();
+        front = armed.limited(flights as u32);
         left.stretches.push(Stretch {
             begin_us,
             samples: Vec::new(),
@@ -426,10 +431,10 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
         classes: &sized.0.classes,
     };
     let (rows, clock) = ([get(0, 0), get(0, 1)], Ticking::default());
-    let tape = Tape::checked(&rows).unwrap();
-    let mut front = Front::tape((tape, now_us()), objects, FLIGHTS).unwrap();
+    let (plan, tape) = (planned(&sized), Tape::checked(&rows).unwrap());
+    let mut front = Front::tape((tape, now_us()), objects, &plan).unwrap();
     let mut read = Vec::new();
-    watched(&sized, &mut |turn| {
+    watched_over(&plan, &mut |_| {}, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let ends = frames(&client.net, 0).into_iter();
         let ends = ends.filter(|frame| frame.kind == Kind::Error).count();
@@ -499,22 +504,35 @@ fn a_checked_tape_is_armed_only_where_its_last_row_has_a_time_of_the_clock() {
         classes: &[],
     };
     let rows = [get(0, 0), get(2, 1), get(6, 2)];
-    let tape = Tape::checked(&rows).unwrap();
-    let refused = |begin_us| Front::tape((tape, begin_us), objects, FLIGHTS).err();
+    let (plan, tape) = (planned(&mixed(4)), Tape::checked(&rows).unwrap());
+    let refused = |begin_us| Front::tape((tape, begin_us), objects, &plan).err();
     assert_eq!(refused(u64::MAX - 6), None);
     let why = Cut::new("front: the last row is due past the clock's end");
     assert_eq!(refused(u64::MAX - 5), Some(why));
 }
 
-/// The front of `rows` over [`FLIGHTS`] flights, its span begun at `at`, for a case that sets the clock: the walk over the
+/// The front of `rows` over the load of `plan`, its span begun at `at`, for a case that sets the clock: the walk over the
 /// rows takes none of its time.
-fn armed<'r>(rows: &'r [Row], at: u64, objects: Objects<'r>) -> Front<'r> {
+fn armed<'r>(plan: &Plan, rows: &'r [Row], at: u64, objects: Objects<'r>) -> Front<'r> {
     let tape = Tape::checked(rows).unwrap();
-    Front::tape((tape, at), objects, FLIGHTS).unwrap()
+    Front::tape((tape, at), objects, plan).unwrap()
+}
+
+/// What a record of the rows of the front that `plan` gives states, which a case reads for the plan's own figures.
+pub(super) fn stated(plan: &Plan) -> Stated {
+    let objects = Objects {
+        seed: SEED,
+        classes: &[],
+    };
+    plan.stated(&Front::load(&[], objects, plan))
 }
 
 /// A step of `front` whose readings all stand at `at`, and in which no request of a tape ends.
-fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
+pub(super) fn step(
+    front: &mut Front<'_>,
+    client: &mut TapeClient<'_>,
+    at: u64,
+) -> Result<bool, Cut> {
     let none = &mut |sample| panic!("no request is answered: {sample:?}");
     front.step(client, &mut || Some(at), none)
 }
@@ -522,9 +540,10 @@ fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<b
 /// A row starts at the first step that reads its intended time, and not a microsecond ahead of it.
 #[test]
 fn a_row_starts_at_the_first_step_that_reads_its_time() {
-    standing(&mut |client, at, objects| {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(10, 0)];
-        let mut tape = armed(&rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects);
         assert_eq!(step(&mut tape, client, at + 9), Ok(false));
         assert_eq!(client.in_flight(), 0, "a row ahead of its time");
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
@@ -536,18 +555,19 @@ fn a_row_starts_at_the_first_step_that_reads_its_time() {
 /// due, and the client has a slot for each of them. None and one past the share are each a cut that starts nothing. The
 /// share is the plan's: in this tree the host gives it as half of the owner's places, 11 of 23 at the case's rates, so a
 /// front bounded by the owner's own count would start more than its client may have there. In the start commit's tree both
-/// are the shape's concurrency.
+/// are the shape's concurrency. A record of each front's rows states the limit that the front ran at, and not the plan's
+/// load of eight.
 #[test]
 fn a_front_starts_as_many_flights_as_the_client_has_large_places_and_no_more() {
-    let (shape, residents) = mixed(4);
-    let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
-    let places = plan.stated().places.client_large as usize;
-    standing(&mut |client, mut at, objects| {
-        let due = |flights: usize| (0..=flights as u64).map(|key| get(0, key));
+    let plan = planned(&mixed(4));
+    let places = plan.host.places.client_large;
+    standing_over(&plan, &mut |client, mut at, objects| {
+        let due = |flights: u32| (0..=u64::from(flights)).map(|key| get(0, key));
         for flights in [0, places + 1] {
             let rows: Vec<Row> = due(flights).collect();
             let tape = Tape::checked(&rows).unwrap();
-            let mut front = Front::tape((tape, at), objects, flights).unwrap();
+            let front = Front::tape((tape, at), objects, &plan).unwrap();
+            let mut front = front.limited(flights);
             let why = format!(
                 "front: {flights} flights over the client's {places} places for large PUTs"
             );
@@ -557,10 +577,12 @@ fn a_front_starts_as_many_flights_as_the_client_has_large_places_and_no_more() {
         for flights in [1, places] {
             let rows: Vec<Row> = due(flights).collect();
             let tape = Tape::checked(&rows).unwrap();
-            let mut front = Front::tape((tape, at), objects, flights).unwrap();
+            let front = Front::tape((tape, at), objects, &plan).unwrap();
+            let mut front = front.limited(flights);
             assert_eq!(step(&mut front, client, at), Ok(false));
             let stands = (client.in_flight(), client.admitted());
-            assert_eq!(stands, (flights, flights));
+            assert_eq!(stands, (flights as usize, flights as usize));
+            assert_eq!(plan.stated(&front).load, flights, "the stated load");
             at += WAIT_US;
             let end = &mut |_, _, _| Ok(());
             client.turn(&mut || Some(at), end).unwrap();
@@ -573,15 +595,16 @@ fn a_front_starts_as_many_flights_as_the_client_has_large_places_and_no_more() {
 /// no flight goes on with another front.
 #[test]
 fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
-    standing(&mut |client, at, objects| {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
         let other = |held: u32, standing: u32| -> Result<bool, Cut> {
             let counts = format!("of flights is {held} and the front's {standing}");
             Err(Cut::new(format!("front: the client's count {counts}")))
         };
         let rows = [get(0, 0)];
-        let mut idle = armed(&[], at, objects);
+        let mut idle = armed(&plan, &[], at, objects);
         assert_eq!(step(&mut idle, client, at), Ok(true));
-        let mut left = armed(&rows, at, objects);
+        let mut left = armed(&plan, &rows, at, objects);
         assert_eq!(step(&mut left, client, at), Ok(false));
         assert_eq!(step(&mut idle, client, at), other(1, 0));
         let at = at + WAIT_US;
@@ -589,7 +612,7 @@ fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
         client.turn(&mut || Some(at), end).unwrap();
         assert_eq!(client.in_flight(), 0, "the flight that the caller read");
         assert_eq!(step(&mut left, client, at), other(0, 1));
-        let mut next = armed(&rows, at, objects);
+        let mut next = armed(&plan, &rows, at, objects);
         assert_eq!(step(&mut next, client, at), Ok(false));
         assert_eq!(client.in_flight(), 1, "the next front's row");
     });
@@ -598,9 +621,10 @@ fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
 /// A clock that goes back cuts the front, which answers that cut again over a clock that reads on.
 #[test]
 fn a_clock_that_goes_back_ends_a_front() {
-    standing(&mut |client, at, objects| {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(0, 0)];
-        let mut tape = armed(&rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects);
         assert_eq!(step(&mut tape, client, at), Ok(false));
         for at in [at - 1, at] {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
@@ -611,9 +635,10 @@ fn a_clock_that_goes_back_ends_a_front() {
 /// A load whose fill failed is cut, and it answers that cut again although no flight of its own is left.
 #[test]
 fn a_load_whose_fill_failed_is_cut_and_stays_cut_with_no_flight_left() {
-    standing(&mut |client, at, objects| {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
         let rows = [fill(1)];
-        let mut load = Front::load(&rows, objects, FLIGHTS);
+        let mut load = Front::load(&rows, objects, &plan);
         assert_eq!(step(&mut load, client, at), Ok(false));
         let failed = Err(Cut::new("load: the fill of key 1 error"));
         for _ in 0..2 {
@@ -627,9 +652,10 @@ fn a_load_whose_fill_failed_is_cut_and_stays_cut_with_no_flight_left() {
 /// opens a microsecond ahead of it. Its sample holds the turn that took it and the deadline.
 #[test]
 fn a_get_that_the_client_took_ends_failed_in_the_turn_that_opens_at_its_deadline() {
-    standing(&mut |client, at, objects| {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(0, 0)];
-        let mut tape = armed(&rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects);
         let mut ends = Vec::new();
         let take = &mut |sample: Sample| {
             ends.push((sample.start_us, sample.end_us, sample.outcome));
@@ -649,10 +675,11 @@ fn a_get_that_the_client_took_ends_failed_in_the_turn_that_opens_at_its_deadline
 /// The last start whose deadline the clock can read is taken, and one a microsecond later is a cut that starts nothing.
 #[test]
 fn the_last_start_that_has_a_deadline_is_taken() {
-    standing(&mut |client, _, objects| {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, _, objects| {
         let at = u64::MAX - WAIT_US;
         let rows = [get(0, 0), get(1, 1)];
-        let mut tape = armed(&rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects);
         assert_eq!(step(&mut tape, client, at), Ok(false));
         let why = Cut::new("client: a deadline past the clock");
         assert_eq!(step(&mut tape, client, at + 1), Err(why));
@@ -683,8 +710,9 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
         classes: &sized.0.classes,
     };
     let (load, mut begun) = ([fill(8)], None);
-    let mut front = Front::load(&load, objects, FLIGHTS);
-    watched(&sized, &mut |turn| {
+    let plan = planned(&sized);
+    let mut front = Front::load(&load, objects, &plan);
+    watched_over(&plan, &mut |_| {}, &mut |turn| {
         let client = &mut *turn.client.borrow_mut();
         let net = Rc::clone(&client.net);
         let stand = |side: usize, kind: Kind| {

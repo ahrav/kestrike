@@ -22,6 +22,7 @@ use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
 use super::super::cell::shape::{Dry, Planner};
 use super::super::gated::owner::BOUNDS;
+use super::front::Front;
 use super::host_form;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
@@ -131,13 +132,13 @@ pub(super) struct Places {
     pub(super) client_small: u32,
 }
 
-/// What a plan was asked for and what its owner runs at, for the caller's record. A member is `None` where the module's tree
-/// has nothing of the kind.
+/// What a plan was asked for, what its owner runs at and what the front of the record's rows ran at, for the caller's
+/// record. A member is `None` where the module's tree has nothing of the kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Stated {
     /// The operations and the bytes a second that the host planned from.
     pub(super) rates: Option<(u64, u64)>,
-    /// The requests that the shape's caller keeps in flight, which is no member of the owner.
+    /// The most requests that the front of the record's rows lets stand in flight, which is no member of the owner.
     pub(super) load: u32,
     pub(super) places: Places,
     /// The fragments of a get's window and of a PUT's.
@@ -344,13 +345,15 @@ impl Plan {
         &self.host.shape
     }
 
-    /// What the plan was asked for and what the tenure's owner runs at: the endpoint, the pool and the attach that
-    /// [`tenure`](super::tenure::tenure) starts from this plan, so it holds ahead of the tenure and while it serves.
-    pub(super) fn stated(&self) -> Stated {
+    /// What a record of the rows of `front` states, where `front` is the one that played them. The load is the limit that
+    /// `front` runs under, and no call gives a load without a front. The rest is what the plan was asked for and what the
+    /// tenure's owner runs at: the endpoint, the pool and the attach that [`tenure`](super::tenure::tenure) starts from this
+    /// plan, so it holds ahead of the tenure and while it serves.
+    pub(super) fn stated(&self, front: &Front<'_>) -> Stated {
         let (host, owner) = (&self.host, &self.host.owner);
         Stated {
             rates: host.rates,
-            load: host.shape.concurrency,
+            load: front.flights(),
             places: host.places,
             windows: (owner.caps.window, owner.put.window),
             pool: (host.arena.pool(PoolKind::PacketReceive).count, host.reserve),

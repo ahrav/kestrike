@@ -697,7 +697,7 @@ where
 
     // A serving start sets this bound between its attach and its owner's start. Here it follows both, and no fill comes
     // ahead of it: the client sends nothing until a serving turn shows it to the watch.
-    host_form::bound_writes(&mut owner, plan.stated().open_writes);
+    host_form::bound_writes(&mut owner, plan.host.open_writes);
     let session = owner.tenure().get();
     std::thread::scope(|threads| {
         // An unwind of the setup is a refused setup: the owner ends through `serve`, and its driver stops.

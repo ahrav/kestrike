@@ -1017,7 +1017,7 @@ fn a_tenure_s_volume_has_room_for_no_more_open_writes_than_the_plan_s_bound() {
         stop.store(turns == 200, Ordering::Release);
     });
     assert_eq!(ended, Ok(Exit::Stopped));
-    let bound = plan.stated().open_writes.map(|most| most as usize);
+    let bound = plan.host.open_writes.map(|most| most as usize);
     assert_eq!(most, bound, "the largest room of an idle volume");
 }
 

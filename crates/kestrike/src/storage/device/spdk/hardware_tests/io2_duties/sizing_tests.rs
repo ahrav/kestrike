@@ -458,7 +458,7 @@ fn a_rig_that_polls_otherwise_than_the_plan_states_is_refused() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-    let (storage, planned) = (plan.storage().unwrap(), plan.stated().poll);
+    let (storage, planned) = (plan.storage().unwrap(), plan.host.poll);
     let changes: [fn(&mut TickConfig); 3] = [
         |poll| poll.submit_burst -= 1,
         |poll| poll.terminal_burst -= 1,

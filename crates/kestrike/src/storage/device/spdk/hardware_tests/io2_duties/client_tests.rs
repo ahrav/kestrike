@@ -58,8 +58,13 @@ pub(super) fn now_us() -> u64 {
     boot_ticks().unwrap() / 1_000
 }
 
-/// Runs a tenure over the simulated rig for the keys of `shape`, `residents` of them of each class, and as many fills
-/// again, and has `watch` run in both calls of each turn until it answers true. The tenure then ends clean.
+/// The plan of a tenure for the keys of `shape`, `residents` of them of each class, and as many fills again.
+pub(super) fn planned((shape, residents): &(Shape, Vec<u64>)) -> Plan {
+    Plan::new(shape, residents, 2 * shape.keys, 32).unwrap()
+}
+
+/// Runs a tenure of the plan that [`planned`] makes of `sized` over the simulated rig, and has `watch` run in both calls
+/// of each turn until it answers true. The tenure then ends clean.
 ///
 /// # Panics
 ///
@@ -70,16 +75,15 @@ pub(super) fn watched(sized: &(Shape, Vec<u64>), watch: &mut dyn FnMut(&Turn<'_,
 
 /// [`watched`] over a rig that `change` is handed ahead of the tenure.
 pub(super) fn watched_on(
-    (shape, residents): &(Shape, Vec<u64>),
+    sized: &(Shape, Vec<u64>),
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) {
-    let plan = Plan::new(shape, residents, 2 * shape.keys, 32).unwrap();
-    watched_over(&plan, change, watch);
+    watched_over(&planned(sized), change, watch);
 }
 
 /// [`watched_on`] over a plan that the case made.
-fn watched_over(
+pub(super) fn watched_over(
     plan: &Plan,
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
@@ -103,12 +107,19 @@ fn watched_over(
 /// Hands `case` a client whose session stands, the reading of its last turn and the objects of `mixed(4)`. It runs in one
 /// call of the watch under a clock that it sets, so the owner answers nothing meanwhile.
 pub(super) fn standing(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
-    let sized = mixed(4);
+    standing_over(&planned(&mixed(4)), case);
+}
+
+/// [`standing`] over a plan that the case made, with the objects of that plan's classes.
+pub(super) fn standing_over(
+    plan: &Plan,
+    case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>),
+) {
     let objects = Objects {
         seed: SEED,
-        classes: &sized.0.classes,
+        classes: &plan.shape().classes,
     };
-    watched(&sized, &mut |turn| {
+    watched_over(plan, &mut |_| {}, &mut |turn| {
         let client = &mut *turn.client.borrow_mut();
         let at = client.read(&mut || Some(now_us())).unwrap();
         let end = &mut |_, _, _| Ok(());

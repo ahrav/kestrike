@@ -11,9 +11,12 @@
 //!   it ahead of the reading that the span begins at, so that no sample holds the walk, and nothing here holds it to that.
 //!   A get that misses is answered by a fill of its object, which starts ahead of the tape's next row and whose sample
 //!   holds the get's intended time.
-//! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front was given, which is one at the least and the
+//! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front's limit, which is one at the least and the
 //!   client's places for large PUTs at the owner at the most. A row that is due then waits, and the wait stands inside its
 //!   sample.
+//! - LIMIT-IS-LOAD: a front takes its limit from the load of the plan that it is made for, and a record takes its load from
+//!   a front ([`Plan::stated`]), so none is stated without one. Over the front that played the record's rows, which its
+//!   caller hands over, the two are one count, also where a case gave that front another limit ([`Front::limited`]).
 //! - ENDS-AT-READ: a sample's end is the reading of the front's clock that stands directly behind the client's poll in
 //!   which it read the request's end. One reading ends each request of that poll, and each start of a step has a reading of
 //!   its own directly ahead of it. Where the front is stepped in both calls of the watch, a request is timed from its
@@ -41,6 +44,7 @@ use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
 use super::client::{Flight, Objects, TapeClient};
+use super::sizing::Plan;
 
 /// The request that a front sends behind `request`, which ended as `outcome`: a load's refused fill again, and a fill of
 /// the object that a tape's get missed. A tape's refused or failed request is sent once. A refusal is one that can pass
@@ -102,7 +106,7 @@ pub(super) struct Front<'r> {
     rows: &'r [Row],
     objects: Objects<'r>,
     /// The most flights that stand at once.
-    flights: usize,
+    flights: u32,
     /// The span's begin of an open tape, and none for a load, whose rows start as flights come free.
     begin_us: Option<u64>,
     next: usize,
@@ -117,17 +121,17 @@ pub(super) struct Front<'r> {
 }
 
 impl<'r> Front<'r> {
-    /// A load: `rows` are the tape's load rows, each a fill, in a closed loop of `flights` flights. A fill that the owner
-    /// refused is sent again, ahead of the next row, until the owner acknowledges it. The owner refuses a fill that comes
-    /// to its publication while the storage asks a log record of it and the log is not open, a stretch that a load meets
-    /// in a cold tenure, around the first Publish. A load whose fills stay refused does not end, and its caller bounds
-    /// it: over a device that fails each write the owner's status is one that can pass. A load that ended had each row
-    /// acknowledged once. That says nothing of a key that the owner evicted since, to make room for a later one.
-    pub(super) fn load(rows: &'r [Row], objects: Objects<'r>, flights: usize) -> Self {
+    /// A load: `rows` are the tape's load rows, each a fill, in a closed loop of as many flights as the load of `plan`. A
+    /// fill that the owner refused is sent again, ahead of the next row, until the owner acknowledges it. The owner refuses
+    /// a fill that comes to its publication while the storage asks a log record of it and the log is not open, a stretch
+    /// that a load meets in a cold tenure, around the first Publish. A load whose fills stay refused does not end, and its
+    /// caller bounds it: over a device that fails each write the owner's status is one that can pass. A load that ended had
+    /// each row acknowledged once. That says nothing of a key that the owner evicted since, to make room for a later one.
+    pub(super) fn load(rows: &'r [Row], objects: Objects<'r>, plan: &Plan) -> Self {
         Self {
             rows,
             objects,
-            flights,
+            flights: plan.shape().concurrency,
             begin_us: None,
             next: 0,
             owed: VecDeque::new(),
@@ -138,7 +142,8 @@ impl<'r> Front<'r> {
     }
 
     /// The open-loop tape: each row of `tape` is due its offset behind `begin_us`, a reading of the clock that the steps
-    /// take. Its work between that reading and the first step is one sum, however long the tape is.
+    /// take, over as many flights as the load of `plan`. The work between that reading and the first step is one sum,
+    /// however long the tape is.
     ///
     /// # Errors
     ///
@@ -146,15 +151,31 @@ impl<'r> Front<'r> {
     pub(super) fn tape(
         (tape, begin_us): (Tape<'r>, u64),
         objects: Objects<'r>,
-        flights: usize,
+        plan: &Plan,
     ) -> Result<Self, Cut> {
         if begin_us.checked_add(tape.last_us).is_none() {
             return Err(Cut::new("front: the last row is due past the clock's end"));
         }
         Ok(Self {
             begin_us: Some(begin_us),
-            ..Self::load(tape.rows, objects, flights)
+            ..Self::load(tape.rows, objects, plan)
         })
+    }
+
+    /// This front over `flights` flights in the place of its plan's load, for a case. A measure plays no such front, and a
+    /// record of its rows states `flights`.
+    ///
+    /// # Panics
+    ///
+    /// Where the front started a row, since its rows would then have run under two limits.
+    pub(super) fn limited(self, flights: u32) -> Self {
+        assert!(self.next == 0, "a front that started a row keeps its limit");
+        Self { flights, ..self }
+    }
+
+    /// The most flights that this front lets stand at once, which a record of its rows states as the load.
+    pub(super) fn flights(&self) -> u32 {
+        self.flights
     }
 
     /// The requests that ended so far, counted as the io2 module counts a span's rows. A load's refused fills are counted
@@ -194,7 +215,7 @@ impl<'r> Front<'r> {
         take: &mut dyn FnMut(Sample) -> Result<(), Cut>,
     ) -> Result<bool, Cut> {
         let (flights, places) = (self.flights, client.places);
-        if !(1..=places as usize).contains(&flights) {
+        if !(1..=places).contains(&flights) {
             let why = format!(
                 "front: {flights} flights over the client's {places} places for large PUTs"
             );
@@ -209,7 +230,7 @@ impl<'r> Front<'r> {
         }
         self.turned(client, clock, take)?;
         let standing = self.standing;
-        while client.ready() && client.in_flight() < flights {
+        while client.ready() && client.in_flight() < flights as usize {
             let start_us = client.read(clock)?;
             let Some((intended_us, request)) = self.due(start_us) else {
                 break;

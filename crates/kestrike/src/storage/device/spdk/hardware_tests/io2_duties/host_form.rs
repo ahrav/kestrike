@@ -1,8 +1,8 @@
 //! The seventeen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. Each form holds cases of what it answers on its
 //! own tree. Those here are of the literal answers of `endpoint`, `rest` and `mismatched`, of what `host` takes from the
-//! host's plan and what it refuses, and of the cut and the road of a fill over that plan. Those of the start form are of the
-//! fixture's endpoint, of what a plan states there and of the answer of `rest`.
+//! host's plan and what it refuses, of the load that a record states over that plan, and of the cut and the road of a fill
+//! over it. Those of the start form are of the fixture's endpoint, of what a plan states there and of the answer of `rest`.
 
 use std::io::Write;
 use std::ops::Range;
@@ -373,8 +373,12 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 }
 
 mod deployed_tests {
+    use super::super::super::cell::ops::Op;
     use super::super::super::cell::owner::{Shape, cpus_of};
-    use super::super::client_tests::{mixed, watched};
+    use super::super::super::cell::timed::Row;
+    use super::super::client_tests::{WAIT_US, mixed, request, standing_over, watched};
+    use super::super::front::{Front, Tape};
+    use super::super::front_tests::{stated, step};
     use super::super::sizing::{Asked, Plan, RECORD, beside};
     use super::super::sizing_tests::{asked, small};
     use crate::storage::owner_fixture::TestPlatform;
@@ -443,7 +447,7 @@ mod deployed_tests {
                 ..small(24, &[(48, 241_011)], RECORD).unwrap()
             };
             let plan = Plan::over(&shape, &[24], 24, 8, asked)?;
-            let (helpers, stated) = (plan.storage()?.recovery.cpus, plan.stated());
+            let (helpers, stated) = (plan.storage()?.recovery.cpus, stated(&plan));
             let apart = stated.check_cpus.cpus().collect::<Vec<_>>();
             assert_eq!(stated.check_threads, apart.len());
             assert_eq!(plan.host.checks, apart, "what the endpoint is handed");
@@ -463,7 +467,7 @@ mod deployed_tests {
     fn a_tenure_s_owner_checks_bodies_on_the_threads_that_its_plan_states() {
         let (shape, residents) = mixed(4);
         let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
-        let stated = plan.stated().check_threads;
+        let stated = stated(&plan).check_threads;
         let free = CpuSet::current().unwrap().len();
         assert_eq!(stated, usize::from(free > 1), "premise: one thread");
         let mut calls = 0;
@@ -530,7 +534,7 @@ mod deployed_tests {
             let plan = Plan::over(&shape, &residents, shape.keys, 8, &asked).unwrap();
             assert_eq!(plan.host.owner, owner);
             assert!(host.lends(), "the plan's pool backs its lending");
-            let (data, shaped, stated) = (host.dataplane(), host.shaped(), plan.stated());
+            let (data, shaped, stated) = (host.dataplane(), host.shaped(), stated(&plan));
             let mut pools = data.arena.pools.iter();
             let packets = pools.find(|pool| pool.kind == PoolKind::PacketReceive);
             assert_eq!(stated.rates, Some(asked.rates));
@@ -574,7 +578,7 @@ mod deployed_tests {
                 concurrency,
                 ..shape.clone()
             };
-            Plan::over(&shape, &residents, 24, 8, &slow).map(|plan| plan.stated().places)
+            Plan::over(&shape, &residents, 24, 8, &slow).map(|plan| plan.host.places)
         };
         let share = planned(1).unwrap().client_large;
         assert_eq!(share, 4, "premise: half of eight");
@@ -582,6 +586,39 @@ mod deployed_tests {
         let why = planned(share + 1).expect_err("a load past the share");
         let named = "rates: a load of 5 passes the client's 4 places for large PUTs";
         assert_eq!(why, named);
+    }
+
+    /// The load that a record states is the limit that the front of its rows ran under. The plan has a load of 1, and at the
+    /// case's rates its client has a share of 11 places and its owner 23. 24 gets are due at once. The plan's own front keeps
+    /// one of them in flight, and a record of its rows states 1. A front that the case limits to 3 keeps three, and a record
+    /// of its rows states 3. So a record states what its front ran at, and no other count of the plan, of the client or of
+    /// the owner.
+    #[test]
+    fn a_row_states_the_flights_that_its_front_kept_and_not_the_plan_s_load() {
+        let (mut shape, residents) = mixed(4);
+        shape.concurrency = 1;
+        let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
+        let places = plan.host.places;
+        let apart = 3 < places.client_large && places.client_large < places.large;
+        assert!(apart, "premise: four counts apart: {places:?}");
+        let due = (0..24).map(|key| Row {
+            offset_us: Some(0),
+            request: request(Op::Get, key),
+        });
+        let rows: Vec<Row> = due.collect();
+        let tape = Tape::checked(&rows).unwrap();
+        standing_over(&plan, &mut |client, mut at, objects| {
+            let own = Front::tape((tape, at), objects, &plan).unwrap();
+            let other = Front::tape((tape, at), objects, &plan).unwrap();
+            for (mut front, flights) in [(own, 1_u32), (other.limited(3), 3)] {
+                assert_eq!(step(&mut front, client, at), Ok(false));
+                let ran = (client.in_flight(), plan.stated(&front).load);
+                assert_eq!(ran, (flights as usize, flights));
+                at += WAIT_US;
+                let end = &mut |_, _, _| Ok(());
+                client.turn(&mut || Some(at), end).unwrap();
+            }
+        });
     }
 }
 
@@ -613,7 +650,7 @@ mod lent_tests {
     fn a_fill_leaves_from_its_packets_where_its_record_is_longer_than_half_the_join() {
         let join = |(shape, residents): &(Shape, Vec<u64>)| {
             let plan = Plan::new(shape, residents, 12, 8).unwrap();
-            plan.stated().write_join.unwrap() as usize
+            plan.host.write_join.unwrap() as usize
         };
         let half = join(&mixed(12)) / 2;
         let lengths = [half - IO_UNIT, half].map(|bytes| (48, bytes - 48));

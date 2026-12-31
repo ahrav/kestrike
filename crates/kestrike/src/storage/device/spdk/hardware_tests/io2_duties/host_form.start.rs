@@ -316,6 +316,7 @@ mod endpoint_tests {
     use super::super::super::cell::owner::CellRig;
     use super::super::super::cell::sim::Sim;
     use super::super::super::gated::owner::BOUNDS;
+    use super::super::front_tests::stated;
     use super::super::sizing::{Places, Plan, RECORD, Stated};
     use super::super::sizing_tests::{asked, small};
     use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
@@ -388,7 +389,7 @@ mod endpoint_tests {
             client_large: 8,
             client_small: 0,
         };
-        let stated = Stated {
+        let expected = Stated {
             rates: None,
             load: 8,
             places,
@@ -404,7 +405,7 @@ mod endpoint_tests {
             open_writes: None,
             depth: 16,
         };
-        assert_eq!(plan.stated(), stated);
+        assert_eq!(stated(&plan), expected);
         let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
         let planner = Sim::shaped(&arena, plan.shape()).planner();
         assert_eq!((planner.tick, planner.table_depth), (TICK, 16));
