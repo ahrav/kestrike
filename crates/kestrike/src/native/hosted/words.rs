@@ -64,7 +64,7 @@ const TTL_MS: u32 = 3_600_000;
 const VERSION: u64 = 1;
 /// How long a step waits ahead of a request it submits again.
 const AGAIN: Duration = Duration::from_millis(1);
-/// How long the word `put` rests ahead of the new write it submits behind an attempt that did not publish.
+/// How long the word `put` rests between two attempts: ahead of the new write it submits behind an attempt that did not publish, and behind one that ended `Published` under a session the word did not read.
 const REST: Duration = Duration::from_millis(5);
 /// How long a word waits for its reply beyond its step's limit: a loaded stop's reply stands behind the release and the end record.
 const BEYOND: Duration = Duration::from_secs(60);
@@ -695,7 +695,7 @@ impl Service {
                 }
                 let (passed, pairs) = self.wrote("put", &[(object, ended)]);
                 let pairs = pairs.with("attempts", attempts);
-                // The owner's status of the latest attempt that ended `Failed`: the put fact names the last attempt's ending alone, and no status.
+                // The owner's status of the latest attempt that ended `Failed`: the put fact of a put that did not publish names its last attempt's ending alone, and no status.
                 let pairs = match refused {
                     Some(status) => pairs.with("refused", status),
                     None => pairs,

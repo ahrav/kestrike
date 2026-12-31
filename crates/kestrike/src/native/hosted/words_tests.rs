@@ -502,18 +502,8 @@ fn a_put_behind_a_relaunched_owner_is_put_again_until_it_publishes_and_the_resta
  {
     let gate: Arc<Gate> = Arc::default();
     let runtime = roomy(&gate);
-    let (handle, mut service) = (runtime.handle(), Service::default());
-    let steps = [
-        "fill --seed 7 --limit-ms 30000",
-        "put --seed 7 --cycle 3 --place 0 --limit-ms 30000",
-        "get --seed 7 --limit-ms 30000",
-        "miss --seed 7 --limit-ms 30000",
-        "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 30000",
-    ];
-    for line in steps {
-        let reply = step(&mut service, &handle, line);
-        assert!(reply.starts_with("ok "), "{line}: {reply}");
-    }
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
     let before = stated(&handle, "100.10");
     let active = handle.peer().and_then(|row| row.session.active);
     let shard = active.expect("endpoint 0 holds a session").shard;
@@ -655,18 +645,8 @@ fn the_put_word_submits_again_behind_each_ending_but_published_stopped_and_conta
 fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session() {
     let gate: Arc<Gate> = Arc::default();
     let runtime = roomy(&gate);
-    let (handle, mut service) = (runtime.handle(), Service::default());
-    let steps = [
-        "fill --seed 7 --limit-ms 30000",
-        "put --seed 7 --cycle 3 --place 0 --limit-ms 30000",
-        "get --seed 7 --limit-ms 30000",
-        "miss --seed 7 --limit-ms 30000",
-        "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 30000",
-    ];
-    for line in steps {
-        let reply = step(&mut service, &handle, line);
-        assert!(reply.starts_with("ok "), "{line}: {reply}");
-    }
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
     let before = stated(&handle, "100.10");
     // Behind the second put's reply: the relaunch, gets of a key nothing holds until the client took the successor's READY, the rest of the put's limit, and a failure armed for any further read of the rows.
     replaced_behind_the_reply(&gate, &handle, Some(Duration::from_millis(1_500)));
