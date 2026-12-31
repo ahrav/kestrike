@@ -387,8 +387,9 @@ fn laid(root: &Path, row: usize, entries: &[&str]) -> std::path::PathBuf {
     state
 }
 
-/// NO-CRASH-CYCLE, by the listing. A state directory that holds `cell-armed`, `cell-instant` or `cell-reuse` at
-/// a start's ordinal ends the case with 2 and no line, with the cell's check not run: under either arm, with a
+/// NO-CRASH-CYCLE, by the listing. A state directory that holds `cell-armed`, `cell-instant`, `cell-reuse` or
+/// `cell-ask` at a start's ordinal ends the case with 2 and no line, with the cell's check not run: under
+/// either arm, with a
 /// state's word, with a crash's word under the control arm and with none. The refusal names the record, the
 /// first kind's by its lowest ordinal, and the crash exercise's case. A listing that does not read ends the
 /// case the same way: a name under such a prefix with no ordinal, an ordinal of 0 among them, and an entry at
@@ -416,7 +417,7 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
         "cell-reading",
         "cell-trip",
     ];
-    let rows: [(&str, &[&str], Option<String>); 10] = [
+    let rows: [(&str, &[&str], Option<String>); 11] = [
         ("an armed record", &["cell-armed.1"], stands("cell-armed.1")),
         (
             "an owner's record of a hold or of an ask",
@@ -427,6 +428,11 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
             "a reuse record at a later start",
             &["cell-start.1", "cell-start.2", "cell-reuse.2"],
             stands("cell-reuse.2"),
+        ),
+        (
+            "an ask that no owner answered",
+            &["cell-start.1", "cell-ask.1"],
+            stands("cell-ask.1"),
         ),
         (
             "the first kind's lowest ordinal",
@@ -586,7 +592,7 @@ fn armed(exercise: &Exercise, arm: Option<&str>) -> Exercise {
 }
 
 /// NO-CRASH-CYCLE, over a cycle that the crash exercise's own commands left. Its `fill` was given no instant,
-/// so the cycle holds no armed record: the owner's answer to that fill's ask is its one record of a crash
+/// so the cycle holds no armed record: the fill's ask and the owner's answer to it are its records of a crash
 /// exercise. Behind the kill, with the second start serving, the command exits 2 with no line and leaves no
 /// report, with the instant unset, under the control arm and under a state's word. The composition does so
 /// too where the owner answers the read of an owed key with a miss, and the cell's check does not run, so
@@ -611,9 +617,9 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
     assert_eq!(sent, (0, String::new()), "the crash exercise's fill");
     let stands = |kind: &str| dir.join(record_name(kind, 1)).is_file();
     assert_eq!(
-        ["armed", "instant", "reuse"].map(stands),
-        [false, true, false],
-        "premise: the owner's answer to the fill's ask is the cycle's one record of a crash exercise"
+        ["armed", "instant", "reuse", "ask"].map(stands),
+        [false, true, false, true],
+        "premise: the fill's ask and the owner's answer to it are the cycle's records of a crash exercise"
     );
     let (key, _) = filled(&cycle.ledger())[0];
     let fresh = shape().arena(TestPlatform::heap(4096));
@@ -743,8 +749,8 @@ fn the_case_prints_the_cell_s_lines_to_the_byte_over_a_cycle_with_no_record_of_a
     assert_eq!((first.open, sent), (Opened::Cold, 0), "{first:?}");
     let stands = |kind: &str| dir.join(record_name(kind, 1)).exists();
     assert_eq!(
-        ["armed", "instant", "reuse"].map(stands),
-        [false; 3],
+        ["armed", "instant", "reuse", "ask"].map(stands),
+        [false; 4],
         "premise: the standing fill leaves no record of a crash exercise"
     );
     for (what, (exit, out, cell, runs)) in rows {

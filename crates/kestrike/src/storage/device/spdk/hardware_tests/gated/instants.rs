@@ -890,8 +890,9 @@ const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::
 
 /// The kinds of the records that a crash exercise leaves at a start's ordinal: the armed record of a start
 /// that was given a crash's instant or point, the record that an owner writes at such a hold and at the ask
-/// of a crash exercise's command, and the record of a `reuse`.
-const CRASH_KINDS: [&str; 3] = ["armed", "instant", "reuse"];
+/// of a crash exercise's command, the record of a `reuse`, and that command's ask itself, which stands alone
+/// where the start was cut ahead of its owner's answer.
+const CRASH_KINDS: [&str; 4] = ["armed", "instant", "reuse", "ask"];
 
 /// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`]. A record's name ends in a start's
 /// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a
