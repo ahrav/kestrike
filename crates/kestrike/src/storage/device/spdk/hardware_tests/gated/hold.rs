@@ -1630,22 +1630,12 @@ struct Behind {
 /// `refuted` is whether the regions and the writes stated ahead of a hold's write prove that the hold
 /// of the tenure `of`, armed by the regions `delta` and `payload` that the record states
 /// ([`Writes::regioned`]), did not take the write of `held`, its start and its length, as the first its
-/// state names. `ahead` holds,
-/// in the record's order, which is the order of the submits, the range of each write stated ahead of
-/// the held one with a completion's line. Only such a write is one a driver took for sure: a refused
-/// write reached no device and counts for nothing ([`Hold::passed`]), and a write's line alone does not
-/// show that a driver took it.
-///
-/// The rule is the wrapper's own. A hold armed by the record's regions is given each of those writes in
-/// its order, as the wrapper's hold is given each write a driver took: where it would have taken one
-/// ([`Hold::takes`]), that write was the one the state names, or the state's first was ahead of it,
-/// and the hold of a later write is refuted; the write then counts as the wrapper counts it
-/// ([`Hold::passed`]). So an activation record's write and a first root slot's are the first of their
-/// shape; a segment's is the tenure's first payload write; a header's is the first payload write that
-/// starts below the payload write before it; and a suffix block's is the first write of one unit in
-/// the delta region behind a payload write. A write's line with no terminal counts for nothing here,
-/// so the writes given are a part, in their order, of the writes a driver took, and each of those
-/// rules, which a write ahead of the held one in that part meets, was met by it among them all.
+/// state names. `ahead` gives each earlier write's range in submit order and whether it completed.
+/// For a kept write with no point, the wrapper asks [`Hold::takes`] before it records the write or
+/// submits it to the driver. A matching attempt therefore refutes the hold even if the record says
+/// it was refused or gives it no terminal. For a landed hold only a completed write is tested.
+/// Only a completion, whole or failed, proves that a driver accepted a submit. Only those writes
+/// advance [`Hold::passed`], which remembers the payload and root writes the later choices depend on.
 ///
 /// The held write is itself held to the regions first: a write that lies elsewhere than its state names
 /// its write under them ([`placed`]) is none a hold armed by those regions takes, whatever stands
@@ -1661,7 +1651,7 @@ struct Behind {
 pub(crate) fn refuted(
     of: &Header,
     (delta, payload): (u64, u64),
-    ahead: &[(u64, u32)],
+    ahead: impl Iterator<Item = ((u64, u32), bool)>,
     held: (u64, u32),
 ) -> bool {
     let instant = of.instant;
@@ -1669,15 +1659,19 @@ pub(crate) fn refuted(
         return true;
     }
     if instant == Instant::RootSlotLanded {
-        let slots = (ahead.iter()).filter(|range| shaped(instant, **range) && range.1 == held.1);
-        let mut starts = slots.map(|(start, _)| *start);
+        let mut starts = ahead.filter_map(|(range, completed)| {
+            (completed && range.1 == held.1 && shaped(instant, range)).then_some(range.0)
+        });
         let first = starts.next();
         return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
     let mut hold = Hold::replaying(of, (delta, payload), None);
-    ahead.iter().enumerate().any(|(number, range)| {
-        let named = hold.takes(*range);
-        hold.passed(number as u64, *range);
+    let kept = instant.keeps() && Instant::ALL.contains(&instant);
+    ahead.enumerate().any(|(number, (range, completed))| {
+        let named = (kept || completed) && hold.takes(range);
+        if completed {
+            hold.passed(number as u64, range);
+        }
         named
     })
 }

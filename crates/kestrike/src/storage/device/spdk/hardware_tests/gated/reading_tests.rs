@@ -430,6 +430,38 @@ fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
     assert_eq!(replayed(&record(&[])), Ok((header(1), Vec::new(), 0)));
 }
 
+#[test]
+fn an_unsent_completion_opens_its_unqualified_piece_and_the_next_write_still_settles() {
+    let last = piece(3);
+    let mut lines = [
+        write(0, 0, &[1; 512]),
+        completed(0, true),
+        write(1, 0, &[2; 512]),
+        json!({ "completed": 1, "status": { "unsent": true }, "ok": false }),
+        write(2, UNIT, &last),
+        completed(2, true),
+    ];
+    // A failed 512-byte rewrite opens the previously settled piece. A refusal would leave it
+    // settled; an unterminated rewrite would leave both images in the comparison.
+    assert_eq!(
+        replayed(&record(&lines)),
+        Ok((header(1), vec![settled_as(2, UNIT, &last)], 1))
+    );
+    for (status, ok) in [
+        (json!({ "unsent": true }), true),
+        (json!({ "unsent": false }), false),
+        (json!({ "unsent": true, "nvme": 2 }), false),
+    ] {
+        lines[3] = json!({ "completed": 1, "status": status, "ok": ok });
+        assert_eq!(
+            replayed(&record(&lines)).unwrap_err(),
+            "line 6 of cell-writes is no line of the record",
+            "{}",
+            lines[3]
+        );
+    }
+}
+
 /// A whole line that is no line of the record's table refuses the replay, and so does a line that states a
 /// write out of the tenure's numbering or a second fate of one write, and a completion whose `ok` is not what
 /// its status states for its write's length. A first line that is no header does too.
@@ -9946,6 +9978,11 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
             vec![completed(1, false)],
             false,
         ),
+        (
+            "a write whose remainder the driver withheld",
+            vec![json!({ "completed": 1, "status": { "unsent": true }, "ok": false })],
+            false,
+        ),
         ("a write the driver refused", vec![refused(1)], true),
         ("a write with no terminal", Vec::new(), true),
     ];
@@ -10037,6 +10074,62 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
     );
     assert_eq!(stated["instant"], json!(landed.name()), "under its instant");
     assert_eq!((tenure.trip.start, tenure.handed), (held_at, vec![1, 0, 0]));
+}
+
+#[test]
+fn a_kept_hold_refuses_an_earlier_matching_write_even_without_a_completion() {
+    use Instant::{ActivationWrite, HeaderWrite, RootSlotWrite, SegmentWrite, SuffixWrite};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let regions = (21 * UNIT, 32 * UNIT);
+    // Units of the accepted predecessor (if needed), held write, matching and nonmatching attempts.
+    for (instant, prior, held, matching, other) in [
+        (ActivationWrite, None, 8, 8, 0),
+        (RootSlotWrite, None, 1, 0, 8),
+        (SegmentWrite, None, 40, 44, 24),
+        (HeaderWrite, Some(40), 32, 36, 44),
+        (SuffixWrite, Some(40), 22, 24, 20),
+    ] {
+        let number = u64::from(prior.is_some());
+        for (at, allowed) in [(matching, false), (other, true)] {
+            for terminal in [
+                None,
+                Some(refused(number)),
+                Some(completed(number, false)),
+                Some(json!({ "completed": number, "status": { "unsent": true }, "ok": false })),
+            ] {
+                let mut lines = Vec::new();
+                if let Some(unit) = prior {
+                    lines.extend([write(0, unit * UNIT, &piece(1)), completed(0, true)]);
+                }
+                lines.push(write(number, at * UNIT, &piece(2)));
+                lines.extend(terminal.iter().cloned());
+                held_within(
+                    dir,
+                    instant,
+                    record_under(regions, &lines),
+                    (held * UNIT, &piece(3), &piece(4)),
+                );
+                let trip = reading::record(dir, &start(2), u64::MAX)
+                    .and_then(|replay| reading::tripped(dir, &replay));
+                if allowed {
+                    let trip = trip.unwrap().expect("the matching trip record");
+                    assert_eq!(
+                        (trip.of.instant, trip.start, trip.kept),
+                        (instant, held * UNIT, true)
+                    );
+                } else {
+                    let why = trip.unwrap_err();
+                    assert!(
+                        why.contains("would have kept an earlier write"),
+                        "{instant:?}, {at}, {terminal:?}: {why}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The rows of the replay's rule, state by state, over records that state the regions their holds were
@@ -10188,6 +10281,18 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
             Instant::HeaderLanded,
             [done(0, 36), done(1, 40)].concat(),
             36,
+            true,
+        ),
+        (
+            "a refused payload write does not make the next one a header",
+            Instant::HeaderWrite,
+            [
+                done(0, 36),
+                vec![write(1, 44 * UNIT, &piece(1)), refused(1)],
+                done(2, 40),
+            ]
+            .concat(),
+            32,
             true,
         ),
         (
@@ -11232,12 +11337,12 @@ fn held_within(
 /// neither image for the plan and as it stood for the unit. Each reads `check:held-unit` by its one read.
 /// A landed write of four pieces takes four reads, and passes where they give the write's bytes. A report
 /// whose two lists state other reads of one piece is none of a reading's, and reads `check:reading`.
-/// The landed write over a settled piece is a header's: a payload write behind the piece completed
-/// ahead of it, and the held write starts below that one.
+/// Both holds over an earlier write are headers: a payload write at a higher address completed
+/// before each hold. For the kept header, the earlier write at its address failed over fresh space.
 #[test]
 fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read() {
     let (at, old, new) = (FILL, piece(5), piece(7));
-    let (landed, kept) = (Instant::SegmentLanded, Instant::SegmentWrite);
+    let (landed, kept) = (Instant::SegmentLanded, Instant::HeaderWrite);
     let (header, above) = (Instant::HeaderLanded, piece(8));
     let fresh = vec![write(1, at, &new)];
     let over = vec![
@@ -11247,7 +11352,12 @@ fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read
         completed(2, true),
         write(3, at, &new),
     ];
-    let open = vec![write(1, at, &piece(9))];
+    let open = vec![
+        write(1, at, &piece(9)),
+        completed(1, false),
+        write(2, at + UNIT, &above),
+        completed(2, true),
+    ];
     let rows = [
         ("a landed write to fresh space", landed, fresh, &new, &old),
         (

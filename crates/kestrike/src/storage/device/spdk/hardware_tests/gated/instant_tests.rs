@@ -63,6 +63,20 @@ fn the_nine_states_parse_from_their_names_and_from_no_other_word() {
     }
 }
 
+#[test]
+fn the_usage_and_the_writes_record_table_list_each_completion_status() {
+    let row = include_str!("guide.md")
+        .lines()
+        .find(|line| line.starts_with('|') && line.contains("`completed`"))
+        .expect("the completed line in the writes record table");
+    for text in [WORDS, row] {
+        for form in [r#"{"nvme": n}"#, r#"{"kernel": n}"#, r#"{"unsent": true}"#] {
+            assert!(text.contains(form), "missing {form}");
+        }
+        assert!(text.contains("failed completion"));
+    }
+}
+
 fn words<'w>(arm: Option<&'w str>, instant: Option<&'w str>) -> impl Fn(&str) -> Option<OsString> {
     move |name: &str| match name {
         "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
