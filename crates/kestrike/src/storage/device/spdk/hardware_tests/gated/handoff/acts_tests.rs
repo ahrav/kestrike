@@ -7,18 +7,20 @@ use super::super::super::cell::ledger::Book;
 use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::owner::Opened;
+use super::super::commands::counted;
 use super::super::commands_tests::{SPAN, remote};
 use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Hosting, fill, tenure_as, untouched};
 use super::super::instants::Given;
 use super::super::owner::{REPORT_PERIOD_US, WINDOW_US};
-use super::super::owner_tests::{Doubled, rig, shape, shard_record};
+use super::super::owner_tests::{Doubled, rig, shape, shard_record, widened};
 use super::super::successor;
 use super::acts::{Acts, standby};
+use super::limits::limits_of;
 use super::tenure::{arming, standing};
 use crate::bind::OwnerLock;
 use crate::failover::bounds::Bounds;
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{ShardRecord, StatedLimits, VolumeRecord};
 use crate::host::lane::PASS_HOOK;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
@@ -44,6 +46,21 @@ pub(super) fn stored(lock: &OwnerLock) -> Result<ShardRecord, String> {
     Ok(*read.map_err(|error| format!("{error:?}"))?.value())
 }
 
+/// The limits that the second host's enrolled pair states in the store of `lock`.
+pub(super) fn enrolled(lock: &OwnerLock) -> Option<StatedLimits> {
+    let active = stored(lock).unwrap().active;
+    let (mut client, _) = crate::soak::store::reconciler_client(lock).unwrap();
+    let read = client.read::<VolumeRecord>(Key::Volume(active)).unwrap();
+    read.value().stated(successor::host())
+}
+
+/// The limits of a second host that starts with the words of `cycle`, as the case's owners are sized.
+pub(super) fn limits(cycle: &Cycle) -> StatedLimits {
+    let refills = Given::default().refills(&cycle.acts).unwrap();
+    let pattern = counted(&cycle.acts).refilling(refills).unwrap();
+    limits_of(&widened(&shape()), pattern).unwrap()
+}
+
 fn bounds() -> Bounds {
     Bounds::new(8, 1, WINDOW_US, 1_000_000, REPORT_PERIOD_US, 0).unwrap()
 }
@@ -65,7 +82,7 @@ fn the_owner_serves_and_publishes_on_behind_the_four_acts_that_name_its_standby(
         let bound = crate::failover::fresh::tests::local_record();
         let standby = standby(&bound.binding().volume, STANDBY).unwrap();
         let (acts, before) = (
-            RefCell::new(Acts::of(standby, bounds())),
+            RefCell::new(Acts::of(standby, limits(&cycle), bounds())),
             Cell::new(None::<ShardRecord>),
         );
         let capture = |record: ShardRecord| record.checkpoint.map(|named| named.capture);
@@ -113,7 +130,7 @@ fn the_owner_serves_and_publishes_on_behind_the_four_acts_that_name_its_standby(
             threaded,
             ..Hosting::OWN
         };
-        let _armed = arming(cycle.base(), 1);
+        let _armed = arming(cycle.base(), 1, limits(&cycle));
         PASS_HOOK.set(None);
         let rigs = (&mut rig, &mut doubled);
         let (tenured, (), _) =

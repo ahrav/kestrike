@@ -3945,10 +3945,12 @@ no case here does.
 
 The exercise `planned-handoff` runs on two hosts, A and B, over one volume that is attached to both from the cycle's
 begin. A serves and fills. `handoff` asks A's owner for the cache's own transfer to B, and the owner then ends by
-itself. B starts over a copy of A's store, and its `check` holds it to exactly what A held. Six cases of
-`storage::device::spdk::hardware_tests::gated::commands` serve the exercise, each started as the gated cases are:
-`handoff_start`, which runs `handoff_owner` as its unit, `handoff`, `handoff_successor`, which runs
-`handoff_successor_owner` as its unit, and `handoff_check`. Two more, `handoff_resolve` and `handoff_stop`, exit 2.
+itself. B starts over a copy of A's store, and its `check` holds it to exactly what A held. The exercise
+`planned-handoff-refused` gives the transfer's store write a fault ([its section](#a-refused-or-an-unanswered-transfer)).
+Eight cases of `storage::device::spdk::hardware_tests::gated::commands` serve the two, each started as the gated cases
+are: `handoff_start`, which runs `handoff_owner` as its unit, `handoff`, `handoff_successor`, which runs
+`handoff_successor_owner` as its unit, `handoff_check`, and for the second exercise alone `handoff_resolve` and
+`handoff_stop`.
 
 ### A cycle of the exercise
 
@@ -3958,13 +3960,13 @@ refuses A there.
 
 | Step | Host | Act |
 | --- | --- | --- |
-| `wipe` | A, B | the caller gives each host a new empty state directory and wipes the volume's cell; then `prepare` on A and `successor_prepare` on B |
+| `wipe` | A, B | the caller gives each host a new empty state directory and wipes the volume's cell; then `prepare` on A and, in the event arm alone, `successor_prepare` on B |
 | `start` | A | `handoff_start` |
 | `fill` | A | the gated `fill`, with no instant |
 | `!handoff` | A | `handoff` |
 | `!successor` | A, then B | the caller copies A's `soak-store` as [The successor's cases](#the-successors-cases) states, behind A's end, and B runs `handoff_successor` |
 | `check` | A, then B | the caller copies A's `cell-open.<n>`, `ledger` and `cell-handoff.<n>` into a directory of their own on B, outside B's state directory, and B runs `handoff_check` |
-| `stop` | B, then A | the cell's `stop` |
+| `stop` | B, then A | the cell's `stop`; in the sibling B's state directory is still empty, and its `stop` ends 0 |
 
 `handoff_start`, `handoff_successor` and their two owners take the gated `start`'s variables, and exit 2 where
 `KESTRIKE_CELL_TAKEOVER`, `KESTRIKE_CELL_INSTANT` or `KESTRIKE_CELL_POINT` has a value. A's owner starts no elective
@@ -3989,8 +3991,8 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   names. B's owner refuses with the code `carried`, ahead of every device step, a store that names no transfer of its own
   checkpoint's tenure to B, a store of another volume and one that enrolls no pair of B's instance. It leaves
   `cell-successor.<ordinal>` with `start` as `handoff`, the copy's files with their digests, and the former's instance
-  and session. B lists those files behind the opening of its store client, which removes a leftover staging name: such a
-  name in A's list ends the cycle with no result.
+  and session. B lists those files behind the opening of its store client. Where that opening removes a leftover staging
+  name that A's list holds, the two lists differ and the cycle gives no result.
 - **`handoff_check`** under the event arm runs on B. It takes the copied `cell-open.<n>` in `KESTRIKE_CELL_PEER_OPEN` and
   the copied ledger in `KESTRIKE_CELL_PEER_LEDGER`, and finds the record of the handoff beside the first. It exits 2
   without them, and for a value in `KESTRIKE_CELL_EVENT` or `KESTRIKE_CELL_BOUNDARY`. It exits 2 as well where the three
@@ -4008,13 +4010,56 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   and `check:late-row` for a row of A behind the boundary. The report `cell-check.<ordinal>` holds that result, `inside`,
   the count of rows up to the boundary, and `membership`, which lists the keys that broke each rule.
 
+### A refused or an unanswered transfer
+
+The exercise `planned-handoff-refused` runs the same first steps. `handoff` then takes one of two words in
+`KESTRIKE_CELL_TRANSFER`, each a fault that the test build's store client gives the transfer's own store write and no
+other. Behind either the owner has withdrawn and its unit ends with status 1, so a further step starts both hosts, and
+`resolve` says ahead of it which of them has to serve.
+
+| Word | The store | A's end record | The shard record | Who serves |
+| --- | --- | --- | --- | --- |
+| `transfer-refused` | refuses the write | `Exit::Rerun(Planned)` | A at its attempt, with B as its standby | A, in a new start |
+| `transfer-unknown` | commits the write and gives no answer | `Exit::Deposed` | B at the next attempt, with no standby | B |
+
+| Step | Host | Act |
+| --- | --- | --- |
+| `wipe`, `start`, `fill` | A, B | as above |
+| `!handoff` | A | `handoff` with the word |
+| `!resolve` | A, then B | the caller copies A's `soak-store` to B behind A's end, and B runs `handoff_resolve` |
+| `!start` | A, B | `handoff_start` on A and `handoff_successor` on B |
+| `check` | the owner that `resolve` named | on A `handoff_check` with no peer; on B as above, behind the copy of A's three records |
+| `stop` | B, then A | `handoff_stop` |
+
+The sibling skips the three marked steps, since B then holds no store to resolve, and its `check` runs on A as above.
+
+- **`handoff`** with a word exits 0 where all of this stands: the record `cell-handoff-fault.<ordinal>`, which the lane's
+  thread wrote right ahead of the transfer's store write, the word's cause in A's end record, A's unit gone and the word's
+  shard record. `outcome` is the word. Any other end is exit 1 with no line, a transfer that landed or never left among
+  them.
+- **`handoff_resolve`** reads the shard record of B's copy under the state directory's lock and starts nothing. It exits 0
+  behind one line `RESOLVE` with the `owner` as a host number, 1 for A and 2 for B, its `instance`, the `generation`, the
+  `attempts` and the former's `session`, and leaves the same in `cell-handoff-resolved.<n>`, `n` being B's next start. It
+  takes no word of the fault, so its answer is the record's alone. A shard record that neither a landed nor a refused
+  transfer leaves names nobody, and that is exit 1.
+- **The two starts.** The start of the host that does not own has to be refused as waiting, A with `Recovery::Waits` and B
+  with `Exit::Stopped`, and issues no reservation command. It then exits 0 behind its `OPEN` line. It exits 1 where it
+  serves or is refused with another code. A knows its part by the record of the fault, and B by the record of `resolve`.
+  The other host's start is held to its own open as every gated start.
+- **`handoff_check`** on A behind a fault takes no peer under the event arm. It judges A by its own ledger up to the
+  boundary, and `check:late-row` names a row behind it.
+- **`handoff_stop`** is the cell's `stop`. The cell's exits 1 behind a refused start. This one exits 0 there, where that
+  refusal is the one above, the device was handed back and no mark of an unproven stop stands.
+
 ### What decides the result
 
 The check's rule stands in `handoff/check.rs` and `handoff/membership.rs`. It reads records that `handoff/records.rs` and
 `handoff/standby.rs` define. The boundary comes from `handoff/commands.rs`. The former's side is `handoff/tenure.rs` and
-`handoff/acts.rs`, with the lines of `owner.rs`, `successor.rs` and `commands.rs` that call them. The pattern, the ledger,
-the open record and the owner's answers are read by `ledger.rs`, `pattern.rs`, `rules.rs`, `exercise.rs`, `ops.rs`,
-`channel.rs` and `commands.rs` of `cell`.
+`handoff/acts.rs`, with the lines of `owner.rs`, `successor.rs` and `commands.rs` that call them. The limits that B's pair
+states, which A's owner compares with its own ahead of a transfer, come from `handoff/limits.rs`. In the second exercise
+`handoff/faults.rs` gives the fault and `handoff/resolve.rs` names the owner and judges the two starts. The pattern, the
+ledger, the open record and the owner's answers are read by `ledger.rs`, `pattern.rs`, `rules.rs`, `exercise.rs`,
+`ops.rs`, `channel.rs` and `commands.rs` of `cell`.
 
 ### What a cycle does not show
 
@@ -4026,3 +4071,8 @@ for what the definition's `shows` states, and for no production command, no prod
 Three more bounds hold. The four acts are played inside the owner's process, one behind the other, and by no zone loop.
 B is attached ahead of its attach record, where the product orders the attach behind that record. And A reads no listing
 of the provider while it serves.
+
+The limit of `planned-handoff-refused` opens: "The refusal and the unknown outcome are scripted faults of the test build
+store client on the transfer write; no refusal or timeout of a production store is produced. The store is the carried file
+store, as in the exercise planned-handoff." Its two starts run over two copies of one store, so the cycle shows which host
+each copy lets serve, and no race of the two for one store.

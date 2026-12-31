@@ -459,6 +459,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 true => Ok(()),
                 false => admits_transfer(client, read.value(), target, own.as_ref()),
             };
+            #[cfg(test)]
+            let enrolled = enrolled.inspect(|()| reached(|| Some(Point::TransferSubmitted)));
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
             Done::Transfer { gate, transferred }
@@ -483,7 +485,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A point of a capture pass, or of its Publish on the lane, that a test build's hook is told of.
+/// A point of a capture pass, of its Publish on the lane or of a transfer there, that a test build's hook is told of.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
@@ -500,6 +502,8 @@ pub(crate) enum Point {
     PublishSubmitted,
     /// The Publish's store write returned the committed record, which names this checkpoint.
     PublishCommitted(crate::failover::records::NamedCheckpoint),
+    /// The lane read the target's enrollment for a transfer, whose store write is not made.
+    TransferSubmitted,
 }
 
 /// The hook of the pass takes the pass's point, `None` between two of them, and the checkpoint of this tenure that

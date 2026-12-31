@@ -63,7 +63,7 @@ mod release;
 mod release_tests;
 mod run_lines;
 #[cfg(test)]
-mod scripted;
+pub(crate) mod scripted;
 #[cfg(test)]
 mod second_failure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

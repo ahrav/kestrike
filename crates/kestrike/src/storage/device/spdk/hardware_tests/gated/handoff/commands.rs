@@ -2,14 +2,15 @@
 //! units' cases run.
 //!
 //! `handoff` runs on the first host behind the `fill`. It exits 0 behind its line once the transfer landed and the former's
-//! unit is gone, so the store can then be carried to the second host with no writer left. It exits 2 for a word it cannot
-//! take and for a state directory or a last start that it refuses. It exits 1 with no line where that state does not come
-//! inside its limit, where the owner refused the ask or ended otherwise, and where the ledger has another writer.
+//! unit is gone, so the store can then be carried to the second host with no writer left. Where it was given a fault for the
+//! transfer's store write, it does so once that fault was taken and the former ended with the fault's own cause
+//! ([`super::faults`]). It exits 2 for a word it cannot take and for a state directory or a last start that it refuses. It
+//! exits 1 with no line where that state does not come inside its limit, where the owner refused the ask or ended
+//! otherwise, and where the ledger has another writer.
 //!
 //! LEDGER-HELD: `handoff` reads the ledger's last row under the ledger's lock and holds the lock until it has published
 //! the record of the handoff for the second time, ahead of its line. So the row is the last act that the former
-//! acknowledged ahead of the request, and no `fill` adds one ahead of the withdrawal: a `fill` that runs meanwhile is
-//! refused the ledger with the ledger's own word.
+//! acknowledged ahead of the request, and no `fill` adds one ahead of the withdrawal.
 
 use std::io::Write;
 use std::path::Path;
@@ -19,7 +20,9 @@ use serde_json::json;
 
 use super::super::super::cell::binding::{Host, OwnerLock};
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, pinned, told};
-use super::super::super::cell::exercise::{Exercise, ending, record_name, reserved};
+use super::super::super::cell::exercise::{
+    Exercise, ended, ending, last_start, record_name, reserved,
+};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::Book;
 use super::super::super::cell::measure::{clock_us, inside, tagged};
@@ -31,9 +34,11 @@ use super::super::crash::{ASK_AGAIN, Timing, window};
 use super::super::instants::{INSTANT, POINT, line, recorded};
 use super::super::successor::Succeeding;
 use super::super::takeover::TAKEOVER;
-use super::records::{ASK, Ask, HANDOFF, Handoff, Of, Row, files, transferred};
-use super::standby;
+use super::faults::{Instant, TAKEN, Taken};
+use super::records::{ASK, Ask, HANDOFF, Handoff, Of, Row, files, stands};
+pub(in super::super) use super::resolve::{resolve_command, stop_command};
 use super::tenure::arming;
+use super::{limits, resolve, standby};
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::ShardRecord;
 use crate::storage::store::Key;
@@ -51,7 +56,7 @@ const SUCCESSOR_CASE: &str =
 /// How a command ends short of its line: the exit and the reason.
 pub(super) type Cut = (i32, String);
 
-fn unmet(why: String) -> Cut {
+pub(super) fn unmet(why: String) -> Cut {
     (1, why)
 }
 
@@ -68,7 +73,8 @@ pub(super) fn exited(ran: Result<(), Cut>) -> i32 {
 }
 
 /// What `handoff` reads of the host beside the state directory, the cycle's units and the shard record of the store once
-/// no owner holds it, and what it runs behind each look for the owner's record, which is told whether one stood.
+/// no owner holds it, and what it runs behind each look of its wait for the owner's record, which is told whether one
+/// stood. The last read, behind the unit's end, tells it nothing.
 pub(super) type Seams<'s> = (
     &'s mut dyn Units,
     &'s dyn Fn(&Path) -> Result<ShardRecord, String>,
@@ -85,10 +91,13 @@ fn stored(dir: &Path) -> Result<ShardRecord, String> {
         .map_err(|error| format!("the shard record: {error:?}"))
 }
 
+/// The state directory's owner, the standby's instance, and the fault of the transfer's write where one is given.
+pub(super) type By<'b> = (u32, &'b str, Option<Instant>);
+
 /// `asked` asks the owner of the cycle's last start for the transfer to the instance `standby` and waits for its landing.
 fn asked(
     exercise: &Exercise,
-    (owner, standby): (u32, &str),
+    (owner, standby, transfer): By<'_>,
     (units, store, looked): Seams<'_>,
     (clock, pause): Timing<'_>,
 ) -> Result<String, Cut> {
@@ -120,6 +129,7 @@ fn asked(
         standby: standby.to_owned(),
         boundary: Row::from(last),
         limit_us: u32::try_from(limit).unwrap_or(u32::MAX),
+        transfer,
     };
     let name = record_name(ASK, ordinal);
     state::publish(dir, &name, line(&ask).as_bytes())
@@ -134,16 +144,24 @@ fn asked(
         }
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
         let end = ending(dir, ordinal, base).map_err(unmet)?;
+        let caused = ended(dir, ordinal, base).map_err(unmet)?;
+        let caused = caused.and_then(|(cause, _)| cause);
+        let own = match transfer {
+            None => end == Some((0, true)),
+            Some(fault) => caused.as_deref() == Some(fault.cause()),
+        };
         if !inside(clock(), limit_us) {
             return Err(unmet(format!(
                 "start {ordinal} was not seen ended behind its transfer inside the limit"
             )));
         }
         match end {
-            Some((0, _)) if live.is_empty() => break,
-            Some((_, false)) => {
+            Some(_) if own && live.is_empty() => break,
+            // A clean end that is not final yet reads as status 1.
+            Some(end) if !own && end != (1, true) => {
+                let caused = caused.unwrap_or_else(|| format!("status {}", end.0));
                 return Err(unmet(format!(
-                    "start {ordinal} ended by no landed transfer"
+                    "start {ordinal} ended by another road than its transfer's: {caused}"
                 )));
             }
             _ => pause(ASK_AGAIN),
@@ -158,14 +176,24 @@ fn asked(
     let mut answer = answered
         .filter(same)
         .ok_or_else(|| unmet(format!("start {ordinal} ended with no request of this ask")))?;
+    if let Some(transfer) = transfer {
+        let taken = recorded::<Taken>(dir, TAKEN, ordinal, base).map_err(unmet)?;
+        let of = ask.of.clone();
+        if taken != Some(Taken { of, transfer }) {
+            return Err(unmet(format!(
+                "start {ordinal} took no {}",
+                transfer.word()
+            )));
+        }
+    }
     let record = store(dir).map_err(unmet)?;
-    transferred(&record, session).map_err(unmet)?;
+    stands(&record, session, transfer != Some(Instant::Refused)).map_err(unmet)?;
     answer.store = Some(files(dir).map_err(unmet)?);
     let name = record_name(HANDOFF, ordinal);
     state::publish(dir, &name, line(&answer).as_bytes())
         .map_err(|error| unmet(format!("{name}: {:?}", error.kind())))?;
     let line = json!({
-        "outcome": "landed",
+        "outcome": transfer.map_or("landed", Instant::word),
         "ordinal": ordinal,
         "session": session,
         "standby": answer.standby,
@@ -181,7 +209,7 @@ fn asked(
 /// `transfer` runs [`asked`] for the state directory of `owner` and prints its line.
 pub(super) fn transfer(
     exercise: &Exercise,
-    by: (u32, &str),
+    by: By<'_>,
     seams: Seams<'_>,
     timing: Timing<'_>,
     out: &mut impl Write,
@@ -199,9 +227,9 @@ pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
         let rule = "an instance ID, i- and 8 or 17 lowercase hexadecimal digits";
         let formed = InstanceId::new(&standby).is_some();
         Reader::held(STANDBY, &standby, rule, formed)?;
-        Ok((exercise, standby))
+        Ok((exercise, standby, Instant::read(&Reader(var))?))
     });
-    let (exercise, standby) = match read {
+    let (exercise, standby, fault) = match read {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
@@ -210,7 +238,8 @@ pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
         std::thread::sleep(pause)
     });
     let seams: Seams<'_> = (&mut units, &stored, &|_| ());
-    transfer(&exercise, (0, &standby), seams, timing, &mut Printed)
+    let by = (0, standby.as_str(), fault);
+    transfer(&exercise, by, seams, timing, &mut Printed)
 }
 
 /// `alone` refuses a word that arms another exercise's hold or disk beside a handoff: each takes the owner's pass or its
@@ -229,7 +258,8 @@ pub(super) fn alone(var: Var<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts the gated owner of either host, whose unit runs the ignored case `case`.
+/// Starts the gated owner of either host, whose unit runs the ignored case `case`. Behind a refused or an unanswered
+/// transfer the start of the host that does not own has to be refused ([`resolve::judged`]).
 fn start_of(var: Var<'_>, case: &'static str) -> i32 {
     if let Err(why) = alone(var) {
         return usage(&why);
@@ -241,12 +271,21 @@ fn start_of(var: Var<'_>, case: &'static str) -> i32 {
             caller,
             units,
             |exercise, held, manifest, units, binder, workload_sha256| {
+                let base = Base {
+                    state: pinned(held),
+                    ..exercise.base.clone()
+                };
+                let before = match last_start(&base.state) {
+                    Ok(before) => before,
+                    Err(error) => return usage(&format!("the start history: {:?}", error.kind())),
+                };
                 let binder = Succeeding {
                     inner: binder,
                     case,
                     passed: Vec::new(),
                 };
-                launch(exercise, held, manifest, units, &binder, workload_sha256)
+                let exit = launch(exercise, held, manifest, units, &binder, workload_sha256);
+                resolve::judged(exit, &base, before)
             },
         )
     })
@@ -260,15 +299,6 @@ pub(in super::super) fn successor_command(var: Var<'_>) -> i32 {
     start_of(var, SUCCESSOR_CASE)
 }
 
-/// The two commands that only the exercise of a refused handoff takes. No build of this module runs that exercise.
-pub(in super::super) fn resolve_command(_: Var<'_>) -> i32 {
-    usage("handoff_resolve: this build runs no planned-handoff-refused")
-}
-
-pub(in super::super) fn stop_command(_: Var<'_>) -> i32 {
-    usage("handoff_stop: this build runs no planned-handoff-refused")
-}
-
 /// The first host's owner, which takes a handoff's ask.
 pub(in super::super) fn owner_command(var: Var<'_>) -> i32 {
     let read = alone(var).and_then(|()| Exercise::read(var));
@@ -277,7 +307,11 @@ pub(in super::super) fn owner_command(var: Var<'_>) -> i32 {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
-    let _armed = arming(&exercise.base, ordinal);
+    let limits = match limits::stated(&exercise) {
+        Ok(limits) => limits,
+        Err(why) => return usage(&why),
+    };
+    let _armed = arming(&exercise.base, ordinal, limits);
     gated::owner_of(var, &gated::ebs)
 }
 

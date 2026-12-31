@@ -1,6 +1,8 @@
-//! The second host's start behind a landed handoff: what it holds the carried store to ahead of its tenure, and the record
-//! `cell-successor.<ordinal>` that it leaves. The start is the product's restart of the host that the shard record names.
-//! It takes nothing over: no mark, no nomination and no fence of a predecessor stand behind it.
+//! The second host's start behind a handoff: what it holds the carried store to ahead of its tenure, and the record
+//! `cell-successor.<ordinal>` that it leaves. Behind a landed transfer the start is the product's restart of the host that
+//! the shard record names. Behind a refused one the record names this host the standby, and the start waits as the
+//! product's named standby does until the gated owner ends that wait with a refused open. It takes nothing over: no mark,
+//! no nomination and no fence of a predecessor stand behind it.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -14,7 +16,7 @@ use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Opening;
 use super::super::instants::{line, recorded};
 use super::super::successor::{self, CARRIED, Stated, Taking};
-use super::records::{File, files, transferred};
+use super::records::{File, files, stands};
 use crate::failover::poll::Holder;
 use crate::failover::records::{AttachmentEvent, ShardRecord, VolumeRecord};
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
@@ -66,8 +68,9 @@ pub(super) fn taking() -> Taking {
 
 impl Standing {
     /// `admitted` holds the carried store in the state directory `dir` to a landed transfer to `holder`: the shard record
-    /// is one ([`transferred`]) of the tenure that its checkpoint names, over the bound volume, whose record binds the
-    /// holder's instance to a live attach and enrolls the pair that this host issues as.
+    /// is one ([`stands`]) of the tenure that its checkpoint names, over the bound volume, whose record binds the
+    /// holder's instance to a live attach and enrolls the pair that this host issues as. A store of a refused transfer is
+    /// admitted to the wait of a named standby, and names no former.
     ///
     /// # Errors
     ///
@@ -80,7 +83,10 @@ impl Standing {
     ) -> Result<(), String> {
         self.carried.replace(files(dir)?);
         let checkpoint = record.checkpoint.ok_or("the store names no checkpoint")?;
-        transferred(record, checkpoint.session)?;
+        if stands(record, checkpoint.session, false).is_ok() {
+            return Ok(());
+        }
+        stands(record, checkpoint.session, true)?;
         if record.active != holder.volume {
             return Err("the shard record names another volume than the bound one".to_owned());
         }

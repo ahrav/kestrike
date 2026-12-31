@@ -18,7 +18,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate, enroll_standby};
 use crate::failover::record::Binding as Bound;
-use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
+use crate::failover::records::{ERA, Host, ShardRecord, StatedLimits, VolumeId};
 use crate::failover::retire::Target;
 use crate::failover::standbys::{Population, Slot, Zone};
 use crate::storage::store::Key;
@@ -44,6 +44,7 @@ pub(super) fn standby(volume: &str, instance: &str) -> Option<Holder> {
 /// How far the acts have come: `played` counts those that committed, and `tries` the tries of each.
 pub(super) struct Acts {
     standby: Holder,
+    limits: StatedLimits,
     bounds: Bounds,
     slot: Option<Slot>,
     played: usize,
@@ -51,9 +52,10 @@ pub(super) struct Acts {
 }
 
 impl Acts {
-    pub(super) fn of(standby: Holder, bounds: Bounds) -> Self {
+    pub(super) fn of(standby: Holder, limits: StatedLimits, bounds: Bounds) -> Self {
         Self {
             standby,
+            limits,
             bounds,
             slot: None,
             played: 0,
@@ -100,8 +102,8 @@ impl Acts {
                 let record = (pair.key == key).then(|| authority::record(bound, pair));
                 record.ok_or(AdmissionError::Key)
             };
-            let bounds = &self.bounds;
-            let enrolled = enroll_standby(&gate, shard, holder, bounds, &mut client, persisted);
+            let (stating, bounds) = ((holder, self.limits), &self.bounds);
+            let enrolled = enroll_standby(&gate, shard, stating, bounds, &mut client, persisted);
             return enrolled.map(drop).map_err(|why| format!("{why:?}"));
         }
         let mut steps = Reconciler::new(client);

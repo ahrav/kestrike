@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::super::super::cell::commands::own_euid;
 use super::super::super::cell::exercise::{
-    Ended, Exercise, caused_end_record, end_record, ending, opening, record_name,
+    Ended, Exercise, caused_end_record, end_record, ending, last_start, opening, record_name,
 };
 use super::super::super::cell::inputs::Reader;
 use super::super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
@@ -31,14 +31,17 @@ use super::super::owner::Tenured;
 use super::super::owner_tests::{Doubled, rig, shape, shard_record};
 use super::super::successor;
 use super::super::successor_tests::{copied, laid};
-use super::acts_tests::{STANDBY, stored, waits};
+use super::acts_tests::{self, STANDBY, enrolled, stored, waits};
 use super::check::{Connect, check, remote, unfilled, worded};
 use super::commands::{Seams, alone, transfer};
+use super::faults::Instant;
+use super::limits;
 use super::records::{ASK, HANDOFF, Handoff, Row};
+use super::resolve::resolved;
 use super::standby;
 use super::tenure::{arming, next_start, requests, standing, turned, withdrew};
-use crate::failover::records::ShardRecord;
-use crate::host::lane::{PASS_HOOK, PassHook};
+use crate::failover::records::{NamedCheckpoint, ShardRecord};
+use crate::host::lane::{PASS_HOOK, PassHook, Point};
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -87,15 +90,15 @@ fn ledger(exercise: &Exercise) -> Ledger {
 
 /// What the first host's part left. `sibling` is what `check` answered while this host still served, and `beside` the
 /// ledger's own refusal of a second writer while the ask stood.
-struct Former {
-    cycle: Cycle,
-    tenured: Tenured,
-    sibling: (i32, Option<Value>),
-    ran: (i32, String),
-    beside: Option<String>,
-    rows: Ledger,
-    gone: bool,
-    media: Media,
+pub(super) struct Former {
+    pub(super) cycle: Cycle,
+    pub(super) tenured: Tenured,
+    pub(super) sibling: (i32, Option<Value>),
+    pub(super) ran: (i32, String),
+    pub(super) beside: Option<String>,
+    pub(super) rows: Ledger,
+    pub(super) gone: bool,
+    pub(super) media: Media,
 }
 
 /// The first host serves and fills, and `handoff` asks its owner for the transfer. The owner's thread stands still from
@@ -103,7 +106,7 @@ struct Former {
 /// then stands still in its turn, right behind that read, until the owner's unit is gone. The owner's command writes its
 /// end record late, and the unit goes later still. The case's own lock holds the state directory throughout, so the
 /// owner's thread reads the store for the command.
-fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
+pub(super) fn handed_over(doubled: &mut Doubled, threaded: bool, fault: Option<Instant>) -> Former {
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -135,7 +138,7 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
                 let mut unit = Unit(unit_name(&exercise.base, 1), &gone);
                 let exit = transfer(
                     exercise,
-                    (own_euid(), STANDBY),
+                    (own_euid(), STANDBY, fault),
                     (&mut unit, &store, &found),
                     (&mut clock_us, &mut |pause| std::thread::sleep(pause)),
                     &mut out,
@@ -167,7 +170,7 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
         threaded,
         ..Hosting::OWN
     };
-    let _armed = arming(cycle.base(), 1);
+    let _armed = arming(cycle.base(), 1, acts_tests::limits(&cycle));
     let rigs = (&mut rig, &mut *doubled);
     let (tenured, (sibling, rows, ran, beside, gone), _) =
         tenure_as(&cycle, rigs, (1, &given), untouched(), &hosting, commands);
@@ -197,27 +200,30 @@ fn again(
     let gone = AtomicBool::new(true);
     let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
     let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
-    let (by, mut out) = ((own_euid(), STANDBY), Vec::new());
+    let (by, mut out) = ((own_euid(), STANDBY, None), Vec::new());
     let seams: Seams<'_> = (&mut unit, store, &|_| ());
     let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
     (exit, !out.is_empty())
 }
 
 /// The second host starts over a copy of the former's store and medium, and `asks` runs beside its tenure.
-fn succeeded<T: Send>(
-    (from, media): (&Cycle, &Media),
+pub(super) fn succeeded<T: Send>(
+    (from, media, threaded): (&Cycle, &Media, bool),
     doubled: &mut Doubled,
+    ahead: impl FnOnce(&Cycle),
     asks: impl FnOnce(&Exercise) -> T + Send,
 ) -> (Cycle, Tenured, T) {
     let mut second = Cycle::new();
     let record = laid(&mut second.setup, successor::pair());
     copied(from.dir(), second.dir());
+    ahead(&second);
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     rig.media = Rc::clone(media);
     let taking = standby::taking();
     let hosting = Hosting {
         taking: Some((&taking, &record)),
+        threaded,
         ..Hosting::OWN
     };
     let exercise = &second.exercise;
@@ -230,7 +236,7 @@ fn succeeded<T: Send>(
 
 /// `check`'s exit and its report on the host of `exercise`, beside the peer's records in `peer` where it takes any. The
 /// printed `RESULT` is the report's own.
-fn checked(exercise: &Exercise, peer: Option<&Path>) -> (i32, Option<Value>) {
+pub(super) fn checked(exercise: &Exercise, peer: Option<&Path>) -> (i32, Option<Value>) {
     let exercise = Exercise {
         event: peer.map_or(Event::Plain, |_| Event::Successor),
         arm: peer.map_or(Arm::Control, |_| Arm::Event),
@@ -241,11 +247,12 @@ fn checked(exercise: &Exercise, peer: Option<&Path>) -> (i32, Option<Value>) {
 }
 
 /// [`checked`] for the words of `exercise` as they stand, over the connection of `connect`.
-fn judged(exercise: &Exercise, connect: Connect<'_>) -> (i32, Option<Value>) {
+pub(super) fn judged(exercise: &Exercise, connect: Connect<'_>) -> (i32, Option<Value>) {
+    let ordinal = last_start(&exercise.base.state).unwrap();
     let mut out = Vec::new();
     let exit = check(exercise, own_euid(), connect, &mut out);
     let result = tagged(&String::from_utf8(out).unwrap(), "RESULT");
-    let report = std::fs::read(exercise.base.state.join(record_name("check", 1))).ok();
+    let report = std::fs::read(exercise.base.state.join(record_name("check", ordinal))).ok();
     let report = report.map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap());
     let report = report.filter(|report| Some(&report["result"]) == result.as_ref());
     assert_eq!(report.is_some(), result.is_some(), "the printed result");
@@ -253,7 +260,7 @@ fn judged(exercise: &Exercise, connect: Connect<'_>) -> (i32, Option<Value>) {
 }
 
 /// The former's three records, `alter`ed, in a directory of their own.
-fn carried(
+pub(super) fn carried(
     former: &Former,
     name: &str,
     alter: impl FnOnce(&mut String, &mut Ledger, &mut Handoff),
@@ -273,9 +280,9 @@ fn carried(
     dir
 }
 
-/// P-PH-1 and P-PH-2, with the store's requests on the owner's thread and on a lane of its own. The former drains,
-/// withdraws and ends clean by its own transfer. `handoff` returns behind that end with the unit gone, and its boundary is
-/// the last row that the ledger held ahead of the ask: a `fill` that ran meanwhile was refused the ledger and left no row.
+/// P-PH-1 and P-PH-2, with the requests of both hosts' stores on their owners' threads and on lanes of their own. The
+/// former drains, withdraws and ends clean by its own transfer. `handoff` returns behind that end with the unit gone, and
+/// its boundary is the last row that the ledger held ahead of the ask: a second writer was refused the ledger meanwhile.
 /// The second host then starts warm at the attempt above the transfer's and passes the check: it serves every filled key
 /// with its exact bytes and no other key. The same tenure fails it beside a ledger that lacks a key which it serves, that
 /// holds a fill which it misses or another version than it serves, or that grew behind the boundary. The check takes
@@ -287,7 +294,7 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
  {
     for threaded in [false, true] {
         let mut doubled = Doubled::new();
-        let former = handed_over(&mut doubled, threaded);
+        let former = handed_over(&mut doubled, threaded, None);
         let (exit, out) = &former.ran;
         assert_eq!(*exit, 0, "{threaded}: {out} {:?}", former.tenured);
         assert!(former.gone, "the command returned ahead of the unit's end");
@@ -323,6 +330,11 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
             "the former's one bump and its transfer"
         );
         assert_eq!(handed.checkpoint.unwrap().session, session);
+        // The product compared these with the former's own storage's ahead of the transfer. A cell's owner reads its
+        // sizes from its words, where the case hands its owners a shape of their own.
+        let sized = acts_tests::limits(&former.cycle);
+        assert_eq!(enrolled(&former.cycle.setup.lock), Some(sized));
+        assert!(limits::stated(&former.cycle.exercise).is_ok_and(|limits| limits.admitted));
         // The owner's record and the shard record stay as the landing left them: the end record alone decides.
         let base = former.cycle.base();
         let unwound = caused_end_record(base, 1, "Exit::Rerun(Unwound)").unwrap();
@@ -432,8 +444,8 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
             assert_eq!(judged(&control, &remote), (2, None), "no first host");
             results
         };
-        let of = (&former.cycle, &former.media);
-        let (second, tenured, results) = succeeded(of, &mut doubled, asks);
+        let of = (&former.cycle, &former.media, threaded);
+        let (second, tenured, results) = succeeded(of, &mut doubled, |_| (), asks);
         let of = (tenured.open, &tenured.stopped, tenured.ended.as_deref());
         assert_eq!(of, (Opened::Warm, &Stopped::Clean, None), "{tenured:?}");
         let (open, _) = opening(second.dir(), 1, second.base()).unwrap().unwrap();
@@ -527,14 +539,29 @@ fn a_tenure_with_no_armed_handoff_takes_nothing_from_the_seams() {
     assert!(PASS_HOOK.get().is_none());
 
     let cycle = Cycle::new();
-    let armed = arming(cycle.base(), 1);
+    let armed = arming(cycle.base(), 1, acts_tests::limits(&cycle));
     let unwinds = |second: fn(&Cycle)| {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| second(&cycle)));
         assert!(ran.is_err());
     };
-    unwinds(|cycle| drop(arming(cycle.base(), 2)));
+    unwinds(|cycle| drop(arming(cycle.base(), 2, acts_tests::limits(cycle))));
     assert_eq!(standing(), Some((1, 0)), "the first tenure stands");
     assert!(PASS_HOOK.get().is_some() && requests().is_some());
+    // Between two passes, and behind a Publish of the tenure alone, the hook holds the next one back.
+    let holds = PASS_HOOK.get().unwrap();
+    let published = NamedCheckpoint {
+        slot: 0,
+        session: 2,
+        capture: 1,
+        units: 1,
+    };
+    let empty = NamedCheckpoint {
+        units: 0,
+        ..published
+    };
+    assert!(holds(Some(Point::Idle), Some(published)));
+    assert!(!holds(Some(Point::Idle), Some(empty)) && !holds(Some(Point::Idle), None));
+    assert!(!holds(Some(Point::WalkDone), Some(published)) && !holds(None, Some(published)));
     unwinds(|_| {
         let _ = requests();
     });
@@ -542,7 +569,7 @@ fn a_tenure_with_no_armed_handoff_takes_nothing_from_the_seams() {
     assert!(PASS_HOOK.get().is_none() && requests().is_none());
     let held: PassHook = &|_, _| true;
     PASS_HOOK.set(Some(held));
-    unwinds(|cycle| drop(arming(cycle.base(), 1)));
+    unwinds(|cycle| drop(arming(cycle.base(), 1, acts_tests::limits(cycle))));
     let left = PASS_HOOK.take().expect("the hook that stood ahead");
     assert!(left(None, None), "a handoff's hook holds no pass here");
     assert_eq!(standing(), None, "nothing armed");
@@ -564,7 +591,12 @@ fn the_second_host_refuses_a_store_that_names_no_landed_transfer() {
     let unread = |_: &Path| panic!("the store is read behind no transfer");
     assert_eq!(again(&cycle, &clean, &unread), (1, false));
     let before = doubled.registry().borrow().log.len();
-    let (second, tenured, ()) = succeeded((&cycle, &rig.media), &mut doubled, |_| ());
+    let nobody = |second: &Cycle| {
+        let named = resolved(second.base(), &second.setup.lock);
+        assert!(named.is_err(), "{named:?}");
+    };
+    let of = (&cycle, &rig.media, false);
+    let (second, tenured, ()) = succeeded(of, &mut doubled, nobody, |_| ());
     assert_eq!(
         (tenured.open, tenured.code.as_str()),
         (Opened::Refused, successor::CARRIED),

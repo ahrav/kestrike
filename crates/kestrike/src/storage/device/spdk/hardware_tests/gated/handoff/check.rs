@@ -1,6 +1,7 @@
 //! The check of a planned handoff. On the second host it judges the first tenure behind the transfer against the former's
 //! three records, which the caller copied into one directory: its open record, its ledger and its record of the handoff.
-//! In the sibling, whose former still serves, it judges the first host's owner against the whole of its own ledger.
+//! In the sibling, whose former still serves, it judges the first host's owner against the whole of its own ledger. Behind a
+//! refused transfer it judges that host's next start against its own ledger up to the boundary.
 //!
 //! It exits 0 behind `RESULT`, whatever the verdict, 2 for a word or a record it cannot take, and 1 where the cycle gives
 //! no result. It takes no boundary of a takeover, no pending stream and no fence: the former ended by itself and clean.
@@ -39,10 +40,18 @@ use super::super::instants::recorded;
 use super::commands::{Cut, exited};
 use super::membership::Membership;
 use super::records::{HANDOFF, Handoff, Row};
+use super::resolve::faulted;
 use super::standby;
 
 /// The short name of the variable that names a cell's event.
 const EVENT: &str = "EVENT";
+
+/// The place in `ledger` of the boundary of `handoff`, or `None` where the ledger lacks that row of that tenure.
+fn placed(ledger: &Ledger, handoff: &Handoff) -> Option<usize> {
+    let at = usize::try_from(handoff.boundary.seq).ok()?;
+    let row = ledger.lines.get(at)?;
+    (row.session == handoff.of.session && Row::from(row) == handoff.boundary).then_some(at)
+}
 
 /// `inherited` holds the former's records at `former` to this run and cycle, to one another and to the record of this
 /// host's start `ordinal` (THIS-CYCLE), and returns the boundary's place in the former's ledger.
@@ -76,17 +85,12 @@ fn inherited(
             "{name} lists another store than this host started over"
         ));
     }
-    let at = usize::try_from(handoff.boundary.seq).map_err(|_| "the boundary's seq")?;
-    let row = ledger.lines.get(at);
-    let row = row
-        .filter(|row| Some(row.session) == session)
-        .map(Row::from);
-    if row != Some(handoff.boundary) || handoff.standby != own.instance {
-        return Err(format!(
+    let at = placed(ledger, &handoff).filter(|_| handoff.standby == own.instance);
+    at.ok_or_else(|| {
+        format!(
             "{name} names a row that the peer's ledger lacks, or another standby than this host"
-        ));
-    }
-    Ok(at)
+        )
+    })
 }
 
 /// Whether an entry stands at `name` in the state directory `dir`.
@@ -132,10 +136,6 @@ fn judged(
     let mut exercise = exercise.clone();
     exercise.base.state = pinned(&held);
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    if (exercise.arm == Arm::Event) != exercise.peer.is_some() {
-        let why = "the event arm judges the second host by the peer's two records, and the control arm takes none";
-        return Err(refused(why.to_owned()));
-    }
     let workload = commands::admitted_workload(&exercise).map_err(refused)?;
     let (pattern, _) = exercise.shaped(&workload, None).map_err(refused)?;
     // The cell's reader takes a peer beside a takeover's boundary alone, so it reads this host's open as a plain one.
@@ -145,6 +145,12 @@ fn judged(
         ..exercise.clone()
     };
     let (ordinal, open) = last_open(&plain, &workload).map_err(refused)?;
+    let own = exercise.arm == Arm::Control || faulted(base, ordinal).map_err(refused)?.is_some();
+    if own == exercise.peer.is_some() {
+        let why = "the event arm judges the second host by the peer's two records. The control arm takes none, and \
+                   neither does a first host whose own transfer took a fault";
+        return Err(refused(why.to_owned()));
+    }
 
     let peered = commands::peer(&exercise).map_err(refused)?;
     let (rows, inside, _held) = match (peered, &exercise.peer) {
@@ -164,7 +170,18 @@ fn judged(
             }
             let own = Book::open(dir, &exercise.header()).map_err(refused)?;
             let (ledger, book) = own.ok_or_else(|| unmet("the cycle has no ledger".to_owned()))?;
-            let inside = ledger.lines.len();
+            // Behind a refused transfer this host's last tenure ended at the boundary that its record states.
+            let handoff = match ordinal.checked_sub(1).filter(|before| *before > 0) {
+                Some(before) => recorded::<Handoff>(dir, HANDOFF, before, base).map_err(refused)?,
+                None => None,
+            };
+            let inside = match handoff {
+                Some(handoff) => {
+                    1 + placed(&ledger, &handoff)
+                        .ok_or_else(|| refused("the ledger lacks the boundary's row".to_owned()))?
+                }
+                None => ledger.lines.len(),
+            };
             (ledger.lines, inside, Some(book))
         }
     };

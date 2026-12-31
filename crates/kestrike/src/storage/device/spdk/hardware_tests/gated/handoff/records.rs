@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::super::super::cell::ledger::Line;
 use super::super::successor;
 use super::acts::ACTS;
+use super::faults::Instant;
 use crate::failover::records::ShardRecord;
 use crate::net::ownership::session_of;
 
@@ -59,6 +60,7 @@ pub(super) struct Ask {
     pub(super) standby: String,
     pub(super) boundary: Row,
     pub(super) limit_us: u32,
+    pub(super) transfer: Option<Instant>,
 }
 
 /// A file of a store by its name and the SHA-256 of its bytes.
@@ -89,30 +91,33 @@ pub(super) struct Handoff {
     pub(super) store: Option<Vec<File>>,
 }
 
-/// `transferred` holds the shard record to a landed transfer of the tenure `former` to the second host: that host owns
-/// at the attempt directly above the former's, no standby is named, and the checkpoint is the former's own. So a record
-/// that a later start of either host moved is none.
+/// `stands` holds the shard record to what a transfer of the tenure `former` to the second host left. Where it `lands`,
+/// that host owns at the attempt directly above the former's and no standby is named. Where the store refused it, the former
+/// still owns at its own attempt beside that standby. The checkpoint is the former's own in both. So a record that a later
+/// start of either host moved is neither.
 ///
 /// # Errors
 ///
 /// What the record names.
-pub(super) fn transferred(record: &ShardRecord, former: u64) -> Result<(), String> {
-    let epoch = (record.attempts.checked_sub(1)).and_then(|attempt| attempt.checked_mul(2));
+pub(super) fn stands(record: &ShardRecord, former: u64, lands: bool) -> Result<(), String> {
+    let attempt = record.attempts.checked_sub(u32::from(lands));
+    let epoch = attempt.and_then(|attempt| attempt.checked_mul(2));
     let before = (u32::try_from(record.generation.get()).ok()).zip(epoch);
     let before = before.map(|(generation, epoch)| session_of(generation, epoch));
     let named = record.checkpoint.map(|named| named.session);
-    let landed = record.owner == successor::host()
-        && record.standby.is_none()
+    let holds = (record.owner == successor::host()) == lands
+        && record.standby == (!lands).then(successor::host)
         && before == Some(former)
         && named == Some(former);
-    match landed {
+    match holds {
         true => Ok(()),
         false => Err(format!(
             "the shard record names the owner {} at attempt {}, the standby {:?} and a checkpoint of session {named:?}: \
-             that is no landed transfer of session {former}",
+             that is no {} transfer of session {former}",
             record.owner.get(),
             record.attempts,
             record.standby.map(|host| host.get()),
+            if lands { "landed" } else { "refused" },
         )),
     }
 }

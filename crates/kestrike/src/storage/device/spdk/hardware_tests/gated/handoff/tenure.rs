@@ -16,11 +16,12 @@
 //! - ONE-OWNER: one tenure of the armed thread takes the handoff. A second owner that is set up on the thread while the
 //!   tenure stands armed ends in a panic where its duties are built.
 //! - NO-REENTRY: a turn borrows the slot to its end. So the closure that builds the turn's view, and each callback that the
-//!   store, the publication or the inbox can run on the thread meanwhile, may neither call into this module nor drop the
-//!   [`Arming`]: either panics.
+//!   store, the publication or the inbox can run on the thread meanwhile, may neither borrow the slot through a seam of this
+//!   module nor drop the [`Arming`]: a second borrow and that drop each panic inside the turn.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use super::super::super::cell::commands::told;
 use super::super::super::cell::exercise::record_name;
@@ -31,13 +32,14 @@ use super::super::instants::{ASK_PERIOD_US, line, recorded};
 use super::super::reading::launched;
 use super::super::successor;
 use super::acts::{Acts, standby};
+use super::faults::{Faults, Taken, planted};
 use super::records::{ASK, Ask, HANDOFF, Handoff, Of};
 use crate::bind::OwnerLock;
 use crate::failover::planned::{Deadline, Kind, PlannedRequest, RequestKey, Sequence, encode};
-use crate::failover::records::{NamedCheckpoint, ShardRecord};
+use crate::failover::records::{NamedCheckpoint, ShardRecord, StatedLimits};
 use crate::failover::report::ExitOperation;
 use crate::host::duties::Composes;
-use crate::host::lane::{PASS_HOOK, Point};
+use crate::host::lane::{LANE_HOOK, PASS_HOOK, Point};
 use crate::host::link::{Inbound, Request};
 use crate::host::{Inputs, Link};
 use crate::net;
@@ -86,6 +88,8 @@ pub(super) struct Tenure {
     landed: bool,
     /// Whether an owner took the request intake.
     owned: bool,
+    faults: Arc<Faults>,
+    limits: StatedLimits,
 }
 
 thread_local! {
@@ -100,6 +104,7 @@ impl Drop for Arming {
     fn drop(&mut self) {
         TENURE.set(None);
         PASS_HOOK.set(None);
+        LANE_HOOK.set(None);
     }
 }
 
@@ -107,9 +112,10 @@ impl Drop for Arming {
 ///
 /// # Panics
 ///
-/// If the thread holds a tenure or another hook of the pass, which then stand as they stood.
-pub(super) fn arming(base: &Base, ordinal: u64) -> Arming {
-    let free = armed(|_| ()).is_none() && PASS_HOOK.get().is_none();
+/// If the thread holds a tenure or another hook of the pass or of the lane, which then stand as they stood.
+pub(super) fn arming(base: &Base, ordinal: u64, limits: StatedLimits) -> Arming {
+    let hooked = PASS_HOOK.get().is_some() || LANE_HOOK.get().is_some();
+    let free = armed(|_| ()).is_none() && !hooked;
     assert!(free, "a second handoff, or a held pass beside one");
     TENURE.set(Some(Tenure {
         base: base.clone(),
@@ -120,6 +126,8 @@ pub(super) fn arming(base: &Base, ordinal: u64) -> Arming {
         exits: false,
         landed: false,
         owned: false,
+        faults: planted(base),
+        limits,
     }));
     PASS_HOOK.set(Some(&holds));
     Arming(std::marker::PhantomData)
@@ -164,10 +172,10 @@ pub(crate) fn next_start() -> Option<Box<dyn Composes>> {
     armed(|_| Box::new(Next(Composition::fixture((4, 9), 1 << 25))) as Box<dyn Composes>)
 }
 
-/// Whether the tenure ended by the transfer that it was asked for, which the store acknowledged. Its serving then closed
-/// behind the exit's own drain, with no stop request ahead of it.
+/// Whether the tenure ended by the transfer that it was asked for: the store acknowledged it, or the lane reached its store
+/// write, behind the exit's own drain. The serving then closed with no stop request ahead of it.
 pub(crate) fn withdrew() -> bool {
-    armed(|tenure| tenure.landed) == Some(true)
+    armed(|tenure| tenure.landed || tenure.faults.reached()) == Some(true)
 }
 
 /// The armed tenure's ordinal and the views that its duties had submitted at its last turn, which the cases read.
@@ -229,7 +237,7 @@ impl Tenure {
             return Step::Waits;
         };
         match standby(turn.inputs.holder().volume.as_str(), &ask.standby) {
-            Some(standby) => Step::Names(ask, Acts::of(standby, turn.inputs.bounds())),
+            Some(standby) => Step::Names(ask, Acts::of(standby, self.limits, turn.inputs.bounds())),
             None => Step::Waits,
         }
     }
@@ -244,6 +252,10 @@ impl Tenure {
             return Err("the shard record names no standby behind its designation".to_owned());
         }
         self.publish(ask, acts, None)?;
+        if let Some(transfer) = ask.transfer {
+            let of = ask.of.clone();
+            self.faults.give(Taken { of, transfer });
+        }
         let request = PlannedRequest {
             kind: Kind::Transfer {
                 target: successor::host(),
