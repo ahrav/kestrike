@@ -33422,7 +33422,7 @@
           "violation": "DropIntact breaks fault-local loss"
         }
       ],
-      "reference": "the tests check CHECK-BEFORE-APPLY, FRONTIER, NO-SKIP and ONE-OWNER of storage::recovery::delta_replay, BLOCK-IDENTITY and RECORD-ATOMIC of delta, and UNIQUE-BLOCK, BARRIER-GATED-REUSE, REFUSE-BEFORE-ACK and HOLD-UNTIL-DURABLE of suffix; the planted defects are thread-local Plant values in storage::recovery::delta_replay, compiled only under cfg(test); the simulation's ghost records each record's block and checks the medium directly; production opens no suffix, so this record credits the mechanism and not its activation; SuffixLimits values are unqualified candidates"
+      "reference": "the tests check CHECK-BEFORE-APPLY, FRONTIER, NO-SKIP and ONE-OWNER of storage::recovery::delta_replay, BLOCK-IDENTITY and RECORD-ATOMIC of delta, and UNIQUE-BLOCK, BARRIER-GATED-REUSE, REFUSE-BEFORE-ACK and HOLD-UNTIL-DURABLE of suffix; the planted defects are thread-local Plant values in storage::recovery::delta_replay, compiled only under cfg(test); the simulation's ghost records each record's block and checks the medium directly; an owner opens its suffix at its start (checkpoint::open_suffix, which host/lane.rs calls), and no case of this record runs an owner, so it credits the mechanism and not that start; SuffixLimits values are unqualified candidates"
     },
     {
       "id": "suffix-dependency-safe-replay-model",
