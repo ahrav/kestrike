@@ -10,6 +10,7 @@ use std::ffi::OsStr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use kestrike_reconciler::state::LockedState;
+use kestrike_reconciler::status;
 
 use super::*;
 
@@ -470,6 +471,25 @@ mod sealed {
         write_with_mode(&path, document.to_string().as_bytes(), 0o600);
     }
 
+    /// A whole status document of the format this build writes, of the configured zone and directory file, with
+    /// `tick` as its tick and `part` as its part. Each member that the reader of a repair's base takes of a
+    /// document (`base::read`) stands in it as a tick that admitted the directory file writes it, so a word
+    /// that asked whether the document is current, by its format or through that reader, takes this one.
+    fn current(scratch: &Scratch, tick: u64, part: &Value) -> Value {
+        let directory = scratch.path().join("directory.json");
+        json!({
+            "format": status::FORMAT,
+            "zone": 1,
+            "tick": tick,
+            "observed_at_us": wall_us(),
+            "run": { "invocation": null, "directory": directory },
+            "directory_version": 1,
+            "directory_read": { "outcome": "admitted", "version": 1 },
+            "directory_held": { "version": 1, "sha256": sha256sum(&directory) },
+            "part": part,
+        })
+    }
+
     /// Under a configuration of zone 2, over the contract's status of two zones, the word prints the part of
     /// zone 2, the second part of the contract's view, and `--field zones.zone` prints 2. The two parts carry
     /// one tick and differ in their zone, so a word that printed the first part a status holds prints the part
@@ -502,9 +522,11 @@ mod sealed {
         assert_eq!(ended(&output), (Some(0), "2\n".to_owned(), String::new()));
     }
 
-    /// Beside a `status.json` that disagrees with `status.sealed`, the word prints the seal's part. The
-    /// document holds, as its `part` and at its own top level, a tick and a gate state that the seal does not:
-    /// a word that took the part or a field from the document where one stands prints tick 78.
+    /// Beside a `status.json` that disagrees with `status.sealed`, the word prints the seal's part. Each
+    /// document is a whole one of the format this build writes ([`current`]) and holds, as its `part` and at
+    /// its own top level, a tick and a gate state that the seal does not: tick 76, the tick before the seal's,
+    /// which a publish leaves beside the new seal between its two renames, and tick 78. A word that took the
+    /// part or a field from a current document where one stands prints that document's tick.
     #[test]
     fn sealed_prints_the_seal_s_part_beside_a_status_json_that_disagrees_with_it() {
         let scratch = Scratch::new("sealed-beside-json");
@@ -517,26 +539,29 @@ mod sealed {
             (&part["tick"], &part["gate"]["state"]),
             (&json!(77), &json!("halted"))
         );
-        let mut other = part.clone();
-        other["tick"] = json!(78);
-        other["gate"]["state"] = json!("held");
-        document(
-            &scratch,
-            &json!({ "format": 13, "zone": 1, "tick": 78, "part": other }),
-        );
-        let (code, printed, errors) = ended(&sealed(&scratch, &config, &[]));
-        assert_eq!((code, errors.as_str()), (Some(0), ""), "{printed}");
-        let printed: Value = serde_json::from_str(&printed).unwrap();
-        assert_eq!(&printed, part);
-        let output = sealed(&scratch, &config, &["--field", "zones.tick"]);
-        assert_eq!(ended(&output), (Some(0), "77\n".to_owned(), String::new()));
+        for tick in [76, 78] {
+            let mut other = part.clone();
+            other["tick"] = json!(tick);
+            other["gate"]["state"] = json!("held");
+            document(&scratch, &current(&scratch, tick, &other));
+            let (code, printed, errors) = ended(&sealed(&scratch, &config, &[]));
+            assert_eq!((code, errors.as_str()), (Some(0), ""), "{tick}: {printed}");
+            let printed: Value = serde_json::from_str(&printed).unwrap();
+            assert_eq!(&printed, part, "{tick}");
+            let output = sealed(&scratch, &config, &["--field", "zones.tick"]);
+            assert_eq!(
+                ended(&output),
+                (Some(0), "77\n".to_owned(), String::new()),
+                "{tick}"
+            );
+        }
     }
 
     /// A seal that the reader refuses prints no named field: with `--field zones.tick` the word ends 1 with
     /// nothing on standard output and the reader's line, in a directory that holds no `status.json` and beside
-    /// one whose `part` holds a tick. A directory that holds that document and no seal ends 1 as one with no
-    /// seal. A word that printed the field ahead of the reader's verdict, or took it from the document, prints
-    /// a tick in one of the three.
+    /// a whole document of the format this build writes ([`current`]) whose `part` holds a tick. A directory
+    /// that holds that document and no seal ends 1 as one with no seal. A word that printed the field ahead of
+    /// the reader's verdict, or took it from a current document, prints a tick in one of the three.
     #[test]
     fn a_refused_seal_prints_no_named_field_also_beside_a_status_json() {
         let scratch = Scratch::new("sealed-refused-field");
@@ -552,12 +577,9 @@ mod sealed {
         let ends = |line: &str| (Some(1), String::new(), line.to_owned());
         let output = sealed(&scratch, &config, &field);
         assert_eq!(ended(&output), ends(refused), "no document");
-        let part = case["view"]["zones"][0].clone();
+        let part = &case["view"]["zones"][0];
         assert_eq!(part["tick"], json!(77));
-        document(
-            &scratch,
-            &json!({ "format": 13, "zone": 1, "tick": 77, "part": part }),
-        );
+        document(&scratch, &current(&scratch, 77, part));
         let output = sealed(&scratch, &config, &field);
         assert_eq!(ended(&output), ends(refused), "beside a document");
         fs::remove_file(scratch.path().join("state").join("status.sealed")).unwrap();
