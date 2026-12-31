@@ -4014,6 +4014,89 @@ fn turns_a_microsecond_apart_read_the_log_for_a_publication_ahead_in_every_twent
     });
 }
 
+/// While a publication is due and its start is held, the turns read no log for one ahead.
+#[test]
+fn turns_behind_a_due_publication_whose_start_is_held_read_no_log_for_one_ahead() {
+    use super::step_tests::idle;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let mut counted = Vec::new();
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    if exit.is_some()
+                        || published(&duties) == 0
+                        || !idle(&duties)
+                        || !log_open(storage)
+                    {
+                        return exit;
+                    }
+                    for due in [false, true] {
+                        let capture = duties.capture.as_mut().unwrap();
+                        (capture.publish_due, capture.start_at) = (due, now + 1_000);
+                        ahead_turns();
+                        for at in 1..=100 {
+                            let at = now + 100 * u64::from(due) + at;
+                            assert_eq!(duties.turn(owner, at), None);
+                        }
+                        let (kept, ran, _) = ahead_turns();
+                        counted.push(kept + ran);
+                    }
+                    Some(Exit::Stopped)
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(counted, [5, 0], "readings of the log in a hundred turns");
+    });
+}
+
+/// The measure of a pass counts the time from its end until the log has the room that the pass freed. Here that room
+/// comes a millisecond behind the end, and the next turn's reading of the log adds the time.
+#[test]
+fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
+    use super::step_tests::Churn;
+    const RISES_US: u64 = 1_000;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let capacity = || storage.with_suffix(|log| log.capacity()).unwrap();
+        let (mut churn, mut ended, mut counted) = (Churn::new(), None, None);
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if let Some(exit) = duties.turn(owner, now) {
+                        return Some(exit);
+                    }
+                    let measured = duties.capture.as_ref().unwrap().measured;
+                    churn.step(owner, storage, now);
+                    let (end, pass) = *ended.get_or_insert((now, measured?));
+                    if now <= end + RISES_US {
+                        assert_eq!(measured, Some(pass), "{} behind the end", now - end);
+                    }
+                    if now == end + RISES_US {
+                        let before = capacity();
+                        storage.with_suffix(|log| log.covered(u64::MAX)).unwrap();
+                        assert!(capacity() > before, "premise: the room rises");
+                    }
+                    counted = Some((now - end, measured));
+                    (now > end + RISES_US).then_some(Exit::Stopped)
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        let (_, (run_us, beside_us)) = ended.expect("a measured pass");
+        let (behind_us, measured) = counted.expect("a turn behind the rise");
+        assert_eq!(measured, Some((run_us, beside_us + behind_us)));
+    });
+}
+
 /// The projection of a pass prices a turn by the time between two turns, which is a microsecond here, and the turns
 /// that rest from reading the log count in it: a price from the turns that read alone is 20.
 #[test]
