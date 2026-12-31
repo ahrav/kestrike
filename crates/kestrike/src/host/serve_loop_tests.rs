@@ -1496,10 +1496,10 @@ const READ_ROUNDS: u64 = 100;
 enum Flight {
     /// No command.
     Nothing,
-    /// A GET's read, which the device ends with Reservation Conflict in the round of the takeover: its terminal and
+    /// A GET's read, which the script ends with Reservation Conflict in the round of the takeover: its terminal and
     /// the first Report that shows the standby holding complete in one poll.
     Beside,
-    /// A GET's read, which the device ends with Reservation Conflict in the round of the takeover too, one poll ahead
+    /// A GET's read, which the script ends with Reservation Conflict in the round of the takeover too, one poll ahead
     /// of that Report: the registry holds the tenure's Report back through the poll that reads the status.
     Ahead,
 }
@@ -1522,7 +1522,7 @@ struct CutOff {
 /// inside its deadline, and the window is held through the cut. Behind them the client sends a GET, unless
 /// `flight` holds nothing, and the device holds its read; a read that is not at the device [`READ_ROUNDS`] rounds
 /// behind the cut ends the run there, at a stop and with no takeover. C, the record's standby, then takes the volume
-/// over and preempts with the read still held, and the device ends the read with Reservation Conflict in that
+/// over and preempts with the read still held, and the script ends the read with Reservation Conflict in that
 /// round; `flight` places the first Report that shows the standby holding. 2,000 rounds behind the takeover, 200 ms,
 /// the tenure is asked to stop. Behind `serve` the helper asserts that the teardown returned the driver, that eight
 /// rounds later the client's GET is not complete, and that the tenure wrote no recovery line, so closed no first

@@ -1,11 +1,12 @@
 //! One hand-written history of an owner that is cut off from the store while a standby takes its volume over, with
 //! a write of the owner's in flight at the standby's preempt, run in the two orders of the standby's enrollment and
-//! under the two statuses a device gives such a write.
+//! under the two statuses the harness scripts for such a write.
 //!
 //! The question the history answers is what first ends the cut-off owner's tenure. The lab exercise that cuts a
 //! serving owner from the store counts a run only where the owner withdraws on a device status, the report's labels
 //! `Conflict` or `PreemptAborted`: there the volume refused the owner, and no record of the store did. The answer
-//! can depend on when the standby enrolled, since an enrollment behind the cut is one the owner never reads.
+//! can depend on when the standby enrolled, since an enrollment behind the cut is one the owner never reads. Under
+//! this history's one Report the order changes what the owner's views read and reaches no cause.
 //!
 //! The history, as states of its procedure ([`run`]):
 //!
@@ -21,18 +22,20 @@
 //! 4. D's takeover runs over a device that runs a window between the takeover's compare-and-swap and its preempt
 //!    (`deposed_commands::Windowed`). In the window C turns two view periods more under its duties and then
 //!    receives a fill whose one write is submitted and stays unexecuted at the device.
-//! 5. Behind the preempt the device ends the held write with the status of the run ([`Status`]), and C is stepped.
+//! 5. Behind the preempt the harness ends the held write with the status it scripts for the run ([`Status`]), and C
+//!    is stepped.
 //!
 //! What the history pins, by what each reading rests on:
 //!
 //! - Through the cut the library's serving machine keeps C serving: no turn of the duties names an exit and the
 //!   authority records no withdrawal, in either order. A view that the store refuses moves no serving state, and
-//!   C's Reports name its own pair the holder until the preempt.
+//!   C serves on the one Report of its gate, under a window that does not end.
 //! - Behind the preempt C's authority withdraws on the held write's status, as its first cause, under the label of
 //!   that status: `Conflict` for Reservation Conflict and `PreemptAborted` for a command that a Preempt-and-Abort
 //!   aborted, in either order. The status is the harness's script, as the parent module states for a deposed
 //!   tenure's waiting command: the simulated device draws no fence of its own, so the history shows which cause
-//!   the owner records for a status and establishes no premise of the device.
+//!   the owner records for a status and establishes no premise of the device. It runs no held write that the device
+//!   executes.
 //! - The tally of C's store client, as the duties report its gain each turn, names the end of the store cycle
 //!   (`host::cycle::CycleEnd`) from the first refused view on, and names it still at the preempt. The reading is the
 //!   tally's, as a caller sees it that reads the tally on each turn: such a caller reads the end more than [`CUT`]
@@ -42,8 +45,8 @@
 //!   check is not read here. [`run`] returns the end with the rounds its first reading stood ahead of the preempt
 //!   and the end the tally names at the preempt.
 //! - The control runs the history over a reach that is never cut. C's view in the window then reads the record D's
-//!   takeover wrote, and C withdraws on that record ahead of the preempt, with no write held: the witness's label
-//!   is the cut's doing.
+//!   takeover wrote, and C withdraws on that record ahead of the preempt, with no write held: the cut accounts for
+//!   the place and the kind of the witness's first cause, the script for the status.
 //!
 //! - The journal's reading ([`fills_inside_the_cut`]): a cut-off owner that takes fills sends one shard-record
 //!   write on the read its duties held at the cut, a suffix step by the code's reading, that write ends unknown,
@@ -97,7 +100,7 @@ enum Order {
     Inside,
 }
 
-/// The status the device ends C's held write with behind D's preempt.
+/// The status the harness scripts for C's held write behind D's preempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
     /// Reservation Conflict, the harness's standing script for a deposed tenure's waiting command.
@@ -214,7 +217,7 @@ impl Cut<'_, '_> {
         fill
     }
 
-    /// Step 5: behind D's preempt the device ends the held write with `status`, and C is stepped [`BEHIND`]
+    /// Step 5: behind D's preempt the harness ends the held write with `status`, and C is stepped [`BEHIND`]
     /// rounds without its duties, as `deposed_commands` steps a deposed tenure. The harness's standing script
     /// gives Reservation Conflict; for [`Status::Aborted`] the write takes its status here and is executed at once,
     /// so that script never meets it. In those rounds C issues no command: its device accepts none, and the count
@@ -377,7 +380,7 @@ fn an_owner_cut_off_from_the_store_withdraws_first_on_the_status_of_its_held_wri
 /// The control: the same history over a reach that is never cut. C's view in the window reads the record D's
 /// takeover wrote, and C's first cause stands ahead of the preempt under the label `Flipped`, in either order: the
 /// shard record of the store deposed the owner, since this history retires no volume, and its held write was never
-/// submitted. So the witness's label is the cut's doing and not the harness's.
+/// submitted. So the cut accounts for the place and the kind of the witness's first cause, the script for the status.
 #[test]
 fn control_an_owner_that_still_reads_the_store_withdraws_on_its_record_ahead_of_the_preempt() {
     for (order, name) in ORDERS {
@@ -503,9 +506,9 @@ fn fills_inside_the_cut() -> Room {
 /// that failed. The serving duties name no exit behind the unknown write and the authority records no withdrawal;
 /// a composition whose turn reads the tally, as `host::range_serves` does, ends the tenure on it. So a load of
 /// PUTs reaches the device of a cut-off owner only for as long as the journal's room behind the last committed
-/// end lasts. A journal whose room the store's refusals did not bound gets its room back: over a store that is
-/// whole the reading refuses a PUT while the log awaits room and admits one again once the room is back, and the
-/// case would fail at its assertion that no reading admits a PUT behind the first refusal.
+/// end lasts. Over a store that is whole the course is another, by the code's reading and with no case that runs
+/// it: the room refuses a PUT while the log awaits room and admits one again once the room is back, and this case
+/// would fail at its assertion that no reading admits a PUT behind the first refusal.
 #[test]
 fn the_journal_of_a_cut_off_owner_stops_admitting_puts_behind_one_shard_record_write_of_unknown_outcome()
  {
