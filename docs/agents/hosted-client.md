@@ -1129,6 +1129,10 @@ The exercise of a hosted client on a host pair has two owner changes: a restart 
 
 The client is started with both owners as peers, so its slot lists both endpoints. It reads each change by its own facts, in the endpoint's row ([The peer rows](#the-peer-rows)): behind the restart, another boot nonce at a higher tenure at the same endpoint; behind the takeover, another endpoint at a higher tenure. Neither read shows how the former owner ended. An orderly change therefore shows nothing of a client behind an owner that died, and its time to the first hit is a figure of an orderly change and of no abrupt one.
 
+### A takeover beside an owner that serves
+
+A third form of the takeover stops nothing: the standby is nominated beside an owner that serves, with no signal sent and nothing of that owner's host stopped. The former owner reads the end of its attach entry at its next view of the records and withdraws; the standby takes the volume over behind the fence's two settle times. A cycle of this form counts by the client's check alone, under the input that states the form: the former owner's record shows an end under `rerun` or `deposed` with a withdrawal label and no later child that served, and the store's counter orders that owner ahead of the takeover. The order is read from two lines: the standby's `nominate` line, whose `ended=` and `owned=` are versions of the shard's record behind the end of the former owner's entry and once the standby serves, and the line that `shard` printed on the former owner's host behind its withdrawal. Both versions are versions of reads and no commit's own. The cycle shows nothing of a client behind an owner that died, and no command of the former owner comes back refused by the device in it.
+
 ### Recovery in place depends on the base flow
 
 On the native transport, the base flow in each direction runs from the sender's base port (source offset 0) to the peer's base port.
