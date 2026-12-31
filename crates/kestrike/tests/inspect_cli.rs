@@ -6434,8 +6434,11 @@ family=SuffixBound reads=1-2 writes=2-2
     /// line feed behind the last one, where the form ends each line by one, and is refused by its last
     /// line. A reader that split the text at its line feeds and asked for none behind the last line would
     /// read it as the record and print `laid=7/7`. A capture that its reader refuses ends 2 as well, with
-    /// that reader's line. The laid files are whole in each run, so a `built` that judged them beside a
-    /// record it should refuse would print lines.
+    /// the sentence that `compare` writes for such a file: it names the capture, states the refusal with the
+    /// number the line has in the capture and quotes the line, where a `built` that printed the refusal's
+    /// name and number alone would leave the line and its rule to a second read of the capture. The laid
+    /// files are whole in each run, so a `built` that judged them beside a record it should refuse would
+    /// print lines.
     #[test]
     fn built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture() {
         let files = Files::new("built-refused");
@@ -6618,7 +6621,11 @@ family=SuffixBound reads=1-2 writes=2-2
         let capture = files.write("refused.set", "release=1\n");
         assert_eq!(
             files.said(&built(&laid, &[capture])),
-            refused("\"refused.set\": Line(1)")
+            refused(
+                "\"refused.set\": line 1 is no line of an entry in its place: an entry is the line \
+                 format-set=1, then executable-sha256= with 64 lowercase hexadecimal digits, then its rows \
+                 family=<name> reads=<low>-<high> writes=<low>-<high>; the line reads \"release=1\""
+            )
         );
     }
 
