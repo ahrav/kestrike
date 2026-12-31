@@ -13,9 +13,12 @@ use crate::failover::retire::Target;
 use crate::host::Exit;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
+/// A call that a case plants at a place.
+type Planted = (Between, Box<dyn FnOnce()>);
+
 thread_local! {
     static TRAILING: Cell<bool> = const { Cell::new(false) };
-    static PLANTED: RefCell<Vec<(Between, Box<dyn FnOnce()>)>> = const { RefCell::new(Vec::new()) };
+    static PLANTED: RefCell<Vec<Planted>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn trailing() -> bool {
@@ -566,12 +569,10 @@ fn starting_and_final(pid: u32) -> [Status; 2] {
     [starting, last]
 }
 
-/// A call of the status cell.
-#[derive(Debug, Clone, Copy)]
-enum Call {
-    Publish(Status),
-    Take,
-}
+/// A call of the status cell: a publication of the status it names, or a take.
+type Call = Option<Status>;
+
+const TAKE: Call = None;
 
 /// What a call gave.
 #[derive(Clone, Copy)]
@@ -593,8 +594,8 @@ impl std::fmt::Debug for Gave {
 
 fn made(cell: &StatusCell, call: Call) -> Gave {
     match call {
-        Call::Publish(status) => Gave::Published(status, cell.publish(status)),
-        Call::Take => Gave::Took(cell.take()),
+        Some(status) => Gave::Published(status, cell.publish(status)),
+        TAKE => Gave::Took(cell.take()),
     }
 }
 
@@ -689,9 +690,9 @@ fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
     let publications = [starting_and_final(7), starting_and_final(8)]
         .concat()
         .into_iter()
-        .map(Call::Publish)
+        .map(Some)
         .collect::<Vec<_>>();
-    let every = [&publications[..], &[Call::Take]].concat();
+    let every = [&publications[..], &[TAKE]].concat();
     let at = |places: &[Between], calls: &[Call]| -> Vec<(Between, Call)> {
         let placed = |&place| calls.iter().map(move |&call| (place, call));
         places.iter().flat_map(placed).collect()
@@ -704,13 +705,13 @@ fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
         others.into_iter().filter(in_order).collect()
     };
     let in_a_take = planted(&[SecondTried, FullRead, FirstLeft], &every, 3);
-    let in_a_publication = planted(&[FirstStored, Raised], &[Call::Take], 3);
+    let in_a_publication = planted(&[FirstStored, Raised], &[TAKE], 3);
     let mut reached = 0;
     for before in sequences(&publications, 2) {
         for &call in &every {
             let inside = match call {
-                Call::Take => &in_a_take,
-                Call::Publish(_) => &in_a_publication,
+                TAKE => &in_a_take,
+                Some(_) => &in_a_publication,
             };
             for others in inside {
                 let (cell, mut one_lock) = (StatusCell::default(), OneLock::default());
@@ -768,16 +769,13 @@ fn a_take_beside_a_held_second_slot_gives_the_first_slot_s_status_and_no_final_s
 fn a_successor_s_status_is_accepted_at_each_place_of_a_take_of_a_lone_final_status() {
     let [_, last] = starting_and_final(7);
     let [successor, _] = starting_and_final(8);
-    let publish = Call::Publish(successor);
+    let publish = Some(successor);
     for place in [Between::SecondTried, Between::FullRead, Between::FirstLeft] {
-        for (calls, given) in [
-            (&[publish][..], &[successor][..]),
-            (&[publish, Call::Take], &[]),
-        ] {
+        for (calls, given) in [(&[publish][..], &[successor][..]), (&[publish, TAKE], &[])] {
             let cell = StatusCell::default();
             assert!(cell.publish(last));
             let others: Vec<_> = calls.iter().map(|&call| (place, call)).collect();
-            let (own, gave) = overlapped(&cell, Call::Take, &others).expect("the take passes it");
+            let (own, gave) = overlapped(&cell, TAKE, &others).expect("the take passes it");
             assert!(
                 matches!(gave[0], Gave::Published(_, true)),
                 "{place:?}: {gave:?}"
@@ -807,7 +805,7 @@ fn a_take_refused_by_a_publication_leaves_its_status_to_the_next_take() {
     for place in [Between::FirstStored, Between::Raised] {
         let cell = StatusCell::default();
         assert!(cell.publish(last));
-        let gave = overlapped(&cell, Call::Publish(successor), &[(place, Call::Take)]);
+        let gave = overlapped(&cell, Some(successor), &[(place, TAKE)]);
         let refused = matches!(&gave, Some((Gave::Published(_, true), gave)) if matches!(gave[..], [Gave::Took(None)]));
         assert!(refused, "{place:?}: {gave:?}");
         assert_eq!(
