@@ -88,11 +88,13 @@ the cache's own owner.
   own sentence for that entry, which opens `cell-discard holds an entry: ` and says what to do with it; the
   cell does as that sentence says. Where the name does not read, the reason is
   `the mappings file: cell-discard is unread: ` and the kind of the system's error.
-  It looks for the mark at its own name, `cell-unstopped`, and then asks the judgment of an owner's
+  For the custody mark the case asks the judgment of an owner's
   admission (`OwnerLock::unmarked_boot` of `crates/kestrike/src/bind/boot_mark.rs`), which lists the
   directory for each name that a removal of the mark sets its entry aside to, `cell-unstopped.<pid>.aside`
-  in any ASCII case, and judges each entry there and then the mark's own name. A removal that ended between
-  its rename and its unlink leaves the mark at such a name. An entry there that holds this boot's id or no
+  in any ASCII case, and judges each entry there and then the entry at the mark's own name,
+  `cell-unstopped`. A removal that ended between
+  its rename and its unlink leaves the mark at such a name. An entry at either kind of name that holds this
+  boot's id or no
   boot's id, or that does not read as a regular file, refuses the wipe, and the reason, behind
   `a custody mark stands: `, opens with the entry's name. A state directory that does not list for those
   names refuses the wipe by the same words, with `cell-unstopped: listing: ` and the system's error behind

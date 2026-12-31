@@ -2182,11 +2182,9 @@ pub(crate) fn unused(
     super::super::cell::binding::discard_vacant(&lock)
         .map_err(|refused| format!("the mappings file: {refused}"))?;
     let boot = boot.ok_or("the host's boot id is unreadable")?;
-    super::super::cell::measure::marked(&dir, boot)
-        .map_err(|why| format!("a custody mark stands: {why}"))?;
-    // `marked` reads the mark's own name alone, and `emptied` removes every other entry unread. An owner's
-    // admission also judges each entry at a name that a removal set the mark aside to, and holds every entry it
-    // judges to the directory's mount: the wipe asks that judgment under the owner lock, which changes no entry.
+    // `emptied` removes every entry but the lock files unread, so the wipe asks an owner's admission for its
+    // judgment under the owner lock: it judges the entry at the mark's own name and each entry at a name that a
+    // removal set the mark aside to, holds every entry it judges to the directory's mount, and changes no entry.
     (lock.0.unmarked_boot(Some(boot)))
         .map_err(|refusal| format!("a custody mark stands: {refusal}"))?;
     Ok((cycle, lock))

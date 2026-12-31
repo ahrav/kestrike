@@ -31,3 +31,12 @@ Reason: every command that takes the lock sweeps a staging file, so no
 reader can rest on one that a refused wipe left, and a taking of a third
 kind would be a new mechanism in the module that fences an owner, for a
 sentence of a test command's guide.
+
+The wipe judges the mark once, by `OwnerLock::unmarked_boot`. It no longer
+reads the mark's own name through the cell's `marked` ahead of that
+judgment, as the decision of this day on a mark at an aside name describes
+it: the judgment reads that name as well, and `marked` turns away no entry
+that it admits. For a mark at its own name the wipe now prints the bind
+module's refusal behind `a custody mark stands: `, which opens with the
+entry's name. Reason: two judgments of one entry can come apart, and one
+refusal names the entry at either kind of name.
