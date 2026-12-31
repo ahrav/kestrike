@@ -2063,8 +2063,7 @@ refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `
 `disputed_units`, `disputed_blocks`, `second_reads`, `first_unit_read` and `first_lsn_read` (the type `Unread` of
 the storage's open reason). The line
 carries these fields only where the load is refused, and it counted a unit or a block unread, or a failed command whose units each then
-read alone. Such a command adds `failed_reads`, the count of them, and `failed_read_units`, the first unit of each. They are no damage. An owner that goes on to serve counts each
-in `entries.read_failed`, and `read-failed` fires on the rise ([RB-route-device](RB-route-device.md)). The recovery line of an owner that served a hit prints the count under `failed-reads` and the
+read alone. Such a command adds `failed_reads`, the count of them, and `failed_read_units`, the first unit of each. They are no damage. An owner that goes on to serve counts each as a failed read; look in `entries.read_failed` (`read-failed`) when known, otherwise in `entries.read_errors` (`read-failed-byte`) if known ([RB-route-device](RB-route-device.md)). The recovery line of an owner that served a hit prints the count under `failed-reads` and the
 first unit of each such command under `failed-read-units`, with `-` where there is none. The open line of a start that
 a command past its 30 s bound ended prints `failed_reads` and `failed_read_units` alone, behind
 `MetadataOutcome::Bootstrapping`, where such a command came first. A load that lost
@@ -4141,8 +4140,7 @@ delta block of the shard, in either key form, at or above the start's session, o
 device and a cold reset under a record whose sessions only rose write nothing there. A read of the second reading
 that completes and finds such a unit where the first reading found none counts as a failed read does, in the
 count the owner's entry reports as `entries.read_failed`, the signal of the row `read-failed` of
-[RB-route-device](RB-route-device.md). The entry holds the count in one byte as well, `entries.read_errors`, the
-signal of the row `read-failed-byte`, and in that byte alone on a host that seals report schema 12. A start that
+[RB-route-device](RB-route-device.md). Read `entries.read_failed` when known, otherwise `entries.read_errors` (`read-failed-byte`) if known; two nulls mean the failed-read count is unknown, not zero. A start that
 zeroed a unit
 reads the region once more behind its zeros and writes no root. Where that reading finds no such unit the incarnation ends
 `Rerun::Cleared` (`host/exit.rs`), which reports the one label of every rerun, and the next incarnation
