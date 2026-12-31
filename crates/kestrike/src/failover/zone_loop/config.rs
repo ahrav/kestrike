@@ -367,8 +367,10 @@ pub enum ConfigRefusal {
 }
 
 /// The requirement of the failed check: each field of it between backquotes, as a configuration file spells
-/// it, each fixed bound by its value, and no value of the configuration. The two window refusals carry the
-/// window they judged and print none of their numbers.
+/// it, each fixed bound by its value, and no value of the configuration. Two arms state no requirement:
+/// `Bounds(Zero(..))` and `Bounds(Overflow)` print `` `owner` refused: `` and the nested refusal's name, as
+/// `Zero(Window)`, which names the record `owner`, no field of it as the file spells it, and no bound. The
+/// two window refusals carry the window they judged and print none of their numbers.
 impl fmt::Display for ConfigRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
