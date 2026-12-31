@@ -1329,8 +1329,8 @@ top directory can miss a reader in another module. A guide such as
 [Cases that read the host sources](#cases-that-read-the-host-sources)
 can require that extra case. If any reader lacks a result, use the full
 gate first. Always use the full gate first for
-[a file that a deferred test of another crate reads](#sources-read-from-another-crate),
-since no guide sends its author to that test. The files that always take
+[a file that a deferred test of another crate reads](#sources-read-from-another-crate).
+The files that always take
 the full gate, listed first above, keep it.
 
 For each class record its exact paths, both profile digests,
@@ -1437,22 +1437,40 @@ too and stand in the first table.
 
 Add a case here when it starts to read sources outside its own module's
 directory, or to call `oracle::guard_tests::workspace`. Follow each
-helper to all the cases that call it. These scans wait for the full
-gate because the short gate does not build their programs.
+helper to all the cases that call it.
+
+The short gate does not build the programs below. When one of these
+scans reads the changed file in its own crate, require the author's
+passing result on the reviewed head or run the full gate first. For
+a reader in another crate, always run the full gate first.
 
 - `net::world_tests::narrate::rules::tests::` of `net_unit` judges the
   texts of the simulation's rules.
 - `net::world_tests::bundle::tests::the_test_executable_links_the_control_mark`
   of `net_unit` looks for one mark in the crate's files.
 - `choke_point_tests::` of `campaign-supervisor` reads its own crate.
-- In `kestrike-owner`,
-  `run::tests::both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word`
-  reads the production sources of the binary.
 - In `kestrike-reconciler`,
   `status::tests::the_service_opens_no_deploy_phase_and_calls_no_actuation`
   reads the crate's sources. The case
   `state::tests::the_library_s_test_sources_start_a_child_at_the_guard_s_spawn_alone`
   reads `fixture.rs` and each `*_tests.rs` in its `src/` directory.
+
+Run the applicable commands on Linux. Check that each named filter
+selected its cases and that they passed. Record the commit with the results.
+
+```sh
+cargo test --locked -p kestrike --test net_unit -- net::world_tests::narrate::rules::tests:: net::world_tests::bundle::tests::the_test_executable_links_the_control_mark
+cargo test --locked -p campaign-supervisor --lib -- choke_point_tests::
+cargo test --locked -p kestrike-reconciler --lib -- status::tests::the_service_opens_no_deploy_phase_and_calls_no_actuation state::tests::the_library_s_test_sources_start_a_child_at_the_guard_s_spawn_alone
+```
+
+The owner clock scan reads the production sources of `kestrike-owner`.
+It runs only in the lab step of `bash scripts/rust-lane.sh workspace`.
+The ordinary test of the binary does not build that case. For an input
+of this scan, require a passing line for
+`run::tests::both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word`
+in the reviewed head's `lab-test.txt` before choosing the short gate.
+Without that result, use the full gate first.
 
 ##### Sources read from another crate
 
@@ -1473,9 +1491,9 @@ that lead out of their crate. Follow the input lists in data files too.
 | `stage.rs`, `tenure.rs` and `start.rs` under `crates/kestrike-aws/src/bin/kestrike-owner/run/` | `kestrike` cases in `storage::device::spdk::withheld_tests` |
 | `crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs` | `kestrike` case `host::incarnation::tests::refused_starts` |
 
-Keep the worker's other build settings and thread limits. Only the
-remaining tests of other crates may wait. Record each result under its
-own profile.
+Keep the worker's other build settings and thread limits. Defer tests
+only under [the selection rules](#choosing-the-gate). Record each
+result under its own profile.
 A short pass gives no credit toward a full result.
 
 Compare all candidate classes together from the start. Enable each
