@@ -2151,9 +2151,11 @@ const STOPPED_END: &str = "end volume=vol-0a incarnation=2 at_us=5200 exit=0 lab
 /// the unit reads [`ORDERLY`] under the invocation held ahead of the stop, with its group gone or reading
 /// `populated 0`, and it names that child and the time of its end. Each other row changes one reading and
 /// is no proof, by the name of what was asked: an end by a signal, an end at another status, no end and
-/// no child; each other word of the result that the service manager documents, and one it does not; a
-/// unit that is not loaded, one of another invocation and the dropped unit, also under an empty held
-/// invocation; a main process that reads as killed, another status, another state and an exit with no
+/// no child; seven other words of the result and one that is none, which claim no whole list of the
+/// service manager's words; a
+/// unit that is not loaded, one of another invocation, the dropped unit, and under an empty held
+/// invocation a unit that reads so in every other word, which a proof that did not ask for a held
+/// invocation would pass; a main process that reads as killed, another status, another state and an exit with no
 /// stamp; and a group that holds a process or does not read. A proof that took the state `inactive`
 /// alone would pass each row of a result, and one that took the result alone would pass the dropped
 /// unit and the unit of another invocation.
@@ -2218,7 +2220,13 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
     let unnamed = proof(&stopped, INVOCATION, DROPPED, gone()).expect_err("a dropped unit");
     let asked = format!("the unit does not read InvocationID={INVOCATION}: ");
     assert!(unnamed.starts_with(&asked), "{unnamed}");
-    assert!(proof(&stopped, "", DROPPED, gone()).is_err());
+    // Under an empty held invocation the reading that agrees in every other word is no proof either.
+    let unheld = ORDERLY.replace(&format!("InvocationID={INVOCATION}"), "InvocationID=");
+    let unheld = proof(&stopped, "", &unheld, gone()).expect_err("an empty invocation");
+    assert!(
+        unheld.starts_with("the unit does not read LoadState=loaded: "),
+        "{unheld}"
+    );
     let no_stamp = Err("the unit reads no stamp of its main process's exit".to_owned());
     for stamp in [
         "Monotonic=0",
@@ -2254,7 +2262,9 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// result of `timeout`, over a newest child that a signal ended, where a word that read the unit alone
 /// would print the proof, over a child that started behind the request, over a unit that is not loaded
 /// behind its stop, over one of another invocation, where a word that held the proof to the invocation
-/// of its second read would print it, over a group that holds a process, and behind a look that failed.
+/// of its second read would print it, over a group that holds a process, behind a look that failed, and
+/// behind a read of the proof's properties that failed, over a record and a group that prove, where a
+/// word that took a failed read for one that agrees would print the proof.
 /// Each of those runs asks the want and the one stop beside its reads: no start, no signal and no bind
 /// command. The want stands ahead of the stop (LOADED-BEHIND-ITS-STOP): a word that asked the stop
 /// first, or no want, would leave the manager free to unload the stopped unit ahead of the proof's read.
@@ -2264,7 +2274,9 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// not run; a record that another user can write and one whose last start line reads as no child, which
 /// a word that read by the path would act on; a group with no events file and one that reads no
 /// process, which a word that never saw the group would take as gone behind the stop; a target that is
-/// not active; a refused want; and a unit with no invocation or no control group. A report that
+/// not active; a refused want; a unit with no invocation or no control group, and one that lacks one of
+/// the two alone, where a word that asked for one of them would stop a unit whose group or whose
+/// invocation it cannot name; and a first read that failed. A report that
 /// standard output refuses ends the word at 1.
 #[test]
 fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_nothing_started() {
@@ -2431,6 +2443,23 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     let line =
         format!("unit={OWNER_UNIT} reads no invocation or no group, and is not asked to stop");
     unasked(over(SERVED, 0o644, Some(full), dropped), &line, &[&read]);
+    let unnamed = ahead.replace(&format!("InvocationID={INVOCATION}"), "InvocationID=");
+    let ungrouped = ORDERLY.replace("=inactive", "=active");
+    for shown in [unnamed.as_str(), ungrouped.as_str()] {
+        let lacking = Stand {
+            shown: &[shown],
+            ..BOUND
+        };
+        unasked(over(SERVED, 0o644, Some(full), lacking), &line, &[&read]);
+    }
+    let unseen = Stand {
+        shown: &[UNSEEN],
+        ..BOUND
+    };
+    let line = format!("the unit {OWNER_UNIT}: Failed to connect to bus");
+    unasked(over(SERVED, 0o644, Some(full), unseen), &line, &[&read]);
+    let unseen = run(&[&ahead, UNSEEN], STOPPED_END, &stopping, "", usize::MAX);
+    unproven(unseen, "the unit does not read LoadState=loaded: ");
     let unread = run(&shown, STOPPED_END, &stopping, "", 1);
     let line =
         "kestrike-owner: stop-proven: standard output refused the report: no storage space\n";
