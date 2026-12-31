@@ -605,17 +605,18 @@ pub(super) mod tests {
             ..ZonePart::blank(Zone(zone))
         });
         let period = NonZeroU64::new(1_000).unwrap();
-        let mut sealer = fixed(writer, [0x3C; 16], key, period);
-        let bytes = sealer.seal(&parts, 1_750_000_000_000_000, 0).unwrap();
+        let boot = [
+            0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB,
+            0xCD, 0xEF,
+        ];
+        let mut sealer = fixed(writer, boot, key, period);
+        let bytes = sealer.seal(&parts, 1_750_000_000_000_001, 0).unwrap();
         let stamp = |sequence, sealed_at_us| Stamp {
-            writer: WriterId {
-                host: writer,
-                boot: [0x3C; 16],
-            },
+            writer: WriterId { host: writer, boot },
             sequence,
             sealed_at_us,
         };
-        let first_seal = stamp(1, 1_750_000_000_000_000);
+        let first_seal = stamp(1, 1_750_000_000_000_001);
         for _ in 0..2 {
             let second = key.sealed_part(writer, Zone(2), &bytes);
             assert_eq!(second, Ok((first_seal, Some(parts[1].clone()))));
@@ -624,10 +625,10 @@ pub(super) mod tests {
         assert_eq!(first, Ok((first_seal, Some(parts[0].clone()))));
         let absent = key.sealed_part(writer, Zone(3), &bytes);
         assert_eq!(absent, Ok((first_seal, None)));
-        let later = sealer.seal(&parts, 1_750_000_000_001_000, 1_000).unwrap();
+        let later = sealer.seal(&parts, 1_750_000_000_001_003, 1_000).unwrap();
         assert_eq!(
             key.sealed_part(writer, Zone(1), &later),
-            Ok((stamp(2, 1_750_000_000_001_000), Some(parts[0].clone())))
+            Ok((stamp(2, 1_750_000_000_001_003), Some(parts[0].clone())))
         );
         let unlisted = key.sealed_part(other, Zone(1), &bytes);
         assert_eq!(unlisted, Err(ReportError::Writer));
