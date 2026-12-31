@@ -5140,6 +5140,55 @@ fn killed_child(
     }
 }
 
+/// What a command of the service manager gave: its exit status and its standard output, as [`ran`]
+/// gives them.
+type Managed = (Option<i32>, String);
+
+/// The acts of the signal of a takeover's owner, in their order. `manager` runs the service manager
+/// with the words it is given, and `look` holds the record's newest child to the readiness line's
+/// child once more ([`killed_child`]). The runtime mask of `unit` stands ahead of the kill, so the
+/// service manager starts no process of the unit behind it. A mask that ended at 0 is not taken for
+/// one that holds: the unit's `LoadState` must read `masked`, since a mask that holds nothing down
+/// lets the manager start the unit again behind the kill. Behind the mask the child is looked at
+/// once more, since the checks approved it ahead of the mask. Then the kill of the unit's processes.
+///
+/// An act ahead of the kill that does not hold gives [`Sent::Held`] with its words: no signal is
+/// sent. Behind a mask that ended at 0 the words say that the case takes no mask back: a runtime
+/// mask that was laid stands for the running boot. A kill that ended otherwise than at 0 gives
+/// [`Sent::Unknown`]: a signal may have been sent.
+fn takeover_signal(
+    unit: &str,
+    manager: &mut dyn FnMut(&[&str]) -> Managed,
+    look: &mut dyn FnMut() -> Result<(), String>,
+) -> Sent {
+    let (status, out) = manager(&["mask", "--runtime", unit]);
+    if status != Some(0) {
+        let out = out.trim_end();
+        return Sent::Held(format!("the mask of {unit} ended at {status:?}: {out}"));
+    }
+    let kept = "the case takes no mask back, and a runtime mask that was laid stands for the \
+                running boot";
+    let (status, load) = manager(&["show", "--property=LoadState", "--value", unit]);
+    let load = load.trim_end();
+    if status != Some(0) || load != "masked" {
+        return Sent::Held(format!(
+            "the mask of {unit} is not shown to hold: its LoadState reads {load:?} at status \
+             {status:?}; {kept}"
+        ));
+    }
+    if let Err(other) = look() {
+        return Sent::Held(format!("{other}; {kept}"));
+    }
+    let (status, out) = manager(&["kill", "--signal=SIGKILL", unit]);
+    match status {
+        Some(0) => Sent::Signalled,
+        other => Sent::Unknown(format!(
+            "the kill of {unit} ended at {other:?}, and a signal may have been sent: {}",
+            out.trim_end()
+        )),
+    }
+}
+
 /// The most bytes of a state directory's mark of the boot that an owner-side case of a takeover reads: a
 /// boot's id and one byte more, as the bind tool's admission reads it.
 const MARK_BYTES: u64 = 37;
@@ -6807,22 +6856,17 @@ fn succeeded(side: Side) {
                 reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu));
             };
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
-            // behind it. A mask that ends otherwise than at 0 sends no signal. A kill that ends so may
-            // have sent one: the case then asks the unit's stop and ends with its rows.
+            // behind it: the mask, the read that it holds, the child once more, and the kill.
             let mut signal = || {
-                let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
-                if status != Some(0) {
-                    let out = out.trim_end();
-                    return Sent::Held(format!("the mask of {unit} ended at {status:?}: {out}"));
-                }
-                let (status, out) = ran("systemctl", &["kill", "--signal=SIGKILL", &unit]);
-                match status {
-                    Some(0) => Sent::Signalled,
-                    other => Sent::Unknown(format!(
-                        "the kill of {unit} ended at {other:?}, and a signal may have been sent: {}",
-                        out.trim_end()
-                    )),
-                }
+                let mut manager = |words: &[&str]| ran("systemctl", words);
+                let mut look = || {
+                    let runs = crate::bind::supervise::recorded(std::path::Path::new(&state));
+                    let runs = runs.map_err(|unread| {
+                        format!("the supervisor's record does not read behind the mask: {unread}")
+                    })?;
+                    killed_child(&runs, serving, false, &crate::bind::supervise::running)
+                };
+                takeover_signal(&unit, &mut manager, &mut look)
             };
             let minute = minute.expect("the owner's minute, read ahead of the start");
             let owner = (
@@ -7158,6 +7202,78 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     let dead = format!("the child is not shown to run: {serving}");
     assert_eq!(killed_child(&runs, serving, false, &|_| false), Err(dead));
     assert_eq!(killed_child(&runs, serving, true, &|_| false), Ok(()));
+
+    // The signal's acts of a takeover's owner, in their order ([`takeover_signal`]), over a service
+    // manager that answers `mask`, the `LoadState` and `kill` as the row states: the kill is sent
+    // only behind a mask that ended at 0, a unit that reads `masked` and a child that the record
+    // still shows serving. A unit that reads `loaded` behind a mask's status 0 is not held down, as
+    // one that is inactive with no process reads: no signal. A sender that took the mask's status
+    // for a mask that holds, or that did not look at the child again, kills in those rows.
+    let unit = "kestrike-owner@lab.service";
+    let acts = |answers: [(Option<i32>, &str); 3], child: Result<(), String>| {
+        let done = std::cell::RefCell::new(Vec::new());
+        let mut manager = |words: &[&str]| {
+            done.borrow_mut().push(words[0].to_owned());
+            let at = ["mask", "show", "kill"]
+                .iter()
+                .position(|word| *word == words[0]);
+            let (status, out) = answers[at.expect("a word of the signal's acts")];
+            if words[0] == "show" {
+                assert_eq!(words, ["show", "--property=LoadState", "--value", unit]);
+            }
+            (status, out.to_owned())
+        };
+        let mut look = || {
+            done.borrow_mut().push("look".to_owned());
+            child.clone()
+        };
+        let sent = takeover_signal(unit, &mut manager, &mut look);
+        (sent, done.into_inner().join(", "))
+    };
+    let (ok, masked) = ((Some(0), ""), (Some(0), "masked\n"));
+    assert_eq!(
+        acts([ok, masked, ok], Ok(())),
+        (Sent::Signalled, "mask, show, look, kill".to_owned())
+    );
+    let kept = "the case takes no mask back, and a runtime mask that was laid stands for the \
+                running boot";
+    let unheld = |load: &str, status: i32| {
+        Sent::Held(format!(
+            "the mask of {unit} is not shown to hold: its LoadState reads {load:?} at status \
+             Some({status}); {kept}"
+        ))
+    };
+    assert_eq!(
+        acts([ok, (Some(0), "loaded\n"), ok], Ok(())),
+        (unheld("loaded", 0), "mask, show".to_owned())
+    );
+    assert_eq!(
+        acts([ok, (Some(1), ""), ok], Ok(())),
+        (unheld("", 1), "mask, show".to_owned())
+    );
+    let refused = "the mask of kestrike-owner@lab.service ended at Some(1): refused";
+    assert_eq!(
+        acts([(Some(1), "refused\n"), masked, ok], Ok(())),
+        (Sent::Held(refused.to_owned()), "mask".to_owned())
+    );
+    let gone =
+        format!("the child of the readiness line ended ahead of the kill, exit=3: {serving}");
+    assert_eq!(
+        acts([ok, masked, ok], Err(gone.clone())),
+        (
+            Sent::Held(format!("{gone}; {kept}")),
+            "mask, show, look".to_owned()
+        )
+    );
+    let unknown = "the kill of kestrike-owner@lab.service ended at Some(1), and a signal may have \
+                   been sent: no";
+    assert_eq!(
+        acts([ok, masked, (Some(1), "no\n")], Ok(())),
+        (
+            Sent::Unknown(unknown.to_owned()),
+            "mask, show, look, kill".to_owned()
+        )
+    );
     let exited = format!("{served}{}", end(2, "exit=3"));
     let stopped = format!("{served}{}", end(2, "signal=15"));
     let restarted = format!("{exited}{}{}", start(3), serves(3));
