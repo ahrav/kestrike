@@ -2215,6 +2215,40 @@ fn a_thread_that_stood_behind_its_attempt_keeps_the_snapshot_the_attempt_read_ah
     }
 }
 
+/// The refusal of the snapshot last found ahead of the clock holds where a later reading yields no body and judges the snapshot the reader holds. One reader finds generation 4, dated one second behind construction, ahead of the clock. Two seconds behind construction every header shows generation 5 under a valid magic number while the writer's order holds: each of the three attempts retries, none is unordered and none reads a wiped file, so the reader keeps its snapshot and judges it again. That snapshot is the remembered pair, and it reads as no writer update.
+#[test]
+fn the_snapshot_found_ahead_is_refused_where_a_later_reading_judges_it_from_the_reader_s_hold() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let found = update(4, CONSTRUCTED + SECOND);
+    let now = Rc::new(Cell::new(CONSTRUCTED));
+    let host = Fake {
+        recorded: None,
+        ..ticking(found, &now)
+    };
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::Malformed),
+        "premise: generation 4, dated one second ahead of the reading's monotonic sample"
+    );
+    reader.host_mut().current = Some(image(Fields {
+        generation: 5,
+        ..found
+    }));
+    now.set(CONSTRUCTED + 2 * SECOND);
+    let before = reader.host_mut().segment_reads;
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "the held generation 4 behind three attempts at generation 5, one second past its `as_of`"
+    );
+    assert_eq!(
+        reader.host_mut().segment_reads - before,
+        9,
+        "premise: three attempts, none of which yields a body"
+    );
+}
+
 #[test]
 fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     let newer = Fields {
