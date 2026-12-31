@@ -25,8 +25,10 @@ What follows from it:
   format 1 alone, in both directions.
 - A refused shard stays refused. Its remedy is a new shard, and no build
   creates a production shard yet, so none stands that could be refused.
-- A shard's creation that stopped half way under the earlier build is taken
-  up here. Its first pages stand empty in format 1, and the shard opens.
+- The store client's creation of a shard goes on over pages that an earlier
+  build left empty in format 1, and the shard opens. The reconciler's
+  `create_first` does not reach that point behind a cut that left the
+  volume's record and no shard's: it ends `VolumeRecorded`, as before.
 
 Serving a standing shard by the function that its own pages state was
 considered. It would refuse no shard, at the price of two functions in the

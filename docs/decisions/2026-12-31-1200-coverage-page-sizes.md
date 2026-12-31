@@ -13,7 +13,7 @@ serves.
 | Value | Adopted | Inputs |
 |---|---|---|
 | Pages, `B` | 1 to 2,400. The production count is open. | A store call takes 100 ms: assumed. One fence pass ends within 30 s: assumed. A pass takes two calls for each 16 pages. |
-| Page size, `C_page` | At most what the store class commits under a page's key, 409,554 bytes in production. At least 20,467 bytes, 426 entries, where the shard has two pages or more. The production size is open. | The provider's item limit of 409,600 bytes: assumed, from its documentation. Keys spread evenly over the pages: assumed. |
+| Page size, `C_page` | At most what the store class commits under each page's key. In production that is 409,562 bytes less the bytes of the longest key `page#<shard>#<page>`, so 409,554 for one page of a shard of one digit. At least 20,467 bytes, 426 entries, where the shard has two pages or more. The production size is open. | The provider's item limit of 409,600 bytes: assumed, from its documentation. Keys spread evenly over the pages: assumed. |
 | Intervals a key | 4 | Assumed. No service's pattern of versions is measured. |
 | Entries a page | `(C_page - 19) / 48`, rounded down | The page format's own sizes. |
 | Distinct invalidated keys | Three quarters of `B` times the entries a page, divided by the entries a key takes, 1 to 4. All pages together take at most 3,670,015 entries. | The quarter left free: assumed. A fifth of a start's 1 GiB for the coverage: assumed. The service's count of keys: open. |
@@ -27,24 +27,31 @@ production store records its round trip. Each then fills its place here.
 
 Two shapes, worked by arithmetic alone. Neither is adopted.
 
-| | 256 pages of 65,536 bytes | 430 pages of 409,554 bytes |
+| | 256 pages of 65,536 bytes | 430 pages of 409,552 bytes, shard 7 |
 |---|---|---|
 | Entries a page | 1,364 | 8,531 |
 | Entries of the shard | 349,184 | 3,668,330 |
 | Keys at one entry each | 261,888 | 2,751,247 |
 | Keys at four entries each | None: step 8 asks 1,704 entries a page here, and this page holds 1,364. | 687,811 |
 | Calls of an open | 8 | 54 |
-| Bytes each way | 16,777,216 | 176,108,220 |
+| Bytes each way, at the most | 16,777,216 | 176,107,360 |
 
 The key count is the figure for keys spread evenly over the pages. A page
-that fills ahead of the others refuses its own keys while the others have
-room, which is why a quarter stays free and why a small page is refused.
+that overflows ahead of the others refuses its own keys while the others
+have room, which is why a quarter stays free and why a small page is refused.
 
 The lower bound of a page is 426 entries (`SPREAD_ENTRIES` in
 `crates/kestrike/src/storage/cache/coverage.rs`), for keys that take one
 entry each. The code asks no more, since a creation does not state how many
 entries a key takes. Step 8 asks `k` times that where a key takes `k`. For
-keys of one entry the bound is safe at each page count from 2 to 2,400 and
-the least at none: fewer pages need fewer entries. One number was chosen over a figure for each count, since step 8
-already asks it. A shard of one page has no lower bound, because it holds
-every key and no page can fill ahead of another.
+keys of one entry no page overflowed in the drawn counts that step 8 names,
+from 16 to 2,400 pages, and fewer pages need fewer entries. One number was chosen over a figure for each count, since step 8
+already asks it. A shard of one page needs no least number of entries,
+because it holds every key and no page can overflow ahead of another. Its
+page still has to hold the 19 bytes of an empty page, or the shard does not
+open.
+
+The refusal comes ahead of every request of the call that makes the shard's
+record. A caller that provisions the volume first and creates the shard in a
+second call has written the volume's record by then. It keeps the witness of
+the first call and asks for the shard again with larger pages.
