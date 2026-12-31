@@ -10,7 +10,9 @@
 //! holds no entry either, and gives it the path as its last act, behind every check of its verdict: by a hard
 //! link, which replaces no entry, the second name's removal and a sync of the directory. So the file appears at
 //! `KESTRIKE_RAW_SAMPLES` only behind a verdict that passed, and a run that failed ahead of that act leaves its
-//! file, whole or in part, under the second name, or none. The case's exit status is still the verdict: the
+//! file, whole or in part, under the second name, or none. Where the path leads to another directory by that act
+//! than the one the case checked, or the second name holds another file than the one it wrote, the case fails
+//! and makes no entry. The case's exit status is still the verdict: the
 //! removal and the sync follow the link, so a case that fails or is stopped while it settles the name can
 //! leave the file at the path. `measure-raw-pair lines` is given the file of a case that exited 0, and no
 //! other.
@@ -192,7 +194,7 @@
 //! its device before the next part begins, so no part is timed while the samples file's own bytes are written
 //! back.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -204,7 +206,7 @@ use sha2::{Digest, Sha256};
 use super::super::connect;
 use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
-use crate::bind::private_state_dir;
+use crate::bind::{HeldDirectory, private_state_dir};
 use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
@@ -1786,14 +1788,15 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
 /// which `measure-raw-pair lines` refuses. The file's second name, [`pending`] of the path, lies in the same
 /// directory and is held to the same reading: it holds no entry. The creation refuses an entry that stands at
 /// the second name all the same, and the link that gives the file its final name one that stands there. Returns
-/// the second name.
+/// the path's directory, opened behind those readings, and the second name. The directories' check hands back no
+/// handle, so that check and the open are two looks an instant apart, ahead of any file of the case.
 ///
 /// # Errors
 ///
 /// The sentence of the first check the path fails: a relative path, a path whose file name ends in [`PENDING`],
 /// a directory on the path that is unread or that another user owns or can write, what [`vacant`] refuses of
-/// the path, and what it refuses of the second name, with that name.
-fn placed(samples: &Path) -> Result<PathBuf, String> {
+/// the path, what it refuses of the second name, with that name, and a directory that is not opened.
+fn placed(samples: &Path) -> Result<(HeldDirectory, PathBuf), String> {
     // SAFETY: reads the effective user ID.
     let user = unsafe { libc::geteuid() };
     placed_below(samples, |parent| private_state_dir(parent, user))
@@ -1801,7 +1804,7 @@ fn placed(samples: &Path) -> Result<PathBuf, String> {
 
 /// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
 /// the path is absolute and its file name does not end in [`PENDING`], its directory passes `private`, and then
-/// the readings of the path and of its second name, [`vacant`], decide.
+/// the readings of the path and of its second name, [`vacant`], decide, ahead of the directory's open.
 ///
 /// # Errors
 ///
@@ -1809,7 +1812,7 @@ fn placed(samples: &Path) -> Result<PathBuf, String> {
 fn placed_below(
     samples: &Path,
     private: impl FnOnce(&Path) -> Result<(), PathBuf>,
-) -> Result<PathBuf, String> {
+) -> Result<(HeldDirectory, PathBuf), String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
     }
@@ -1828,12 +1831,13 @@ fn placed_below(
     }
     vacant(samples)?;
     let second = pending(samples);
-    match vacant(&second) {
-        Ok(()) => Ok(second),
-        Err(reason) => Err(format!(
-            "{reason}: {second:?}, the name the file holds until the case passed"
-        )),
-    }
+    vacant(&second).map_err(|reason| {
+        format!("{reason}: {second:?}, the name the file holds until the case passed")
+    })?;
+    let directory = HeldDirectory::open(parent).map_err(|error| {
+        format!("KESTRIKE_RAW_SAMPLES lies under {parent:?}, which is not opened: {error}")
+    })?;
+    Ok((directory, second))
 }
 
 /// The samples file's second name: `samples` with the suffix [`PENDING`], an entry of the same directory.
@@ -1876,12 +1880,23 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Gives the samples file at `second` its final name `samples`, an entry of the same directory, with no
-/// replacement. The directory is opened first and its handle kept, so two steps that can fail follow the
-/// link: the second name's removal and a sync of the directory, behind which the final name is kept. The link
-/// is a hard link, which fails where an entry stands at `samples`. `removed` removes an entry, as
-/// [`std::fs::remove_file`] does, and `synced` syncs the directory, as [`std::fs::File::sync_all`] does. The
-/// final name stands from the link on, while those two steps can still fail. Where the second name's removal
+/// Gives `file`, the samples file the case wrote and synced, its final name `samples`, beside its second name
+/// `second`, with no replacement. Both are names in `directory`, which the path's check opened. The act first
+/// requires, each by device and inode, that the samples path still leads to that directory and that the entry
+/// at the second name, read as the link itself, is `file`. Where either is another, as behind a link on the path
+/// that was pointed elsewhere, it makes no entry and removes none.
+///
+/// The link is [`HeldDirectory::link`]'s, a hard link of `file` by its descriptor, which fails where an entry
+/// stands at the final name. So an entry put at the second name behind the comparison takes no final name. The
+/// link needs `/proc`: where `/proc/thread-self/fd` is not read it is refused, and the act makes it no other way.
+///
+/// The directory is opened for its syncs ahead of the link, so two steps that can fail follow the link: the
+/// second name's removal and a sync of the directory, behind which the final name is kept. `removed` removes an
+/// entry of the directory, as [`HeldDirectory::unlink`] does, by its name alone: an entry that root or the
+/// running user puts at the second name between the comparison and the removal is removed. `synced` syncs the
+/// directory, as [`std::fs::File::sync_all`] does.
+///
+/// The final name stands from the link on, while those two steps can still fail. Where the second name's removal
 /// fails with the entry still there, the file stands under that name: the final name is removed again and the
 /// directory synced once more, and the refusal says whether both were done. Where the second name is gone,
 /// by the removal or because the removal finds no entry, as behind another process that removed it, the
@@ -1891,20 +1906,37 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 ///
 /// # Errors
 ///
-/// A directory that is not opened and a link that is not made, each with no entry made at `samples`. A
-/// removal that fails behind the link, with what became of the final name: removed again with the
+/// A directory that is not opened, a requirement that fails or is not read and a link that is not made, each
+/// with no entry made at `samples` and none removed. A removal that fails behind the link, with what became of
+/// the final name: removed again with the
 /// directory synced, or possibly still there, with the error of the step that did not take it back. A sync
 /// that fails behind the removal, with the file at `samples` alone.
 fn named(
-    second: &Path,
-    samples: &Path,
-    removed: impl Fn(&Path) -> std::io::Result<()>,
+    (directory, file): (&HeldDirectory, &std::fs::File),
+    (second, samples): (&Path, &Path),
+    removed: impl Fn(&OsStr) -> std::io::Result<()>,
     synced: impl Fn(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let unnamed =
         |error: std::io::Error| format!("the samples file does not take its final name: {error}");
-    let directory = std::fs::File::open(samples.parent().unwrap_or(samples)).map_err(unnamed)?;
-    std::fs::hard_link(second, samples).map_err(unnamed)?;
+    let (parent, name) = HeldDirectory::split(samples).map_err(unnamed)?;
+    let (_, second) = HeldDirectory::split(second).map_err(unnamed)?;
+    let readable = directory.readable().map_err(unnamed)?;
+    let linked = || {
+        let other = std::io::Error::other;
+        if !directory.is(&std::fs::metadata(parent)?)? {
+            return Err(other(
+                "its path leads to another directory than the checked one",
+            ));
+        }
+        if !directory.links(second, file)? {
+            return Err(other(
+                "its second name holds another file than the written one",
+            ));
+        }
+        directory.link(file, name)
+    };
+    linked().map_err(unnamed)?;
     let removal = match removed(second) {
         // A second name that is no entry is gone as one this step removed.
         Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1912,7 +1944,7 @@ fn named(
     };
     let Err(error) = removal else {
         // The final name is the file's one name from here on: a sync that fails leaves it standing.
-        return synced(&directory).map_err(|unsynced| {
+        return synced(&readable).map_err(|unsynced| {
             format!(
                 "the samples file's final name is not settled: {unsynced}; the file stands under that \
                  name alone, and its directory is not synced"
@@ -1921,7 +1953,7 @@ fn named(
     };
     // The link stands beside the second name, whose removal failed: the final name is taken back, and the
     // refusal says whether it was.
-    let undone = removed(samples).and_then(|()| synced(&directory));
+    let undone = removed(name).and_then(|()| synced(&readable));
     Err(match undone {
         Ok(()) => format!(
             "the samples file's final name is not settled: {error}; the name is removed again and its \
@@ -1934,17 +1966,24 @@ fn named(
     })
 }
 
-/// The case's last act. Where `passed`, the case's verdict behind every check of it, is `Ok`, the samples
-/// file at `second` takes its final name `samples`, as [`named`] gives it. Where the verdict is a refusal,
-/// nothing is touched: the file keeps its second name and no entry is made at `samples`.
+/// The case's last act. Where `passed`, the case's verdict behind every check of it with the file its run
+/// synced, is `Ok`, that file takes its final name `samples` in `directory`, as [`named`] gives it. Where the
+/// verdict is a refusal, nothing is touched: the file keeps its second name, `second`, and no entry is made at
+/// `samples`.
 ///
 /// # Errors
 ///
 /// The verdict's refusal, and what [`named`] refuses.
-fn concluded(passed: Result<(), String>, second: &Path, samples: &Path) -> Result<(), String> {
-    passed?;
-    let removed = |entry: &Path| std::fs::remove_file(entry);
-    named(second, samples, removed, std::fs::File::sync_all)
+fn concluded(
+    passed: Result<std::fs::File, String>,
+    directory: &HeldDirectory,
+    second: &Path,
+    samples: &Path,
+) -> Result<(), String> {
+    let file = passed?;
+    let removed = |entry: &OsStr| directory.unlink(entry);
+    let synced = std::fs::File::sync_all;
+    named((directory, &file), (second, samples), removed, synced)
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
@@ -1983,7 +2022,8 @@ fn durable(facts: Option<&AttachFacts>) -> Result<(), String> {
 /// durable completions and a plan the driver cannot run, creates the samples file at `second`, its second name,
 /// behind the last of these refusals, and prefills the span, runs the five parts and writes the file, or what
 /// the run's arm makes of them, as [`run`] states it. A refusal ahead of the creation leaves no entry at
-/// `second`, and a later one leaves the file there with the bytes written before it. No return gives the file
+/// `second`, and a later one leaves the file there with the bytes written before it. A whole run returns the
+/// file it synced, still open, so the last act can tell it from any other. No return gives the file
 /// its final name, which is [`concluded`]'s to give behind the case's verdict. The call returns, `Ok` or `Err`,
 /// with no row's command and no held read outstanding. PAGE: `pages` is the handle of `disk`'s statistics
 /// page, and a page request can still stand with the driver at the return, left by a reading that did not
@@ -2006,7 +2046,7 @@ unsafe fn timed<D: Disk>(
     rows: Vec<Stamp>,
     second: &Path,
     clock: &impl Fn() -> u64,
-) -> Result<(), String> {
+) -> Result<std::fs::File, String> {
     durable(disk.attach_facts())?;
     let shape = Shape::of(plan, tape, disk.geometry())?;
     arm.fits(&shape, disk.geometry().queue_depth)?;
@@ -2018,7 +2058,11 @@ unsafe fn timed<D: Disk>(
     unsafe { run((disk, pages), arena, shape, inputs, rows, clock, &mut out) }?;
     // The run's last flush settled every byte and the file's length; this sync also settles the metadata a sync
     // of the data may leave, once, behind the last timed part.
-    let synced = out.0.get_ref().sync_all();
+    let file = out
+        .0
+        .into_inner()
+        .map_err(|unwritten| unwritten.into_error());
+    let synced = file.and_then(|file| file.sync_all().map(|()| file));
     synced.map_err(|error| format!("the samples file is not synced: {error}"))
 }
 
@@ -2209,7 +2253,7 @@ fn the_raw_volume_is_timed() {
     };
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
-    let second = placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
+    let (directory, second) = placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
     let arm = Arm::read(|name| std::env::var_os(name));
     let arm = arm.unwrap_or_else(|reason| panic!("{reason}"));
     let commit = var("KESTRIKE_RAW_COMMIT");
@@ -2254,8 +2298,9 @@ fn the_raw_volume_is_timed() {
     stopped(disk, registration, PATIENCE).unwrap_or_else(|reason| panic!("{reason}"));
     // The verdict: the run ended whole, the stop and the teardown passed, and the case's last line is written.
     // The file takes its final name behind all of them, and a refusal of that step fails the case as well.
-    let passed = ended.map(|()| eprintln!("observe: raw-volume samples written"));
-    concluded(passed, &second, samples).unwrap_or_else(|reason| panic!("{reason}"));
+    let passed = ended.inspect(|_| eprintln!("observe: raw-volume samples written"));
+    let named = concluded(passed, &directory, &second, samples);
+    named.unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 #[path = "raw_volume_tests.rs"]

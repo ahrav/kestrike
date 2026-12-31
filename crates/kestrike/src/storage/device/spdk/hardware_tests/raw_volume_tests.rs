@@ -3,6 +3,7 @@
 //! read back.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 
 use super::super::super::connect;
 use super::super::super::disk::attached;
@@ -2514,7 +2515,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
             )
         };
         assert!(idle(), "no command is outstanding behind the call");
-        ended
+        ended.map(drop)
     };
     // No entry stands at the path, read without following a link there: any other answer than "not found" is no
     // proof of that.
@@ -2601,7 +2602,7 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     identify_durable(&mut disk);
     let dir = scratch("raw-volume-named");
     let samples = dir.join("volume.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     assert_eq!(second, dir.join("volume.samples.pending"));
     let ran = |disk: &mut ScriptedDisk| {
         let rows = reserved(part_rows(8, 1, 8)).unwrap();
@@ -2625,7 +2626,7 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     });
     let failed = ran(&mut disk);
     assert_eq!(
-        concluded(failed, &second, &samples).unwrap_err(),
+        concluded(failed, &directory, &second, &samples).unwrap_err(),
         "a write of the prefill failed below byte 2097152"
     );
     assert!(absent(&samples), "a run that failed has no file there");
@@ -2636,16 +2637,16 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     );
     std::fs::remove_file(&second).unwrap();
     let passed = ran(&mut disk);
-    assert_eq!(passed, Ok(()));
+    assert!(passed.is_ok(), "{passed:?}");
     assert!(absent(&samples), "the run's end gives the file no name");
-    assert_eq!(concluded(passed, &second, &samples), Ok(()));
+    assert_eq!(concluded(passed, &directory, &second, &samples), Ok(()));
     assert!(absent(&second), "the second name is removed");
     let text = std::fs::read_to_string(&samples).unwrap();
     let stated = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
     assert_eq!(text.lines().next(), Some(stated.as_str()));
     assert_eq!(parts(&text).len(), 5);
     let again = ran(&mut disk);
-    let refused = concluded(again, &second, &samples).unwrap_err();
+    let refused = concluded(again, &directory, &second, &samples).unwrap_err();
     let unnamed = "the samples file does not take its final name: ";
     assert!(refused.starts_with(unnamed), "{refused}");
     assert_eq!(
@@ -2657,10 +2658,94 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
-/// The directory of the samples path is opened ahead of the link that gives the file its final name: a
-/// directory that is not opened ends the case's last act with the file under its second name, whole, and no
-/// entry at the samples path. The directory here lets the running user enter it and make and remove its
-/// entries and not read it, so its open fails where the link and the second name's removal pass. An open
+/// What the directory `dir` holds: each entry's name and bytes, in the order of the names.
+fn held_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    let entries = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
+    let read = |entry: std::fs::DirEntry| {
+        let name = entry.file_name().into_string().unwrap();
+        (name, std::fs::read_to_string(entry.path()).unwrap())
+    };
+    let mut held: Vec<_> = entries.map(read).collect();
+    held.sort();
+    held
+}
+
+/// The file that takes the final name is the one the case wrote and synced, in the directory the case checked. The
+/// path here leads through a link to the directory of the run's file. Pointed at a second directory behind the
+/// run, one that holds another file under the same second name, it has the last act refuse: each directory keeps
+/// what it held, so the other file takes no final name and loses no name. The act refuses as well where the link
+/// leads to the checked directory again and another file stands at the second name there.
+#[test]
+fn a_file_the_case_did_not_write_takes_no_final_name_and_keeps_its_own() {
+    use std::os::unix::fs::symlink;
+    let (arena, mut disk) = scripted("retargeted", 256 << 10);
+    identify_durable(&mut disk);
+    let dir = scratch("raw-volume-retargeted");
+    let (checked, other, way) = (dir.join("checked"), dir.join("other"), dir.join("way"));
+    std::fs::create_dir(&checked).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&checked, &way).unwrap();
+    let samples = way.join("volume.samples");
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
+    let rows = reserved(part_rows(8, 1, 8)).unwrap();
+    let inputs = (&plan(), &tape(), COMMIT, Arm::default());
+    let pages = disk.statistics();
+    assert!(idle());
+    // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
+    // submit call, so the call needs no abort on an unwind.
+    let passed = unsafe {
+        timed(
+            (&mut disk, &pages),
+            &arena,
+            inputs,
+            rows,
+            &second,
+            &stepped(),
+        )
+    };
+    let file = passed.unwrap();
+    let own = held_in(&checked);
+    let another = [(
+        "volume.samples.pending".to_owned(),
+        "another file".to_owned(),
+    )];
+    std::fs::write(other.join(&another[0].0), &another[0].1).unwrap();
+    let concluding = || {
+        let passed = Ok(file.try_clone().unwrap());
+        concluded(passed, &directory, &second, &samples).unwrap_err()
+    };
+    // The link on the path leads to the other directory by the time of the last act.
+    std::fs::remove_file(&way).unwrap();
+    symlink(&other, &way).unwrap();
+    assert_eq!(
+        concluding(),
+        "the samples file does not take its final name: its path leads to another directory than the checked one"
+    );
+    assert_eq!(held_in(&other), another);
+    assert_eq!(held_in(&checked), own);
+    std::fs::remove_file(&way).unwrap();
+    symlink(&checked, &way).unwrap();
+    let aside = dir.join("aside");
+    std::fs::rename(&second, &aside).unwrap();
+    std::fs::write(&second, &another[0].1).unwrap();
+    assert_eq!(
+        concluding(),
+        "the samples file does not take its final name: its second name holds another file than the written one"
+    );
+    assert_eq!(held_in(&checked), another);
+    let pending = other.join(&another[0].0);
+    cleared(
+        &[&second, &pending, &aside, &way],
+        &[&checked, &other, &dir],
+    )
+    .unwrap();
+}
+
+/// The directory of the samples path is opened for its syncs ahead of the link that gives the file its final
+/// name: a directory that is not opened ends the case's last act with the file under its second name, whole, and
+/// no entry at the samples path. The directory here lets the running user enter it and make and remove its
+/// entries and not read it, so that open fails where the path check's, which asks for no read, the link and the
+/// second name's removal pass. An open
 /// behind the link and the removal that fails leaves the file under neither name. An account that opens a
 /// directory without its read bit, as root does, has no such directory: the case then holds that the file
 /// takes its final name and writes that the refusal did not run.
@@ -2672,16 +2757,15 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
     let closed = dir.join("closed");
     std::fs::create_dir(&closed).unwrap();
     let samples = closed.join("volume.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
     let moded = |mode: u32| {
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     moded(0o300);
     let unread = std::fs::File::open(&closed).is_err();
-    let ended = concluded(Ok(()), &second, &samples);
+    let ended = concluded(Ok(file), &directory, &second, &samples);
     moded(0o700);
     if !unread {
         eprintln!("not run: this account opens a directory without its read bit");
@@ -2716,20 +2800,19 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
     use std::io::Write;
-    use std::path::Path;
     let dir = scratch("raw-volume-settled");
     let samples = dir.join("volume.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
     let held = |name: &str| Err(std::io::Error::other(format!("the {name} name is held")));
     // The second name's removal is refused, and the final name is removed as the case removes it.
-    let second_held = |entry: &Path| match entry == second {
+    let second_held = |entry: &OsStr| match second.ends_with(entry) {
         true => held("second"),
-        false => std::fs::remove_file(entry),
+        false => directory.unlink(entry),
     };
-    let refused = named(&second, &samples, second_held, std::fs::File::sync_all).unwrap_err();
+    let refused = named(kept, names, second_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name is removed again \
@@ -2748,18 +2831,18 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     // The same with a sync of the directory that fails behind the final name's removal: the refusal says
     // that the removal is not settled.
     let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
-    let refused = named(&second, &samples, second_held, unsynced).unwrap_err();
+    let refused = named(kept, names, second_held, unsynced).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
          since its removal is not settled either: the directory takes no sync"
     );
     // Both removals are refused: the link stands.
-    let both_held = |entry: &Path| match entry == second {
+    let both_held = |entry: &OsStr| match second.ends_with(entry) {
         true => held("second"),
         false => held("final"),
     };
-    let refused = named(&second, &samples, both_held, std::fs::File::sync_all).unwrap_err();
+    let refused = named(kept, names, both_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
@@ -2784,13 +2867,13 @@ fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_n
     use std::io::Write;
     let dir = scratch("raw-volume-unsynced");
     let samples = dir.join("volume.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
-    let removed = |entry: &std::path::Path| std::fs::remove_file(entry);
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
+    let removed = |entry: &OsStr| directory.unlink(entry);
     let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
-    let refused = named(&second, &samples, removed, unsynced).unwrap_err();
+    let refused = named(kept, names, removed, unsynced).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the directory takes no sync; the file stands under \
@@ -2819,15 +2902,15 @@ fn a_second_name_that_is_gone_at_its_removal_leaves_the_final_name_standing() {
     use std::io::Write;
     let dir = scratch("raw-volume-gone");
     let samples = dir.join("volume.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
-    let gone = |entry: &std::path::Path| {
-        std::fs::remove_file(entry)?;
+    let gone = |entry: &OsStr| {
+        directory.unlink(entry)?;
         Err(std::io::Error::from(std::io::ErrorKind::NotFound))
     };
-    let settled = named(&second, &samples, gone, std::fs::File::sync_all);
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
+    let settled = named(kept, names, gone, std::fs::File::sync_all);
     assert_eq!(settled, Ok(()));
     assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
     cleared(&[&samples], &[&dir]).unwrap();
@@ -3800,7 +3883,8 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
     // The file's second name stands beside the path and is read as the path is: a path whose second name is
     // free gives that name, and an entry at the second name refuses the path by that name.
     let (free, second) = (dir.join("free.samples"), dir.join("free.samples.pending"));
-    assert_eq!(placed_below(&free, passed), Ok(second.clone()));
+    let taken = placed_below(&free, passed).map(|(_, second)| second);
+    assert_eq!(taken, Ok(second.clone()));
     std::fs::write(&second, "kept").unwrap();
     assert_eq!(vacant(&free), Ok(()));
     assert_eq!(
@@ -3904,7 +3988,7 @@ fn a_samples_path_that_is_itself_a_second_name_is_refused() {
     ] {
         let mut second = path.clone().into_os_string();
         second.push(".pending");
-        let taken = placed_below(&path, passed);
+        let taken = placed_below(&path, passed).map(|(_, second)| second);
         assert_eq!(taken, Ok(PathBuf::from(second)), "{path:?}");
     }
     cleared(&[&failed], &[&below, &dir]).unwrap();
@@ -3958,7 +4042,8 @@ fn outer_uses(text: &str) -> Vec<String> {
 
 /// RAW-NO-CACHE: the case's file reaches the crate and the digest's crate through its `use` items alone, which
 /// name the SHA-256 that digests the plan's and the tape's text, the driver's stop path, the parent's attach
-/// and patience, the private-directory check, the arena's registration, the seeded generator, the driver's
+/// and patience, the private-directory check with the held directory, the arena's registration, the seeded
+/// generator, the driver's
 /// own types and the writers of a reading's lines with their bound, which stand in the driver's module of the
 /// page's reading: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
@@ -3972,7 +4057,7 @@ fn the_case_s_file_names_no_type_of_the_cache() {
 use super::super::connect;
 use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
-use crate::bind::private_state_dir;
+use crate::bind::{HeldDirectory, private_state_dir};
 use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
@@ -4607,7 +4692,7 @@ fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
             &stepped(),
         )
     };
-    assert_eq!(ended, Ok(()));
+    assert_eq!(ended.map(drop), Ok(()));
     let submits = &submitted()[base..];
     assert!(submits.iter().all(|submit| !submit.0) && submits.contains(&HELD) && idle());
     let text = std::fs::read_to_string(&samples).unwrap();

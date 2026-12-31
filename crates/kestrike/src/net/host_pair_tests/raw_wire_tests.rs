@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::rc::Rc;
 
 use super::super::super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
@@ -2637,7 +2638,8 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
     // The file's second name stands beside the path and is read as the path is: a path whose second name is
     // free gives that name, and an entry at the second name refuses the path by that name.
     let (free, second) = (dir.join("free.samples"), dir.join("free.samples.pending"));
-    assert_eq!(placed_below(&free, passed), Ok(second.clone()));
+    let taken = placed_below(&free, passed).map(|(_, second)| second);
+    assert_eq!(taken, Ok(second.clone()));
     std::fs::write(&second, "kept").unwrap();
     assert_eq!(vacant(&free), Ok(()));
     assert_eq!(
@@ -2738,7 +2740,7 @@ fn a_samples_path_that_is_itself_a_second_name_is_refused() {
     for path in [below.join("wire.samples"), dir.join("wire.pending.samples")] {
         let mut second = path.clone().into_os_string();
         second.push(".pending");
-        let taken = placed_below(&path, passed);
+        let taken = placed_below(&path, passed).map(|(_, second)| second);
         assert_eq!(taken, Ok(PathBuf::from(second)), "{path:?}");
     }
     cleared(&[&failed], &[&below, &dir]).unwrap();
@@ -2756,38 +2758,41 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     use std::io::Write;
     let dir = scratch("raw-wire-named");
     let samples = dir.join("wire.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     assert_eq!(second, dir.join("wire.samples.pending"));
     let written = |lines: &[u8]| {
         let mut settled = Settled(std::io::BufWriter::new(created(&second).unwrap()));
         settled.write_all(lines).unwrap();
         settled.flush().unwrap();
+        settled.0.into_inner().unwrap()
     };
     let absent = |path: &std::path::Path| {
         let read = path.symlink_metadata();
         read.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
-    written(b"a run's lines\n");
+    let file = written(b"a run's lines\n");
+    let ran = || Ok(file.try_clone().unwrap());
     let last = || Ok(());
     let unwritten = || Err(std::io::Error::other("closed"));
     let filled = "the part hit filled the storage of its 8 rows";
     let failing = [
         verdict(Err(filled.to_owned()), 0, Ok(()), last),
-        verdict(Ok(()), 1, Ok(()), last),
-        verdict(Ok(()), 0, Ok(()), unwritten),
+        verdict(ran(), 1, Ok(()), last),
+        verdict(ran(), 0, Ok(()), unwritten),
     ];
     for failed in failing {
-        let reason = failed.clone().unwrap_err();
-        assert_eq!(concluded(failed, &second, &samples), Err(reason));
+        let reason = failed.as_ref().unwrap_err().clone();
+        let ended = concluded(failed, &directory, &second, &samples);
+        assert_eq!(ended, Err(reason));
         assert!(absent(&samples), "a run that failed has no file there");
         assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
     }
-    let passed = verdict(Ok(()), 0, Ok(()), last);
-    assert_eq!(concluded(passed, &second, &samples), Ok(()));
+    let passed = verdict(ran(), 0, Ok(()), last);
+    assert_eq!(concluded(passed, &directory, &second, &samples), Ok(()));
     assert!(absent(&second), "the second name is removed");
     assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
-    written(b"a further run's lines\n");
-    let refused = concluded(Ok(()), &second, &samples).unwrap_err();
+    let further = Ok(written(b"a further run's lines\n"));
+    let refused = concluded(further, &directory, &second, &samples).unwrap_err();
     let unnamed = "the samples file does not take its final name: ";
     assert!(refused.starts_with(unnamed), "{refused}");
     assert_eq!(
@@ -2799,10 +2804,76 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
-/// The directory of the samples path is opened ahead of the link that gives the file its final name: a
-/// directory that is not opened ends the pinger's last act with the file under its second name, whole, and no
-/// entry at the samples path. The directory here lets the running user enter it and make and remove its
-/// entries and not read it, so its open fails where the link and the second name's removal pass. An open
+/// What the directory `dir` holds: each entry's name and bytes, in the order of the names.
+fn held_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    let entries = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
+    let read = |entry: std::fs::DirEntry| {
+        let name = entry.file_name().into_string().unwrap();
+        (name, std::fs::read_to_string(entry.path()).unwrap())
+    };
+    let mut held: Vec<_> = entries.map(read).collect();
+    held.sort();
+    held
+}
+
+/// The file that takes the final name is the one the pinger wrote and synced, in the directory it checked. The
+/// path here leads through a link to the directory of the pinger's file. Pointed at a second directory behind
+/// the run, one that holds another file under the same second name, it has the last act refuse: each directory
+/// keeps what it held, so the other file takes no final name and loses no name. The act refuses as well where the
+/// link leads to the checked directory again and another file stands at the second name there.
+#[test]
+fn a_file_the_pinger_did_not_write_takes_no_final_name_and_keeps_its_own() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    let dir = scratch("raw-wire-retargeted");
+    let (checked, other, way) = (dir.join("checked"), dir.join("other"), dir.join("way"));
+    std::fs::create_dir(&checked).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&checked, &way).unwrap();
+    let samples = way.join("wire.samples");
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines").unwrap();
+    file.sync_all().unwrap();
+    let own = held_in(&checked);
+    let another = [("wire.samples.pending".to_owned(), "another file".to_owned())];
+    std::fs::write(other.join(&another[0].0), &another[0].1).unwrap();
+    let concluding = || {
+        let passed = Ok(file.try_clone().unwrap());
+        concluded(passed, &directory, &second, &samples).unwrap_err()
+    };
+    // The link on the path leads to the other directory by the time of the last act.
+    std::fs::remove_file(&way).unwrap();
+    symlink(&other, &way).unwrap();
+    assert_eq!(
+        concluding(),
+        "the samples file does not take its final name: its path leads to another directory than the checked one"
+    );
+    assert_eq!(held_in(&other), another);
+    assert_eq!(held_in(&checked), own);
+    std::fs::remove_file(&way).unwrap();
+    symlink(&checked, &way).unwrap();
+    let aside = dir.join("aside");
+    std::fs::rename(&second, &aside).unwrap();
+    std::fs::write(&second, &another[0].1).unwrap();
+    assert_eq!(
+        concluding(),
+        "the samples file does not take its final name: its second name holds another file than the written one"
+    );
+    assert_eq!(held_in(&checked), another);
+    let pending = other.join(&another[0].0);
+    cleared(
+        &[&second, &pending, &aside, &way],
+        &[&checked, &other, &dir],
+    )
+    .unwrap();
+}
+
+/// The directory of the samples path is opened for its syncs ahead of the link that gives the file its final
+/// name: a directory that is not opened ends the pinger's last act with the file under its second name, whole,
+/// and no entry at the samples path. The directory here lets the running user enter it and make and remove its
+/// entries and not read it, so that open fails where the path check's, which asks for no read, the link and the
+/// second name's removal pass. An open
 /// behind the link and the removal that fails leaves the file under neither name. An account that opens a
 /// directory without its read bit, as root does, has no such directory: the case then holds that the file
 /// takes its final name and writes that the refusal did not run.
@@ -2814,16 +2885,15 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
     let closed = dir.join("closed");
     std::fs::create_dir(&closed).unwrap();
     let samples = closed.join("wire.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
     let moded = |mode: u32| {
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     moded(0o300);
     let unread = std::fs::File::open(&closed).is_err();
-    let ended = concluded(Ok(()), &second, &samples);
+    let ended = concluded(Ok(file), &directory, &second, &samples);
     moded(0o700);
     if !unread {
         eprintln!("not run: this account opens a directory without its read bit");
@@ -2858,20 +2928,19 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
     use std::io::Write;
-    use std::path::Path;
     let dir = scratch("raw-wire-settled");
     let samples = dir.join("wire.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
     let held = |name: &str| Err(std::io::Error::other(format!("the {name} name is held")));
     // The second name's removal is refused, and the final name is removed as the pinger removes it.
-    let second_held = |entry: &Path| match entry == second {
+    let second_held = |entry: &OsStr| match second.ends_with(entry) {
         true => held("second"),
-        false => std::fs::remove_file(entry),
+        false => directory.unlink(entry),
     };
-    let refused = named(&second, &samples, second_held, std::fs::File::sync_all).unwrap_err();
+    let refused = named(kept, names, second_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name is removed again \
@@ -2890,18 +2959,18 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     // The same with a sync of the directory that fails behind the final name's removal: the refusal says
     // that the removal is not settled.
     let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
-    let refused = named(&second, &samples, second_held, unsynced).unwrap_err();
+    let refused = named(kept, names, second_held, unsynced).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
          since its removal is not settled either: the directory takes no sync"
     );
     // Both removals are refused: the link stands.
-    let both_held = |entry: &Path| match entry == second {
+    let both_held = |entry: &OsStr| match second.ends_with(entry) {
         true => held("second"),
         false => held("final"),
     };
-    let refused = named(&second, &samples, both_held, std::fs::File::sync_all).unwrap_err();
+    let refused = named(kept, names, both_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
@@ -2926,13 +2995,13 @@ fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_n
     use std::io::Write;
     let dir = scratch("raw-wire-unsynced");
     let samples = dir.join("wire.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
-    let removed = |entry: &std::path::Path| std::fs::remove_file(entry);
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
+    let removed = |entry: &OsStr| directory.unlink(entry);
     let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
-    let refused = named(&second, &samples, removed, unsynced).unwrap_err();
+    let refused = named(kept, names, removed, unsynced).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the directory takes no sync; the file stands under \
@@ -2961,15 +3030,15 @@ fn a_second_name_that_is_gone_at_its_removal_leaves_the_final_name_standing() {
     use std::io::Write;
     let dir = scratch("raw-wire-gone");
     let samples = dir.join("wire.samples");
-    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
     let mut file = created(&second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
-    drop(file);
-    let gone = |entry: &std::path::Path| {
-        std::fs::remove_file(entry)?;
+    let gone = |entry: &OsStr| {
+        directory.unlink(entry)?;
         Err(std::io::Error::from(std::io::ErrorKind::NotFound))
     };
-    let settled = named(&second, &samples, gone, std::fs::File::sync_all);
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
+    let settled = named(kept, names, gone, std::fs::File::sync_all);
     assert_eq!(settled, Ok(()));
     assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
     cleared(&[&samples], &[&dir]).unwrap();
@@ -3211,13 +3280,14 @@ fn crate_uses(text: &str) -> Vec<String> {
 /// RAW-NO-CACHE: the cases' file reaches the crate through its `use` items alone, which name the port cases'
 /// bring-up with the rule it holds the pools' reports to, the dataplane it lends and the value under which an
 /// owner case ignores SIGTERM outside its serving loop, the inventory's stations,
-/// the private-directory check, the transport's datagram and packet types, the fragment length, the serving
+/// the private-directory check with the held directory, the transport's datagram and packet types, the
+/// fragment length, the serving
 /// time and the arena's buffer: no type of the cache's volume, storage, owner, client or session and no frame
 /// check reads or writes a raw datagram.
 #[test]
 fn the_cases_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_wire.rs");
-    let named = "use crate::bind::private_state_dir;
+    let named = "use crate::bind::{HeldDirectory, private_state_dir};
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
@@ -3289,11 +3359,11 @@ fn a_case_writes_its_last_line_only_behind_a_whole_run_with_no_recovery() {
     let recovered = "the transport started 1 recoveries of its port inside the run";
     let untold = "a line of the case did not reach standard error: closed";
     assert_eq!(
-        verdict(Err(filled.clone()), 0, Ok(()), last),
+        verdict(Err::<(), _>(filled.clone()), 0, Ok(()), last),
         Err(filled.clone())
     );
     assert_eq!(
-        verdict(Err(filled.clone()), 1, unwritten(), last),
+        verdict(Err::<(), _>(filled.clone()), 1, unwritten(), last),
         Err(filled)
     );
     assert_eq!(verdict(Ok(()), 1, Ok(()), last).unwrap_err(), recovered);
@@ -3442,7 +3512,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "(port, rule)",
             "let last = || observe(format_args!(\"observe: raw-wire samples written\"));",
             "verdict(written, resets, told, last)",
-            "concluded(ended, &second, samples)",
+            "concluded(ended, &directory, &second, samples)",
         ],
     );
     // The closure's statement stands in its place, and the last line's text stands nowhere else in the body:
