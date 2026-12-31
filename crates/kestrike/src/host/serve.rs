@@ -56,6 +56,14 @@
 //!   EARLY-END status that `held_back_status` builds when the volume guard holds back the first format before
 //!   `Live`. A request to retire hands nothing over: `ended_short` builds its parked status from the owner in
 //!   custody and returns it in [`Unbrought::requested`], for the park to publish (REQUEST-PARK in `recover`).
+//! - PAIRED-HAND-OVER: each status of HELD-LOAD, of EARLY-END and of REQUEST-PARK that a bring-up builds, and the
+//!   line a clock refusal writes, names the shard and the volume of its [`Handover`]. [`bring_up`] ahead of its
+//!   first turn, and `ended_short` behind the last one, hold those two names once to the shard and the active
+//!   volume of the tenure's session ([`Handover::pairs`]). Under a hand-over that names another shard or another
+//!   volume, the bring-up builds no such status, hands nothing over, retains nothing for the fallback and writes
+//!   no line: an entry or a line under those names would state that the named shard's owner examined the named
+//!   volume, which the session that ended did not. The exit, the fallback's verdict and the custody stand as
+//!   under a hand-over that names the session.
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -255,7 +263,9 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> 
 }
 
 /// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD) or of an
-/// end of EARLY-END, and what that status names beside what its end observed.
+/// end of EARLY-END, and what that status names beside what its end observed. The caller names the shard and the
+/// volume of the tenure it brings up: under any other pair the bring-up builds no status and no line
+/// (PAIRED-HAND-OVER).
 pub struct Handover<'w> {
     /// The holder of the tenure's volume, which the status and its entry name.
     pub holder: Holder,
@@ -273,8 +283,8 @@ pub struct Handover<'w> {
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
-    /// When a clock refusal holds bring-up during a warm load, [`bring_up`] offers `sink` the following
-    /// line-feed-terminated record:
+    /// When a clock refusal holds bring-up during a warm load, under a hand-over that names the tenure's shard
+    /// and volume (PAIRED-HAND-OVER), [`bring_up`] offers `sink` the following line-feed-terminated record:
     ///
     /// ```text
     /// line=held-load shard=<s> volume=<id> generation=<g> owner=<host> attempts=<E> pid=<pid> incarnation=<n> refusal=<LoadRefusal> cause=Clock reason=<class> sub_reason=<sub-reason>
@@ -296,6 +306,14 @@ pub struct Handover<'w> {
 
 /// The private field of `Keeper` confines calls of [`Owner::warm_read`] to this module.
 pub(crate) struct Keeper(());
+
+impl Handover<'_> {
+    /// Whether this hand-over names the shard and the active volume of `session`, the session of the tenure its
+    /// bring-up runs (PAIRED-HAND-OVER).
+    fn pairs(&self, session: &crate::storage::Session) -> bool {
+        session.shard() == self.shard && session.active() == self.holder.volume
+    }
+}
 
 pub(super) fn take_named<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -406,7 +424,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// status over ahead of the first turn, and a hold over a root of an unsupported version behind the last one. A
 /// bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
-/// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
+/// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result. A hand-over
+/// that names another shard or another volume than the tenure's session gets no status of either kind and no
+/// call of its sink (PAIRED-HAND-OVER).
 ///
 /// Through `start_up`, `bring_up` returns [`Exit::Held`] at the tenure's target for a volume label other than `Labeled::Shared` when `records` is `None` or the tenure's enrollment supplies no read that names the tenure.
 /// Through `turn_up`, `bring_up` returns [`Exit::Fault`] with the error's `StoreClass` as its text when a turn's due `Renewal::read` returns a `StoreError` other than `StoreError::Unavailable`.
@@ -429,6 +449,9 @@ where
     if let Err(refused) = time_namespace::check(time) {
         return Err(outside(tenure, endpoint.transport, refused));
     }
+    // PAIRED-HAND-OVER, ahead of the first turn: the start-up consumes the tenure, so its session's names are
+    // held against the hand-over's here.
+    let paired = held.pairs(tenure.authority.session());
     let started = start_up(
         gate,
         tenure,
@@ -439,10 +462,11 @@ where
     );
     let mut owner = match started {
         Ok(owner) => owner,
-        // A setup fault hands its final status over here, ahead of its caller's fallback and release (EARLY-END).
+        // A setup fault hands its final status over here, ahead of its caller's fallback and release (EARLY-END),
+        // under a hand-over that names the session's shard and volume alone.
         Err(mut refused) => {
             let key = (&held.holder, held.shard, held.run);
-            let last = setup_fault_status(key, &refused.exit);
+            let last = (paired.then(|| setup_fault_status(key, &refused.exit))).flatten();
             refused.unpublished =
                 last.and_then(|status| hand_over(held.status, status, held.tries).err());
             return Err(refused);
@@ -525,6 +549,12 @@ fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
 /// `ended_short` returns
 /// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
 ///
+/// Each of those statuses, and the line a clock refusal writes to `held.sink`, names the hand-over's shard and
+/// volume. `ended_short` holds the two to the owner's session once, ahead of the verdict: under a hand-over
+/// that names another shard or another volume it builds no status, hands nothing over, retains nothing and
+/// writes no line, and the exit, the verdict and the custody are those of a hand-over that names the session
+/// (PAIRED-HAND-OVER).
+///
 /// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
 /// once per short rise: after the [`turn_up`] that returned [`Rising::Short`], with that exit, or after a turn
 /// that unwound, with [`Rerun::Unwound`]. The caller calls `ended_short` before any further poll of `owner`.
@@ -539,6 +569,7 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
+    let paired = held.pairs(owner.tenure());
     let mut unbrought = Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
@@ -560,8 +591,9 @@ where
     }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
-    if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
-        (&unbrought.exit, &unbrought.custody)
+    if paired
+        && let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
+            (&unbrought.exit, &unbrought.custody)
         && let OpenReason::Clocked(refusal, reason, _) = owner.open_reason()
     {
         let line = clock_line(&held, *target, refusal, reason);
@@ -569,36 +601,36 @@ where
         // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
-    // Each final status of the chain below takes the hand-over's shard and volume as the caller gave them: none is
-    // held to the owner's session.
+    // Each final status of the chain below names the hand-over's shard and volume, so the chain runs only under
+    // a hand-over that names the owner's session (PAIRED-HAND-OVER).
     let key = (&held.holder, held.shard, held.run);
-    let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
-        // Where no held load's status is built, the owner in custody of a hold states its authority and its
-        // root's outcome (EARLY-END). An exit that is no hold reads nothing of the owner here.
-        let (true, Custody::Owner(owner)) = (held_exit, &unbrought.custody) else {
-            return None;
-        };
-        let risen = (owner.authority_state(), owner.volume_metadata_outcome());
-        let held_back =
-            risen.1 == MetadataOutcome::Unformatted && owner.volume_first_format_check().is_some();
-        let withdrawn = (risen.0, owner.authority_withdrawal().map(Withdrawal::from));
-        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
-            .or_else(|| {
-                held_back
-                    .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
-                    .flatten()
-            })
-            .or_else(|| suspended_status(key, &unbrought.exit, withdrawn, held.recovery, at))
-    });
+    let built = || {
+        held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
+            // Where no held load's status is built, the owner in custody of a hold states its authority and
+            // its root's outcome (EARLY-END). An exit that is no hold reads nothing of the owner here.
+            let (true, Custody::Owner(owner)) = (held_exit, &unbrought.custody) else {
+                return None;
+            };
+            let risen = (owner.authority_state(), owner.volume_metadata_outcome());
+            let held_back = risen.1 == MetadataOutcome::Unformatted
+                && owner.volume_first_format_check().is_some();
+            let withdrawn = (risen.0, owner.authority_withdrawal().map(Withdrawal::from));
+            unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+                .or_else(|| {
+                    held_back
+                        .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
+                        .flatten()
+                })
+                .or_else(|| suspended_status(key, &unbrought.exit, withdrawn, held.recovery, at))
+        })
+    };
+    let last = paired.then(built).flatten();
     // A request to retire states what the owner in custody reads of its tenure and of its authority, through
     // readings that take no clock sample, before the caller's settling releases that owner. Its entry names the
-    // hand-over's shard and volume beside that tenure, so it is built only where the owner's session names the
-    // same two; under any other hand-over the exit and the custody stand and no request's status is built.
+    // hand-over's shard and volume beside that tenure, so it is built only under a hand-over that names the
+    // owner's session; under any other the exit and the custody stand and no request's status is built.
     unbrought.requested = match (&unbrought.exit, &unbrought.custody) {
-        (Exit::Retire(_), Custody::Owner(owner))
-            if owner.tenure().shard() == held.shard
-                && owner.tenure().active() == held.holder.volume =>
-        {
+        (Exit::Retire(_), Custody::Owner(owner)) if paired => {
             let session = owner.tenure();
             let risen = (
                 (session.generation(), session.epoch()),

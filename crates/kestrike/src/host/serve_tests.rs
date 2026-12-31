@@ -3160,7 +3160,8 @@ enum Change {
 
 /// What a stepped rise over a damaged root version ended in: its count of turns, the authority state and the root
 /// outcome the owner in custody reads behind `ended_short`, the status the link's cell took, whether a status came
-/// back as not handed over, the turn clock's last reading, and the tenure's `(g, owner, E)`.
+/// back as not handed over, the turn clock's last reading, the tenure's `(g, owner, E)`, and the exit and the
+/// fallback's verdict the short rise holds behind `ended_short`.
 type HeldUnsupported = (
     usize,
     (crate::failover::serving::State, MetadataOutcome),
@@ -3168,14 +3169,23 @@ type HeldUnsupported = (
     bool,
     u64,
     Target,
+    (Exit, Option<crate::host::fallback::Verdict>),
 );
+
+/// How a case names the hand-over it ends a stepped rise with: an edit of the hand-over the cases share, which
+/// names the shard and the volume of the rise's session.
+type Named = for<'w> fn(Handover<'w>) -> Handover<'w>;
 
 /// A cold restart's rise over a volume this build formatted whose two roots' version fields are damaged, driven by
 /// [`turn_up`] under a serving clock that moves with the turns, so every owner poll sends a Report, and ended by
-/// `ended_short` as a caller that drives the turns ends it. The turn clock reads 100 microseconds a turn from
+/// `ended_short` as a caller that drives the turns ends it, under the hand-over `named` gives. The turn clock
+/// reads 100 microseconds a turn from
 /// zero, the start of the one completed restart the handover's recovery status holds. `change` names a turn,
 /// counted from one, and how the authority changes in it.
-fn held_over_a_damaged_root_version(change: Option<(usize, Change)>) -> HeldUnsupported {
+fn held_over_a_damaged_root_version(
+    change: Option<(usize, Change)>,
+    named: Named,
+) -> HeldUnsupported {
     use crate::failover::report::{RecoveryKind, RecoveryStatus};
     use crate::failover::serving::Event;
     use crate::failover::takeover::tests::c_pair;
@@ -3210,7 +3220,7 @@ fn held_over_a_damaged_root_version(change: Option<(usize, Change)>) -> HeldUnsu
     attempts.start(RecoveryKind::Restart, 0);
     attempts.complete();
     let link = crate::host::link::Link::default();
-    let (turns, read, unpublished) = inline(|| {
+    let (turns, read, unpublished, ended) = inline(|| {
         let started = start_up(
             &gate,
             acquired,
@@ -3240,18 +3250,19 @@ fn held_over_a_damaged_root_version(change: Option<(usize, Change)>) -> HeldUnsu
                 Rising::Short(exit) => break exit,
             }
         };
-        let handover = Handover {
+        let handover = named(Handover {
             recovery: attempts,
             ..unread(&link)
-        };
+        });
         let unbrought = super::ended_short(owner, exit, handover, time.get());
         let Custody::Owner(owner) = &unbrought.custody else {
             panic!("a rise that ended short keeps its owner");
         };
         let read = (owner.authority_state(), owner.volume_metadata_outcome());
         let unpublished = unbrought.unpublished.is_some();
+        let ended = (unbrought.exit.clone(), unbrought.verdict());
         drop(release(unbrought.custody, &control));
-        (turns, read, unpublished)
+        (turns, read, unpublished, ended)
     });
     (
         turns,
@@ -3260,6 +3271,7 @@ fn held_over_a_damaged_root_version(change: Option<(usize, Change)>) -> HeldUnsu
         unpublished,
         time.get(),
         target,
+        ended,
     )
 }
 
@@ -3281,7 +3293,7 @@ fn a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state
     };
     use crate::failover::serving::State;
     use crate::host::link::Status;
-    let (last_turn, ..) = held_over_a_damaged_root_version(None);
+    let (last_turn, ..) = held_over_a_damaged_root_version(None, |held| held);
     assert!(last_turn > 1, "premise: the rise took {last_turn} turns");
     let rows = [
         (None, State::Recovering, Phase::Recovering),
@@ -3290,7 +3302,8 @@ fn a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state
     ];
     for (change, state, phase) in rows {
         let timed = change.map(|change| (last_turn, change));
-        let (turns, read, last, unpublished, at, target) = held_over_a_damaged_root_version(timed);
+        let (turns, read, last, unpublished, at, target, _) =
+            held_over_a_damaged_root_version(timed, |held| held);
         assert_eq!(
             turns, last_turn,
             "premise: {change:?}: the turn of the roots"
@@ -3328,6 +3341,140 @@ fn a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state
         assert!(!unpublished, "{change:?}: the cell took the status");
         assert_eq!(at, 100 * turns as u64, "{change:?}: one reading a turn");
     }
+}
+
+/// A hand-over that names another shard or another volume than the owner's session offers no final status. The
+/// rise is the one of the case above whose authority stands, stepped to its hold over the unsupported root and
+/// ended by `ended_short`. Under the hand-over that names the session's shard and volume, the control, the cell
+/// takes the final status of the hold. Under a hand-over whose holder stands on another volume, and under one
+/// that names another shard, the rise ends as the control does, held at the tenure's `(g, owner, E)` with the
+/// same verdict of the fallback and its owner in custody, while the cell takes nothing and no status comes back
+/// as not handed over. An `ended_short` that builds its final status under the hand-over's names as the caller
+/// gave them fails both rows: the cell then holds an entry of a volume, or of a shard, that the session which
+/// held never examined.
+#[test]
+fn a_hold_over_an_unsupported_root_under_a_hand_over_of_another_volume_or_shard_offers_no_final_status()
+ {
+    use crate::failover::records::VolumeId;
+    use crate::failover::serving::State;
+    use crate::failover::takeover::tests::holder_on;
+    use crate::net::ownership::Shard;
+    let rows: [(&str, Named, bool); 3] = [
+        ("the session's shard and volume", |held| held, true),
+        (
+            "another volume",
+            |held| Handover {
+                holder: holder_on(
+                    VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                    held.holder.host,
+                    held.holder.instance,
+                ),
+                ..held
+            },
+            false,
+        ),
+        (
+            "another shard",
+            |held| Handover {
+                shard: Shard::new(held.shard.get() + 1).unwrap(),
+                ..held
+            },
+            false,
+        ),
+    ];
+    let mut ends = Vec::new();
+    for (row, named, offered) in rows {
+        let (_, read, last, unpublished, _, target, ended) =
+            held_over_a_damaged_root_version(None, named);
+        assert!(
+            read.0 == State::Recovering && matches!(read.1, MetadataOutcome::Unsupported { .. }),
+            "premise: {row}: the owner reads {read:?}"
+        );
+        assert_eq!(ended.0, Exit::Held { recovery: target }, "{row}");
+        assert_eq!(
+            (last.is_some(), unpublished),
+            (offered, false),
+            "{row}: the cell took {last:?}"
+        );
+        ends.push(ended);
+    }
+    assert!(
+        ends.iter().all(|ended| *ended == ends[0]),
+        "the exit and the fallback's verdict are the same under each hand-over: {ends:?}"
+    );
+}
+
+/// A setup fault under a hand-over that names another volume than the tenure's session offers no final status
+/// either. The storage is closed, so the volume's attach refuses and the bring-up ends on a fault ahead of its
+/// first turn, with the driver in custody. Under the hand-over that names the session's volume, the control, the
+/// cell takes the fault's final status. Under a holder on another volume the bring-up ends with the same exit and
+/// the same custody, the cell takes nothing and no status comes back as not handed over. A `bring_up` that
+/// builds the fault's status under the hand-over's names as the caller gave them fails the second row.
+#[test]
+fn a_setup_fault_under_a_hand_over_of_another_volume_offers_no_final_status() {
+    use crate::failover::records::VolumeId;
+    use crate::failover::takeover::tests::holder_on;
+    let rows: [(&str, Named, bool); 2] = [
+        ("the session's volume", |held| held, true),
+        (
+            "another volume",
+            |held| Handover {
+                holder: holder_on(
+                    VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                    held.holder.host,
+                    held.holder.instance,
+                ),
+                ..held
+            },
+            false,
+        ),
+    ];
+    let mut exits = Vec::new();
+    for (row, named, offered) in rows {
+        let (store, media) = warm_volume();
+        let registry = own_holds();
+        let (arena, clock) = (arena_with(16, 9), Ticking::default());
+        let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+        let volume_storage = storage(1);
+        volume_storage.close();
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let link = crate::host::link::Link::default();
+        let brought = inline(|| {
+            bring_up(
+                (&HostGate::qualified(), &Source::INITIAL),
+                acquired,
+                attachment(&volume_storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                None,
+                turns(&control),
+                named(unread(&link)),
+            )
+        });
+        let Err(unbrought) = brought else {
+            panic!("{row}: the bring-up reached Live");
+        };
+        assert!(
+            matches!(unbrought.exit, Exit::Fault(_)),
+            "premise: {row}: {:?}",
+            unbrought.exit
+        );
+        assert_eq!(custody_reading(&unbrought.custody).0, "driver", "{row}");
+        let last = link.status.take();
+        assert_eq!(
+            (last.is_some(), unbrought.unpublished.is_some()),
+            (offered, false),
+            "{row}: the cell took {last:?}"
+        );
+        exits.push(unbrought.exit.clone());
+        drop(release(unbrought.custody, &control));
+    }
+    assert_eq!(
+        exits[0], exits[1],
+        "the fault is the same under each hand-over"
+    );
 }
 
 struct Brought {

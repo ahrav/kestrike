@@ -108,11 +108,23 @@ fn incarnation(
 }
 
 fn incarnation_on(
+    parts: (&Shared, &Control, &Media),
+    physical: Box<dyn PhysicalClock>,
+    run: Run,
+    held: (&mut dyn Write, &Link),
+    taken: bool,
+) -> Ended {
+    incarnation_named(parts, physical, run, held, taken, holder_of(a_host()))
+}
+
+/// [`incarnation_on`] under a hand-over that names `holder`, where the cases' own names the session's volume.
+fn incarnation_named(
     (store, registry, media): (&Shared, &Control, &Media),
     physical: Box<dyn PhysicalClock>,
     run: Run,
     (sink, link): (&mut dyn Write, &Link),
     taken: bool,
+    holder: crate::failover::poll::Holder,
 ) -> Ended {
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
@@ -124,7 +136,7 @@ fn incarnation_on(
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let held = Handover {
-        holder: holder_of(a_host()),
+        holder,
         shard: shard(),
         run,
         ended: None,
@@ -310,6 +322,67 @@ fn a_bring_up_held_on_a_clock_refusal_leaves_one_complete_line_in_its_caller_s_s
         assert_eq!(written.matches('\n').count(), 1, "{reason}: one line");
         keys_in_order(&written);
     }
+}
+
+/// A bring-up held on a clock refusal under a hand-over that names another volume than its session leaves no
+/// line and offers no final status. Each row restarts over the same records and holds on an absent clock
+/// segment. Under the hand-over that names the session's volume, the control, the sink takes the one line and
+/// the cell the final status. Under a hand-over whose holder stands on another volume the rise ends as the
+/// control does, with the same exit, refused load, open reason and verdict of the fallback, while the sink
+/// takes no byte, the cell holds no status, and none comes back unpublished or withheld: the line's `shard=` and
+/// `volume=` are the hand-over's, and its `generation=`, `owner=` and `attempts=` the session's, so a line
+/// under such a hand-over would name a volume that the session which refused never examined. A reader of the
+/// stream finds the refusal in the open reason of the incarnation's end. An `ended_short` that writes the line
+/// and builds the status under the hand-over's names as the caller gave them fails the second row.
+#[test]
+fn a_clock_refusal_under_a_hand_over_of_another_volume_leaves_no_line_and_no_final_status() {
+    use crate::failover::records::VolumeId;
+    use crate::failover::takeover::tests::holder_on;
+    let reason = ClockReason::MissingInput(ClockInput::Segment);
+    let own = holder_of(a_host());
+    let other = holder_on(
+        VolumeId::new("vol-0fedcba9876543210").unwrap(),
+        own.host,
+        own.instance,
+    );
+    assert_ne!(other.volume, own.volume, "premise: another volume");
+    let mut ends = Vec::new();
+    for (row, holder, offered) in [
+        ("the session's volume", own, true),
+        ("another volume", other, false),
+    ] {
+        let (store, registry, media) = world(false);
+        let (run, link, mut sink) = (run(2), Link::default(), Vec::new());
+        let physical = untrusted(Untrusted::Missing);
+        let parts = (&store, &registry, &media);
+        let ended = incarnation_named(parts, physical, run, (&mut sink, &link), false, holder);
+        assert_eq!(
+            ended.exit,
+            Some(Exit::Held {
+                recovery: ended.renewed
+            }),
+            "{row}"
+        );
+        assert_eq!(ended.reason, Some(reason), "{row}");
+        let written = String::from_utf8(sink).expect("the line is text");
+        let expected = match offered {
+            true => line(ended.renewed, run, reason),
+            false => String::new(),
+        };
+        assert_eq!(written, expected, "{row}: the sink");
+        // A final status carries its exit's label; a status of the rise's progress carries none.
+        let last = ended.last.filter(|status| status.ended.is_some());
+        assert_eq!(
+            (last.is_some(), ended.unpublished, ended.withheld),
+            (offered, None, None),
+            "{row}: the final status"
+        );
+        ends.push((ended.exit, ended.load, ended.open, ended.verdict));
+    }
+    assert_eq!(
+        ends[0], ends[1],
+        "the exit, the refused load, the open reason and the verdict are the same under each hand-over"
+    );
 }
 
 /// A warm load the recovery clock refuses reports the class of its reason, for each of the four classes: an absent
