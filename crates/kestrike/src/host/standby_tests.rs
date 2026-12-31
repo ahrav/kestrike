@@ -1308,6 +1308,114 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
     }
 }
 
+/// The path of a waiting standby whose controller stands at its proven stop, with the connect a caller
+/// gives it there: one that finds no handle and refuses with the authority's binding, as the owner
+/// program's does. A witness behind the fence's mark starts the takeover; its compare-and-swap commits and
+/// names C owner at `E + 1`; the connect refuses, so the incarnation ends `Rerun(Takeover)` with no device
+/// command and nothing to stop, and the former owner's registration still holds the reservation. The next
+/// start reads the role `Restart` and runs the same-host restart, whose lineage arm preempts that
+/// registration through the fencer, with C's pair the one holder at `E + 2`. The two rows are two tables.
+/// In the first, C's pair is registered beside the former owner's, and the restart sends Report, the
+/// lineage preempt, Report. In the second the table holds the former owner's registration alone, as a
+/// cycle's first takeover finds it, since a standby that waits at its proven stop has sent no command:
+/// the restart sends Report, Register, the lineage preempt, Report. A takeover that sent a device command
+/// ahead of its connect, or that ended otherwise than as a rerun behind its committed write, fails the
+/// first half; a restart that took another arm than the lineage's leaves the former owner's registration
+/// and fails the second, and one that preempted with no registration of its own fails the second row.
+#[test]
+fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_the_former_owner() {
+    let alone = shared_table(vec![registrant(own(), 1, true)]);
+    takes_over_with_no_handle(own_holds(), &["report", "lineage", "report"]);
+    takes_over_with_no_handle(alone, &["report", "register", "lineage", "report"]);
+}
+
+/// One run of the arm of `host`, whose own record is `local`, over `store` and the table `registry` on the
+/// clock `now`, with `witness` delivered in each view period and a connect that finds no handle and refuses
+/// with the authority's binding, as the owner program's does at a controller's proven stop. Returns the
+/// run's exit, the target of a tenure it returned, what the fencer released and the keys of the store's
+/// writes in order.
+fn stood_with_no_handle(
+    store: &Shared,
+    (host, local): (Host, LocalRecord),
+    registry: &Control,
+    now: &Cell<u64>,
+    witness: Revalidated,
+) -> (Option<Exit>, Option<Target>, &'static str, Vec<Key>) {
+    stood_with_no_handle_within(store, (host, local), registry, now, witness, u32::MAX)
+}
+
+/// [`stood_with_no_handle`] with a bound on the wait as a value: in the view period `bound` the run is
+/// asked to stop. An arm that has started no takeover by then ends `Stopped`, which is the exit this
+/// returns, where the fixture's own limit on view periods would end the caller's case with a panic.
+pub(super) fn stood_with_no_handle_within(
+    store: &Shared,
+    (host, local): (Host, LocalRecord),
+    registry: &Control,
+    now: &Cell<u64>,
+    witness: Revalidated,
+    bound: u32,
+) -> (Option<Exit>, Option<Target>, &'static str, Vec<Key>) {
+    use crate::storage::SpdkAttachError;
+    let run = Standby {
+        refused: Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+        ..standby(host, local, registry, now)
+    };
+    let mut script = |period: u32, stop: &AtomicBool| {
+        if period == bound {
+            stop.store(true, Ordering::Release);
+        }
+        Some(witness)
+    };
+    let stood = stood(store, &run, &mut script, &no_persist);
+    (stood.exit, stood.tenure, stood.device, writes(&stood.calls))
+}
+
+/// One row of the case above over `registry`: the takeover with no handle, and the restart behind it,
+/// which sends `sent`.
+fn takes_over_with_no_handle(registry: Control, sent: &[&str]) {
+    use super::recover_tests::{Identity, restarted_as, tenure};
+    let store = store(shard_record(), with_c());
+    fence_owner(&store);
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let (exit, held, device, wrote) =
+        stood_with_no_handle(&store, (c_host(), c_record()), &registry, &now, witness);
+    assert_eq!(exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!((held, device), (None, "refused"));
+    assert!(commands(&registry).is_empty(), "no device command");
+    assert_eq!(wrote, [Key::Shard(shard())], "the one CAS");
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    let holders = |registry: &Control| -> Vec<_> {
+        let entries = &registry.borrow().entries;
+        let held = entries.iter().filter(|entry| entry.holder);
+        held.map(|entry| entry.pair).collect()
+    };
+    assert_eq!(holders(&registry), [own()], "the former owner's pair holds");
+
+    let next = role(&mut client(&store), shard(), &holder_of(c_host()));
+    assert_eq!(next, Ok(Role::Restart));
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let identity = Identity {
+        host: c_host(),
+        pair: c_pair(),
+        local: c_record,
+    };
+    let (disk, _control) = driver_of(&registry, c_pair(), 2);
+    let restarted = restarted_as(
+        identity,
+        &store,
+        (disk, &arena, &clock),
+        Box::new(ZeroClock),
+    );
+    let tenure = tenure(restarted);
+    assert_eq!(commands(&registry), sent);
+    assert!(tenure.lineage(), "the restart took its lineage arm");
+    assert_eq!(holders(&registry), [c_pair()]);
+    let again = taken(&taken(&shard_record(), c_host()), c_host());
+    assert_eq!(shard_now(&store).attempts, again.attempts, "`E + 2`");
+    assert_eq!(shard_now(&store).owner, c_host());
+}
+
 /// A takeover whose attach refuses for a recorded size or sector size other than the volume's, behind its
 /// acknowledged compare-and-swap, asks the same-host restart, and its report alone names the cause: the attempt's
 /// recovery part, sealed in an entry and decoded, reads kind `takeover`, the check `geometry-mismatch` and the

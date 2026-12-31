@@ -463,6 +463,84 @@ pub(super) fn held_by(
     Err(std::io::Error::from_raw_os_error(libc::ENAMETOOLONG))
 }
 
+/// The check of [`OwnerLock::check_authority_directory`], over `directory`, the state directory its caller
+/// holds, and `state_dir`, the path its caller keeps for that directory.
+fn checked_directory(directory: &HeldDirectory, state_dir: &Path) -> Result<u32, AdmissionError> {
+    let refused = |_| AdmissionError::StateDirectory;
+    let held = directory.metadata().map_err(refused)?;
+    let kind = directory.file_system_type().map_err(refused)?;
+    if !super::local_fs::local(kind) {
+        return Err(AdmissionError::StateDirectory);
+    }
+    durable(volatile(state_dir))?;
+    durable(held_volatile(directory))?;
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("directoryWalk");
+    let owner = admitted_directory(state_dir, &held)?;
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("directoryIdentity");
+    let named = fs::symlink_metadata(state_dir).map_err(refused)?;
+    if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+        return Err(AdmissionError::StateDirectory);
+    }
+    durable_type(Ok(kind))?;
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("directoryChecked");
+    Ok(owner)
+}
+
+/// The owner of the held state directory `directory`, its host key and its verified assignment: the
+/// `host.key` and
+/// `assignment` files of that directory, read behind [`checked_directory`] over it and `state_dir`, the
+/// assignment's tag verified under the host key. The lock's callers take the key; the read under no lock
+/// drops it.
+fn assignment_in(
+    directory: &HeldDirectory,
+    state_dir: &Path,
+) -> Result<(u32, [u8; 32], AuthenticatedAssignment), AdmissionError> {
+    let owner = checked_directory(directory, state_dir)?;
+    let key: [u8; 32] = private_read_in(directory, HOST_KEY_NAME, 32, owner)
+        .map_err(|_| AdmissionError::HostKey)?
+        .try_into()
+        .map_err(|_| AdmissionError::HostKey)?;
+    let bytes = private_read_in(
+        directory,
+        ASSIGNMENT_NAME,
+        assignment::ASSIGNMENT_BYTES,
+        owner,
+    )
+    .map_err(|_| AdmissionError::Assignment(assignment::AssignmentError::Length))?;
+    let assignment = assignment::verify(&bytes, &key).map_err(AdmissionError::Assignment)?;
+    Ok((owner, key, assignment))
+}
+
+/// The verified assignment of the state directory `state_dir`, read under no lock, for a command that runs
+/// beside the process that holds the directory's owner lock. It opens the directory, takes the canonical
+/// form of its path, which is the path a lock keeps, and reads through [`assignment_in`], the function the
+/// lock's own read calls: the directory's check, the two private reads and the tag's verification are the
+/// lock's, and the call returns the verified assignment alone.
+///
+/// The read needs no lock for what it returns: the verification holds the assignment's bytes to their tag
+/// under the host key read beside them, so the value is one signed under that key whatever else stood in the
+/// directory around the read. On a lab host the provision alone writes the two files, under the owner lock
+/// and each only where it is absent, and the reset keeps both, so a file that stands does not change under
+/// the read. A read that meets the provision between its two files finds one absent or short, which the
+/// private read or the length refuses, or a pair that does not belong together, which the tag refuses.
+///
+/// # Errors
+///
+/// `StateDirectory` where the directory does not open or its path has no canonical form, and the errors of
+/// [`OwnerLock::verified_assignment`].
+#[cfg(kestrike_lab)]
+pub fn lab_unlocked_assignment(
+    state_dir: &Path,
+) -> Result<AuthenticatedAssignment, AdmissionError> {
+    let refused = |_| AdmissionError::StateDirectory;
+    let directory = HeldDirectory::open(state_dir).map_err(refused)?;
+    let canonical = fs::canonicalize(state_dir).map_err(refused)?;
+    assignment_in(&directory, &canonical).map(|(_, _, assignment)| assignment)
+}
+
 impl OwnerLock {
     /// A restart pairs `record` with the matching device entry from the locked mappings file. The outer error is the
     /// file's: its read error, or `MappingsError::Instance` or `MappingsError::Boot` for a file that names
@@ -677,45 +755,12 @@ impl OwnerLock {
     /// directory's ancestry even when the saved path names a different directory. Each reading describes the
     /// names and directories at its own lookups.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
-        let refused = |_| AdmissionError::StateDirectory;
-        let held = self.directory().metadata().map_err(refused)?;
-        let kind = self.directory().file_system_type().map_err(refused)?;
-        if !super::local_fs::local(kind) {
-            return Err(AdmissionError::StateDirectory);
-        }
-        durable(volatile(self.state_dir()))?;
-        durable(held_volatile(self.directory()))?;
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("directoryWalk");
-        let owner = admitted_directory(self.state_dir(), &held)?;
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("directoryIdentity");
-        let named = fs::symlink_metadata(self.state_dir()).map_err(refused)?;
-        if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
-            return Err(AdmissionError::StateDirectory);
-        }
-        durable_type(Ok(kind))?;
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("directoryChecked");
-        Ok(owner)
+        checked_directory(self.directory(), self.state_dir())
     }
 
     /// The state directory's owner, its host key and the assignment that verifies under that key.
     fn assignment(&self) -> Result<(u32, [u8; 32], AuthenticatedAssignment), AdmissionError> {
-        let owner = self.check_authority_directory()?;
-        let key: [u8; 32] = private_read_in(self.directory(), HOST_KEY_NAME, 32, owner)
-            .map_err(|_| AdmissionError::HostKey)?
-            .try_into()
-            .map_err(|_| AdmissionError::HostKey)?;
-        let bytes = private_read_in(
-            self.directory(),
-            ASSIGNMENT_NAME,
-            assignment::ASSIGNMENT_BYTES,
-            owner,
-        )
-        .map_err(|_| AdmissionError::Assignment(assignment::AssignmentError::Length))?;
-        let assignment = assignment::verify(&bytes, &key).map_err(AdmissionError::Assignment)?;
-        Ok((owner, key, assignment))
+        assignment_in(self.directory(), self.state_dir())
     }
     /// The host's verified assignment: the `host.key` and `assignment` files of the held state directory, read
     /// behind the directory check, the assignment's tag verified under the host key. It writes nothing.

@@ -363,6 +363,52 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
     assert_eq!(rig.entries(), before, "nothing is written");
 }
 
+/// The assignment a provision signs carries, as its incarnation, one above the count of owner hosts that
+/// the configuration lists below the host's own number: 1 on the lowest-numbered owner host, alone and
+/// beside a higher-numbered one; 2 on a host with one owner line below its own; and 3 on the highest of
+/// three. An assignment that stands on a later host under
+/// incarnation 1, as a provision that signed 1 on every host left it, is one the host's own records
+/// refuse, so it is not kept: the provision ends `Key` ahead of its first write. The second host is number 5
+/// between the hosts 1 and 9: a provision that signed the host's number signs 5 there, and one that counted
+/// every owner line, or every other owner line, signs 3 there and 2 on the lowest host of a pair.
+/// An assignment that stands under the incarnation above the configuration's is not kept either, on each
+/// of the four hosts, the lowest among them, where no incarnation stands below the configuration's: a
+/// provision that refused a kept assignment below its own incarnation alone keeps it in each row.
+#[test]
+fn the_assignment_s_incarnation_is_one_above_the_owner_hosts_numbered_below_the_host() {
+    let hosts = "i-0aaaaaaaaaaaaaaa0\nhost.5=i-0123456789abcdef0\nhost.9=i-0bbbbbbbbbbbbbbb0";
+    let later = [("host", "5"), ("host.1", hosts)];
+    let lowest = [("host.1", "i-0123456789abcdef0\nhost.9=i-0bbbbbbbbbbbbbbb0")];
+    let hosts = "i-0aaaaaaaaaaaaaaa0\nhost.5=i-0bbbbbbbbbbbbbbb0\nhost.9=i-0123456789abcdef0";
+    let highest = [("host", "9"), ("host.1", hosts)];
+    let rows: [(&[(&str, &str)], u32); 4] = [(&[], 1), (&lowest, 1), (&later, 2), (&highest, 3)];
+    for (lines, signed) in rows {
+        let rig = Rig::new();
+        let keys = rig.files.path("principals.1");
+        let (path, config) = rig.configured("owner.conf", &keys, lines);
+        let provision = Provision::admitted(&path, &config, &Host::system()).expect("the places");
+        let lock = rig.lock();
+        assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+        let verified = lock.verified_assignment().expect("the assignment verifies");
+        assert_eq!(verified.fields().incarnation.get(), signed, "{lines:?}");
+        let key = fs::read(rig.state.path("host.key")).unwrap();
+        let key: [u8; 32] = key.try_into().expect("a host key of 32 bytes");
+        for other in [1, signed + 1] {
+            if other == signed {
+                continue;
+            }
+            let stands = lab_assignment(HOST, VOLUME.into(), 1, Incarnation::new(other).unwrap());
+            let stands = stands.sign(&key).expect("the signer takes the fields");
+            fs::write(rig.state.path("assignment"), stands).unwrap();
+            let before = rig.entries();
+            let refused = Unprovisioned::KeptAssignment(AdmissionError::Key);
+            let kept = provision.written(&lock, HOST, no_draw);
+            assert_eq!(kept, Err(refused), "{lines:?}: incarnation {other}");
+            assert_eq!(rig.entries(), before, "nothing is written");
+        }
+    }
+}
+
 /// KEPT-LOADS: an assignment that stands is held to the admission a start runs over it. One signed under the
 /// host key that stands for this host's instance, volume and zone, whose deletion observation is absent or
 /// reads that the volume is deleted with its instance, verifies and is one no start admits for a shared
@@ -381,7 +427,7 @@ fn an_assignment_that_stands_with_a_deletion_observation_no_start_admits_is_not_
     let stand = |observed: Option<bool>| {
         let assignment = Assignment {
             delete_on_termination: observed,
-            ..lab_assignment(HOST, VOLUME.into(), 1)
+            ..lab_assignment(HOST, VOLUME.into(), 1, Incarnation::new(1).unwrap())
         };
         let signed = assignment.sign(&key).expect("the signer takes the fields");
         fs::write(rig.state.path("assignment"), signed).unwrap();
@@ -1545,6 +1591,9 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "registrant",
         "report",
         "kill",
+        "witness",
+        "nominate-watermark",
+        "Nominate-Watermark",
         "page-requests",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",
@@ -3260,7 +3309,8 @@ fn a_failed_write_of_one_owner_says_which_owners_assignments_stand() {
 /// directory behind the writes of the one ahead of it.
 #[test]
 fn an_owner_s_file_of_another_host_drive_or_count_is_refused_by_name_and_nothing_is_written() {
-    let range = |volume: &str| lab_assignment(HOST, volume.to_owned(), 2);
+    let first = Incarnation::new(1).unwrap();
+    let range = |volume: &str| lab_assignment(HOST, volume.to_owned(), 2, first);
     let elsewhere = Signs {
         instance: "i-0fffffffffffffff0",
         ..HOST
@@ -3268,7 +3318,7 @@ fn an_owner_s_file_of_another_host_drive_or_count_is_refused_by_name_and_nothing
     let own = RANGES[1];
     let rows = [
         (
-            lab_assignment(elsewhere, own.to_owned(), 2),
+            lab_assignment(elsewhere, own.to_owned(), 2, first),
             format!("another host's: it names {own} on i-0fffffffffffffff0"),
         ),
         (

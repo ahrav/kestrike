@@ -23,6 +23,19 @@
 //!   seed word, which asks them ahead of its reset's first removal. `lab_paged` asks whether the seed's
 //!   keys have coverage pages that the shard record's create admits, with no request and no lock, for the
 //!   seed word ahead of the lock.
+//! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
+//!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the
+//!   standby gate its caller passes, over the store its caller built and hands in, the witness of the
+//!   nomination as a file of the standby's state directory, and, once that witness expired,
+//!   the takeover fence of the owner the shard's record names, through the
+//!   reconciler's own functions in the zone loop's order: the end of that owner's attach entry and,
+//!   behind two listings stated from the configured listing a settle time apart, its mark. It takes no
+//!   owner lock and works under a watermark log of its own, which it records empty at its start.
+//! - [`lab_unlocked_assignment`]: the verified assignment of a state directory, read under no owner lock
+//!   through the function the lock's own read calls, so the directory's check, the private reads of the host
+//!   key and of the assignment and the tag's verification are the lock's. It is the read of a nomination,
+//!   which runs beside the standby's owner while that owner holds the lock, and it returns the verified
+//!   assignment alone.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -76,8 +89,9 @@
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the store session's five functions, the
-//! stop guard, the lab clock and the withheld attach with its three types, whose
+//! In the tree as it stands the door is the one path to the store session's five functions, the read of
+//! the assignment under no lock, the
+//! nomination, the stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
 //! modules or of this one, and a wider visibility of `host::owner_store`, of `net::serving` or of the withheld
@@ -93,6 +107,13 @@
 //! is wiped before any use outside the lab. No run under the fixture is evidence for a trusted clock or for
 //! expiry across a restart or a takeover, and no run under these items is evidence for a control plane that
 //! reports the loss of an attachment.
+//!
+//! The limit of a nomination's fence, which every record of a lab takeover states in these words: the
+//! fence's mark is a lab command's; no detach was asked of a control plane; the former owner's instance
+//! kept its attachment; the listings behind the mark were stated and not read; what stood between the
+//! former owner and the volume was its end and the device's reservation, which was the former owner's own
+//! until the next start's preempt; no run under it is evidence for the fence, for a control plane's detach,
+//! or for FENCE-EXCLUSION or FENCE-RETENTION of docs/storage-assumptions.md.
 //!
 //! The wipe holds inside the lab as well, wherever the provider changes. A lab owner reads `SegmentV2` where
 //! the key `clock` of its configuration reads `segment`, the soak's bound run reads it in every build, and
@@ -156,12 +177,14 @@
 //! ```
 
 pub use super::config::LabListing;
+pub use super::nominate::lab_nominate;
 pub use super::owner_store::lab_layout;
 pub use super::owner_store::lab_mapped;
 pub use super::owner_store::lab_paged;
 pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
+pub use crate::bind::authority::lab_unlocked_assignment;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::LabRangesStore;
 pub use crate::storage::device::held::LabHeldDrive;

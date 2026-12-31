@@ -56,6 +56,12 @@ const SHARD: u32 = 1;
 /// log, its staging entry, or the entry a converting record displaces the log to. A reset removes each, and
 /// the admission of a configuration's places refuses a file under one.
 pub(crate) fn log_entry(name: &[u8]) -> bool {
+    entry_of(name, WATERMARK_NAME)
+}
+
+/// Whether `name` is an entry of the watermark log `log` of the state directory, in any ASCII case: the log,
+/// its staging entry, or the entry a converting record displaces the log to.
+pub(super) fn entry_of(name: &[u8], log: &str) -> bool {
     let displaced = crate::bind::DISPLACED_SUFFIX.as_bytes();
     let stem = staged_record(name).or_else(|| {
         let at = name.len().checked_sub(displaced.len())?;
@@ -63,10 +69,7 @@ pub(crate) fn log_entry(name: &[u8]) -> bool {
             .eq_ignore_ascii_case(displaced)
             .then_some(&name[..at])
     });
-    name.is_ascii()
-        && stem
-            .unwrap_or(name)
-            .eq_ignore_ascii_case(WATERMARK_NAME.as_bytes())
+    name.is_ascii() && stem.unwrap_or(name).eq_ignore_ascii_case(log.as_bytes())
 }
 
 /// What an opened session names beside its client: the cell's one shard, and the lines of the log's staging
@@ -74,7 +77,7 @@ pub(crate) fn log_entry(name: &[u8]) -> bool {
 type Named = (Shard, Vec<KeptStaging>);
 
 /// The lab cell's one shard.
-fn shard() -> Shard {
+pub(super) fn shard() -> Shard {
     Shard::new(SHARD).expect("nonzero shard")
 }
 

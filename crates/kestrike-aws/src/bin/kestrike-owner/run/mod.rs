@@ -87,9 +87,14 @@
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.
-//! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
-//!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
-//!   that says so; a host in no role the incarnation function runs ends with the same status.
+//! - A host the records name standby, or name in no role, waits: the incarnation function runs its standby
+//!   arm (STANDBY-WAITS of the tenure's file). At the wait's first view period, ahead of its first role
+//!   read, the run stops the controller that its stage attached to its proven stop, so a waiting role
+//!   holds no disk handle; it holds its port and, on a host with no IOMMU, the mark of the boot. The wait
+//!   enrolls the host's pair once the records show its attach, takes a lab witness from the state
+//!   directory into its nominations, and ends on a stop request, on a change of its role, or behind a
+//!   takeover's committed write: the connect of that takeover finds no handle and refuses, the run ends
+//!   as a rerun, and the next start runs the same-host restart over the record that names this host owner.
 //! - A mark that this start laid is lifted behind a proven stop of this process alone. A mark of the running
 //!   boot that an earlier process left is lifted by a start's proof of a quiet controller (`quiet_boot`),
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
@@ -109,7 +114,7 @@
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
 //! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
-//! link's inbox takes no message), the standby's wait, and a retirement intake that keeps a
+//! link's inbox takes the witness of a lab nomination alone) and a retirement intake that keeps a
 //! request: the run's intake refuses a restart's request to retire, and the run drops it with the incarnation's
 //! end. The lookup of a peer's instance answers from the configuration's `host.<n>` lines, and for a host
 //! with no such line it answers none. The record files of the state directory are the supervisor's (the

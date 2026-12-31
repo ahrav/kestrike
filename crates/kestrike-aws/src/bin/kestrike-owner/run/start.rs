@@ -1254,20 +1254,10 @@ pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
     }
 }
 
-/// The end and the last line of an incarnation that ended `outcome`. A host the records name standby, and a
-/// host in no role the incarnation function runs, end with the status of a waiting role: this build runs no
-/// standby's wait. The end of a store cycle takes the place of the exit's own status.
+/// The end and the last line of an incarnation that ended `outcome`. The end of a store cycle takes the
+/// place of the exit's own status.
 pub(crate) fn closed(outcome: Outcome) -> (End, String) {
     match outcome {
-        Outcome::Waits(role) => {
-            let line = format!("the records name this host in no role ({role:?}); no recovery ran");
-            (End::Waits, line)
-        }
-        Outcome::Standby => {
-            let line = "the records name this host standby; this build runs no standby's wait, and no \
-                        recovery ran";
-            (End::Waits, line.to_owned())
-        }
         Outcome::Ended {
             exit,
             left,

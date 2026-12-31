@@ -3655,9 +3655,10 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
 /// The non-test sources that name `HostReport` or `VolumeEntry`: the report module, the readers that take a candidate
 /// host, its headroom or its entries from an accepted report, the owner that builds an entry, the population proofs
 /// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
-/// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
+/// wait that builds its own entry, the lab nomination that states a candidate's report and decides nothing by
+/// one, and the deploy gate and its phase, which grade admitted actions from accepted
 /// reports.
-const READERS: [&str; 20] = [
+const READERS: [&str; 21] = [
     "failover/report.rs",
     "failover/report/status/build.rs",
     "failover/standbys.rs",
@@ -3675,6 +3676,7 @@ const READERS: [&str; 20] = [
     "host/agent.rs",
     "host/recover.rs",
     "host/incarnation.rs",
+    "host/nominate.rs",
     "failover/rollout/gate.rs",
     "failover/rollout/grade.rs",
     "failover/zone_loop/deploy.rs",
@@ -3796,13 +3798,14 @@ fn report_types_appear_only_in_the_allowed_readers() {
 }
 
 /// Every non-test source that names `other_version_frames` appears in `FRAME_COUNTERS`, and every listed source
-/// names it.
-const FRAME_COUNTERS: [&str; 6] = [
+/// names it. The lab nomination names it where it states a candidate's report, and reads it nowhere.
+const FRAME_COUNTERS: [&str; 7] = [
     "failover/report.rs",
     "failover/standbys/population_kani.rs",
     "host/agent.rs",
     "host/duties_status.rs",
     "host/link.rs",
+    "host/nominate.rs",
     "net/owner.rs",
 ];
 

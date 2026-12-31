@@ -260,7 +260,11 @@ pub struct Nominated {
 /// to the owner process, valid while `now < until_us` on the observer's `CLOCK_BOOTTIME`. It only starts the
 /// takeover sequence, whose step 1 and compare-and-swap decide (DETECTION-CARRIES-NO-SAFETY). A witness stays
 /// valid until `until_us` whatever the detector decides after its mint; the owner process passes on only a witness
-/// its own host's detector minted in the current boot.
+/// its own host's detector minted in the current boot. One build deviates: a lab build of the owner program, which
+/// no shipped binary is, passes on a witness that a lab command of the same host wrote to a file of the owner's
+/// state directory. No detector minted that witness and no vote stands behind it: the command read the shard's
+/// record, named the `(g, owner, E)` it read and set `until_us` on that host's `CLOCK_BOOTTIME`. It is a witness of
+/// a lab run alone, and it starts the same sequence, which decides as it does behind a detector's witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Revalidated {
     pub shard: Shard,

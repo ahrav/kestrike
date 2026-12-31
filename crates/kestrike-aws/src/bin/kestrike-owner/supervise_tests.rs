@@ -73,8 +73,8 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
         .collect();
     assert_eq!(
         statuses,
-        (0..=11).chain([13]).collect::<Vec<i32>>(),
-        "the table's thirteen statuses"
+        (0..=6).chain(8..=11).chain([13]).collect::<Vec<i32>>(),
+        "the table's twelve statuses"
     );
     for carried in [None, Some(Label::Held), Some(Label::Fault)] {
         let named = [
@@ -1701,6 +1701,66 @@ fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_new
         (Some(1), "bind status=0 line=bound\n", refused)
     );
     assert_eq!(cut.ran, ran);
+    removed([files, state]);
+}
+
+/// `start` on a host whose newest child waits: the unit's child publishes `Starting` and then `Standby`,
+/// as a host the records name standby or in no role does, and the word ends at 0 with
+/// `start volume=V incarnation=N standby_us=T`, the time of that child's `Standby` status line in the place
+/// of a serving time, behind one look at the unit for each wait. The line names the phase and shows no
+/// role. A child at `Standby` whose process does not run, and one at `Standby` that has its `end` line,
+/// each leave the word waiting, and the unit that then reads `failed` ends it at status 1: a word that
+/// took such a child by its lines would end at 0 on it. A word that waited for `Serving` alone would wait
+/// on a standby's host until its caller's deadline.
+#[test]
+fn start_ends_at_0_on_a_newest_child_that_waits_at_standby_and_prints_the_time_of_that_status() {
+    let (files, state, config) = lab_host("exercise-standby", None);
+    let record = state.join(RECORD_NAME);
+    let config = config.to_str().expect("a path of text");
+    let line = ["start", "--config", config, "--", BIND];
+    let waiting = Stand {
+        appended: &[
+            concat!(
+                "start volume=vol-0a incarnation=4 at_us=2100 pid=51 started=14 command=owner run\n",
+                "status volume=vol-0a incarnation=4 at_us=2110 phase=Starting\n",
+            ),
+            "status volume=vol-0a incarnation=4 at_us=2130 phase=Standby\n",
+        ],
+        ..BOUND
+    };
+    let first = stood(&files, &record, &waiting, &line);
+    let printed = "bind status=0 line=bound\nstart volume=vol-0a incarnation=4 standby_us=2130\n";
+    assert_eq!(
+        (first.status, first.out.as_str(), first.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!(first.waits, 2);
+    let short = "kestrike-owner: start: unit=kestrike-owner@owner.service state=failed: the unit does not \
+                 run, and the supervisor's record shows no child that serves\n";
+    // The child's process does not run.
+    let gone = Stand {
+        gone: &[51],
+        states: &["failed"],
+        ..BOUND
+    };
+    let lost = stood(&files, &record, &gone, &line);
+    assert_eq!(
+        (lost.status, lost.out.as_str(), lost.err.as_str()),
+        (Some(1), "bind status=0 line=bound\n", short)
+    );
+    // The child has its end.
+    let mut ended = std::fs::read(&record).expect("the record");
+    ended.extend_from_slice(b"end volume=vol-0a incarnation=4 at_us=2200 exit=0 label=stopped\n");
+    std::fs::write(&record, ended).expect("the record");
+    let stopped = Stand {
+        states: &["failed"],
+        ..BOUND
+    };
+    let over = stood(&files, &record, &stopped, &line);
+    assert_eq!(
+        (over.status, over.out.as_str(), over.err.as_str()),
+        (Some(1), "bind status=0 line=bound\n", short)
+    );
     removed([files, state]);
 }
 

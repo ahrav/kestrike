@@ -9,7 +9,10 @@
 //!   writes, each only where absent, the
 //!   principal key file, the host key and the assignment the host signs for its own instance, its zone and the
 //!   volume of
-//!   its mappings. The instance and the boot are read as the binder stamps its record and as a start compares
+//!   its mappings, under the incarnation its `host.<n>` lines give the host: one above the count of owner hosts
+//!   the configuration lists below the host's own number, so 1 on the lowest-numbered owner host, which a
+//!   cycle's seed names owner, and 2 on the next, a pair's standby. Over an assignment that stands under another
+//!   incarnation `init` ends short and writes nothing. The instance and the boot are read as the binder stamps its record and as a start compares
 //!   it (`Host::shown_instance_and_boot`): each is the kernel's text only where no mount covers its file, so a
 //!   host on which a mount shows another text there is refused as one whose identity cannot be read, ahead
 //!   of the lock. A host whose zone cannot be read is refused ahead of the lock, and nothing is written. A
@@ -43,7 +46,10 @@
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
-//! - `reset --config FILE fresh`, the seed of a fresh volume's records: ahead of the owner lock it reads the
+//! - `reset --config FILE fresh`, the seed of a fresh volume's records, on the configuration's
+//!   lowest-numbered owner host alone: on a host with an owner host numbered below it the word ends by
+//!   name ahead of every read, since the seed names its host owner under the first attach entry's key and
+//!   such a host's assignment carries another. Ahead of the owner lock it reads the
 //!   host's instance and boot as `init` does, reads the mapped volume from mappings it holds to that pair,
 //!   plans the configuration for it as a start does for a volume with no record, holds the instance of the
 //!   configuration's own host to the host's, and opens
@@ -51,7 +57,13 @@
 //!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
 //!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
 //!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, and one the locked
-//!   directory records otherwise than the plan read it), each with nothing removed. It then runs the reset above and, behind
+//!   directory records otherwise than the plan read it), each with nothing removed, and then the
+//!   assignment that stands: one that verifies and signs another incarnation than 1, as a host list that
+//!   lost a lower-numbered owner host behind `init` leaves it, ends the word at status 1 by name with
+//!   nothing removed by the reset and no record written, behind the report of what the lock's sweep
+//!   removed, and so does one that stands and does not verify, which a
+//!   start behind the seed would refuse; only an assignment's name that links nothing goes on. It then
+//!   runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
@@ -72,7 +84,8 @@
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
 //! `init` or `reset` that is not one of the three forms above and for a configuration that the loader refuses,
 //! whose places are not
-//! admitted, a host whose user or mount table the admission cannot read among them, or that a seed's plan
+//! admitted, a host whose user or mount table the admission cannot read among them, or that a seed's host
+//! number or its plan
 //! refuses, and for a `format-set`
 //! whose executable could not be read or whose set could not be written; [`FAILED`] for a command that
 //! ended short behind a configuration it accepted, a seed that the table refused behind its reset among
@@ -316,6 +329,17 @@ impl<S: Store + Send> Lab<'_, S> {
     /// copy of that host's file among them, would seed a record that this host's start refuses and that a
     /// second seed leaves as it stands.
     fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
+        // The seed names its host the shard's owner under the first attach entry, whose key carries
+        // incarnation 1: the incarnation `init` signs on the lowest-numbered owner host alone.
+        let below = config.hosts_below();
+        if below != 0 {
+            let later = format!(
+                "reset: the configuration is refused for a fresh seed: it lists {below} of its owner hosts \
+                 under a number below its own host {}, and a seed is the lowest-numbered owner host's",
+                config.host.get()
+            );
+            return Err(self.ended(REFUSED, later));
+        }
         let Some((shown, boot)) = (self.identity)() else {
             let unread = "reset: the host's instance or its boot cannot be read";
             return Err(self.ended(FAILED, unread));
@@ -374,6 +398,31 @@ impl<S: Store + Send> Lab<'_, S> {
             drop(lock);
             self.swept("reset", &swept, &config.state);
             return self.ended(FAILED, format!("reset: {refused}"));
+        }
+        // A seed binds the first attach entry, whose key carries incarnation 1, and the rank above is of
+        // the list as it stands now: an assignment that `init` signed under another incarnation, ahead of
+        // a change of that list, is one whose start refuses the seed's record.
+        if seed.is_some()
+            && let Ok(kept) = lock.verified_assignment()
+            && kept.fields().incarnation.get() != 1
+        {
+            drop(lock);
+            self.swept("reset", &swept, &config.state);
+            let other = "reset: the assignment that stands signs another incarnation than the first \
+                         attach entry's, which a seed binds";
+            return self.ended(FAILED, other);
+        }
+        // An assignment that stands and does not verify is one that `init` and the start refuse by
+        // name, behind a seed that removed the local records: it ends the word here. Only a name that
+        // links nothing goes on, to the seed and to `init`.
+        let named = config.state.join("assignment").symlink_metadata();
+        let absent = named.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if seed.is_some() && !absent && lock.verified_assignment().is_err() {
+            drop(lock);
+            self.swept("reset", &swept, &config.state);
+            let unverified = "reset: the assignment that stands does not verify, and a start \
+                              behind a seed refuses it";
+            return self.ended(FAILED, unverified);
         }
         let (ended, removed) = provision.reset(&mut lock);
         let seeded = seed

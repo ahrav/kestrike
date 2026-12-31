@@ -14,13 +14,25 @@
 //!   daemon's segment under `segment`.
 //! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
 //!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
-//! - STANDBY-ENDS: this build runs no waiting role's wait. The incarnation function calls `park` for two
-//!   callers: the wait of a standby or an unnamed role, whose first view period it is, ahead of every stop;
-//!   and the park behind an exit, behind the composition's stop. One cell tells them apart. A park that no
-//!   stop preceded sets the stop request and answers that its period passed, so the wait ends ahead of its
-//!   first role read, and the run ends with the status of a waiting role: the role `begin` read tells a
-//!   host the records name standby from one they name in no role. A stop request that lands in that turn
-//!   ends the run with the same status.
+//! - STANDBY-WAITS: a host the records name standby, or name in no role, waits in the incarnation
+//!   function's standby arm. That function calls `park` for two callers: the view period of such a wait,
+//!   ahead of every stop; and the park behind an exit, behind the composition's stop. One cell tells them
+//!   apart, and each call waits its bound or the rest of its period, whichever is shorter. The wait's first
+//!   call stands ahead of the wait's first role read and first status: it takes the handle of the withheld
+//!   attach from the stage and stops the controller to its proven stop, so a waiting role holds no disk
+//!   handle. Its controller stands stopped and still attached under its device lock, with no reservation
+//!   command, no read and no write sent; a stop that stays unproven keeps the process (`hold`). The wait
+//!   holds its port, and on a host with no IOMMU the mark of the boot, until the run's release. Each call
+//!   of the wait's period then looks once for a witness in the state directory and delivers it into the
+//!   link's inbox, where the arm reads its nominations (`bind::supervise::delivered`); a look that
+//!   returned an error is the run's last, since a second could deliver a witness twice. The wait's
+//!   enrollment makes the local record durable through the owner lock (`OwnerLock::persist_standby`), its
+//!   witness clock is the turn clock, and its detector window is a lab witness's lifetime. A takeover the
+//!   arm runs commits its write and then finds no handle at the connect, which refuses: the incarnation
+//!   ends `Rerun::Takeover`, the run ends through its stop and release with the status of a rerun, and
+//!   the next start, which reads a record that names this host owner, runs the same-host restart, whose
+//!   lineage arm preempts the former owner's registration. Between that write and that preempt the
+//!   former owner's registration holds the reservation.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
 //!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. A custody
 //!   that says the connect ran and refused names that same controller: the connect returns an attach error
@@ -43,7 +55,17 @@
 //!   store job's on the lane's thread among them, behind each of which a store call may stand that no
 //!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
 //!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
-//!   client knows, and its run ends by its exit.
+//!   client knows, and its run ends by its exit. The vetting step reads the tally as well
+//!   ([`vetted`]). The incarnation function calls it ahead of a start's sequence and, for a waiting role,
+//!   ahead of each enrollment, of each takeover and of
+//!   the takeover's compare-and-swap: behind a tally that names an end the step refuses with the end's
+//!   words, the end is kept for the run's status, and no enrollment and no takeover is written in that
+//!   cycle. The library answers a refused step of a renewal by enrolling the pair's limits as not
+//!   admitted, so the persist step, which every enrollment calls ahead of its first write, refuses once
+//!   an end is kept ([`persisted`]): that renewal asks its reads and writes nothing. A wait that neither
+//!   enrolls nor takes over calls no vetting step, so it waits on behind such
+//!   an end, and the shard's write-back behind an enrollment stands behind no step: the run reads those
+//!   ends when its incarnation returns.
 //! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's, the
 //!   shard's record names the owner by its host's number, and the owner's mappings, its assignment and its
 //!   watermark log stand in one state directory. The reader of the reread configuration loads the file once
@@ -132,14 +154,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use kestrike::bind::supervise::frames;
 use kestrike::bind::supervise::page::{Exchange, OWNER_LOOK, Request};
+use kestrike::bind::supervise::{WITNESS_US, delivered, frames};
 use kestrike::bind::{FreshRecords, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
@@ -232,10 +253,6 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
 /// How the body's incarnation ended.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The records name this host in no role: the wait ended at its first view period (STANDBY-ENDS).
-    Waits(Role),
-    /// The records name this host standby: the wait ended at its first view period (STANDBY-ENDS).
-    Standby,
     Ended {
         /// The incarnation's one exit, or the turn clock's fault where the stop of a failed clock ended it.
         exit: Exit,
@@ -292,12 +309,12 @@ impl Cycle {
     }
 }
 
-/// Which of its two callers a call of `park` has (STANDBY-ENDS).
+/// Which of its two callers a call of `park` has (STANDBY-WAITS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Parking {
     /// No stop of the composition has run and no park was called.
     Unstopped,
-    /// A park was called ahead of every stop: the wait of a standby or an unnamed role.
+    /// A park was called ahead of every stop: the wait of a standby or an unnamed role runs.
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
@@ -397,11 +414,6 @@ impl Turns {
         now
     }
 
-    /// The clock's last value.
-    pub(crate) fn last(&self) -> u64 {
-        self.last.get()
-    }
-
     /// The exit and the park's end of an incarnation that ended `exit`, and left its park `left`, under
     /// this clock: the fault [`CLOCK`] in the place of each stop where the clock's failure raised the stop
     /// request, since that stop is the clock's own, and both as they are otherwise.
@@ -432,11 +444,44 @@ pub(crate) fn lane_behind<S: Store, L: WatermarkLog, T>(
     }
 }
 
-/// One call of the composition's `park` with the bound `bound_us`, under `parking` (STANDBY-ENDS). Ahead of
-/// every stop the call marks a standby's wait, sets `stop` and answers that the period passed, with no
-/// sleep. Behind the stop it waits as the incarnation function asks of its `park`: until the view period
-/// passed or `bound_us` of it passed, whichever comes first, and it answers whether the period passed. It
-/// sleeps in slices of at most [`SLICE_US`], counts each in `parked`, reads the period as passed once
+/// The vetting step `vet` behind a client whose own tally names no end of the cycle, and no step behind
+/// one that does (CYCLE-ENDS-THE-RUN): the end is kept in `cycle` and the refusal holds the end's words,
+/// so a waiting role writes no enrollment and no takeover in a cycle that a store outcome ended.
+pub(crate) fn vetted<S: Store, L: WatermarkLog>(
+    cycle: &Cell<Option<CycleEnd>>,
+    client: &mut Client<S, L>,
+    vet: impl FnOnce(&mut Client<S, L>) -> Result<(), String>,
+) -> Result<(), String> {
+    match CycleEnd::of(&client.outcomes()) {
+        Some(end) => {
+            cycle.set(Some(end));
+            Err(end.to_string())
+        }
+        None => vet(client),
+    }
+}
+
+/// The persist step `persist` of a waiting role's enrollment in a cycle with no end, and no step behind
+/// an end that a vetting step kept in `cycle` (CYCLE-ENDS-THE-RUN). The library answers a renewal's
+/// refused vetting step by enrolling the pair's limits as not admitted, and that enrollment calls this
+/// step ahead of its first write: behind such an end it reads the records and writes none, neither the
+/// local record nor one of the table. The refusal is the one a persist step gives ahead of any write,
+/// and the renewal drops it: the run ends with the cycle's status.
+pub(crate) fn persisted<R>(
+    cycle: &Cell<Option<CycleEnd>>,
+    persist: impl FnOnce() -> Result<R, AdmissionError>,
+) -> Result<R, AdmissionError> {
+    match cycle.get() {
+        Some(_) => Err(AdmissionError::Retained),
+        None => persist(),
+    }
+}
+
+/// One call of the composition's `park` with the bound `bound_us`, under `parking` (STANDBY-WAITS). A call
+/// ahead of every stop marks the wait of a standby or an unnamed role, and a call behind the stop is an
+/// exit's park; both wait as the incarnation function asks of its `park`: until the view period
+/// passed or `bound_us` of it passed, whichever comes first, and the call answers whether the period passed.
+/// It sleeps in slices of at most [`SLICE_US`], counts each in `parked`, reads the period as passed once
 /// [`PARK_US`] are counted, and returns ahead of its bound only where `stop` stands behind a slice, which
 /// the driver reads next.
 pub(crate) fn park(
@@ -446,10 +491,8 @@ pub(crate) fn park(
     bound_us: u64,
     sleep: impl Fn(Duration),
 ) -> bool {
-    if parking.get() != Parking::Stopped {
+    if parking.get() == Parking::Unstopped {
         parking.set(Parking::Standby);
-        stop.store(true, Ordering::Release);
-        return true;
     }
     let mut left = bound_us;
     loop {
@@ -466,6 +509,72 @@ pub(crate) fn park(
         if left == 0 || stop.load(Ordering::Acquire) {
             return false;
         }
+    }
+}
+
+/// The cells of the composition's `park`: which caller a call has, the stop request, and the sleep counted
+/// in the current period.
+pub(crate) struct Waited<'w> {
+    pub(crate) parking: &'w Cell<Parking>,
+    pub(crate) stop: &'w AtomicBool,
+    pub(crate) parked: &'w Cell<u64>,
+}
+
+impl Waited<'_> {
+    /// One call of the composition's `park` with the bound `bound_us`, with what a waiting role's wait does
+    /// around it (STANDBY-WAITS). The first call ahead of every stop runs `quiesce` ahead of its sleep, so
+    /// the wait's first role read stands behind it. Each call ahead of every stop runs `look` once behind
+    /// its sleep. A call behind the composition's stop, an exit's park, runs neither.
+    pub(crate) fn period(
+        &self,
+        bound_us: u64,
+        sleep: impl Fn(Duration),
+        quiesce: impl FnOnce(),
+        look: impl FnOnce(),
+    ) -> bool {
+        let waits = self.parking.get() != Parking::Stopped;
+        if self.parking.get() == Parking::Unstopped {
+            quiesce();
+        }
+        let passed = park(self.parking, self.stop, self.parked, bound_us, sleep);
+        if waits {
+            look();
+        }
+        passed
+    }
+}
+
+/// What a wait's first period does ahead of its sleep (STANDBY-WAITS): `take` gives the handle of the
+/// withheld attach out of its place, and `halt` takes that handle to its proven stop. A place that holds
+/// no handle halts nothing. A halt that returns an error goes to `keep` with its cause, which for a run
+/// keeps the process: the handle is neither dropped nor left in its place unstopped.
+pub(crate) fn quiesced<H>(
+    take: impl FnOnce() -> Option<H>,
+    halt: impl FnOnce(H) -> Result<(), String>,
+    keep: impl FnOnce(&str),
+) {
+    if let Some(pending) = take()
+        && let Err(cause) = halt(pending)
+    {
+        keep(&cause);
+    }
+}
+
+/// One look for a witness behind a period's sleep (STANDBY-WAITS), while `looks` stands: `deliver` looks
+/// once. A look that returned an error is the run's last: `looks` falls, `tell` is given the run's line
+/// of it once, and no later call looks, since a second look could deliver a witness twice.
+pub(crate) fn looked(
+    looks: &Cell<bool>,
+    deliver: impl FnOnce() -> io::Result<bool>,
+    tell: impl FnOnce(std::fmt::Arguments<'_>),
+) {
+    if looks.get()
+        && let Err(error) = deliver()
+    {
+        looks.set(false);
+        tell(format_args!(
+            "the witness file: {error}; this run looks for no further witness"
+        ));
     }
 }
 
@@ -801,18 +910,27 @@ where
     let turns = Turns::default();
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
+    let cycle = Cell::new(None::<CycleEnd>);
     let vet =
         |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
             role.set(Some(named));
-            kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)
+            vetted(&cycle, client, |client| {
+                kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)
+            })
         };
     let late = Cell::new(None::<String>);
     // The statistics handle of a connect that held, which the page ask reads its driver through.
     let paged = Cell::new(None::<StatisticsHandle>);
-    // A standby's wait reads neither: its first view period ends it (STANDBY-ENDS).
-    let mut witness_us = || turns.last();
-    let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
-    let mut attached = || false;
+    // A waiting role's wait (STANDBY-WAITS). Its witness clock is the turn clock, read anew at each call; its
+    // enrollment makes the local record durable through the owner lock; and the volume's controller is this
+    // host's, since the stage attached the mapped controller under its bound claim ahead of this body.
+    let mut witnessing = BootClock::default();
+    let mut witness_us = || turns.turn(reading(&mut witnessing), stop, std::thread::sleep);
+    let (lock, host, metadata) = (local.lock, local.host, local.metadata);
+    let mut persist = |key: Key| persisted(&cycle, || lock.persist_standby(host, metadata, key));
+    let mut attached = || true;
+    // Whether the wait still looks for a witness: a look that returned an error is its last.
+    let looks = Cell::new(true);
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
     let (hosted, reader) = Hosted::read_at_once(
@@ -908,7 +1026,7 @@ where
         },
         stop,
         witness_us: &mut witness_us,
-        window_us: 0,
+        window_us: WITNESS_US,
         persist: &mut persist,
         attached: &mut attached,
         record: &mut record,
@@ -919,7 +1037,6 @@ where
     };
     // The port the stop took out of the transport and stopped, for the release.
     let stopped_port = Cell::new(None::<EnaPort<'e>>);
-    let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;
@@ -1082,7 +1199,26 @@ where
                 stopped_port.set(Some(port));
                 Ok::<(), Infallible>(())
             },
-            |bound_us: u64| park(&parking, stop, &parked, bound_us, std::thread::sleep),
+            |bound_us: u64| {
+                // The wait's first call takes the controller no connect took to its proven stop.
+                let quiesce = || {
+                    let halt = |pending| stage.halt(LabHanded::Pending(pending));
+                    quiesced(|| stage.take(), halt, |cause| unproven.hold(cause));
+                };
+                let look = || {
+                    looked(
+                        &looks,
+                        || delivered(lock, &link.inbox),
+                        |told| said(err, told),
+                    )
+                };
+                let waited = Waited {
+                    parking: &parking,
+                    stop,
+                    parked: &parked,
+                };
+                waited.period(bound_us, std::thread::sleep, quiesce, look)
+            },
         )
     });
     let (install, late) = (install.take(), late.take());
@@ -1095,7 +1231,6 @@ where
     };
     let Ending {
         exit,
-        role,
         left,
         stopped,
         client,
@@ -1128,16 +1263,12 @@ where
         Stopped::Custody(Err(never)) => match never {},
     };
     let (exit, left) = turns.ended(exit, left);
-    let outcome = match (parking.get(), role) {
-        (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
-        (Parking::Standby, _) => Outcome::Standby,
-        (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
-            cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
-            exit,
-            left,
-            install,
-            late,
-        },
+    let outcome = Outcome::Ended {
+        cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
+        exit,
+        left,
+        install,
+        late,
     };
     let returned = match (returned, stopped_port.take()) {
         (Some(transport), _) => Returned::Transport(transport),

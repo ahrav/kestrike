@@ -45,7 +45,9 @@ use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabListing, LabStop, lab_clock, lab_layout, lab_seed, lab_store};
+use kestrike::host::lab::{
+    LabListing, LabStop, lab_clock, lab_layout, lab_seed, lab_store, lab_unlocked_assignment,
+};
 use kestrike::host::plan::Plan;
 use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
 use kestrike::net::ownership::{Shard, ShardGeneration};
@@ -58,6 +60,7 @@ use kestrike::storage::{CpuSet, OpenReason, ReservationLimits};
 
 use super::lab::acts::{Asked, UNKNOWN, UNWRITTEN};
 use super::lab::{DONE, FAILED, Lab, REFUSED, format_set, pair};
+use super::nominate::Nominate;
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -1514,6 +1517,60 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     }
 }
 
+/// The read of the assignment under no lock gives, beside a held owner lock, the assignment `init` signed:
+/// its instance is the host's, its volume the one of the host's mappings, and its zone the one the host's
+/// metadata reports, and it is the value the lock's own read verifies. A read that took the owner lock is
+/// refused here, since the lock is held.
+#[test]
+fn the_unlocked_read_gives_the_assignment_init_signed_beside_a_held_owner_lock() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("unlocked", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    assert_eq!(invoked(&words, Some(INSTANCE)).0, Some(DONE));
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let read = lab_unlocked_assignment(&state).expect("the read beside the held lock");
+    let fields = read.fields();
+    assert_eq!(
+        (&*fields.instance, &*fields.volume, &*fields.az),
+        (INSTANCE, "vol-0123456789abcdef0", ZONE)
+    );
+    assert_eq!(Ok(read), lock.verified_assignment());
+    drop(lock);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The read under no lock refuses a host key and an assignment that the file's group may read, each with the
+/// error of the lock's own read: `HostKey` for the key and `Assignment(Length)` for an assignment that is no
+/// private file of the directory's owner. A read that took the two files by their paths, with no look at
+/// their modes, returns the assignment in both rows.
+#[test]
+fn the_unlocked_read_refuses_a_file_of_a_wider_mode_with_the_lock_s_error() {
+    let _locks = locking();
+    let rows = [
+        ("host.key", AdmissionError::HostKey),
+        (
+            "assignment",
+            AdmissionError::Assignment(AssignmentError::Length),
+        ),
+    ];
+    for (name, refusal) in rows {
+        let (files, state, config) = lab_host(&format!("wider-{name}"), None);
+        let words = ["init", "--config", config.to_str().expect("a path of text")];
+        assert_eq!(invoked(&words, Some(INSTANCE)).0, Some(DONE), "{name}");
+        let wider = std::fs::Permissions::from_mode(0o640);
+        std::fs::set_permissions(state.join(name), wider).expect("the wider mode");
+        let lock = OwnerLock::acquire(&state).expect("the owner lock");
+        assert_eq!(lock.verified_assignment(), Err(refusal), "{name}");
+        assert_eq!(lab_unlocked_assignment(&state), Err(refusal), "{name}");
+        drop(lock);
+        for dir in [files, state] {
+            std::fs::remove_dir_all(dir).expect("the directory's removal");
+        }
+    }
+}
+
 /// `init` over the root of a drive that two owners share writes the host key and an assignment in each `owner.<k>`,
 /// and its one line names each owner, its range and its directory. A staging file that it sweeps out of an owner's
 /// directory is named there. A second `init` keeps every file, and a `reset` keeps them too and removes each owner's
@@ -2193,11 +2250,17 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// and writes the table nothing. Over a table whose shard record
 /// names another owner, as a second host's seed finds it, the word fails behind its reset with the seed's
 /// refusal: the local record is gone, a watermark log stands, and the table's records are the other
-/// host's.
+/// host's. The configuration lists a second owner host under a number above its own, host 9: a seed is
+/// the lowest-numbered owner host's, and a word that refused beside any other owner host refuses here.
 #[test]
 fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other_word_seeds() {
     let _locks = locking();
     let (files, state, path) = lab_host("seed", None);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let own = format!("host.7={INSTANCE}\n");
+    let paired = text.replacen(&own, &format!("{own}host.9=i-0aaaaaaaaaaaaaaa0\n"), 1);
+    assert_ne!(paired, text, "the configuration holds its own owner line");
+    std::fs::write(&path, paired).expect("the configuration with a higher owner host");
     let config = path.to_str().expect("a path of text");
     let (table, log, local) = (
         tabled(&state),
@@ -2423,6 +2486,548 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
+}
+
+/// `reset --config FILE fresh` on a host that is not the configuration's lowest-numbered owner host is
+/// refused by name at status 2, ahead of the table's open and of the owner lock, with no entry removed and
+/// no record written: the host is number 7, and the configuration lists host 3 as an owner beside it. A
+/// seed word that went on would name host 7 the shard's owner under the first attach entry's key, which is
+/// not the key its assignment gives it. Under a held lock the line is still the seed's, and `reset` with
+/// no word behind its file runs on that host as on every other.
+#[test]
+fn reset_fresh_on_a_host_with_an_owner_host_numbered_below_it_is_refused_by_name() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("later-seed", None);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let own = format!("host.7={INSTANCE}\n");
+    let listed = text.replacen(&own, &format!("host.3=i-0aaaaaaaaaaaaaaa0\n{own}"), 1);
+    assert_ne!(listed, text, "the configuration holds its own owner line");
+    std::fs::write(&path, listed).expect("the configuration with a second owner host");
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE), "init");
+    std::fs::write(state.join("authority"), b"a local record").expect("the local record");
+    let before = snapshot([&files, &state]);
+    let later = "kestrike-owner: reset: the configuration is refused for a fresh seed: it lists 1 of its \
+                 owner hosts under a number below its own host 7, and a seed is the lowest-numbered owner \
+                 host's\n";
+    let refused = (Some(REFUSED), String::new(), later.to_owned());
+    let fresh = || invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
+    assert_eq!(fresh(), refused);
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    assert_eq!(fresh(), refused, "ahead of the owner lock");
+    drop(held);
+    assert_eq!((table.opens(), table.calls()), (0, (0, 0)));
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    let (status, out, _) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!(
+        (status, out.as_str()),
+        (Some(DONE), "reset: 1 entries removed\n")
+    );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `reset --config FILE fresh` over an assignment that stands under another incarnation than 1 is refused
+/// by name at status 1, under the owner lock and ahead of the reset's first removal. `init` ran while the
+/// configuration listed host 3 as an owner below host 7, so the assignment signs incarnation 2; that
+/// line is then taken out, and the list ranks host 7 the lowest. Nothing is removed and the table, which
+/// the word opened ahead of the lock, is sent no request. A seed word that held the list alone would
+/// remove the local record and seed a first attach entry whose key no start of this host accepts. An
+/// assignment that stands and does not verify, here the signed one with its last byte changed, is
+/// refused the same way by its own line: a seed word that read every failed read of the assignment as
+/// an absent name would remove the local record and seed under an assignment that a start refuses. A
+/// plain `reset` runs over that assignment as over any other.
+#[test]
+fn reset_fresh_over_an_assignment_of_another_incarnation_is_refused_by_name_with_nothing_removed() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("stale-rank", None);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let own = format!("host.7={INSTANCE}\n");
+    let listed = text.replacen(&own, &format!("host.3=i-0aaaaaaaaaaaaaaa0\n{own}"), 1);
+    assert_ne!(listed, text, "the configuration holds its own owner line");
+    std::fs::write(&path, listed).expect("the configuration with a second owner host");
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE), "init");
+    let signed = lab_unlocked_assignment(&state).expect("the assignment init signed");
+    assert_eq!(signed.fields().incarnation.get(), 2);
+    std::fs::write(&path, text).expect("the configuration with host 7 alone");
+    record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
+    std::fs::write(state.join("authority"), b"a local record").expect("the local record");
+    let before = snapshot([&files, &state]);
+    let other = "kestrike-owner: reset: the assignment that stands signs another incarnation than the \
+                 first attach entry's, which a seed binds\n";
+    let fresh = invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
+    assert_eq!(fresh, (Some(FAILED), String::new(), other.to_owned()));
+    assert_eq!(
+        (table.opens(), table.calls(), table.keys().len()),
+        (1, (0, 0), 0),
+        "the table is opened and sent no request"
+    );
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    let assignment = state.join("assignment");
+    let mut torn = std::fs::read(&assignment).expect("the assignment's bytes");
+    *torn.last_mut().expect("an assignment of some bytes") ^= 1;
+    std::fs::write(&assignment, &torn).expect("an assignment that does not verify");
+    let before = snapshot([&files, &state]);
+    let unverified = "kestrike-owner: reset: the assignment that stands does not verify, and a start \
+                      behind a seed refuses it\n";
+    let fresh = invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
+    assert_eq!(fresh, (Some(FAILED), String::new(), unverified.to_owned()));
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    let (status, out, _) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!(
+        (status, out.as_str()),
+        (Some(DONE), "reset: 1 entries removed\n")
+    );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The premise of a lab takeover, what it is no evidence for, and the two
+/// limits of a lab pair's standby, written out.
+const PREMISE: &str = "both owner hosts held the volume's attachment from the start; the loss was a loss \
+    of the owner's processes, not of an instance; the listing was configured; a lab command nominated; \
+    each owner's clock was the one its configuration named, the fixture where it names none. It is \
+    evidence for none of: a loss the control plane reports, a detector's \
+    nomination, a trusted clock, expiry across a takeover. Two limits of the lab pair stand beside it. \
+    The standby's attach record was written with no listing, for an attach that follows its record, while \
+    this host's instance held the attachment from the start, so the record stands for an absence that did \
+    not hold. And the standby that waits holds no disk handle: its controller stands at its proven stop, \
+    attached under its device lock, with no reservation command and no read or write sent, and through \
+    the wait it holds its port and, with no IOMMU, the mark of the boot. So a takeover's write commits in \
+    its wait and the device half runs in its next start, in that start's lineage arm, whose open line, \
+    opened warm or opened cold, stands at a tenure above the former owner's. Between that write and that \
+    start's preempt the former owner's registration holds the device's reservation, and the supervisor's \
+    backoff and one start lie in that time";
+
+/// The limit of a lab nomination's fence, written out.
+const LIMIT: &str = "the fence's mark is a lab command's; no detach was asked of a control plane; the \
+    former owner's instance kept its attachment; the listings behind the mark were stated and not read; \
+    what stood between the former owner and the volume was its end and the device's reservation, which \
+    was the former owner's own until the next start's preempt; no run under it is evidence for the fence, \
+    for a control plane's detach, or for FENCE-EXCLUSION or FENCE-RETENTION of \
+    docs/storage-assumptions.md";
+
+/// What starts a lab takeover and what a nomination did, written out.
+const STARTED: &str = "in the standby's wait the mark that this command writes starts the takeover, or \
+    a mark that it finds standing behind a nomination that stopped, whose cycle does not count; a \
+    witness with no mark starts a takeover that is refused with no write and no device command, so a \
+    run cannot tell from its records which of the two that wait took first; what this nomination does \
+    is the designation, the witness and the fence";
+
+/// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
+/// record whose children do not run, and no wait: a word that waited fails its case.
+fn nominate(words: &[&str]) -> (Option<u8>, String, String) {
+    nominate_on(words, Some((INSTANCE, BOOT)))
+}
+
+/// As [`nominate`], on a host whose instance and boot read as `identity`.
+fn nominate_on(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, String, String) {
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = Nominate {
+        store: &opened,
+        identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
+        built: &|| Ok(BuiltHere::no_device()),
+        running: &|_| false,
+        pause: &|_| panic!("a nomination that is refused waits for nothing"),
+        out: &mut out,
+        err: &mut err,
+    }
+    .invoked(&words);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
+    (status, text(out), text(err))
+}
+
+/// A command line of `nominate` in another form than `nominate --config FILE`, and a FILE the loader
+/// refuses, each end at status 2 with the usage text or the refusal's line and nothing else: no table is
+/// opened and no byte of either directory changes. A first word that is not `nominate` is not the word's.
+/// The usage text holds, as this case writes them out: the form's line at its start, the premise, the
+/// limit of the fence and what starts the takeover, and the three status lines at its end. A usage that
+/// lost one of them fails here, where a comparison with the word's own text would pass.
+#[test]
+fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2_with_nothing_opened()
+ {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-refused", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let before = snapshot([&files, &state]);
+    let usage = format!("{}\n", crate::nominate::usage());
+    let statuses = "\nstatuses:\n  0  the nomination ran, and the supervisor's record shows a child that \
+                    serves\n  1  the word ended short behind a configuration it accepted\n  2  the \
+                    command line or the configuration is refused: no table was opened and nothing was \
+                    written\n";
+    assert!(
+        usage.starts_with("usage: kestrike-owner nominate --config FILE\n"),
+        "{usage}"
+    );
+    for part in [PREMISE, LIMIT, STARTED] {
+        assert!(usage.contains(part), "the usage lacks: {part}");
+    }
+    assert!(usage.ends_with(statuses), "{usage}");
+    let lines: [&[&str]; 4] = [
+        &["nominate"],
+        &["nominate", "--config"],
+        &["nominate", "--file", config],
+        &["nominate", "--config", config, "fresh"],
+    ];
+    for words in lines {
+        let refused = (Some(REFUSED), String::new(), usage.clone());
+        assert_eq!(nominate(words), refused, "{words:?}");
+    }
+    let absent = files.join("absent.conf");
+    let absent = absent.to_str().expect("a path of text");
+    let (status, out, err) = nominate(&["nominate", "--config", absent]);
+    let opening = "kestrike-owner: nominate: the configuration is refused: ";
+    assert_eq!((status, out.as_str()), (Some(REFUSED), ""));
+    assert!(err.starts_with(opening), "{err}");
+    assert_eq!(nominate(&["start", "--config", config]).0, None);
+    assert_eq!((table.opens(), table.calls()), (0, (0, 0)));
+    assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `nominate` reads the host's assignment beside a held owner lock and reads the shard's record through
+/// the table it opened: on the host a seed named owner, the word ends at status 1 with the nomination's
+/// refusal of an owner that is not the pair's other host, by name, behind one open of the table and no
+/// write to it, and it prints no report. Of the two directories, that run changes one entry: it records the
+/// nomination's own watermark log in the state directory, and writes no witness. On a host that `init`
+/// has not run on, it ends at status 1 with the assignment's refusal and opens no table. A word that took
+/// the owner lock ends on the held lock with another line, one that opened the table ahead of the
+/// assignment opens it on the unprovisioned host, and one whose refusal left a witness, or another entry,
+/// fails the look at the two directories.
+#[test]
+fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination_s_refusal_by_name()
+{
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-held", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let words = ["nominate", "--config", config];
+    let unsigned = "kestrike-owner: nominate: the assignment: HostKey\n";
+    let failed = |line: &str| (Some(FAILED), String::new(), line.to_owned());
+    assert_eq!(nominate(&words), failed(unsigned));
+    assert_eq!(
+        table.opens(),
+        0,
+        "no table is opened ahead of the assignment"
+    );
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let (opens, (_, writes)) = (table.opens(), table.calls());
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let owned = format!(
+        "kestrike-owner: nominate: the premise of this run: {PREMISE}\nkestrike-owner: nominate: the limit \
+         of this run: {LIMIT}\nkestrike-owner: nominate: what starts the takeover of this run: \
+         {STARTED}\nkestrike-owner: nominate: the shard's record names host 7 owner, which is \
+         not the other owner host the configuration lists\n"
+    );
+    let before = snapshot([&files, &state]);
+    assert_eq!(nominate(&words), failed(&owned));
+    let after = snapshot([&files, &state]);
+    drop(held);
+    assert_eq!((table.opens(), table.calls().1), (opens + 1, writes));
+    let stood = |entries: &[(PathBuf, u32, Vec<u8>)], entry| entries.contains(entry);
+    let new = after.iter().filter(|&entry| !stood(&before, entry));
+    let new: Vec<&Path> = new.map(|(path, ..)| path.as_path()).collect();
+    assert_eq!(new, [state.join("nominate-watermark")]);
+    assert!(before.iter().all(|entry| stood(&after, entry)));
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// THIS-HOST: with a configuration and a signed assignment that agree, `nominate` still ends at status 1,
+/// with no table opened and no report, on a host that is not the assignment's: one whose identity cannot
+/// be read, one of another instance, the same instance in another boot than its mappings', and one whose
+/// mappings map another volume than the assignment's. The last row writes such mappings over the bind's.
+/// A word that held the assignment to the configuration alone opens the table in each row and goes on to
+/// the nomination, as it would from a state directory copied to another instance.
+#[test]
+fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-host", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let words = ["nominate", "--config", config];
+    let opens = table.opens();
+    let other_boot = "6f2a9a1c-0000-4000-8000-000000000002";
+    let rows: [(Option<(&str, &str)>, &str); 3] = [
+        (None, "the host's instance or its boot cannot be read"),
+        (
+            Some(("i-0aaaaaaaaaaaaaaa0", BOOT)),
+            "the assignment names another instance than this host",
+        ),
+        (
+            Some((INSTANCE, other_boot)),
+            "the mappings are not this host's from this boot: Boot",
+        ),
+    ];
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: nominate: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    for (identity, line) in rows {
+        assert_eq!(nominate_on(&words, identity), failed(line), "{identity:?}");
+    }
+    let at = kestrike::bind::mappings_path(&state);
+    let bound = Mappings::ruled_at(&state).expect("the bind's mappings");
+    let elsewhere = Mappings {
+        nvme: bound.nvme.clone().map(|nvme| NvmeBinding {
+            volume: "vol-0fedcba9876543210".into(),
+            ..nvme
+        }),
+        ..bound
+    };
+    elsewhere.write(&at).expect("the other mappings");
+    let other = "the mappings map another volume than the assignment's, or none";
+    assert_eq!(nominate(&words), failed(other));
+    assert_eq!(table.opens(), opens, "no table is opened in any row");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// BUILT-HERE: with a configuration and a signed assignment that agree, on the assignment's own host,
+/// `nominate` ends at status 1 with the answer's one line where the host did not build the program. The
+/// case's host shows the binder's reader no instance, so `BuiltHere::ask` refuses it whatever instance the
+/// build named. No table is opened, none of the three premise lines is written, nothing is reported and
+/// no entry of either directory changes. A word that stated that it opens no device, or that asked behind
+/// the table's open, opens the table here.
+#[test]
+fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_table_s_open() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-built", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let before = snapshot([&files, &state]);
+    let opens = table.opens();
+    // The host's trees are no `sysfs` mount, so the binder's reader takes no instance from them.
+    let (host, trees) = identity_host(Some((INSTANCE, BOOT)));
+    let words = ["nominate", "--config", config].map(OsString::from);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = Nominate {
+        store: &opened,
+        identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
+        built: &|| BuiltHere::ask(&host),
+        running: &|_| false,
+        pause: &|_| panic!("a nomination that is refused waits for nothing"),
+        out: &mut out,
+        err: &mut err,
+    }
+    .invoked(&words);
+    let said = String::from_utf8(err).expect("the line is text");
+    assert_eq!((status, out.as_slice()), (Some(FAILED), &[][..]), "{said}");
+    assert!(
+        said.starts_with("kestrike-owner: nominate: this lab build names "),
+        "{said}"
+    );
+    let act = "and the running host shows no instance: build it on the host that runs it\n";
+    assert!(said.ends_with(act) && said.lines().count() == 1, "{said}");
+    assert_eq!(table.opens(), opens, "no table is opened");
+    assert_eq!(snapshot([&files, &state]), before);
+    std::fs::remove_dir_all(trees).expect("the host's trees");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// Three ends of `nominate` at status 1 behind a configuration it accepted and an assignment that
+/// verifies, each by its one line, with no report, none of the three lines of a run that reaches the
+/// nomination and no watermark log of one. OWN-HOST-ALONE: under a configuration whose own host line and
+/// `attachment` name another instance than the assignment's, the word ends by name with no table opened;
+/// one that named whatever instance the configuration lists goes on to the table. A table whose open is
+/// refused ends the word with the open's words, behind that one open and no request; a word that wrote
+/// its three lines ahead of the open prints them here. And a state directory with no mappings file ends
+/// the word with the mappings' refusal and no table opened; a word that took an unread file for mappings
+/// that map no volume names the volume instead.
+#[test]
+fn nominate_ends_at_status_1_by_name_for_another_listed_instance_a_shut_table_and_absent_mappings()
+{
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-short", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let words = ["nominate", "--config", config];
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: nominate: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    let log = state.join("nominate-watermark");
+    const OTHER: &str = "i-0fedcba9876543210";
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let listed = text.replace(INSTANCE, OTHER);
+    assert_eq!(
+        listed.matches(OTHER).count(),
+        2,
+        "the attachment and the own host line"
+    );
+    std::fs::write(&path, listed).expect("the configuration");
+    let (opens, calls) = (table.opens(), table.calls());
+    let another =
+        "the assignment names another instance than the configuration lists for its own host";
+    assert_eq!(nominate(&words), failed(another));
+    assert_eq!((table.opens(), table.calls()), (opens, calls));
+    std::fs::write(&path, text).expect("the configuration");
+    table.set_away(false, true);
+    assert_eq!(nominate(&words), failed(SHUT));
+    assert_eq!((table.opens(), table.calls()), (opens + 1, calls));
+    table.set_away(false, false);
+    std::fs::remove_file(kestrike::bind::mappings_path(&state)).expect("the mappings' removal");
+    let absent =
+        "the mappings: Io(Os { code: 2, kind: NotFound, message: \"No such file or directory\" })";
+    assert_eq!(nominate(&words), failed(absent));
+    assert_eq!((table.opens(), table.calls()), (opens + 1, calls));
+    assert!(!log.exists(), "{}", log.display());
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// A standard error that takes `self.0` writes whole and refuses each write behind them, and whose flush
+/// fails where `self.1` is set, as a closed pipe's and a full disk's do.
+struct Closing(usize, bool);
+
+impl Write for Closing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = (self.0.checked_sub(1)).ok_or(ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.1 {
+            true => Err(ErrorKind::StorageFull.into()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// PREMISE-AHEAD, LIMIT-AHEAD: where standard error refuses the write of the premise, the limit and what
+/// starts the takeover, and where it takes that write and fails its flush, `nominate` ends at status 1
+/// with no nomination started: no read and no write reaches the table it opened, and the state directory
+/// holds no watermark log of a nomination. The host is one a seed named owner, on which a nomination that
+/// starts reads the shard's record and ends with its refusal. A word that dropped the stream's error goes
+/// on to that read and records that log in each row.
+///
+/// The third row's stream is the one the process's own invocation builds ([`super::nominate::checked`]),
+/// over a descriptor that is open for reading alone, whose write the kernel refuses; over one that is
+/// open for writing the same stream takes a line. A stream that answered the first descriptor with
+/// success, as the process's own handles do, would start the nomination in that row. The row shows the
+/// stream, and not that the invocation hands it on: no plain case reaches the three lines through the
+/// process's own entry, whose table's open stands ahead of them.
+#[test]
+fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_lines() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-unsaid", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let words = ["nominate", "--config", config].map(OsString::from);
+    let null = |writing: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        let opened = options.read(!writing).write(writing).open("/dev/null");
+        opened.expect("the null device")
+    };
+    let (mut write, mut flush) = (Closing(0, false), Closing(1, true));
+    let mut unwritable = super::exercise::checked(&null(false));
+    let rows: [(&str, &mut dyn Write); 3] = [
+        ("the write", &mut write),
+        ("the flush", &mut flush),
+        ("a descriptor open for reading alone", &mut unwritable),
+    ];
+    for (row, err) in rows {
+        let (opens, calls, mut out) = (table.opens(), table.calls(), Vec::new());
+        let status = Nominate {
+            store: &opened,
+            identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            built: &|| Ok(BuiltHere::no_device()),
+            running: &|_| false,
+            pause: &|_| panic!("a nomination that was not started waits for nothing"),
+            out: &mut out,
+            err,
+        }
+        .invoked(&words);
+        assert_eq!((status, out.as_slice()), (Some(FAILED), &[][..]), "{row}");
+        assert_eq!((table.opens(), table.calls()), (opens + 1, calls), "{row}");
+        let log = state.join("nominate-watermark");
+        assert!(!log.exists(), "{row}: {}", log.display());
+    }
+    let mut writable = super::exercise::checked(&null(true));
+    let taken = writable.write_all(b"a line\n");
+    assert!(taken.and_then(|()| writable.flush()).is_ok());
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The word's report, written out: the volume, the incarnation of the child that serves, the tick of its
+/// service and the `(g, owner, E)` of the last witness's target, in that order, and `witness=none` for a
+/// nomination that wrote no witness. The three numbers of the target differ from one another and from
+/// the two of the child, so a report with fields in another order, or with a member of the target left
+/// out, fails. The case holds the line's text and runs no nomination: no case runs the word to status 0.
+#[test]
+fn nominate_s_report_names_the_volume_the_child_and_the_last_witness_s_target_in_that_order() {
+    use kestrike::failover::detect::host::Revalidated;
+    use kestrike::failover::retire::Target;
+    let witness = Revalidated {
+        shard: shard(1),
+        target: Target {
+            generation: ShardGeneration::new(7).expect("a generation"),
+            owner: kestrike::failover::records::Host::new(11).expect("a host"),
+            attempts: 3,
+        },
+        until_us: 9,
+    };
+    let child = (5, 4_000_123);
+    assert_eq!(
+        crate::nominate::reported(volume(SERVED), child, Some(&witness)),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=7.11.3\n"
+    );
+    assert_eq!(
+        crate::nominate::reported(volume(SERVED), child, None),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=none\n"
+    );
 }
 
 const SERVED: &str = "vol-0123456789abcdef0";

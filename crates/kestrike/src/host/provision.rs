@@ -188,7 +188,8 @@ use super::keys::{KeysError, PrincipalKeys};
 use super::plan::range_entry;
 use crate::bind::supervise::page::DIRECTORY_NAME as PAGE_NAME;
 use crate::bind::supervise::{
-    KILL_NAME, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, REPORT_NAME, emptied_in_place, reset_files,
+    KILL_NAME, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, REPORT_NAME, WITNESS_NAME,
+    emptied_in_place, reset_files,
 };
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DEVICE_LOCKS, DISPLACED_SUFFIX, Family,
@@ -375,16 +376,20 @@ impl fmt::Display for Unplaced {
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
 /// record, the open file, the registrant file, the report file of a supervised host, the kill file, the
-/// directory of the page exchange, an entry of the store session's watermark log
-/// ([`log_entry`](super::owner_store::log_entry)), or by its prefix a retained
-/// record, the mark of the boot or an entry that a removal of the mark set aside. The three record files of
-/// the supervisor and the report file stand under the names the supervisor's shell gives them
+/// witness file of a lab nomination, the directory of the page exchange, an entry of the store
+/// session's watermark log ([`log_entry`](super::owner_store::log_entry)) or of a nomination's
+/// ([`log_entry`](super::nominate::log_entry)), or by its prefix a
+/// retained record, the mark of the boot or an entry that a removal of the mark set aside. The three record
+/// files of the supervisor and the report file stand under the names the supervisor's shell gives them
 /// (`bind::supervise`): a reset empties the three record files in place and leaves the report file, which
 /// the supervisor's agent replaces at each seal. The kill file stands under the name the lab exercise's kill
-/// replaces it by, and a reset leaves it. The page exchange's directory stands under the name
+/// replaces it by, and a reset leaves it, as it leaves
+/// the witness file and a nomination's log, which the next nomination replaces: until then the first look
+/// of a waiting owner delivers the witness file a reset left, and its wait judges that witness as any
+/// other (NO-AUTHORITY in `bind::supervise::witness`). The page exchange's directory stands under the name
 /// its module gives it (`bind::supervise::page`): a reset leaves it, and a serving owner removes its requests
-/// and answers at its start. A record's staging name is refused ahead of this, wherever its
-/// file stands.
+/// and answers at its start. A record's
+/// staging name is refused ahead of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
     let own = [
@@ -399,6 +404,7 @@ fn entry(name: &OsStr) -> bool {
         REGISTRANT_NAME,
         REPORT_NAME,
         KILL_NAME,
+        WITNESS_NAME,
         PAGE_NAME,
     ];
     let opens = |prefix: &&str| {
@@ -407,6 +413,7 @@ fn entry(name: &OsStr) -> bool {
     own.iter()
         .any(|entry| name.eq_ignore_ascii_case(entry.as_bytes()))
         || super::owner_store::log_entry(name)
+        || super::nominate::log_entry(name)
         || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME]
             .iter()
             .any(opens)
@@ -959,6 +966,8 @@ struct Provision {
     text: Vec<u8>,
     principals: Vec<u32>,
     put: Vec<u32>,
+    /// The incarnation the host's assignment is signed with ([`lab_assignment`]).
+    incarnation: Incarnation,
 }
 
 /// What a lab host's assignment is signed for beside the volume of its mappings: the host's instance and
@@ -993,10 +1002,23 @@ struct Prepared {
 type Swept = Vec<(PathBuf, Vec<KeptStaging>)>;
 
 /// The lab assignment of the host `signs` names for `volume` and `shard`: the instance as its own owner, its zone, a
-/// volume that outlasts its instance, as admission asks of a shared volume, and every other field a constant.
+/// volume that outlasts its instance, as admission asks of a shared volume, the attachment's `incarnation`,
+/// and every other field a constant.
 /// That the volume outlasts its instance is the lab's word and no observation: the provision reads no
 /// attachment, and a lab volume that is deleted with its instance is its operator's to exclude.
-fn lab_assignment(signs: Signs<'_>, volume: String, shard: u32) -> Assignment {
+///
+/// The incarnation is the configuration's word in the place of an issuer's numbering of a volume's
+/// attachments: one above the count of owner hosts the configuration lists below the host's own number
+/// (`Config::hosts_below`). A host's local record carries its assignment's incarnation in its key, and a
+/// volume's attach entries are keyed in their order from 1, so on a lab of fixed hosts the lowest-numbered
+/// owner host is the one whose attach entry stands first: the host a cycle's seed names owner. The next
+/// host's attach, the standby's, is the second entry.
+fn lab_assignment(
+    signs: Signs<'_>,
+    volume: String,
+    shard: u32,
+    incarnation: Incarnation,
+) -> Assignment {
     Assignment {
         id: ID,
         generation: Generation(1),
@@ -1009,7 +1031,7 @@ fn lab_assignment(signs: Signs<'_>, volume: String, shard: u32) -> Assignment {
         partition: LAB.into(),
         color: LAB.into(),
         attachment: LAB.into(),
-        incarnation: Incarnation::new(1).expect("incarnation 1"),
+        incarnation,
         content: Content::Format,
         delete_on_termination: Some(false),
         rollout: Generation(1),
@@ -1126,6 +1148,10 @@ impl Provision {
             text,
             principals,
             put: config.put.clone(),
+            incarnation: u32::try_from(config.hosts_below())
+                .ok()
+                .and_then(|below| Incarnation::new(below.checked_add(1)?).ok())
+                .expect("a configuration file holds fewer host lines than an incarnation counts"),
         })
     }
 
@@ -1479,6 +1505,11 @@ impl Provision {
                     other => Unprovisioned::KeptAssignment(other),
                 },
             )?;
+            // An assignment under another incarnation than the configuration gives the host is one whose
+            // key the host's own records refuse, as an owner's or as a standby's.
+            if verified.fields().incarnation != self.incarnation {
+                return Err(Unprovisioned::KeptAssignment(AdmissionError::Key));
+            }
             key = standing;
         } else if !host_key_absent {
             key = Mappings::read_bytes_in(directory, host_key, KEY_LEN as u64, private)
@@ -1505,7 +1536,7 @@ impl Provision {
             }
         };
         let signed = match unassigned {
-            true => lab_assignment(signs, entry.volume.clone(), shard).sign(&key),
+            true => lab_assignment(signs, entry.volume.clone(), shard, self.incarnation).sign(&key),
             false => Ok(Vec::new()),
         }
         .map_err(Unprovisioned::Assignment)?;

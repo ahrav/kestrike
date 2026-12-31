@@ -46,9 +46,6 @@ pub(crate) enum End {
     /// The incarnation ended, or left its park, on a fault: a park that a failed turn clock's own stop ended
     /// is left on the clock's fault.
     Fault = 6,
-    /// The records name this host standby or in no role: this build runs no standby's wait, and no recovery
-    /// ran.
-    Waits = 7,
     /// A line of the run was not written whole: the last line on standard error names the two handoffs'
     /// tallies, and the line ahead of it the end.
     Unwritten = 8,
@@ -65,7 +62,7 @@ pub(crate) enum End {
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 13] = [
+pub(crate) const ENDS: [(End, u8, &str); 12] = [
     (
         End::Stopped,
         End::Stopped.status(),
@@ -104,12 +101,6 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Fault,
         End::Fault.status(),
         "the incarnation ended, or left its park, on a fault",
-    ),
-    (
-        End::Waits,
-        End::Waits.status(),
-        "the records name this host standby or in no role; this build runs no standby's wait, and no \
-         recovery ran",
     ),
     (
         End::Unwritten,
@@ -189,7 +180,7 @@ impl End {
 ///   fault.
 /// - A start that ended short, a refusal and a start the mark of the boot refused ran no incarnation, so the
 ///   label of the volume's last end stands: the label that start carried.
-/// - A waiting role ended with no exit of the closed set, the status of a line that was not written whole
+/// - The status of a line that was not written whole
 ///   hides the exit, and a status outside the table is no end of `run`: each names no label.
 /// - Behind a refusal and behind the end of a store cycle the supervisor starts no child, and each waits for
 ///   an operator: no restart changes a refused configuration, key file or value of the start, and the start
@@ -206,7 +197,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
         Some(End::Held) => Some(Label::Held),
         Some(End::Deposed) => Some(Label::Deposed),
         Some(End::Fault | End::Cycle) => Some(Label::Fault),
-        Some(End::Waits | End::Unwritten | End::Left) | None => None,
+        Some(End::Unwritten | End::Left) | None => None,
     };
     Exited {
         label,
@@ -233,7 +224,16 @@ pub(crate) fn usage() -> String {
     }
     usage.push_str(
         "\n  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does \
-         not end: it keeps its custody, and its line asks for its end",
+         not end: it keeps its custody, and its line asks for its end\n  a host the records name standby, \
+         or name in no role, waits. Ahead of \
+         the wait the run stops its controller to its proven stop, so a waiting host holds no disk handle: \
+         the controller stays attached under its device lock, and no reservation command and no read or \
+         write is sent. Through the wait the host holds its port and, with no IOMMU, the mark of the boot. \
+         Behind a takeover's committed write the run ends with status 3, since that takeover's connect finds \
+         no handle: the device half of the takeover, its preempt among it, runs in the next start, and the \
+         open line is that start's, at a tenure above the former owner's. Between the takeover's write and \
+         that start's preempt the former owner's registration still holds the device's reservation, and the \
+         supervisor's backoff and one start lie in that time",
     );
     usage
 }

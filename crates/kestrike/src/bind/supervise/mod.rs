@@ -32,6 +32,8 @@
 //! - [`page`] is the page exchange of the state directory: the request and answer files by which the lab
 //!   word `page` asks the owner that serves on its host for one reading of the volume's statistics page.
 //!   The supervisor's shell reads and writes none of them.
+//! - `witness` is the witness file of a lab nomination: the write of one witness for a standby's owner by a
+//!   command beside it ([`witnessed`]), and that owner's take of it into its link's inbox ([`delivered`]).
 //!
 //! What the shell keeps to: it holds, takes and returns no gate, since the one gate of its agent is a local
 //! of the function of the binder's module file that calls the agent's constructor (ONE-AGENT of `agent`;
@@ -66,9 +68,14 @@ mod tests;
 mod volumes;
 #[cfg(test)]
 mod volumes_tests;
+mod witness;
+#[cfg(test)]
+mod witness_tests;
 
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
+#[cfg(test)]
+pub(crate) use reader::TAIL_BYTES;
 pub use reader::{
     CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
     recorded, runs,
@@ -82,3 +89,4 @@ pub use shell::{
     Exited, Failed, IMAGE_WAIT, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision,
     supervise,
 };
+pub use witness::{WITNESS_NAME, WITNESS_US, delivered, witnessed};
