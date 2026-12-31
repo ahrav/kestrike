@@ -52,6 +52,15 @@ What a user of the lane reads differently:
   had, `<path> (unreadable)`. The boot identity and the records of the
   process table keep their plain open: a host's callers name them under
   the kernel's `/proc`.
+- The census reads a marker within 1 MiB (`MARKER_BYTES` of that
+  file), through the host module's bounded reader, and the sweep reads
+  a dead supervisor's sentinel within the same bound. A case that runs
+  as the lane's user can write a file of any length at either name,
+  and both were read to their end while a sweep or the fault controller
+  held the host's reservation. A longer marker reads as one that cannot
+  be read and holds the host; a longer sentinel names no case, as an
+  unreadable one does. The number is the lane's own for a listing of a
+  case and stands far above every marker the tools write.
 
 This replaces, in the entry of 2026-12-30 in [Decisions](../DECISIONS.md)
 that opens "The hardware lane's tools make four reads of a run's

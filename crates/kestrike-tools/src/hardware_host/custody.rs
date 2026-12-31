@@ -8,9 +8,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::facts::bytes_within;
 use crate::fixtures::{close, drained};
 use crate::json::{self, Integer, Object, Value};
-use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::python::{self, isdigit};
 use crate::text::{Text, text};
@@ -263,17 +263,26 @@ pub(super) fn pure(path: &Path) -> PathBuf {
     )))
 }
 
-/// The bytes of the custody marker at `path`, or none for a marker that cannot be read. The open
-/// goes through the crate's opener, [`open_regular`]: a case that runs as the lane's user can leave
-/// a FIFO at a marker's name, and a plain open of it would hold the census until a writer came. A
-/// sweep takes the census at its reservation and the fault controller at its admission, each under
-/// no deadline. A path that holds no entry, an entry that is no regular file, an
-/// error of the opener, a failed read and a failed close each give none.
+/// The most bytes of a custody marker, and of a supervisor's sentinel, that the lane's tools read.
+/// A marker is one JSON record: names of the lane's or the controller's for a case, a custody
+/// text, the boot identity, a process group and one member for each process of that group, a pid
+/// with its start time. The bound stands far above every marker the tools write. It is the
+/// lane's number for its own listing of a case, and a guard of the census's memory, not a model
+/// of a marker: a case that runs as the lane's user can write a file of any length at a marker's
+/// name, and the census reads it while a sweep or the fault controller holds the host's
+/// reservation.
+pub(super) const MARKER_BYTES: usize = 1 << 20;
+
+/// The bytes of the custody marker at `path`, or none for a marker that cannot be read. The read
+/// goes through the host module's bounded reader, [`bytes_within`], which opens by the crate's
+/// opener, reads one byte past [`MARKER_BYTES`] and checks its close: a case that runs as the
+/// lane's user can leave a FIFO at a marker's name, and a plain open of it would hold the census
+/// until a writer came. A sweep takes the census at its reservation and the fault controller at
+/// its admission, each under no deadline. A path that holds no entry, an entry that is no regular
+/// file, a marker longer than the bound, an error of the opener, a failed read and a failed
+/// close each give none.
 fn marker_bytes(path: &Path) -> Option<Vec<u8>> {
-    let Ok(Opened::File(file)) = open_regular(path) else {
-        return None;
-    };
-    drained(file, close).ok()
+    bytes_within(path, MARKER_BYTES).ok().flatten()
 }
 
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
