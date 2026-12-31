@@ -778,9 +778,16 @@ impl<S: Store> Store for FailsRead<'_, S> {
 #[test]
 fn a_callback_or_a_read_that_fails_ends_the_nomination_with_its_end_and_no_further_write() {
     type Named = fn(&Unnominated) -> bool;
+    type Failing = (
+        &'static str,
+        Option<(&'static str, usize)>,
+        Named,
+        usize,
+        usize,
+    );
     let clock: Named = |end| matches!(end, Unnominated::Clock);
     let listing: Named = |end| matches!(end, Unnominated::Listing);
-    let rows: [(&str, Option<(&str, usize)>, Named, usize, usize); 7] = [
+    let rows: [Failing; 7] = [
         (
             "the witness's write",
             Some(("witness", 0)),
@@ -1221,6 +1228,11 @@ impl Store for BackedWrites {
     }
 }
 
+/// One row of a write-back that lost its condition: its name, how many writes of the shard's record
+/// precede the one that loses, the nomination's writes in order, each with whether the store took it,
+/// and its witnesses.
+type LostWriteBack<'r> = (&'r str, usize, &'r [(Key, bool)], &'r [Revalidated]);
+
 /// STALE-RETRIES at the two write-backs. The attach record and the end of the owner's entry each write
 /// the shard's record back at the version they read. In the first two rows another client writes that
 /// record back unchanged ahead of that write, as the standby's enrollment does beside a nomination: ahead
@@ -1254,7 +1266,7 @@ fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cau
         until_us: 16_001_000,
         ..witness(ATTEMPTS)
     };
-    let rows: [(&str, usize, &[(Key, bool)], &[Revalidated]); 2] = [
+    let rows: [LostWriteBack<'_>; 2] = [
         (
             "the attach record's",
             0,
