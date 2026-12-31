@@ -402,8 +402,9 @@ fn an_answered_get_ends_at_its_deadline() {
 /// a saturated count shortened by a microsecond fails at the timer of its
 /// step. Each of the four times is stated from the capped wait, and none is
 /// read from the core's timer. The steps up to 40,000 send nothing more.
-/// Each frame the core hands over is held to the GET's wire request and its
-/// key, as the runs of this file hold theirs.
+/// Each frame the core hands over, the GET's first frame at 0 among them, is
+/// held to the GET's wire request and its key, as the runs of this file
+/// hold theirs, and the poll at 0 hands over that one frame alone.
 #[test]
 fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
     let releases =
@@ -413,7 +414,16 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
         .fetch(SESSION, KEY, 0, 1 << 20, 0, u64::MAX)
         .expect("premise: an idle client admits the fetch");
     let wire = client.wire(id).expect("a live request");
-    client.poll(0, 8, |_| true);
+    let mut first = Vec::new();
+    client.poll(0, 8, |ask| {
+        first.push((ask.header.kind, ask.header.request, ask.header.key));
+        true
+    });
+    assert_eq!(
+        first,
+        [(Kind::Get, wire, KEY)],
+        "the poll at 0 hands over one frame, the GET's first, under its wire request and its key"
+    );
     client
         .core
         .seed_attempts(&mut client.requests, id, u32::MAX);
