@@ -1579,7 +1579,10 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// `start_ip` overlaps the startup of the `ip` programs a network read
-    /// finishes with the work before that read. A failed start leaves the
+    /// finishes with the work before that read: the IPv6 program and the
+    /// address listing start here, and the IPv4 program, which takes one
+    /// command a process, starts its processes at its finish and takes
+    /// from here the deadline its runs share. A failed start leaves the
     /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel, &self.host).ok()

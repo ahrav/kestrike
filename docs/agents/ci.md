@@ -75,11 +75,12 @@ Pull requests and pushes to `main` run, in dependency order:
    and a receipt that binds no `run.txt` are each such a gap. A record
    of another run that holds the same names in the same numbers passes
    this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a
-   gap at credit. Credit reads the lane's four settings
+   gap at credit. Credit reads the lane's four settings and its two
+   lists of cases, `MOUNT_CASE` and `LAB_CASES`,
    for the workspace job alone, and a line of the script that holds a
-   second assignment of one, in the forms that `assigned` of the
+   second assignment of one of the six, in the forms that `assigned` of the
    verifier counts, is a fault of that job's credit. The script makes
-   the four settings and `MOUNT_CASE` read-only behind their
+   the four settings and the two lists read-only behind their
    declarations, so no later write changes the value of one. A refused
    write in a subshell, or through `declare` or `unset`, leaves the lane
    running where the script handles its failure.
@@ -283,7 +284,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Ten modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 54 ignored commands a cell starts
+   `command_unit_test!`: they hold the 55 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -960,10 +961,44 @@ Pull requests and pushes to `main` run, in dependency order:
    build's doctest run holds them. The lab cases are unit tests of the
    binary's own target, because a lab build of the package compiles
    the kernel crate without its test build. The workspace receipt
-   binds no file of the step, and no obligation record cites a
-   lab case. No receipt credits a case behind the lab cfg, and a
-   record that comes to cite one needs completion evidence of the lab
-   commands first. An artifact in the step's target directory is a lab
+   binds `lab-test.txt` and no other file of the step. Credit
+   refuses a completed workspace receipt that binds no digest for
+   it, as `unbound-input`, and reads the bound bytes against
+   `LAB_CASES` of the lane script: one line `test <case> ... ok` for
+   each listed case and no other line of a case, in any outcome. A
+   case's line that is absent, that stands twice or that states
+   another outcome, a line of a case the list lacks, a script that
+   declares no `LAB_CASES` and a list that names a case twice are
+   each a `missing-result`. Behind `lab-refused-empty`, the last
+   probe of the lane case behind the step and the last of the lane's
+   lab commands, the lane appends one line to `lab-test.txt`,
+   `lab commands ended: every command returned 0`. Each lab command
+   fails the lane where it returns another status, so the line
+   stands only where each of them returned 0, and the lane writes it
+   through no link at the log's name. Credit requires the line once
+   and as the log's last, behind the cases' lines: a log that lacks
+   it, that holds it twice, that holds a line of its opening which
+   says another thing or that holds a line behind it is a
+   `missing-result` in a sentence of its own. A lane that was lost
+   among its lab commands therefore leaves no log that credits,
+   though the test command prints each passing line ahead of its
+   return. A start that completed its cleanup unlinked an earlier
+   run's `lab-test.txt`, among the records the lane clears there, so
+   a lane that such a start opened and that was cut ahead of the lab
+   step leaves none to bind. The unlink stands behind the lane's
+   guard on the evidence directory, and a start that the guard
+   refuses keeps every earlier record.
+   A credited receipt therefore binds a log that holds the one passing line
+   of each listed lab case and, as its last line, the lane's word that
+   each lab command returned 0; a log of another run of the same
+   revision that holds the same lines passes this rule, since a
+   digest dates no bytes. The outputs of the step's other commands and
+   of the lane case behind it stay outside the receipt, which binds
+   nothing of the lab commands but this log with its last line. No
+   obligation record cites a lab case, and the receipt credits a
+   record by the names of the suite's run alone, which hold no case
+   behind the lab cfg: a record that comes to cite one finds no
+   outcome of it there. An artifact in the step's target directory is a lab
    build: it stays on the host that built it, and no release command
    reads that directory. In a hand run from an empty target directory
    at two Cargo jobs, in a cgroup with a runner service's four-CPU
@@ -1232,6 +1267,28 @@ refusal alone; a later test that met the limit holds 124 in its
 faster host or with a longer limit, and no finding against the tests. No x64
 runner of the lane is measured.
 
+### The verified branch
+
+After a batch lands, the build lead's program advances `verified` only
+when the worker assigned to the reservation records a pass of the full
+[landing gate](#a-landing-gate-outside-the-workflow). Read the worker's
+original record in the reserved run's records directory. Match its digest,
+tip, tree, base, ordered heads, gate profile and command results against
+the reservation and published batch. For a generated merge commit, verify
+that the published tree and reservation match the tested ones. Never use
+a message reporting a pass as the record.
+
+Advance only by fast-forward to that batch tip on the first-parent history
+of `main`. Read back the commit. The build lead keeps the worker, record
+path and digest with the commit in the publication log.
+Missing or inconsistent evidence leaves the reference in place. Investigate
+a failed update without delaying a fully gated landing.
+
+A reader fetches the commit, checks the record named in the log and pins
+that commit for the run. Keep existing pins. The branch can lag `main`.
+It reports only the landing gate. Check other required lanes separately.
+A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
+
 ### A landing gate outside the workflow
 
 Before landing, follow [Source pushes](#source-pushes) even if the branch
@@ -1250,9 +1307,13 @@ tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
 Before starting a full gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
-base commit, pull request heads, merged tree and gate profile with the result.
-Check them again before publishing to `main`.
+queue under [Landing](../DECISIONS.md#landing). Record the assigned
+worker, batch order, base commit, pull request heads, merged tree, gate
+profile and required commands. When the run ends, the assigned worker
+adds the path and SHA-256 digest of its completed record to the result
+for that reservation. Before publishing to `main`, read the worker's
+original record, check its digest against the result and match the run
+to the reservation. A missing record or a mismatch holds the batch.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
