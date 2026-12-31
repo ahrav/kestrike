@@ -730,11 +730,6 @@ impl<'a> ListRun<'a> {
         (self.bytes, self.front) = (0, 0);
         self.holds.clear();
     }
-
-    /// `fronts` returns `true` if the pending header length is zero or the first reference accepts a header of that length ([`NicHold::fronts`]).
-    pub fn fronts(&self) -> bool {
-        self.front == 0 || (self.holds.first()).is_some_and(|first| first.fronts(self.front))
-    }
 }
 
 /// [`Listing`] caches whether the run's recorded pools are compatible with the table's pools across calls to [`list`](Self::list) and [`list_padded`](Self::list_padded).
@@ -767,11 +762,6 @@ impl<'r, 'a> Listing<'r, 'a> {
     #[inline]
     pub(crate) fn list_padded(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
         self.add(hold, true)
-    }
-
-    pub(crate) fn drain(self) -> std::vec::Drain<'r, NicHold<'a>> {
-        (*self.words.0, *self.words.1) = (0, 0);
-        self.holds.drain(..)
     }
 
     #[inline(always)]
@@ -1121,7 +1111,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Forwards a gate pass, the volume's or the fresh fencer's, to the driver while the table still reaches it; see
     /// [`Disk::admit_medium`]. A stopped table forwards nothing.
-    pub(crate) fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
+    pub(crate) fn admit_medium(&mut self, gate: &super::Fenced) {
         if custody::reaches_driver(self.admission) {
             self.disk.admit_medium(gate);
         }
@@ -1175,6 +1165,18 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             .iter()
             .map(|record| (record.token, record.command.is_some()))
             .collect()
+    }
+
+    /// The command the device owes an answer in each slot, by its token, in slot order: one the driver accepted,
+    /// whether it stands attached or a cancel or a Report's deadline detached it. A free or retired slot reads
+    /// `None`, and so does a command whose driver call never returned, which the device may never have had. No
+    /// later issue repeats a token, so a token names one command for the table's life. The view reads the
+    /// records through a shared borrow and changes nothing.
+    pub(crate) fn owed(&self) -> impl ExactSizeIterator<Item = Option<CommandToken>> + '_ {
+        self.records.iter().map(|record| {
+            let command = record.command.as_ref()?;
+            (command.shape.phase() != Phase::Reserved).then_some(record.token)
+        })
     }
 
     #[inline]

@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
@@ -14,7 +14,6 @@ use super::{Duties, Linked, Open};
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
 use crate::failover::report::alarm_tests::entry_rows;
 use crate::failover::report::{RecoveryStatus, VolumeEntry};
-use crate::host::incarnation::settle;
 use crate::host::lane::Lane;
 use crate::host::link::Link;
 use crate::host::recover_tests::{Identity, own_holds};
@@ -720,12 +719,7 @@ fn live<'w>(
 fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     use crate::host::fallback::Fallback;
     use crate::host::incarnation::Fell;
-    let Shorted {
-        unbrought,
-        rounds,
-        given,
-        arena,
-    } = shorted;
+    let (unbrought, arena) = (&shorted.unbrought, shorted.arena);
     let (outcome, warm, reason) = match &unbrought.custody {
         Custody::Driver { .. } => (None, None, None),
         Custody::Volume { volume, .. } => (Some(volume.metadata_outcome()), None, None),
@@ -738,23 +732,9 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     let verdict = format!("{:?}", unbrought.verdict());
     let mut entries: Vec<VolumeEntry> = Vec::new();
     entries.extend(link.status.take().and_then(|status| status.entry));
-    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
-    let mut recovery = RecoveryStatus::NO_ATTEMPT;
-    let settled = settle(
-        &HostGate::qualified(),
-        unbrought,
-        &mut client,
-        given,
-        &mut recovery,
-        (&link.status, NonZeroU32::MIN),
-        (|| rounds.round(), 1_000_000),
-    );
+    let settled = shorted.settled(link, store);
     entries.extend(link.status.take().and_then(|status| status.entry));
     entries.extend(settled.unpublished.as_ref().and_then(|status| status.entry));
-    assert!(
-        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
-        "the settled start releases its custody down to the driver"
-    );
     let pool = arena.report(crate::storage::PoolKind::Maintenance);
     assert_eq!(
         (pool.free, pool.held_high_water > 0),

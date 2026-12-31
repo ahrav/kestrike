@@ -42,10 +42,11 @@
 //!   the duties or the owner reads the age. The age of an unchanged tenure keeps counting where neither a
 //!   deferral nor such a turn comes: between two ceilings, while the open has not reached `Opened`, while the
 //!   duties hold no read of the record behind a Publish, a suffix step or a planned exit's certify whose store
-//!   call failed, while a settling write waits, while a roll is due at the tenure's bound and the log stands
-//!   within the exit reach of the tenure's cut, where the start ends at its reading of the log ahead
-//!   (`publish_ahead`), and once the tenure refuses every later start, as with its storage off `Live`. A turn
-//!   on which a lane job holds the set makes no such reading, and the next turn makes it.
+//!   call failed, while a settling write waits, while the tenure owes a publication, which `publish_ahead` can
+//!   make due from the log's pace while the checkpoint is current, while a roll is due at the tenure's bound and
+//!   the log stands within the exit reach of the tenure's cut, where the start ends at its reading of the log
+//!   ahead (`publish_ahead`), and once the tenure refuses every later start, as with its storage off `Live`. A
+//!   turn on which a lane job holds the set makes no such reading, and the next turn makes it.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
@@ -147,8 +148,11 @@ pub(super) struct Capture {
     /// This turn's adoption of a Publish completion moved the pass.
     landed: bool,
     /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, the tenure's
-    /// suffix reservation was refused, which leaves the log closed until a Publish commits, or the tenure opened
-    /// cold, over a record that names no checkpoint, and owes its first publication from that open. The tenure's
+    /// suffix reservation was refused, which leaves the log closed until a Publish commits, the tenure opened cold,
+    /// over a record that names no checkpoint, and owes its first publication from that open, a start found the
+    /// volume replacing a lost unit, holding its fills for a Publish, or taking fills while the units its load
+    /// left out stay held until one settles ([`Duties::start`]), or the start's reading
+    /// of the log ahead found one due while the set held a spare slot ([`Duties::publish_ahead`]). The tenure's
     /// entry reports it as `publication_due`.
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
@@ -623,7 +627,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// open made due, the time ceiling ends that hold where it comes due first, so that retry starts at the earlier
     /// of one view period and the ceiling; where that pass staged a unit write, which spends its slot whether or
     /// not it publishes, the retry waits for the ceiling alone. A publication is due once a suffix step sampled one, once the tenure's
-    /// suffix reservation was refused, and from the open of a cold tenure, whose opened record names no checkpoint,
+    /// suffix reservation was refused, from the open of a cold tenure, whose opened record names no checkpoint, once
+    /// a start found the volume replacing a lost unit, holding its fills for a Publish, or taking fills while the
+    /// units its load left out stay held until one settles, and once the start's
+    /// reading of the log ahead found one due while the set held a spare slot (`Duties::publish_ahead`),
     /// until a Publish settles it. The settle of a cold open marks its publication due where a policy stands by then
     /// (`Duties::settle`), so the caller sets the policy ahead of the duties' first turn. The duties pass
     /// `planned_restart` and `fill_stopped` as `true` for the pass a planned exit asks for and as `false` for every
@@ -1674,9 +1681,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 })
             }
             Unit::Read(at, end) => {
-                let (run, count) = ((staged.slot(), at), end.saturating_sub(at));
+                let count = end.saturating_sub(at);
                 self.price_units(owner);
-                if owner.unit_share_holds(count) {
+                let next = run.min(units.saturating_sub(end));
+                let joins = owner.joins_runs() && next > 0 && !dropped;
+                if joins && matches!(behind, Behind::None) && owner.unit_share_holds(count + next) {
+                    let write = (counter, &mut staged);
+                    behind = self.stage_behind(owner, write, (end, next), now);
+                }
+                let waits = joins
+                    && match behind {
+                        Behind::None => true,
+                        Behind::Written(_) => owner.unit_write_fills(),
+                        Behind::Landed(..) | Behind::Failed(_) => false,
+                    };
+                if !waits && owner.unit_share_holds(count) {
+                    let run = (staged.slot(), at);
                     match owner.stage_unit_read_run(self.held(owner), run, count) {
                         Ok(()) => Some(Unit::Reading(at, end)),
                         Err(refused) => self.later(refused).then_some(unit),
@@ -1744,11 +1764,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && self.counts().policy.pairs()
         {
             let write = (counter, &mut staged);
-            behind = match self.stage_write(owner, write, (end, run.min(units - end)), now) {
-                Some(true) => Behind::Written(end),
-                Some(false) => Behind::None,
-                None => Behind::Failed(end),
-            };
+            behind = self.stage_behind(owner, write, (end, run.min(units - end)), now);
         }
         Pass::Writing {
             counter,
@@ -1756,6 +1772,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             unit,
             retries,
             behind,
+        }
+    }
+
+    fn stage_behind<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        write: (u32, &mut StagedCheckpoint),
+        (at, count): (u32, u32),
+        now: u64,
+    ) -> Behind {
+        match self.stage_write(owner, write, (at, count), now) {
+            Some(true) => Behind::Written(at),
+            Some(false) => Behind::None,
+            None => Behind::Failed(at),
         }
     }
 

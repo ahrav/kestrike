@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::storage::test_platform::{LOADS, plant_checkpoint, plant_journal, replayed_live};
-use crate::storage::{WorkBudget, session_at};
+use crate::storage::{WAIT_RECOVERY, WorkBudget, session_at};
 
 const KEYS: u64 = 2_000_000;
 const VOLUME: u64 = 64 << 30;
@@ -30,7 +30,24 @@ struct Slots {
     at_first_record_behind_cut: u64,
 }
 
-fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
+/// `Helpers::Threads` plans recovery using up to eight CPUs from the calling thread's affinity mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Helpers {
+    Inline,
+    Threads,
+}
+
+fn eight_cpus() -> CpuSet {
+    let permitted = CpuSet::current().expect("the thread's affinity mask");
+    let cpus: Vec<usize> = permitted.cpus().take(8).collect();
+    CpuSet::from_cpus(&cpus).expect("CPUs inside the set's width")
+}
+
+fn started(
+    (kind, rates): (DeviceKind, Option<(u64, u64)>),
+    region: u64,
+    helpers: Helpers,
+) -> Start {
     let cut = region - LEFT;
     let config = Config {
         keys_max: KEYS,
@@ -41,7 +58,10 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
         volume_bytes_per_sec: rates.map(|rates| rates.1),
         ..configured()
     };
-    let plan = planned_on(&config, kind).expect("the sizing plans");
+    let threads = helpers == Helpers::Threads;
+    let recovery = if threads { eight_cpus() } else { cpus() };
+    let plan = Plan::of(&config, recovery, Some(&mapped(kind))).map(AskedTwice::paced);
+    let plan = plan.expect("the sizing plans");
     let (bytes, arena, layout) = (VOLUME, arena_of(&plan), plan.layout());
     assert_eq!(delta_blocks(&layout), region, "{kind}");
     let (transfer, facts) = match kind {
@@ -129,7 +149,7 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
         &mut store.borrow_mut(),
         &layout,
         write,
-        checkpoint,
+        (checkpoint, 0),
         &entries,
     );
     // Record `n` replaces the entry of slot `n % MEMBERS`. An earlier tenure wrote the blocks from the cut on.
@@ -170,7 +190,7 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
     let mut authority = carrying(authority, source);
     authority.capturing(Some(u64::MAX));
     let (disk, control) = device();
-    inline(|| {
+    let run = || {
         LOADS.set(0);
         let clock = ScriptedClock::trusted();
         let mut budget = EngineBudget::new(plan.allowance());
@@ -188,10 +208,14 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
         let (mut now, mut reads, mut read) = (0_u64, 0_u64, 0_u64);
         let (mut away, mut end) = (0, 0);
         let mut out = Vec::with_capacity(16);
+        let began = std::time::Instant::now();
         while volume.readiness().initializing() {
             assert!(now < 60_000_000, "the load never ended");
-            now += 1;
-            if now % 4 == 0 {
+            now = match helpers {
+                Helpers::Inline => now + 1,
+                Helpers::Threads => now.max(began.elapsed().as_micros() as u64),
+            };
+            if threads || now % 4 == 0 {
                 control.tick(64);
             }
             set_clock(&storage, &[Some(now * 1_000)]);
@@ -239,7 +263,14 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
             loads,
             slots,
         }
-    })
+    };
+    if !threads {
+        return inline(run);
+    }
+    let waits = WAIT_RECOVERY.replace(false);
+    let start = run();
+    WAIT_RECOVERY.set(waits);
+    start
 }
 
 #[test]
@@ -250,26 +281,27 @@ fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_
         at_last_record_ahead_of_cut: MEMBERS,
         ..Slots::default()
     };
+    let (inline, threads) = (Helpers::Inline, Helpers::Threads);
     let rows = [
-        (DeviceKind::Ebs, None, 65_539, 1_025, 500),
-        (DeviceKind::Ebs, stated, 262_147, 4_097, 1_270),
-        (DeviceKind::Nvme, None, 262_147, 8_193, 1_270),
-        (DeviceKind::Hdd, None, 65_539, 1_025, 500),
+        (DeviceKind::Ebs, None, 65_539, 1_025, inline, 500),
+        (DeviceKind::Ebs, stated, 262_147, 4_097, inline, 1_270),
+        (DeviceKind::Nvme, None, 262_147, 8_193, inline, 1_270),
+        (DeviceKind::Nvme, None, 262_147, 8_193, threads, 1_270),
+        (DeviceKind::Hdd, None, 65_539, 1_025, inline, 500),
     ];
-    on_threads(rows, |(kind, rates, region, commands, mib)| {
+    on_threads(rows, |(kind, rates, region, commands, helpers, mib)| {
         let _memory = holding_mib(mib);
-        let start = started(kind, rates, region);
-        let words = format!("{kind} over {region}: {start:?}");
+        let start = started((kind, rates), region, helpers);
+        let words = format!("{kind} over {region}, {helpers:?}: {start:?}");
         assert_eq!(start.outcome, MetadataOutcome::Open, "{words}");
-        assert_eq!(
-            start.reads_away_from_the_last_one_s_end, 3,
-            "the log, the checkpoint and the blocks at the cut once more: {words}"
-        );
-        assert_eq!(
-            (&start.slots, start.installed, start.out),
-            (&held, MEMBERS, 16),
-            "{words}"
-        );
+        if helpers == inline {
+            assert_eq!(
+                (start.reads_away_from_the_last_one_s_end, start.out),
+                (3, 16),
+                "the log, the checkpoint and the blocks at the cut once more: {words}"
+            );
+        }
+        assert_eq!((&start.slots, start.installed), (&held, MEMBERS), "{words}");
         assert!(
             (commands..commands + 64).contains(&start.reads)
                 && start.bytes <= (region + 2 * LEFT + 256) * IO_UNIT as u64

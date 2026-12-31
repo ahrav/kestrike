@@ -1481,6 +1481,9 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     }
 }
 
+/// Each of the fifteen starts of the stand-in stands under the lane's own limit on the wall clock,
+/// which must not pass: the stand-in answers or refuses at once, and the limit stops a call that
+/// no arm of the stand-in answers, which loops until a signal ends it.
 #[test]
 fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argument_list() {
     let lane = Lane::new();
@@ -1531,7 +1534,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
             .args(&words)
             .env("STUB_CONTROL_DIR", lane.path("control-output"))
             .env("STUB_CONTROL_EXIT", "7");
-        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        let got = lane.run(command);
         assert_eq!((got.code, got.stdout.as_str()), reply, "{words:?}: {got:?}");
     }
     let tail = ["--", "--exact", id, "--test-threads=1"];
@@ -1549,7 +1552,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
             .args(tail)
             .env("STUB_CONTROL_DIR", lane.path("control-output"))
             .env("STUB_CONTROL_EXIT", "7");
-        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        let got = lane.run(command);
         assert_eq!(
             (got.code, got.stdout.as_str()),
             (Some(97), ""),
@@ -1572,7 +1575,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
         .args(unmiried)
         .env("STUB_CONTROL_DIR", lane.path("control-output"))
         .env("STUB_CONTROL_EXIT", "7");
-    let got = lane.run_within(command, std::time::Duration::from_secs(10));
+    let got = lane.run(command);
     assert_eq!((got.code, got.stdout.as_str()), (Some(97), ""), "{got:?}");
     let mut command = lane.command(lane.bin().join("cargo"));
     command
@@ -1581,7 +1584,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
         .args(tail)
         .env("STUB_CONTROL_DIR", lane.path("control-output"))
         .env("STUB_CONTROL_EXIT", "7");
-    let got = lane.run_within(command, std::time::Duration::from_secs(10));
+    let got = lane.run(command);
     assert_eq!((got.code, got.stdout.as_str()), (Some(97), ""), "{got:?}");
 }
 

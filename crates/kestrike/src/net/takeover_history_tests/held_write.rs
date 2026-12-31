@@ -34,10 +34,11 @@
 //! and the recovery reads what it reads behind `Completed`, save the fill.
 //!
 //! A pick says only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
-//! the owner serves ahead of it. A root draws one pick for each kind, and each of the two tables runs once each of
-//! the 40 picks a root can reach: 16 of the journal kind, the one block of the fills or the second of two under 0 to
-//! 7 rounds, 16 of the checkpoint kind, the first or the second unit of the stage under the same rounds, and 8 of
-//! the payload kind, whose fill is one write. The world takes no root.
+//! the owner serves behind the open of its suffix and ahead of the kind's script. A root draws one pick for each
+//! kind, and each of the two tables runs once each of the 40 picks a root can reach: 16 of the journal kind, the one
+//! block of the fills or the second of two under 0 to 7 rounds, 16 of the checkpoint kind, the first or the second
+//! unit of the stage under the same rounds, and 8 of the payload kind, whose fill is one write. The world takes no
+//! root.
 //!
 //! The judgment. In a held arm, when the owner's last round has ended, the owner counts the picked write as not
 //! ended: the journal block is not durable, the checkpoint unit's write has returned no result, and the fill is not
@@ -123,8 +124,8 @@ enum Arm {
 }
 
 /// Where the hold falls: the draw that picks the write among its kind's writes, and the rounds the owner serves
-/// ahead of the picked write's operation. A root draws one pick for each kind ([`Pick::of`]); each table states each
-/// pick a root can reach, a write of 0 or 1 for what a root's draw comes to among two writes.
+/// behind the open of its suffix and ahead of its kind's script. A root draws one pick for each kind ([`Pick::of`]);
+/// each table states each pick a root can reach, a write of 0 or 1 for what a root's draw comes to among two writes.
 #[derive(Clone, Copy, Debug)]
 struct Pick {
     write: u64,
@@ -173,8 +174,9 @@ struct Seen {
     lsn: Option<u64>,
     /// The owner's session.
     session: u64,
-    /// The owner's turns over the loop of rounds, ahead of its kind's script, by the tenure's round counter: the
-    /// pick's rounds as the history served them.
+    /// The fixture's calls of `Serving::step` over the loop of rounds, ahead of its kind's script, by the count that
+    /// each call raises. The count says nothing of what the owner did in a call. Each arm of a pick holds it to the
+    /// pick's rounds.
     ahead: u64,
     /// Whether the store's record names the capturing tenure's checkpoint at the history's end.
     named: bool,
@@ -768,7 +770,7 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
 }
 
 /// Runs `kind`'s three arms under `pick`. Its premises are the fixture's: every arm picked the same unit and served
-/// the same rounds ahead of its kind's script, and the lost write moved no byte of the unit. It then asserts that the
+/// the pick's rounds ahead of its kind's script, and the lost write moved no byte of the unit. It then asserts that the
 /// sibling's write and the late landing each changed that unit, that at the kill the unit holds in `Landed` the bytes
 /// the sibling's write left, and what every arm but the control's shares ([`judge_the_recovery`]).
 fn arms(kind: Kind, pick: Pick) -> [Seen; 3] {
@@ -782,9 +784,9 @@ fn arms(kind: Kind, pick: Pick) -> [Seen; 3] {
         "premise: {kind:?} under {pick:?}: every arm picks the same unit"
     );
     assert_eq!(
-        (landed.ahead, lost.ahead),
-        (completed.ahead, completed.ahead),
-        "premise: {kind:?} under {pick:?}: every arm serves the same rounds ahead of its kind's script"
+        [completed.ahead, landed.ahead, lost.ahead],
+        [pick.rounds; 3],
+        "premise: {kind:?} under {pick:?}: every arm serves the pick's rounds ahead of its kind's script"
     );
     assert!(
         lost.killed == lost.before,
@@ -862,7 +864,7 @@ fn judge_the_recovery(name: &str, seen: &Seen) {
 }
 
 /// Runs `kind`'s `Completed` and `Failed` under `pick` and compares what their successors' recoveries read. Its
-/// premises: both arms pick one unit behind the same rounds, the sibling's write changes that unit, and at the kill
+/// premises: both arms pick one unit behind the pick's rounds, the sibling's write changes that unit, and at the kill
 /// the unit holds in `Failed` the bytes the sibling's write left, for the journal block that the owner wrote again,
 /// and otherwise the bytes it held before the owner attached. It then asserts what every arm shares
 /// ([`judge_the_recovery`]) and what the recovery of `Failed` read: every fill and the end past the picked block for
@@ -870,17 +872,17 @@ fn judge_the_recovery(name: &str, seen: &Seen) {
 /// load's `WarmReport`, the certified ends, the hits with their bytes and the misses with the sibling's. They are
 /// equal, save the fill of the payload kind: its key answers missing, the load installs one entry fewer, and the
 /// suffix holds no block to certify, where the sibling's load offers the one end past the block of the fill's record.
-/// The load behind the failed fill also issues one suffix read more a second time: a load reads again the suffix
-/// reads at and behind its tail's hole, and the sibling's first read opens the block of the fill's record below that
-/// hole.
+/// The load behind the failed fill also issues one suffix read more a second time in this fixture: a load reads again
+/// the suffix reads at and behind its tail's hole, and the sibling's first read opens the block of the fill's record
+/// below that hole.
 /// Returns the picked unit and the rounds the owner served ahead of its kind's script.
 fn failed_beside_its_sibling(kind: Kind, pick: Pick) -> (u32, u64) {
     let [completed, failed] = [Arm::Completed, Arm::Failed].map(|arm| run(kind, arm, pick));
-    let picked = (completed.unit, completed.ahead);
+    let picked = (completed.unit, pick.rounds);
     assert_eq!(
-        (failed.unit, failed.ahead),
-        picked,
-        "premise: {kind:?} under {pick:?}: both arms pick the same unit behind the same rounds"
+        [&completed, &failed].map(|seen| (seen.unit, seen.ahead)),
+        [picked; 2],
+        "premise: {kind:?} under {pick:?}: both arms pick the same unit behind the pick's rounds"
     );
     assert!(
         completed.killed != completed.before,
@@ -1230,9 +1232,8 @@ fn control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention
 /// count. Each pick's three arms pass their kind's judgment, and on each payload pick the control ends in its rule:
 /// 40 picks by three arms and 8 controls, 128 histories, which the test counts as they start. The judgments' texts
 /// name 40 distinct picks, 16 of the journal kind, 16 of the checkpoint kind and 8 of the payload kind: two writes
-/// that came to one block or one unit would print one text. A text states the owner's turns over the loop of rounds,
-/// ahead of its kind's script, which each run reads from the tenure's round counter: a pick's three arms served one
-/// count, and the control's history served its pick's rounds.
+/// that came to one block or one unit would print one text. A text states the fixture's calls of `Serving::step` over
+/// the loop of rounds, ahead of its kind's script: each arm of a pick and its control made the pick's.
 #[test]
 fn each_pick_a_root_can_reach_passes_its_arms_and_the_control_fails_on_each_payload_pick() {
     let before = RUNS.get();

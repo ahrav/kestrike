@@ -17,12 +17,14 @@ use super::hosted::{mapped, shown};
 
 /// The handle's counters stand under their field paths, an array's places numbered from zero,
 /// and a member the handle holds as absent gives no name: before a turn has finished the
-/// snapshot names the table's three counts, the driver's count of strangers and the count of
-/// decided rekeys alone, and never a zero in an engine's count's place, and it holds no count
-/// of the port and no instant of a read. The port's six counts and the instant of their read
+/// snapshot names the table's three counts, the driver's counts of strangers, of datagrams
+/// received and of frames refused as too late, and the count of decided rekeys alone, and never
+/// a zero in an engine's count's place, and it holds no count of the port and no instant of a
+/// read. The port's six counts and the instant of their read
 /// stand as the handle gives them, a zero that a read gave among them, and under no name. The
 /// last failure's error number, the link's state and the key epoch have no name, and the count
-/// of the polling thread's turns stands as the snapshot's turns and under no name. Each count
+/// of the polling thread's turns and its longest turn stand as the snapshot's own two and under
+/// no name. Each count
 /// below is another number, so two members named in each other's place show.
 #[test]
 fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_no_name() {
@@ -33,6 +35,8 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         busy: 4,
         late_results: 5,
         strangers: 6,
+        received: 60,
+        stale: 61,
         bw_in_allowance_exceeded: None,
         bw_out_allowance_exceeded: None,
         pps_allowance_exceeded: None,
@@ -46,6 +50,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         port_recoveries: None,
         link: Link::Up,
         poll_turns: 7,
+        poll_longest_us: None,
         key_epoch: 8,
         rekeys_decided: 9,
     };
@@ -54,11 +59,14 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         ("entries_in_use", 3),
         ("late_results", 5),
         ("strangers", 6),
+        ("received", 60),
+        ("stale", 61),
         ("rekeys_decided", 9),
     ];
     let absent = Snapshot {
         counters: BTreeMap::from(five.map(|(name, count)| (name.to_owned(), count))),
         turns: Some(7),
+        longest_us: Some(None),
         ..Snapshot::default()
     };
     assert_eq!(mapped(&table), absent);
@@ -108,6 +116,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         port_recoveries: Some(53),
         link: Link::Lost,
         poll_turns: 54,
+        poll_longest_us: Some(55),
         ..table
     });
     let port = Port {
@@ -119,14 +128,14 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         rx_missed_frames: Some(44),
     };
     assert_eq!(
-        (read.port, read.port_read_us, read.turns),
-        (port, Some(45), Some(54))
+        (read.port, read.port_read_us, read.turns, read.longest_us),
+        (port, Some(45), Some(54), Some(Some(55)))
     );
-    // Three counts of the table and the count of strangers, seven and one of the fetch report
+    // Three counts of the table, the three of the driver's receive, seven and one of the fetch report
     // with its eight outcomes, eight places of one array and 24 of the other, four refusals,
     // the three further counts of the runtime's life, and the count of decided rekeys.
     let names = read.counters;
-    assert_eq!(names.len(), 3 + 1 + 7 + 1 + 8 + 8 + 24 + 4 + 3 + 1);
+    assert_eq!(names.len(), 3 + 3 + 7 + 1 + 8 + 8 + 24 + 4 + 3 + 1);
     for (name, count) in [
         ("fetch.get_retries", 10),
         ("fetch.ack_retries", 11),
@@ -154,6 +163,8 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         ("refusals.unrouted", 33),
         ("entries_in_use", 3),
         ("strangers", 6),
+        ("received", 60),
+        ("stale", 61),
         ("failed_polls", 50),
         ("port_resets", 52),
         ("port_recoveries", 53),

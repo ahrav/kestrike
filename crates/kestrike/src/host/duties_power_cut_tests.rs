@@ -68,6 +68,7 @@ struct Left {
     store: Shared,
     media: Media,
     acked: Vec<Mutation>,
+    passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
     certified: usize,
@@ -90,6 +91,7 @@ struct Left {
     ended: Option<Exit>,
     first_ack: Option<u64>,
     own: Option<(u64, u64)>,
+    notes: later_walk_tests::Notes,
 }
 
 /// A defect a control plants behind a cut.
@@ -350,6 +352,10 @@ struct Shape {
     sealing: bool,
     blocks: bool,
     thrice: bool,
+    /// `Some(slots)` has a pass of the tenure visit `slots` slots a turn and fills [`Left::notes`].
+    walk: Option<u32>,
+    /// A covered tenure removes under no coverage page until its Publish of this number.
+    paged_from: u64,
 }
 
 impl Shape {
@@ -376,6 +382,8 @@ const PLAIN: Shape = Shape {
     sealing: false,
     blocks: false,
     thrice: false,
+    walk: None,
+    paged_from: 0,
 };
 
 const GROWN: Shape = Shape {
@@ -457,12 +465,14 @@ fn stored_record(store: &Shared) -> ShardRecord {
     ShardRecord::decode(&item.value).expect("the shard record decodes")
 }
 
+fn object_under(key: &[u8; 32]) -> Option<u8> {
+    let mut keys = KEYS;
+    keys.find(|n| object_key(*n) == *key)
+}
+
 fn covered_by(acknowledged: &[crate::storage::page_coverage::Entry]) -> Vec<u8> {
-    let object = |(key, _): &crate::storage::page_coverage::Entry| {
-        let mut keys = KEYS;
-        keys.find(|n| object_key(*n) == *key)
-    };
-    acknowledged.iter().filter_map(object).collect()
+    let objects = acknowledged.iter().map(|(key, _)| object_under(key));
+    objects.flatten().collect()
 }
 
 /// `paged_in` returns the objects with an entry in `store`'s coverage pages and every object of a saturated page.
@@ -726,7 +736,12 @@ fn tenure_or_cut(
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
             };
-            let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+            let policy = policy_every(1_000_000);
+            let policy = match shape.walk {
+                Some(slots) => policy.walking(slots).expect("a walk of one slot or more"),
+                None => policy,
+            };
+            let mut duties = step_duties_on(&stage, faulty, Some(policy), STEP_US);
             duties.periods = crate::host::duties::tests::brisk_periods()
                 .with_step(NonZeroU64::new(STEP_US).unwrap());
             if matches!(acquire, Start::Owner) {
@@ -757,6 +772,7 @@ fn tenure_or_cut(
             let mut target = None::<(u8, Vec<u8>, bool)>;
             let (ended, dead) = (Cell::new(false), Cell::new(false));
             let acked = RefCell::new(Vec::<Mutation>::new());
+            let passes = RefCell::new(PassNotes::default());
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
             let publications = Cell::new(0);
@@ -764,6 +780,7 @@ fn tenure_or_cut(
             let last = RefCell::new(String::new());
             let histories = Cell::new(0);
             let own = Cell::new(None::<(u64, u64)>);
+            let notes = RefCell::new(later_walk_tests::Notes::default());
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = RefCell::new(Vec::<u8>::new());
             let queued = Cell::new(0);
@@ -828,6 +845,7 @@ fn tenure_or_cut(
                             media: copied_media(&media),
                             image,
                             acked: acked.borrow().clone(),
+                            passes: passes.borrow().clone(),
                             pending: pending.borrow().clone(),
                             durable,
                             certified,
@@ -849,6 +867,7 @@ fn tenure_or_cut(
                             ended: None,
                             first_ack: first_ack.get(),
                             own: own.get(),
+                            notes: notes.take(),
                         });
                         dead.set(true);
                     }
@@ -915,11 +934,21 @@ fn tenure_or_cut(
                     if let (Ok((_, durable)), Some(recorded)) = (position, recorded) {
                         own.set(Some((recorded.start, durable)));
                     }
+                    // `Notes::turned` states why it stands ahead of the turn's mutation.
+                    if shape.walk.is_some()
+                        && duties.open == Open::Opened
+                        && let Err(hole) = notes.borrow_mut().turned(storage, (&record, session), &media)
+                    {
+                        failure.replace(Some(hole));
+                        return exit;
+                    }
                     if let (Ok((true, durable)), Some(own)) = (position, recorded) {
                         let done = acked.borrow().len();
                         let before = floors.get().1;
                         floors.set((done, if own.certified == durable { done } else { before }));
                     }
+                    let pass = duties.capture.as_ref().map(|capture| &capture.pass);
+                    passes.borrow_mut().turned(storage, pass, session, acked.borrow().len());
                     if duties.open != Open::Opened || ended.get() {
                         return exit;
                     }
@@ -943,7 +972,8 @@ fn tenure_or_cut(
                         match *fill {
                             false => {
                                 let mut budget = WorkBudget::new(1 << 20);
-                                let removed = match shape.cover {
+                                let paged = shape.cover && published(&duties) >= shape.paged_from;
+                                let removed = match paged {
                                     false => owner.invalidate(&object_key(n), 4, &mut budget),
                                     true => {
                                         let interval = Interval::new(CacheVersion(0), CacheVersion(5))
@@ -988,6 +1018,9 @@ fn tenure_or_cut(
                             true => {
                                 let filled = fill_sized(owner, storage, &mut filling, (n, payload));
                                 pending.replace(filling.is_some().then(|| (n, payload.clone())));
+                                if matches!(filled, Some(Err(_))) {
+                                    passes.borrow_mut().refused = acked.borrow().len();
+                                }
                                 match filled {
                                     None if filling.is_none() => target = None,
                                     None => {}
@@ -1019,6 +1052,10 @@ fn tenure_or_cut(
                                 }
                             }
                         }
+                    }
+                    if shape.walk.is_some() {
+                        notes.borrow_mut().changed(storage, &acked.borrow());
+                        passes.borrow_mut().changed(storage, &acked.borrow());
                     }
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
@@ -1078,6 +1115,7 @@ fn tenure_or_cut(
                 store: stage.store.clone(),
                 media: stage.media.clone(),
                 acked: acked.take(),
+                passes: passes.take(),
                 pending: None,
                 durable,
                 certified,
@@ -1100,6 +1138,7 @@ fn tenure_or_cut(
                 ended: Some(served.exit),
                 first_ack: first_ack.get(),
                 own: own.get(),
+                notes: notes.take(),
             }))
         }
         match (acquire, shape.wide()) {
@@ -1831,7 +1870,9 @@ fn prefix_and_marks(
     (prefix, marks)
 }
 
-/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart.
+/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart. `pass` is
+/// `PassNotes::at_cut` with the count of FILLs first, and `None` also at a cut in the teardown. `witnesses` counts the
+/// rows of `left_to_their_removes` in a shape that states its walk.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     round: u64,
@@ -1841,6 +1882,8 @@ struct Row {
     waiting: String,
     landed: String,
     named: bool,
+    pass: Option<(usize, [usize; 2])>,
+    witnesses: usize,
     ledger: usize,
     prefix: Option<usize>,
     covered: usize,
@@ -2250,6 +2293,7 @@ fn sweep(
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
+            let witnesses = (shape.walk).map_or(0, |_| left_to_their_removes(&left).len());
             rows.push(Row {
                 round,
                 draw: cut_seed,
@@ -2258,6 +2302,8 @@ fn sweep(
                 waits: left.waiting,
                 changed: left.landed,
                 named: left.record.checkpoint.is_some(),
+                pass: (left.passes.at_cut(&left.acked)).filter(|_| left.ended.is_none()),
+                witnesses,
                 ledger: left.acked.len(),
                 prefix: served_prefix,
                 covered: left.covers_acked.len(),
@@ -4118,7 +4164,7 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         " 12 that changed payload bytes under a waiting two-unit write;",
         " 76 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity e0185023e13222db",
+        " chain 8 cuts, 4 over a ledger; identity 7cee8b740057d7c9",
     ] {
         assert!(
             line.contains(reached),
@@ -4143,7 +4189,7 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         " 3 that changed payload bytes under a waiting two-unit write;",
         " 48 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 3697f590233bd570",
+        " chain 8 cuts, 4 over a ledger; identity cd1e5827e7c09ccd",
     ] {
         assert!(
             line.contains(reached),
@@ -4865,6 +4911,10 @@ fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_
 
 #[path = "duties_replacement_tests.rs"]
 mod replacement_tests;
+
+#[path = "duties_later_walk_tests.rs"]
+mod later_walk_tests;
+use later_walk_tests::walk_removal_tests::{PassNotes, left_to_their_removes};
 
 pub(crate) use replacement_tests::single_reach_replacements;
 

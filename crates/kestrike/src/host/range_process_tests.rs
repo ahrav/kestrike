@@ -31,6 +31,7 @@ fn each_end_of_the_loop_names_its_way_and_a_cycle_or_an_unproven_stop_takes_its_
     for (over, own) in [
         (Over::Requested, Way::Asked),
         (Over::Closed, Way::Faulted),
+        (Over::Silent(1), Way::Faulted),
         (Over::Kept, Way::Faulted),
         (Over::Full, Way::Spent),
         (Over::Done, Way::Spent),

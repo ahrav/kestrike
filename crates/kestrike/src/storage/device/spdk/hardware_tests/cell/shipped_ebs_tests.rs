@@ -44,7 +44,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
-    AttachFacts, AttachShape, BootClock, BufferArena, Disk, LinuxPlatform, QueueGrant,
+    AttachFacts, AttachShape, BootClock, BufferArena, CpuSet, Disk, LinuxPlatform, QueueGrant,
     ReservationLimits, ServingClock, SpdkAttachError,
 };
 
@@ -212,6 +212,9 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Shared<'x, 'c> {
     }
 
     fn turn(&mut self, ticks_ns: u64) {
+        if self.control.live.load(Ordering::Acquire) {
+            super::loads::clock();
+        }
         let phase = self.control.phase.load(Ordering::Acquire);
         if let Some(control) = self.sim.control() {
             let at = (phase, ticks_ns);
@@ -277,13 +280,17 @@ pub(super) struct Ground {
 }
 
 pub(super) fn ground() -> Ground {
+    let recovery = crate::host::plan::recovery_cpus().expect("recovery processors");
+    ground_on(recovery.0)
+}
+
+pub(super) fn ground_on(recovery: CpuSet) -> Ground {
     let mapped = entry(KIND);
     let setup = bound(&mapped);
     let instance = owner_records(&setup).binding.instance.clone();
     let instance = InstanceId::new(&instance).expect("the fixture's instance");
-    let recovery = crate::host::plan::recovery_cpus().expect("recovery processors");
     let seats = Seats {
-        recovery: recovery.0,
+        recovery,
         ..Seats::unplaced()
     };
     let plan = Plan::of(&SIZES, &mapped, (&setup.state, instance), seats, STORE_MS);

@@ -386,6 +386,10 @@ pub(crate) fn scripted_answers(statuses: &[u16], late: Option<(Call, usize)>) {
     });
 }
 
+pub(crate) fn scripted_finished(counts: &[usize]) {
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(counts));
+}
+
 /// This thread's next qpair free passes `hook` the number of commands it aborted, once their callbacks ran.
 pub(crate) fn scripted_freed(hook: Box<dyn FnOnce(usize)>) {
     SCRIPT.with_borrow_mut(|script| script.freed = Some(hook));
@@ -393,6 +397,17 @@ pub(crate) fn scripted_freed(hook: Box<dyn FnOnce(usize)>) {
 
 pub(crate) fn scripted_medium() {
     SCRIPT.with_borrow_mut(|script| script.medium = true);
+}
+
+/// `scripted_finishes_by_address` sorts this thread's queue by `lba`; commands with the same `lba` retain their
+/// relative queue order. `counts` appends per-poll completion counts after any previously scripted counts.
+pub(crate) fn scripted_finishes_by_address(counts: &[usize]) {
+    SCRIPT.with_borrow_mut(|script| {
+        let mut queued: Vec<usize> = script.queued.drain(..).collect();
+        queued.sort_by_key(|&at| script.submits[at].lba);
+        script.queued.extend(queued);
+    });
+    scripted_finished(counts);
 }
 
 type Sectors = BTreeMap<u64, Vec<u8>>;
@@ -1713,7 +1728,7 @@ unsafe impl Native for Scripted {
 ///
 /// Both reap alike. Where the script retries, the layer takes the completion entry of the oldest finished
 /// commands, runs no callback for them and writes each command again, unrung, as the library does for a status it
-/// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns every unrung command to
+/// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns unrung commands to
 /// the queued ones, for a later poll to finish, and notes how many it released. A [`Call::Reap`] rings nothing.
 /// Either poll takes entries from the pair's scripted completion ring. With `posts` set it reaps no more
 /// commands than the ring holds posted entries and takes one entry for each, so the ring and the driver's place,
@@ -1795,7 +1810,9 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
     }
     if call == Call::Poll {
         SCRIPT.with_borrow_mut(|script| {
-            let released = std::mem::take(&mut script.unrung);
+            let (released, kept): (Vec<usize>, Vec<usize>) = (script.unrung.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == polled);
+            script.unrung = kept;
             script.rings.push(released.len());
             script.queued.extend(released);
         });
@@ -3744,7 +3761,7 @@ fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_
     SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
     let picked = [(); 2].map(|()| drained_pick(&mut disk, 8).0);
     let queue: Vec<Call> = (calls()[before..].iter().copied())
-        .filter(|call| matches!(call, Call::Submit | Call::Poll))
+        .filter(|call| matches!(call, Call::Submit | Call::Poll | Call::Reap))
         .collect();
     assert_eq!(
         (picked, queue.as_slice()),
@@ -3780,6 +3797,8 @@ fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_
 /// and the scripted layer keeps no request of the ended driver behind the stop or behind the detach. A layer
 /// that ended the queued commands alone would keep the retried one, with the context of a driver that has
 /// ended, for the thread's next ordinary poll.
+///
+/// The test calls the scripted layer's detach before the driver frees the queue pair.
 #[test]
 fn the_reaping_pick_polls_through_the_reap_alone_and_a_retry_it_writes_waits_for_an_ordinary_pick()
 {
@@ -3854,6 +3873,55 @@ fn the_reaping_pick_polls_through_the_reap_alone_and_a_retry_it_writes_waits_for
         "(what the reaping pick took and handed over, the requests the layer held written behind it, behind \
          the stop and then behind the detach: the retried command's aborts inside the queue pair's end among \
          the callbacks run since the reap, and the requests the layer still holds)"
+    );
+
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:reap-detach", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    let submission = SCRIPT.with_borrow(|script| script.submits.len()) - 1;
+    SCRIPT.with_borrow_mut(|script| script.retries.push_back(1));
+    let retried = reap(&mut disk);
+    let ran = SCRIPT.with_borrow(|script| script.origins.len());
+    let written = SCRIPT.with_borrow(|script| (script.queued.len(), script.unrung.len()));
+    let made = calls().len();
+    let ctrlr = std::ptr::without_provenance_mut(super::disk::SCRIPTED_CTRLR);
+    // SAFETY: the scripted layer treats the controller handle as opaque. The call runs one callback, the retried
+    // command's `staging::complete`, whose context and staging cell the live driver keeps allocated, and the
+    // case holds no reference into that cell across the call.
+    let detached = unsafe { Scripted::detach(ctrlr) };
+    let ended = || {
+        SCRIPT.with_borrow(|script| {
+            let ended = script.origins[ran..].iter();
+            ended
+                .map(|origin| (origin.inside, origin.submission, origin.status))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        (
+            retried,
+            written,
+            (detached, calls()[made..].to_vec()),
+            ended(),
+            kept()
+        ),
+        (
+            (1, vec![]),
+            (0, 1),
+            (0, vec![Call::Detach]),
+            vec![(Call::Detach, Some(submission), Some(ABORTED_BY_REQUEST))],
+            0
+        ),
+        "(what the reaping pick took and handed over, the requests the layer held queued and written unrung \
+         behind it, the detach's result and the native calls it made, the callbacks run since the reap, each \
+         with the call it ran inside, its submission and its status, and the requests the layer still holds)"
+    );
+    stop_and_detach(disk, "scripted:reap-detach");
+    assert_eq!(
+        (ended().len(), kept()),
+        (1, 0),
+        "(the callbacks run since the reap, behind the driver's stop and its own detach, and the requests the \
+         layer still holds)"
     );
 }
 

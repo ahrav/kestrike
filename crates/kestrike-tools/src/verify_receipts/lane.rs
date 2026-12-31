@@ -23,7 +23,7 @@ use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled, is_word};
 use crate::control_text::{
     Declared, Formula, Input, Refusal, Root, Siblings, attributed, body_opens_inner, cfg_formula,
-    cfg_truth, cfg_weigh, gated_listing_walk, item_starts_at, listed_name, nested, outermost,
+    cfg_truth, cfg_weigh, gated_listing_walk, listed_name, nested, outermost, starts_item,
 };
 use crate::json::Value;
 use crate::python;
@@ -479,7 +479,7 @@ impl ScopeViews {
             if !unbuilt && attributed(&masked[..lines.start]) {
                 return Err(Unowned::Run);
             }
-            if !unbuilt && !item_starts_at(masked, lines.start) {
+            if !unbuilt && !starts_item(&masked[..lines.start]) {
                 return Err(Unowned::Form);
             }
             if !unbuilt && kind == Kind::Fn && body_opens_inner(masked, item.name().end) {
@@ -676,7 +676,9 @@ pub struct LaneRoot<'a> {
 
 impl<'a> LaneRoot<'a> {
     /// `text` is the root's text, `directory` the directory its modules resolve under, and
-    /// `source` the root file, which names the root in a fault.
+    /// `source` the root file, which names the root in a fault. A walk reads the text as
+    /// [`crate::control_text::lexed`] gives it; a byte order mark and a carriage return with no line
+    /// feed behind it are the caller's to read.
     pub fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
         Self {
             text,
@@ -730,7 +732,8 @@ impl<'a> LaneRoot<'a> {
     /// file it
     /// fails to read and for a path of 128 names or more, and the views' fault for a block
     /// comment that never closes. If the walk finds a lone carriage return in a module file, it
-    /// returns a fault with the file's path and the line containing the carriage return.
+    /// returns a fault with the file's path and the line containing the carriage return, and for a
+    /// module file that [`crate::control_text::lexed`] refuses one with the file's path.
     pub fn scope_views(&self, names: &[&str], arch: Arch) -> Result<Option<Rc<ScopeViews>>, Fault> {
         let path: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
         let key = (path, arch);
@@ -739,7 +742,7 @@ impl<'a> LaneRoot<'a> {
         }
         let first = Input::Root(
             Root {
-                text: self.text.to_owned(),
+                text: crate::control_text::lexed(self.text.to_owned(), self.source)?,
                 inserted: self.inserted.to_vec(),
                 siblings: self.siblings.cloned(),
             },
