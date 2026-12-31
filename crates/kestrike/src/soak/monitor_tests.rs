@@ -1570,6 +1570,108 @@ fn a_command_the_poll_at_a_deadline_writes_stays_unrung_through_the_takes_and_it
     assert_eq!(ended.failure, Some(stalled));
 }
 
+/// With a submit quota of zero, the take writes the second read; the next poll rings to release it.
+/// A take that defers the second read to a poll leaves three read commands accepted behind the collection.
+/// A take that rings behind the second read it wrote leaves that command rung behind the collection.
+#[test]
+fn a_second_read_that_a_take_writes_stays_unrung_through_the_takes_and_the_next_poll_releases_it() {
+    use super::stepped::Stepped;
+    use crate::storage::{Operation, ReadStatus};
+    let _uncapped = Uncapped;
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control, registry) = reserving_soak_registered(
+        &storage,
+        &arena,
+        crate::storage::volume_fixture::TICK.validate_bytes,
+    );
+    publish_sized(&mut soak, 0, 12_000..=13_000);
+    publish_sized(&mut soak, 1, 1..=100);
+    let before = control.accepted(Operation::Read);
+    control.clear_capture();
+    let leader = held_first(&mut soak, &control, 1);
+    let wrong = held_first(&mut soak, &control, 0);
+    let deadline = soak.reads[1].deadline;
+    let range = captured_reads(&control)[1].1;
+    assert!(
+        range.byte_len() >= 1024,
+        "premise: the command's range holds the sector the case damages"
+    );
+    // The record's header ends inside its first sector, and its first chunk covers the second.
+    control.damage(range.start() + 512, 512);
+    // The third read's deadline is at least 10,000 ticks after `deadline`, so the ledger holds a live read
+    // through both takes.
+    soak.clock = Some(Stepped::by(soak.now() + 10_000, 1));
+    let live = held_first(&mut soak, &control, 1);
+    assert!(
+        soak.reads[2].deadline >= deadline + 10_000,
+        "premise: the third read is due well behind the damaged one"
+    );
+    for token in [leader, wrong] {
+        control.release(token);
+        control.post(token);
+    }
+    {
+        let mut registry = registry.borrow_mut();
+        registry.unrung = true;
+        registry.completes_rung = true;
+    }
+    let picks = registry.borrow().rung.len();
+    soak.clock = Some(Stepped::by(deadline, 1));
+    crate::storage::gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    crate::storage::gate_fixture::PICK_CAP.set(None);
+    let takes = soak.now() - deadline - 1;
+    let rung = registry.borrow().rung[picks..].to_vec();
+    let written = captured_reads(&control)[3..].to_vec();
+    let mismatch = SoakFailure::Read {
+        key: 0,
+        status: ReadStatus::ChunkMismatch { index: 0 },
+    };
+    assert_eq!(
+        (
+            control.accepted(Operation::Read) - before,
+            written.iter().map(|(_, range)| *range).collect::<Vec<_>>(),
+            control.unrung(),
+            rung,
+            takes,
+        ),
+        (
+            4,
+            vec![range],
+            written.iter().map(|(token, _)| *token).collect(),
+            vec![0],
+            2,
+        ),
+        "(the read commands the device accepted, the ranges of those behind the three first, the commands that \
+         stand unrung behind the poll, the commands each ring of the poll released, the takes): the take that \
+         checks the damaged read and one idle take, within the bound of the table's occupied slots and one"
+    );
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (1, 0, Some(mismatch)),
+        "(the reads the ledger holds, the reads marked Stalled, the failure): the take that checks the damaged \
+         read ends it with its mismatch, so the judgment finds the third read alone, which is not due"
+    );
+    soak.poll();
+    assert_eq!(
+        (
+            registry.borrow().rung[picks + 1..].to_vec(),
+            control.unrung()
+        ),
+        (vec![1], Vec::new()),
+        "(the commands each ring of the next poll released, the commands that stand unrung behind it)"
+    );
+    {
+        let mut registry = registry.borrow_mut();
+        registry.unrung = false;
+        registry.completes_rung = false;
+    }
+    control.release(live);
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(mismatch));
+}
+
 /// Control: arrived bytes that wait for their check with no command out are checked by the collection's one take. The
 /// volume folds 4,096 bytes of arrived reads in a tick, so an ordinary poll that applies the terminals of four
 /// posted reads of about 12,000 bytes leaves their bytes unchecked and the table with no command of theirs. At
