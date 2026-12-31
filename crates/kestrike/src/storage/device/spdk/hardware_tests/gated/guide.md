@@ -971,7 +971,16 @@ record or no tenure record of the cycle, or whose start record there is not, by 
 states: another start created the record. A `start` draws its own ordinal behind its words' reading, above every
 start record that stands, so the start it holds the header to is an earlier one, and it compares no ordinal.
 The owner is handed its ordinal and holds the header to it: it exits 2 beside a `cell-writes` that states its
-own start or a later one, whatever records stand. A creation that fails leaves the open refused with the code
+own start or a later one, whatever records stand. Both also exit 2, `start` ahead of its bind and the owner
+ahead of its lock and every custody step, under a state of `KESTRIKE_CELL_INSTANT` and under a point of
+`KESTRIKE_CELL_POINT` alike, beside a `cell-writes` whose second line states `armed` and is no whole arming
+line, which leaves open which variable armed the hold: a line that holds a member beside `armed`, a line that
+is not the one text of its value, as one with a space behind a member's name or with its instant stated twice,
+or a line whose `armed` is not an object of `instant`, `delta` and `payload`, with or without the fourth member
+`"behind":"publication"`, in which the `instant` is a word of a state or a point, the `delta` and the `payload`
+are each the first byte of a unit, the `delta` lies at or past unit 9 and the `payload` at or past the `delta`;
+a record with no second line, with a torn one or with a line there that states no `armed` states no arming and
+passes this test. A creation that fails leaves the open refused with the code
 `writes`.
 
 Each line is one JSON object, appended and synced at the point its row states:
@@ -1066,7 +1075,12 @@ A reader takes the record by these rules.
   sizes them again from a later start's words. An `armed` line at another place, one that names another
   instant than the header, one whose `delta` or `payload` is no first byte of a unit and one whose
   `payload` lies below its `delta` refuse the
-  record. A record whose last line is a `held` line and that states no `armed` line does not replay.
+  record. A later `start` and its owner under a state or a point do not come to this replay beside a record
+  whose second line states `armed` and is no whole arming line, by its text, its members, its `delta` or its
+  `payload`: both exit 2 at their admission, as stated above for the record's refused inputs, while an `armed`
+  line at another place than the second and one that names another instant than the header are not refused
+  there and meet this rule in the reading.
+  A record whose last line is a `held` line and that states no `armed` line does not replay.
 - A hold's write is the first its state names, and a record whose lines state otherwise does not replay:
   the held write lies elsewhere than its state names its write under the regions of the `armed` line,
   a segment's or a header's write below the `payload` byte or a suffix block that is not inside the
