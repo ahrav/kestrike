@@ -7,7 +7,7 @@ use super::super::geometry::DeviceRange;
 use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::disk::SpdkDisk;
-use super::disk_tests::{SCRIPT, Scripted, facts};
+use super::disk_tests::{Call, SCRIPT, Scripted, count, facts};
 use super::limits::{Limits, NamespaceFacts};
 use crate::bind::DeviceKind;
 
@@ -54,6 +54,15 @@ fn pick(disk: &mut SpdkDisk<'_, Scripted>, ends: usize) -> Vec<Completion> {
     let mut out = Vec::with_capacity(64);
     disk.pick_completions(&mut CompletionSink::new(&mut out, 64));
     out
+}
+
+/// One reaping pick behind which the device has finished `ends` commands more: the count of the entries its
+/// polls took, and the completions it delivered.
+fn reap(disk: &mut SpdkDisk<'_, Scripted>, ends: usize) -> (usize, Vec<Completion>) {
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(ends));
+    let mut out = Vec::with_capacity(64);
+    let taken = disk.pick_arrived(&mut CompletionSink::new(&mut out, 64));
+    (taken, out)
 }
 
 fn sent(from: usize) -> Vec<(bool, u64, u32, usize, i32)> {
@@ -159,6 +168,12 @@ fn a_read_of_241_664_bytes_goes_out_as_four_reads_and_ends_once_behind_the_last_
     assert_eq!(read(&mut disk, command), Ok(()), "the token is free again");
 }
 
+/// The first write ends through the ordinary pick and the second through the reaping pick, one part at a time.
+/// An ordinary pick that finds no part finished rings the second write's four parts, and a write of one page
+/// under another token then waits unrung on the same pair. Each of four reaping picks takes the one entry of
+/// the oldest part and answers 1, the entries taken, where the completions delivered read 0, 0, 0 and 1: the
+/// command ends once, behind its fourth part. Each part's end lowers the pair's count of rung entries by one,
+/// four times for the one command, so the ring behind them polls the pair once and answers 1, the page's write.
 #[test]
 fn a_write_of_four_transfers_goes_out_as_four_parts_of_one_transfer_in_address_order_and_ends_once_behind_the_last()
  {
@@ -189,6 +204,57 @@ fn a_write_of_four_transfers_goes_out_as_four_parts_of_one_transfer_in_address_o
     assert_eq!(whole, Classification::Success);
     assert_eq!(pick(&mut disk, 1), [], "the command ended once");
     assert_eq!(write(&mut disk, command), Ok(()), "the token is free again");
+
+    let unread = SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.finished));
+    assert_eq!(
+        unread,
+        [1],
+        "premise: the pick that found no command out made no poll, so its scripted count stood unread"
+    );
+    assert_eq!(
+        pick(&mut disk, 0),
+        [],
+        "an ordinary pick rings the four parts"
+    );
+    let other = CommandToken::from_raw(1);
+    let at = 4 * TRANSFER as usize;
+    let page = DeviceRange::new(0, 4096).unwrap();
+    let held = DmaRange::new(NonNull::from(&mut bytes[at..]).cast::<u8>(), at, 4096);
+    // SAFETY: `held` lies in the test's allocation behind the four parts' bytes, the allocation outlives the
+    // driver, and the scripted native layer keeps the address without touching its bytes.
+    let unrung = unsafe { disk.submit_write(other, page, held) };
+    assert_eq!(unrung, Ok(()), "a write of one page waits for its doorbell");
+    assert_eq!(
+        sent(8).len(),
+        1,
+        "the page is one native write on the qpair"
+    );
+    for ended in 1..4 {
+        assert_eq!(
+            reap(&mut disk, 1),
+            (1, vec![]),
+            "{ended} of four parts ended: the reaping pick took the part's entry"
+        );
+    }
+    let (taken, done) = reap(&mut disk, 1);
+    assert_eq!(
+        (taken, done.len()),
+        (1, 1),
+        "the fourth part's entry, and the command's one completion behind it"
+    );
+    assert_eq!(done[0].token, TOKEN);
+    let whole = done[0].status.classify(4 * TRANSFER);
+    assert_eq!(whole, Classification::Success);
+    let polls = count(Call::Poll);
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+    assert_eq!(
+        (disk.ring(), count(Call::Poll) - polls),
+        (1, 1),
+        "the ring counts the page's write alone, since each part's end took one from the rung entries"
+    );
+    let last = pick(&mut disk, 1);
+    assert_eq!(last.len(), 1, "the page's write ends behind its ring");
+    assert_eq!(last[0].token, other);
 }
 
 #[test]
