@@ -6825,6 +6825,78 @@ fn a_held_lineage_refusal_decodes_only_in_the_arm_s_shape() {
     assert_eq!(VolumeEntry::decode(&entry_bytes(&unloaded)), Ok(unloaded));
 }
 
+/// A held load's final entry carries the recovery of the sequence that acquired its tenure, which completed, so an
+/// entry never holds a refused recovery beside a refused load. An entry of metadata `unloadable` with the load's
+/// refusal has no held shape beside a part refused at a named check, by the lineage arm or by a plain restart, and
+/// neither the codec nor a seal takes it. Beside a completed part of either kind the same entry is a held load's.
+/// Beside a refused part whose next step is a rerun it has no held shape either, and it decodes, since the decoder
+/// reserves a refusal whose next step is `hold` alone.
+#[test]
+fn a_refused_recovery_and_a_refused_load_share_no_entry() {
+    let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let load = crate::host::agent::tests::held_load_final(&wrote, run)
+        .entry
+        .expect("the held load's entry");
+    let part = |kind, outcome, check: Option<RecoveryCheck>| Recovery {
+        kind: Some(kind),
+        outcome: Some(outcome),
+        check,
+        next: check.map(|_| RecoveryNext::Hold),
+        store: None,
+        attempts: Some(1),
+        age_us: None,
+    };
+    for (kind, check) in [
+        (RecoveryKind::Lineage, RecoveryCheck::RecordedHolder),
+        (RecoveryKind::Restart, RecoveryCheck::FirstReport),
+    ] {
+        let completed = VolumeEntry {
+            recovery: part(kind, RecoveryOutcome::Completed, None),
+            ..load
+        };
+        assert_eq!(completed.held_shape(), Some(HeldShape::Load), "{kind:?}");
+        assert_eq!(
+            completed
+                .encode()
+                .and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(completed),
+            "{kind:?}"
+        );
+        let both = VolumeEntry {
+            recovery: part(kind, RecoveryOutcome::Refused, Some(check)),
+            ..load
+        };
+        assert_eq!(both.held_shape(), None, "{kind:?}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&both)),
+            Err(ReportError::Field),
+            "{kind:?}"
+        );
+        assert_eq!(both.encode(), Err(ReportError::Field), "{kind:?}");
+        let state = owner_serving().0;
+        assert_eq!(
+            writer(1).seal(&state, &[both], SEALED, 0),
+            Err(SealError::Field(ReportError::Field)),
+            "{kind:?}"
+        );
+        assert!(writer(1).seal(&state, &[completed], SEALED, 0).is_ok());
+    }
+    let rerun = VolumeEntry {
+        recovery: Recovery {
+            next: Some(RecoveryNext::Restart),
+            ..part(
+                RecoveryKind::Restart,
+                RecoveryOutcome::Refused,
+                Some(RecoveryCheck::FirstReport),
+            )
+        },
+        ..load
+    };
+    assert_eq!(rerun.held_shape(), None, "a refusal that reruns");
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&rerun)), Ok(rerun));
+}
+
 #[test]
 fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
@@ -6914,7 +6986,7 @@ fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
 
 /// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase
 /// and exit label held, metadata unloadable with the load's refusal, a served count of zero, the retention account
-/// when the load's stage recorded one, and a recovery part other than the unknown-bump hold, with every other field
+/// when the load's stage recorded one, and a recovery part that reads no refusal, with every other field
 /// absent or unavailable. The codec carries it, with and without an account. Each departure from the shape fails the
 /// predicate, and the held restart's diagnostic entry is none.
 #[test]

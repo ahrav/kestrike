@@ -2058,14 +2058,15 @@ impl VolumeEntry {
 
     /// Whether this is the final entry of a bring-up held on a warm load (HELD-LOAD):
     /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
-    /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
-    /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
+    /// recovery part whose outcome is not `refused`, one of the two endings below, and every other field absent or
+    /// unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
     /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
     /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account
     /// and the recovery part of a sequence that ended: its outcome is `completed` or absent, and it names no check,
     /// no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of
-    /// the sequence that acquired the tenure, which completed, so an entry of either label beside a recovery that
-    /// reads `refused` or `running` is none of its entries and reads by each reader's standing rule.
+    /// the sequence that acquired the tenure, which completed. So an entry whose recovery reads `refused`, or reads
+    /// `running` beside metadata `collided` or `metadata-failed`, is no held load's and reads by each reader's
+    /// standing rule.
     /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
@@ -2086,7 +2087,7 @@ impl VolumeEntry {
             ended_exit: self.ended_exit,
             ..Self::unobserved(self.volume, self.shard)
         };
-        let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
+        let refused = self.recovery.outcome == Some(RecoveryOutcome::Refused);
         let ending = match self.metadata {
             Some(Metadata::Unloadable) => self.load_refusal.is_some(),
             Some(Metadata::Collided | Metadata::MetadataFailed) => {
@@ -2100,7 +2101,7 @@ impl VolumeEntry {
             }
             _ => false,
         };
-        activated && ending && !bump && self.classed() && *self == held
+        activated && ending && !refused && self.classed() && *self == held
     }
 
     /// Whether this is a held load's final entry ([`VolumeEntry::held_load`]) whose load ended `collided` or
