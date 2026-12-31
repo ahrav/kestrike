@@ -99,10 +99,17 @@ A record shows what this run did on this host. It does not show:
 The run waits for Cargo and for each output it starts and sets no limit of its own: an output
 that hangs holds the run. A run that ends at status 1, or at status 2 ahead of step 8, leaves
 DIRECTORY, where it was made, with what Cargo built and no record. The name build-record
-stands only behind a whole write: a write that fails ends 2 and can leave
-build-record.writing, with a part of the text or with all of it, and where the removal alone
-failed the whole record stands beside it. A run that ends at status 120 behind a written
-record, where standard output refused the record's line, leaves the record whole.";
+stands only behind a whole write: step 8 syncs build-record.writing ahead of the link and
+DIRECTORY behind the removal, so behind a run that ended 0 the record and its name are
+synced, as far as the file system keeps a synced file and a synced directory. The run syncs
+no output and no directory above DIRECTORY. A power loss ahead of the end of step 8 can
+leave build-record.writing beside no record, or neither name, and a record that it leaves
+is whole, beside build-record.writing or alone. A write that fails ends 2 and can leave
+build-record.writing, with a part of the text or with all of it; where the removal alone
+failed the whole record stands beside it, and where the sync of DIRECTORY alone failed the
+whole record stands alone, its name not known to be synced. A run that ends at status 120
+behind a written record, where standard output refused the record's line, leaves the record
+whole.";
 
 /// The directory `given` names for the build, where the run takes the path: absolute UTF-8
 /// with no `.` or `..` component and no brace, at which no entry stands.
