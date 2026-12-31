@@ -1295,6 +1295,13 @@ From 03:00 UTC on 31 December 2026, the driver uses the external
 `push-free.sh` for the final update of `main`. Pass the repository URL,
 reserved base and tested tip, with both commits in full. Keep the
 [landing checks](../DECISIONS.md#landing) ahead of that call.
+Use the copies of `push-free.sh` and `hold.sh` the build lead supplies.
+Check both against the digests the lead gives the driver. If either
+is missing or differs, stop and notify the build lead.
+
+For a frozen path the campaign driver still checks the approvals and
+merges by hand in a separate batch. The driver runs the same locked
+push by hand to publish that merge.
 
 Each campaign records who reviewed each of its heads, the commit they
 read and each lane's result. After its checks pass, the campaign sets
@@ -1311,8 +1318,9 @@ hold record, advances `main` and consumes the approvals atomically.
 
 - On exit 0, read back the branch and record the landing.
 - On exit 5, resolve the refusal and check the reservation again.
-- On exit 6 or a lost reply, stop automatic retries. Read the remote
-  first-parent history and the publication log. If the tip landed,
+- On any other result, including exit 6 or a lost reply, stop automatic
+  retries. Read the remote first-parent history and the publication log.
+  If the tip landed,
   recover its record. Otherwise establish the outcome and recheck the
   base, approvals and holds before another attempt.
 
