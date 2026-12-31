@@ -1324,8 +1324,9 @@ fn the_open_of_an_output_file_waits_for_no_end_and_gives_a_regular_file_alone() 
 /// holds open is refused by what its descriptor is, where an open that asks no descriptor
 /// hands the child a FIFO; a link at the name is refused and its target keeps its bytes, where
 /// an open that follows the link truncates the target; a FIFO with no reader is refused by the
-/// open's own error; and a regular file at the name is truncated. Each refusal is that of the
-/// artifact directory, with the code of a rejected input.
+/// open's own error, inside the bound, where an open that waits is released by a reader the
+/// case opens and fails the row; and a regular file at the name is truncated. Each refusal is
+/// that of the artifact directory, with the code of a rejected input.
 #[test]
 fn an_output_file_is_made_as_a_regular_file_under_its_own_name() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -1362,10 +1363,19 @@ fn an_output_file_is_made_as_a_regular_file_under_its_own_name() {
     let unread = scratch.0.join("unread");
     crate::hardware_host::within::fifo(&unread);
     let absent = "No such device or address (os error 6)";
-    assert_eq!(
-        super::truncated(&unread).map(drop),
-        Err(refused(&unread, absent))
+    let (opened, pipe) = (unread.clone(), unread.clone());
+    let waited = crate::hardware_host::within::released(
+        "the open of an output file beside a FIFO with no reader",
+        move || super::truncated(&opened).map(drop),
+        move || {
+            let reader = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe);
+            drop(reader);
+        },
     );
+    assert_eq!(waited, Err(refused(&unread, absent)));
     let file = scratch.0.join("file");
     fs::write(&file, "old\n").expect("the file is written");
     let made = super::truncated(&file).expect("a regular file opens");

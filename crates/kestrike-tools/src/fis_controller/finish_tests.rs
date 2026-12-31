@@ -1155,14 +1155,28 @@ fn an_uncredited_receipt_of_another_launch_is_inconclusive_and_disproves_nothing
     }
 }
 
+/// A row of the case of the receipt that lacks the revision: what the receipt holds as its
+/// first failure, a member in which it names another launch with that member's value, a
+/// failure that stands in the section ahead of the finish, and the section's first failure
+/// behind it.
+type Unrevised<'a> = (
+    Option<&'a str>,
+    Option<(&'a str, &'a str)>,
+    Option<&'a str>,
+    &'a str,
+);
+
 /// A receipt that names the launch's profile, role and episode and records no revision is the
 /// one a role saves where it ends ahead of its read of the host's facts. It gives no verdict of
 /// its own, and the controller's reason, the judge's sentence of the missing name, carries the
 /// receipt's own first failure, which says why the role ended: a controller that gives the
 /// sentence alone fails the first row, and one that lets such a receipt on to its verdicts
 /// disproves the case on the failed line the row's entry holds. The receipt's failure rides
-/// with that name alone: a receipt with no first failure, one whose first failure is null and
-/// one that also names another profile each keep the sentence of the name that differs.
+/// with that name alone: a receipt with no first failure, one whose first failure is null, one
+/// that also names another profile and one that names another revision each keep the sentence
+/// of the name that differs; a controller that asks the name and not the missing value carries
+/// another run's failure on the fifth row. A failure that stands in the section stays whole,
+/// as the last row holds: the reason reaches the section only where none stands.
 #[test]
 fn a_receipt_that_lacks_the_revision_alone_gives_its_own_first_failure_and_no_verdict() {
     let revision = "0123456789abcdef0123456789abcdef01234567";
@@ -1182,15 +1196,24 @@ fn a_receipt_that_lacks_the_revision_alone_gives_its_own_first_failure_and_no_ve
     let own = format!("{unrevised}; the receipt's first failure: {ended}");
     let other = "the case's lane receipt names profile 'fis-write-latency', not the launched \
                  'fis-read-latency'";
-    // What the receipt holds as its first failure, whether it names another profile, and the
-    // controller's reason.
-    let rows: [(Option<&str>, bool, &str); 4] = [
-        (Some(&quoted), false, &own),
-        (None, false, &unrevised),
-        (Some("null"), false, &unrevised),
-        (Some(&quoted), true, other),
+    let moved = "fedcba9876543210fedcba9876543210fedcba98";
+    let revised =
+        format!("the case's lane receipt names revision '{moved}', not the launched '{revision}'");
+    let stalled = "the case ended or stalled before its readiness";
+    let rows: [Unrevised<'_>; 6] = [
+        (Some(&quoted), None, None, &own),
+        (None, None, None, &unrevised),
+        (Some("null"), None, None, &unrevised),
+        (
+            Some(&quoted),
+            Some(("profile", "fis-write-latency")),
+            None,
+            other,
+        ),
+        (Some(&quoted), Some(("revision", moved)), None, &revised),
+        (Some(&quoted), None, Some(stalled), stalled),
     ];
-    for (at, (first, another, reason)) in rows.into_iter().enumerate() {
+    for (at, (first, another, standing, reason)) in rows.into_iter().enumerate() {
         let mut section = identity.clone();
         section.remove("mappings");
         section.remove("revision");
@@ -1200,8 +1223,8 @@ fn a_receipt_that_lacks_the_revision_alone_gives_its_own_first_failure_and_no_ve
         if let Some(first) = first {
             section.insert("first_failure", json::parse(first).expect("JSON"));
         }
-        if another {
-            section.insert("profile", string("fis-write-latency"));
+        if let Some((member, named)) = another {
+            section.insert(member, string(named));
         }
         let mut receipt = crate::json::Object::new();
         receipt.insert("hardware", Value::Object(section));
@@ -1215,6 +1238,12 @@ fn a_receipt_that_lacks_the_revision_alone_gives_its_own_first_failure_and_no_ve
             fs::write(&log, format!("receipt: {}\n", path.display())).expect("written");
             (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
             episode.launch_identity = Some(launch.clone());
+            if let Some(standing) = standing {
+                let inconclusive = crate::fis_controller::section::Verdict::Inconclusive;
+                episode
+                    .section
+                    .fail(inconclusive, Text::from(standing), None);
+            }
             let (store, mut seam) = (Delivered::new(), Idle(0));
             let mut record = Record::new(&store);
             let ended = episode.finish(&mut seam, &Disk, &mut record, false);
