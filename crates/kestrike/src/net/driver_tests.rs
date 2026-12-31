@@ -3561,7 +3561,7 @@ fn an_empty_objects_completion_carries_no_allocation_beside_one_that_does() {
     });
 }
 
-/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on DATA and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The zero is planted where the driver reads the manifest of a fragment's lease.
+/// A complete get of an object with at least one byte carries its manifest's allocation exactly as the owner's DATA frames gave it: the driver reads the manifest from a fragment's lease. Such a get whose manifest names allocation zero, which the wire admits on DATA and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. A get of an object with no byte hands the driver no lease and completes with no allocation, which the case above holds. The zero is planted where the driver reads the manifest of a fragment's lease.
 #[test]
 fn a_get_whose_manifest_allocates_zero_ends_failed_and_a_positive_allocation_is_carried_exactly() {
     let stored = payload(100, 5);
