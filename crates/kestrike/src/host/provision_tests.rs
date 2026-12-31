@@ -3420,6 +3420,47 @@ fn a_refused_reset_of_a_root_of_two_owners_sweeps_no_staged_file_of_an_owner() {
     assert!(!fs::exists(&staged).unwrap(), "the staged file is swept");
 }
 
+/// A reset over a root whose owners' directories no lock has taken makes each owner's lock file and sweeps each
+/// directory's own staged files, which it reports by the directory, in the owners' order. Rejects a reset whose take
+/// of an owner's lock needs the lock's file to stand, and one that reports a directory's sweep under another's path.
+#[test]
+fn a_reset_of_a_root_whose_owners_no_lock_has_taken_makes_each_lock_file_and_sweeps_each_directory()
+{
+    let rig = Rig::shared(2);
+    let staged = [
+        &["mappings.tmp"][..],
+        &["authority.tmp", "mappings.tmp"][..],
+    ];
+    for (owner, names) in staged.iter().enumerate() {
+        let lock = rig.owner(owner, "bind.lock");
+        assert!(!fs::exists(lock).unwrap(), "premise: no lock file");
+        for name in *names {
+            fs::write(rig.owner(owner, name), b"").unwrap();
+        }
+    }
+    let mut swept = Vec::new();
+    let ended = (rig.provision().0).reset_swept(&mut rig.free(""), &mut swept);
+    assert_eq!(ended, Ok(0), "no local record stands behind the sweeps");
+    let swept: Vec<(PathBuf, Vec<bool>)> = (swept.iter())
+        .map(|(dir, report)| {
+            let removed = report.iter().map(KeptStaging::removed);
+            (dir.clone(), removed.collect())
+        })
+        .collect();
+    let expected: Vec<(PathBuf, Vec<bool>)> = (staged.iter().enumerate())
+        .map(|(owner, names)| (rig.owner(owner, ""), vec![true; names.len()]))
+        .collect();
+    assert_eq!(swept, expected, "each directory's own sweep");
+    for (owner, names) in staged.iter().enumerate() {
+        let lock = rig.owner(owner, "bind.lock");
+        assert!(fs::exists(lock).unwrap(), "the take makes the lock file");
+        for name in *names {
+            let stage = rig.owner(owner, name);
+            assert!(!fs::exists(stage).unwrap(), "{name} of owner {owner}");
+        }
+    }
+}
+
 /// A root that is not bound for the count of owners that the configuration names gets no file: an owner's directory
 /// that is absent, held or not bound, one that records a volume, a count above the kind's and a drive whose name
 /// takes no range.
