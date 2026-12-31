@@ -3762,9 +3762,10 @@ enum Side {
 /// the profile `owner-standby-takeover`.
 fn succeeded(side: Side) {
     // Ahead of every act on the host: the two times read as numbers, each refused by its word's name,
-    // and the owner's hold for the owner's side alone.
+    // and the owner's hold for the owner's side of both forms, the kill's and the orderly one's. The
+    // standby's side reads no hold.
     let serve = Duration::from_secs(serve_seconds());
-    let hold = matches!(side, Side::Owner).then(|| {
+    let hold = matches!(side, Side::Owner | Side::Stopped).then(|| {
         let hold = hold_seconds(&word);
         Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
     });
@@ -3776,11 +3777,6 @@ fn succeeded(side: Side) {
     // The configuration loads, and its state directory is the stated one.
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
-    // The orderly form's hold, read ahead of every act on the host as the kill form's is.
-    let held = matches!(side, Side::Stopped).then(|| {
-        let hold = hold_seconds(&self::word);
-        Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
-    });
     let bind: Vec<&str> = bind.split(' ').collect();
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -3856,7 +3852,7 @@ fn succeeded(side: Side) {
             let stopped = stopped_in_order(&binary, &config, &unit, serving, &state);
             eprintln!("{stopped}");
             // The unit stays masked, as in the kill form: the mask is the running boot's.
-            std::thread::sleep(held.expect("the orderly form's hold, read ahead of the start"));
+            std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
             serving
         }
     };
@@ -3896,16 +3892,20 @@ fn the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume()
 ///
 /// # Errors
 ///
-/// What was read, for a unit that is not masked or that a start reached between its proof and its mask.
+/// What was read, for a unit that is not masked or that a start reached between its proof and its mask,
+/// and the property that did not read, for a read that printed no value of it.
 fn held_down(shown: &str, events: std::io::Result<String>) -> Result<(), String> {
-    let read = |key: &str| shown.lines().find_map(|line| line.strip_prefix(key));
-    let (load, state) = (read("LoadState="), read("ActiveState="));
-    if load != Some("masked") {
-        let load = load.unwrap_or("no LoadState");
+    let read = |key: &str| {
+        let read = shown.lines().find_map(|line| line.strip_prefix(key));
+        let named = key.trim_end_matches('=');
+        (read.filter(|read| !read.is_empty()))
+            .ok_or_else(|| format!("the unit's {named} did not read behind its mask"))
+    };
+    let (load, state) = (read("LoadState=")?, read("ActiveState=")?);
+    if load != "masked" {
         return Err(format!("the unit reads {load} behind its mask, not masked"));
     }
-    if state != Some("inactive") {
-        let state = state.unwrap_or("no ActiveState");
+    if state != "inactive" {
         return Err(format!("the unit reads {state} behind its mask"));
     }
     match events {
@@ -4083,9 +4083,11 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
 /// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows
 /// no process in its control group, by `populated 0` or by no such group. A unit that reads `loaded`
 /// behind a mask that ended at status 0, which a read of the state alone would pass, one that reads
-/// `active` or `activating`, a read with no such property, a group that holds a process and a group
+/// `active`, `activating`, `failed` or `deactivating`, each beside a group that is gone, where a read
+/// that refused the first two alone would pass the others, a group that holds a process and a group
 /// whose events do not read each end the owner's side with no readiness line, by the name of what was
-/// read. A read that took the state alone would pass the group that holds a process. The record read
+/// read. A property with no value, and a read with no such property, is named as a read that failed
+/// and not as a state. A read that took the state alone would pass the group that holds a process. The record read
 /// behind the mask must end with the proof's child at its exit 0: a later child that came and went at
 /// exit 0 between the proof and the mask, which the unit's state and its group do not show, one that
 /// runs, the proof's child under a signal's end, a child of that number of another volume and a record
@@ -4101,14 +4103,15 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     let loaded = held_down(&masked.replace("masked", "loaded"), gone());
     let unmasked = "the unit reads loaded behind its mask, not masked";
     assert_eq!(loaded, Err(unmasked.to_owned()));
-    for state in ["active", "activating"] {
+    for state in ["active", "activating", "failed", "deactivating"] {
         let slipped = Err(format!("the unit reads {state} behind its mask"));
         let shown = masked.replace("inactive", state);
         assert_eq!(held_down(&shown, gone()), slipped);
     }
-    let unread = Err("the unit reads no ActiveState behind its mask".to_owned());
+    let unread = Err("the unit's ActiveState did not read behind its mask".to_owned());
+    assert_eq!(held_down(&masked.replace("inactive", ""), gone()), unread);
     assert_eq!(held_down("LoadState=masked\n", gone()), unread);
-    let unread = Err("the unit reads no LoadState behind its mask, not masked".to_owned());
+    let unread = Err("the unit's LoadState did not read behind its mask".to_owned());
     assert_eq!(held_down("inactive\n", gone()), unread);
     let held = Err("the unit's control group holds a process behind its mask".to_owned());
     assert_eq!(held_down(masked, events("populated 1\nfrozen 0\n")), held);
@@ -4267,14 +4270,19 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
 
 /// An orderly restart's two lines are held as a kill's two are: the proof's line to the child of the
 /// readiness line, and the restart's line to a later child of that volume, behind the proof's child and
-/// at a tenure above it. A proof of another child, as one of a later child of that volume, or of another
-/// volume, two proofs in one output, an output of `stop` alone and a readiness line that names no
+/// at a tenure above it. A proof of another child, as one of a later child of that volume or of one
+/// whose number only begins with the served one's digits, or of another
+/// volume, also beside a second line of the output that names the served volume, two proofs in one
+/// output, an output of `stop` alone and a readiness line that names no
 /// incarnation give no proof's line: a reading that took any line of `stop-proven` would start the
-/// restart behind a child that did not serve. A restart's line gives no witness where it names the
+/// restart behind a child that did not serve, and one that joined the words of every line would take
+/// the volume from one line and the incarnation from the other. A restart's line of incarnation 21
+/// behind a proof of incarnation 2 is one of a later child. A restart's line gives no witness where it names the
 /// stopped child or an earlier one, another volume, another ended child than the proof's or none,
 /// `tenure=unread`, an empty `above=`, a tenure equal to the one it stands above, and one that fell
 /// under a higher second number: a reading that took the presence of `above=` and any other incarnation
-/// would pass each of the last six.
+/// would pass each of the last six. A line of another volume beside a second line that names the served
+/// one, and two lines of `start-kept` in one output, give none.
 #[test]
 fn the_orderly_restart_s_witnesses_are_the_served_child_s_proof_and_a_later_child_at_a_tenure_above()
  {
@@ -4284,11 +4292,15 @@ fn the_orderly_restart_s_witnesses_are_the_served_child_s_proof_and_a_later_chil
     let proof = format!("stop unit=u state=inactive\n{line}\n");
     assert_eq!(proven(serving, &proof), Some(line));
     let another = proof.replace("incarnation=2", "incarnation=3");
+    let longer = proof.replace("incarnation=2", "incarnation=21");
     let elsewhere = proof.replace("volume=vol-0a", "volume=vol-0b");
+    let beside = format!("{elsewhere}status volume=vol-0a at_us=22\n");
     let twice = format!("{proof}{line}\n");
     for (serving, proof) in [
         (serving, another.as_str()),
+        (serving, longer.as_str()),
         (serving, elsewhere.as_str()),
+        (serving, beside.as_str()),
         (serving, twice.as_str()),
         (serving, "stop unit=u state=inactive\n"),
         ("start volume=vol-0a", proof.as_str()),
@@ -4300,6 +4312,14 @@ fn the_orderly_restart_s_witnesses_are_the_served_child_s_proof_and_a_later_chil
     assert_eq!(one_stop(line, restart), Some(restart.trim_end()));
     let rose = restart.replace("tenure=3.6 above=3.4", "tenure=10.0 above=9.7");
     assert_eq!(one_stop(line, &rose), Some(rose.trim_end()));
+    let longer = restart.replace("incarnation=4", "incarnation=21");
+    assert_eq!(one_stop(line, &longer), Some(longer.trim_end()));
+    let moved = restart.replace("volume=vol-0a", "volume=vol-0b");
+    let joined = format!("{moved}status volume=vol-0a at_us=22\n");
+    let twice = format!("{restart}{restart}");
+    for restart in [joined, twice] {
+        assert_eq!(one_stop(line, &restart), None, "{restart}");
+    }
     let unread = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=unread ended=2\n";
     for (from, to) in [
         ("incarnation=4", "incarnation=2"),
