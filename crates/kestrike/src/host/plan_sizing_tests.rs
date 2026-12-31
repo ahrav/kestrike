@@ -1341,7 +1341,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          unit of it, up to the {} removals of an owner that takes 108,000 fills a second, and at most one slot \
          in 32 or the {} slots above the keys where those are more. At {} stated bytes a second the \
          figures are {} bytes, {} units and {} objects, and a volume of 21 GiB or more holds the units whole: \
-         {} fewer objects of 253,888 bytes rest on it. Its plan of 200,000 keys holds small places, so its \
+         {} fewer objects of 253,888 bytes rest on it for that room alone. A plan of 200,000 keys there holds small places, so its \
          free-slot mark is {}, the share of {share} and {} slots.",
         grouped(removed),
         grouped(slots as u64),
@@ -1352,6 +1352,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(units / charge),
         grouped(wide_marks.min_free_slots as u64),
         grouped(slots as u64)
+    ));
+    let less = [300_000, 956_874].map(|keys| {
+        let of = |rates| Sizing::of(64 * GIB, keys, 253_888, None::<u64>, rates).unwrap();
+        let (bare, stated) = (of(None), of(RATES));
+        (stated.delta_blocks, bare.rest - stated.rest)
+    });
+    assert_eq!(less, [(65_539, 3_463), (262_147, 6_724)]);
+    page.states(&format!(
+        "Where the same rates lay out a longer delta region ([The delta region of a volume](#the-delta-region-of-a-volume)), \
+         its units come from the payload as well: on 64 GiB {} fewer rest at 300,000 keys, over {} delta blocks, and \
+         {} at 956,874, over {}.",
+        grouped(less[0].1),
+        grouped(less[0].0),
+        grouped(less[1].1),
+        grouped(less[1].0)
     ));
     let least = 320_u64 * 262_144;
     page.states(&format!(

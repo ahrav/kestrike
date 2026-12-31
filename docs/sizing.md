@@ -1484,8 +1484,12 @@ an owner that takes 108,000 fills a second, and at most one slot in 32 or the
 7,016 slots above the keys where those are more. At 4,000,000,000 stated bytes
 a second the figures are 688,000,000 bytes, 167,968 units and 10,058 objects, and
 a volume of 21 GiB or more holds the units whole: 2,666 fewer objects of 253,888
-bytes rest on it. Its plan of 200,000 keys holds small places, so its
-free-slot mark is 7,211, the share of 195 and 7,016 slots. A plan with no
+bytes rest on it for that room alone. A plan of 200,000 keys there holds small
+places, so its free-slot mark is 7,211, the share of 195 and 7,016 slots. Where
+the same rates lay out a longer delta region
+([The delta region of a volume](#the-delta-region-of-a-volume)), its units come
+from the payload as well: on 64 GiB 3,463 fewer rest at 300,000 keys, over
+65,539 delta blocks, and 6,724 at 956,874, over 262,147. A plan with no
 stated rate keeps what 83,886,080 bytes a second fill in 80 ms, 1,638 units
 and 98 objects, under the same bound of one part in 32. A stated rate
 raises what an owner keeps free with none stated and never lowers it, units and
