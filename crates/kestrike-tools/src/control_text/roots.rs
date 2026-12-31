@@ -24,7 +24,7 @@ use crate::classes::{compiled, is_word};
 use crate::fixtures::close;
 use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
-use crate::rust_tokens::shebang_end;
+use crate::rust_tokens::{Reason, frontmatter, shebang_end};
 use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
@@ -298,12 +298,18 @@ fn unlined(mut text: String) -> String {
 }
 
 /// The source `text` of the file at `path` as the readers mask it: [`unlined`], in a file
-/// whose literals the mask opens where the compiler does.
+/// whose literals the mask opens where the compiler does and whose head is source.
 ///
 /// # Errors
 ///
-/// `InvalidData` with `path` for a file that [`parted`] names.
+/// `InvalidData` with `path` for a file that [`parted`] names, and for a file that a
+/// frontmatter block opens, by [`frontmatter`]: the compiler reads that block as metadata and
+/// no mask does. The second error holds the words of [`Reason::Frontmatter`].
 pub(crate) fn lexed(text: String, path: &Path) -> Result<String, PathError> {
+    if frontmatter(&text).is_some() {
+        let error = io::Error::new(io::ErrorKind::InvalidData, Reason::Frontmatter.to_string());
+        return Err(PathError::new(path, error));
+    }
     let text = unlined(text);
     if parted(&text) {
         let words = "the file holds an `r` ahead of a quote that the compiler reads into the token \

@@ -645,6 +645,36 @@ fn a_text_with_an_r_that_touches_the_token_ahead_of_a_quote_is_refused() {
     }
 }
 
+/// The compiler reads a block that `---` opens at the head of a file as metadata, also behind an
+/// interpreter line and behind blank lines, so a reader that handed the block on would take it for
+/// source. A `---` inside a comment or a literal opens no block, at the head of a line too, and
+/// such a file is read.
+#[test]
+fn a_file_that_a_frontmatter_block_opens_is_refused_with_its_path() {
+    use super::lexed;
+
+    let path = Path::new("a.rs");
+    for text in [
+        "---\n---\nfn main() {}\n",
+        "#!/usr/bin/env cargo\n\n---\npackage.edition = \"2024\"\n---\nfn main() {}\n",
+        "\n  ---\n---\n",
+    ] {
+        let refused = lexed(text.to_owned(), path).expect_err(text);
+        assert_eq!(
+            refused.to_string(),
+            "a.rs: a frontmatter block opens the text",
+            "{text}"
+        );
+    }
+    for text in [
+        "/*\n---\n*/\nfn main() {}\n",
+        "// a rule\n// ---\nfn main() {}\n",
+        "const RULE: &str = \"\n---\n\";\n",
+    ] {
+        assert_eq!(lexed(text.to_owned(), path).expect(text), text);
+    }
+}
+
 /// The splice imports a sibling where the build puts its items in a module the reader
 /// follows: at the root's own scope, or directly inside inline modules. The braces of a macro's
 /// input and a function's body, at the root or inside an inline module, are token trees it
