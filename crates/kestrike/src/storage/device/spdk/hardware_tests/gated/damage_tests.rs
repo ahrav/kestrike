@@ -1,9 +1,11 @@
 //! The damage exercise's cases on the fixture rig: a first tenure and its fill, the step over the same medium, the
 //! starts behind it, and the check.
 //!
-//! A cycle is judged twice over: once by the check beside its serving owner, and then, for each case that a wrong
-//! recovery or a wrong record has to fail, over the records that the owner left with one of them changed, by a
-//! connection that answers what the case states ([`Served`]).
+//! A case of a recovery judges its cycle twice over: once by the check beside its serving owner, and then, for each
+//! thing that a wrong recovery or a wrong record has to fail, over the records that the owner left with one of them
+//! changed, by a connection that answers what the case states ([`Served`]). The cases of the step alone read the medium,
+//! the records and the exits, and judge no recovery. The case of the variable's words ends ahead of every other input,
+//! and the case of the guide's pattern reads the pattern and its sizing.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +50,7 @@ use crate::failover::report::{Damage, Metadata, Phase, Retention, VolumeEntry};
 use crate::host::link::Status;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::device::BlockWrite;
+use crate::storage::device::sim::QuiesceMode;
 use crate::storage::{BufferArena, IO_UNIT};
 
 use crate::storage::owner_fixture::TestPlatform;
@@ -953,6 +956,16 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     for word in [Word::JournalCertified, Word::JournalUncertified] {
         let behind = Behind::of(Left::Suffix, word);
         holds(&behind, "opened cold", json!("open record, counts unread"));
+        let other = match word {
+            Word::JournalCertified => Word::JournalUncertified,
+            _ => Word::JournalCertified,
+        };
+        let judged = behind.judged(other, &behind.served);
+        assert_eq!(
+            judged,
+            (2, None),
+            "{word:?}: the variable's word is {other:?}"
+        );
         let judged = |changes: &[Change<'_>]| behind.changed(changes, &behind.served);
         for (what, change, rule) in [
             ("a warm open", &warm as &dyn Fn(&str) -> _, "damage-open"),
@@ -1561,7 +1574,17 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
 fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
     for word in Word::ALL {
         let behind = Behind::of(Left::of(word), word);
-        behind.passed();
+        let code = behind.passed();
+        assert!(
+            code.starts_with("opened "),
+            "{word:?}: the control fails with {code}"
+        );
+        let judged = behind.judged(word, &behind.served);
+        assert_eq!(
+            judged,
+            (0, Some(code)),
+            "{word:?}: the control over the records"
+        );
         let lines = behind.cycle.ledger().lines;
         let filled = |key: u64, version: u64| {
             let last = lines.iter().rfind(|line| line.key == key).unwrap();
@@ -1743,6 +1766,24 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
     let failing = cell.freed(|cell| cell.stepped(word, idle(), device));
     ended(failing, 1, "a device step that failed");
+    let noted = RefCell::new(None);
+    let kept = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
+        let found = over_the_rig(stepping, rig);
+        noted.replace(Some(found.clone()));
+        found
+    };
+    (cell.rig.halted, cell.rig.quiesce) = (true, Some(QuiesceMode::Unproven));
+    let unproven = cell.freed(|cell| cell.stepped(word, idle(), kept));
+    (cell.rig.halted, cell.rig.quiesce) = (false, None);
+    ended(unproven, 1, "a driver that keeps a command");
+    let Some(Err(Unstruck::Failed(why))) = noted.into_inner() else {
+        panic!("the device part of a step with an unproven stop");
+    };
+    assert!(
+        why.contains("the command table did not come to rest"),
+        "{why}"
+    );
+    assert_eq!(cell.rig.contained, 1, "the driver stays with its command");
     let read = cell.damaged(word);
     assert_eq!(
         read.damage.map(|damage| damage.target),
@@ -1826,7 +1867,8 @@ fn a_word_that_the_variable_does_not_take_ends_the_step_and_the_check_with_2() {
 }
 
 /// Behind a kill the step writes over the medium as the killed owner left it, and the cycle is judged as one behind a
-/// stop.
+/// stop. The rig that the step runs on holds the killed one's bytes and none of its commands, so the case shows nothing
+/// of a write that a killed owner left open.
 #[test]
 fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
     let given = Given {
