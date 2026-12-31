@@ -213,7 +213,7 @@ fn a_commit_on_the_way_is_judged_for_the_text_that_neither_its_parents_nor_the_e
     let base = repo.commit(&[(PAGE, "The base took 11 ms.\n")]);
     let side = repo.commit(&[("docs/side.md", "The side took 22 ms.\n")]);
     repo.git(&["checkout", "-q", "--detach", &base]);
-    repo.commit(&[("docs/kept.md", "The tip took 33 ms.\n")]);
+    repo.commit(&[("notes.txt", "One.\n")]);
     repo.git(&["merge", "-q", "--no-commit", &side]);
     let at = repo.commit(&[(
         "docs/other.md",
@@ -222,7 +222,7 @@ fn a_commit_on_the_way_is_judged_for_the_text_that_neither_its_parents_nor_the_e
     let parents = repo.git(&["rev-list", "--max-count=1", "--parents", &at]);
     assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
     repo.git(&["rm", "-q", "--", "docs/other.md", "docs/side.md"]);
-    repo.commit(&[("notes.txt", "One.\n")]);
+    repo.commit(&[("docs/kept.md", "The tip took 33 ms.\n")]);
     let args = ["--base", &base, "--at", &at];
     let run = finished(spawn_with_input(&mut tool(&repo, &args), ""));
     let cure = refused(run, "refused figure docs/other.md:7: It took 44 ms.\n");

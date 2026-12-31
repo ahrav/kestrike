@@ -70,6 +70,7 @@ fn a_run_told_in_words_or_in_names_holds_no_figure() {
         "The 99th percentile was not read.",
         "The median was read on an i9g.48xlarge.",
         "The median was read by 1.2.3, on the 11th.",
+        "The median of 11 runs was read by 1.2.3.",
         "The median was unavailable in version 1.2.",
         "The median was unavailable on December 31, 2026.",
         "The median was unavailable from 31 December to May 2027 and on May 11.",
