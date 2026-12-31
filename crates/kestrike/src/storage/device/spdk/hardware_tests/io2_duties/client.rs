@@ -55,6 +55,10 @@ pub(super) const PACKET_LEN: u32 = 16_384;
 const TTL_MS: u32 = u32::MAX;
 /// The least bytes of an object: one word of the cell's pattern, which no two versions of a key share.
 const LEAST: usize = size_of::<u64>();
+/// The fragments of a largest object, and one more, since an object whose first fragment is short can take one more.
+const FRAGMENTS: u32 = (EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32 + 1;
+/// The most source buffers that the product's client numbers.
+const SOURCES: u32 = 1 << 16;
 
 /// The product's client over the client's end of the link.
 type Wire<'m> = Client<'m, LinkEnd<'m>>;
@@ -75,13 +79,24 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 ///
 /// # Errors
 ///
-/// The cut names a wait of the owner with more resends of a fill than the product's client counts, whose fills would else
-/// end ahead of their deadline.
+/// The cut comes ahead of any arena. It names a wait of the owner with more resends of a fill than the product's client
+/// counts, whose fills would else end ahead of their deadline, or slots with more receive boxes or source buffers than the
+/// client numbers.
 pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, Cut> {
     let (retry_us, window, wait_us) = (3_000, owner.caps.window, owner.serve.max_wait_us);
     let slots = owner.caps.slots.min(places.saturating_add(2));
     let attempts = u32::try_from(wait_us / retry_us)
         .map_err(|_| Cut::new(format!("client: {wait_us} us of resends of a fill")))?;
+    let sources = slots
+        .checked_mul(FRAGMENTS)
+        .is_some_and(|count| count <= SOURCES);
+    let boxes = slots.checked_mul(window);
+    let boxes = boxes.filter(|boxes| sources && boxes.checked_add(owner.batch).is_some());
+    let boxes = boxes.ok_or_else(|| {
+        Cut::new(format!(
+            "client: the buffers of {slots} slots of {window} fragments"
+        ))
+    })?;
     Ok(ClientConfig {
         endpoint: owner.endpoint,
         principal: PRINCIPALS[0],
@@ -90,7 +105,7 @@ pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, C
             retry_us,
             attempts: 30,
             window,
-            boxes: slots * window,
+            boxes,
         },
         upload: UploadConfig { retry_us, attempts },
         bootstrap_retry_us: 20_000,
@@ -103,9 +118,9 @@ pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, C
 pub(super) struct Memory {
     config: ClientConfig,
     packets: BufferArena<TestPlatform>,
-    /// A source buffer for each fragment of a largest object, for each request slot, and one more, since an object whose
-    /// first fragment is short can take one fragment more: a fill's fragments are all copied once the owner is ready for
-    /// them, ahead of the grants that send them, and no fill waits for another one's buffers.
+    /// A source buffer for each of [`FRAGMENTS`], for each request slot: a fill's fragments are all copied once the product's
+    /// client takes them, ahead of the grants that send them, and no fill waits for another one's buffers. The client takes
+    /// them behind the owner's READY, and the one fragment of a small fill ahead of it where the session offers that.
     sources: BufferArena<TestPlatform>,
     releases: Releases,
     /// The client's places for large PUTs at the owner, which [`TapeClient::places`] hands on.
@@ -124,11 +139,10 @@ impl Memory {
         let config = config(owner, places)?;
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
-        let fragments = (EXTENT_PAYLOAD / u64::from(FRAGMENT_LEN)) as u32 + 1;
         // The fixtures' arenas panic where they do not map.
         contain(|| Self {
             packets: packet_arena(config.fetch.boxes + config.batch, PACKET_LEN),
-            sources: arena(config.caps.slots * fragments),
+            sources: arena(config.caps.slots * FRAGMENTS),
             releases,
             places,
             wait_us: owner.serve.max_wait_us,

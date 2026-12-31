@@ -336,6 +336,25 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
     });
 }
 
+/// A client whose buffers pass what it can number is refused ahead of any arena. Each slot has 32 source buffers and as
+/// many receive boxes as the window has fragments. 2,048 slots take the last of 65,536 source buffers and are configured,
+/// and one more is refused. So are three slots whose windows pass 32 bits, and three whose windows leave no batch under
+/// them.
+#[test]
+fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas() {
+    let endpoint = planned(&mixed(4)).host.owner;
+    let refused = |slots: u32, window: u32| {
+        let caps = Caps { slots, window };
+        config(&OwnerConfig { caps, ..endpoint }, slots - 2).err()
+    };
+    let window = endpoint.caps.window;
+    assert_eq!(refused(2_048, window), None);
+    for (slots, window) in [(2_049, window), (3, u32::MAX / 2), (3, u32::MAX / 3)] {
+        let why = format!("client: the buffers of {slots} slots of {window} fragments");
+        assert_eq!(refused(slots, window), Some(Cut::new(why)));
+    }
+}
+
 /// A request that no tape holds starts no flight and is a cut that names it: one of a class that the objects lack, and an
 /// invalidation.
 #[test]
