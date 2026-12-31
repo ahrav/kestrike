@@ -489,14 +489,21 @@ fn home_violations(tokens: &[&str], functions: &[Function<'_>]) -> Vec<String> {
 /// `source`. A `true` result means the predicate is false when the build
 /// disables both `test` and the `measure` feature.
 pub(crate) fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
-    weighed(source, whole(predicate), Some(false)) == Some(false)
+    weighed(source, whole(predicate), false, Some(false)) == Some(false)
 }
 
 /// `predicate` must contain the tokens inside `cfg(..)` as slices of
 /// `source`. A `true` result means the predicate is false in every build
 /// that disables `test`, with the `measure` feature on or off.
 pub(crate) fn excludes_without_test(source: &str, predicate: &[&str]) -> bool {
-    weighed(source, whole(predicate), None) == Some(false)
+    weighed(source, whole(predicate), false, None) == Some(false)
+}
+
+/// `predicate` must contain the tokens inside `cfg(..)` as slices of
+/// `source`. A `true` result means the predicate is false in every build
+/// that enables `test`, with the `measure` feature on or off.
+pub(super) fn excludes_test(source: &str, predicate: &[&str]) -> bool {
+    weighed(source, whole(predicate), true, None) == Some(false)
 }
 
 fn whole<'t, 'a>(predicate: &'t [&'a str]) -> &'t [&'a str] {
@@ -506,15 +513,15 @@ fn whole<'t, 'a>(predicate: &'t [&'a str]) -> &'t [&'a str] {
     }
 }
 
-/// `weighed` evaluates `predicate` with `test` disabled. `measure` supplies the `measure`
+/// `weighed` evaluates `predicate` with `test` at the given value. `measure` supplies the `measure`
 /// feature's truth value; `None` leaves that value unknown.
-fn weighed(source: &str, predicate: &[&str], measure: Option<bool>) -> Option<bool> {
+fn weighed(source: &str, predicate: &[&str], test: bool, measure: Option<bool>) -> Option<bool> {
     let parts = |inner| -> Vec<Option<bool>> {
-        let each = |piece| weighed(source, piece, measure);
+        let each = |piece| weighed(source, piece, test, measure);
         arguments(inner).into_iter().map(each).collect()
     };
     match predicate {
-        ["test"] => Some(false),
+        ["test"] => Some(test),
         [literal @ ("true" | "false")] if !raw_identifier(source, literal) => {
             Some(*literal == "true")
         }
@@ -824,11 +831,11 @@ fn parent(file: &str) -> &str {
 /// that a build with `test` off and the `measure` feature off treats as inactive;
 /// or a file outside `src` that a declaration inside such a range names,
 /// with the whole of it as one such range.
-struct Compiled<'a> {
-    file: &'a str,
-    source: &'a str,
-    tokens: Vec<&'a str>,
-    skipped: Vec<Range<usize>>,
+pub(super) struct Compiled<'a> {
+    pub(super) file: &'a str,
+    pub(super) source: &'a str,
+    pub(super) tokens: Vec<&'a str>,
+    pub(super) skipped: Vec<Range<usize>>,
 }
 
 /// A declaration's label, the directory that the file it names owns and
@@ -1131,7 +1138,10 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// and `include!`; and it records a declaration with two files and walks
 /// both, where this walk takes the first. Both refuse an import that
 /// renames `include`.
-fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<'a>>, Vec<String>) {
+pub(super) fn compiled<'a>(
+    files: &'a [(String, String)],
+    manifest: &str,
+) -> (Vec<Compiled<'a>>, Vec<String>) {
     let mut sources: BTreeMap<&str, &str> = BTreeMap::new();
     let mut found = Vec::new();
     for (file, source) in files {
@@ -1441,7 +1451,7 @@ fn attempt_violations(
     found
 }
 
-fn crate_sources() -> Vec<(String, String)> {
+pub(super) fn crate_sources() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&dir, &dir, &mut files);
