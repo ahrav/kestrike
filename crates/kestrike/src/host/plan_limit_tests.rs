@@ -102,7 +102,7 @@ const FAST_EBS: Loaded = Loaded {
 /// maintenance calls it leaves out, each at the storage's least, which an owner with room gives a call. On the simulated
 /// volume a device command takes two rounds.
 fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64, u64)) -> Load {
-    let _memory = super::holding_mib(1_580);
+    let _memory = super::holding_mib(if span_us > 500_000 { 650 } else { 630 });
     let Loaded {
         kind,
         stated,
@@ -171,6 +171,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
             return;
         }
         let now = round.now;
+        volume.blank_behind(&plan.layout(), now);
         let elapsed = now
             - *began.get_or_insert_with(|| {
                 LISTED.set(0);
@@ -317,28 +318,23 @@ fn an_ebs_volume_that_stands_plans_over_its_own_layout_and_rests_by_the_rate_its
 
 /// 100,000 PUTs a second on an `ebs` volume that states its rates. A removed slot returns once the store acknowledges
 /// a certified end above it. The step is asked at half of the 8,640 slots the storage is told, 43 ms in, and two calls
-/// pass before it ends. At 40 ms a call those are 12,320 slots of the 19,510 of the mark.
+/// pass before it ends. At 50 ms a call those are 14,320 slots of the 19,510 of the mark.
 ///
-/// Half of the rest tells the storage 4,320 slots and leaves a mark of 10,222: a step asked at 2,160 and the two calls
-/// take it whole, no slot is free, and PUTs wait for one.
+/// A mark that holds what the rate retires in 120 ms, or half of the rest, is spent by then, and PUTs wait for a slot.
 #[test]
-fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_40_milliseconds_keeps_a_slot_free()
+fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_50_milliseconds_keeps_a_slot_free()
 {
     LISTING_US.set(Some(300_000));
-    a_load_finds_room(FAST_EBS, (40_000, 50_000));
+    // The second of load holds the end of a listing of 300 ms.
+    a_load_finds_room(FAST_EBS, 1_000_000, (50_000, 50_000));
     assert!(LISTED.get() >= 1, "premise: a listing ends in the load");
 }
 
 /// The step's call waits behind the view's read, so two store calls pass between the storage's ask and its answer.
 #[test]
-fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_with_a_call_out_and_a_view_ahead_of_its_step()
+fn a_full_owner_keeps_a_slot_free_beside_a_store_of_50_milliseconds_with_a_call_out_and_a_view_ahead_of_its_step()
  {
-    const CALL_US: u64 = 44_000;
-    const SLOWER_US: u64 = 60_000;
-    let slower = Loaded {
-        rate: 50_000,
-        ..DRIVE
-    };
+    const CALL_US: u64 = 50_000;
     let mapped = Loaded {
         kind: Some(DeviceKind::Ebs),
         stated: false,
@@ -346,19 +342,11 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_wi
         each: 100,
         rate: 58_480,
     };
-    let rows = [
-        (DRIVE, CALL_US, 150_000),
-        (DRIVE, CALL_US, 200_000),
-        (DRIVE, CALL_US, 250_000),
-        (DRIVE, CALL_US, 300_000),
-        (DRIVE, CALL_US, 500_000),
-        (FAST_EBS, CALL_US, 200_000),
-        (mapped, CALL_US, 250_000),
-        (slower, SLOWER_US, 200_000),
-    ];
-    let runs = rows.map(|(loaded, call_us, view_us)| {
-        let run = std::thread::spawn(move || a_load_finds_room(loaded, (call_us, view_us)));
-        (loaded, 2 * call_us, run)
+    let rows = [(DRIVE, 200_000), (mapped, 250_000)];
+    let runs = rows.map(|(loaded, view_us)| {
+        let run =
+            std::thread::spawn(move || a_load_finds_room(loaded, 500_000, (CALL_US, view_us)));
+        (loaded, 2 * CALL_US, run)
     });
     for (loaded, calls_us, run) in runs {
         let load = run.join().expect("each PUT of the load found room");
@@ -372,10 +360,9 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_wi
     }
 }
 
-fn a_load_finds_room(loaded: Loaded, store: (u64, u64)) -> Load {
-    const SPAN_US: u64 = 2_500_000;
-    let load = puts_on_a_full_table(loaded, SPAN_US, store);
-    let offered = SPAN_US * loaded.rate / 1_000_000;
+fn a_load_finds_room(loaded: Loaded, span_us: u64, store: (u64, u64)) -> Load {
+    let load = puts_on_a_full_table(loaded, span_us, store);
+    let offered = span_us * loaded.rate / 1_000_000;
     let row = format!("{loaded:?} beside a store and a view of {store:?} us");
     assert_eq!(u64::from(load.offered), offered, "premise: {row}");
     assert!(

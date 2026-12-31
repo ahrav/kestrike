@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-connect-slow-row",
+  "kind": "contract-change",
+  "changed": "Two records of verification/obligations.json. The invariant of alarm-catalog-controls-and-reference-evaluator gains the row connect-slow, which reads entries.connect_us above 2,000,000, with the derivation of its number and its ten starts. The invariant of host-report-schema-3-bounds-labels-and-readers gains the producer of connect_us, the recovery attempt of the owner's start.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "The entry states how long a start waited for its volume, so a ticket names the climb while at least three starts still come through. a_slow_connect_fires_its_ticket_from_the_sixth_doubled_start_and_the_tenth_start_is_the_first_refused holds the row over an incarnation's own entries on the simulated device, and fails where the owner's entry states no connect_us."
+  }
+}

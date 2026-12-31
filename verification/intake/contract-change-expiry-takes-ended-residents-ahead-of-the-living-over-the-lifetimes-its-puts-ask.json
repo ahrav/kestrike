@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-expiry-takes-ended-residents-ahead-of-the-living-over-the-lifetimes-its-puts-ask",
+  "kind": "contract-change",
+  "changed": "A record is added, expiry-takes-ended-residents-ahead-of-the-living-over-the-lifetimes-its-puts-ask, with six cases and a control. It states how the expiry sweep of a volume that joins its writes finds an ended resident: by the oldest member, by eight hands that each name a member and its second, and by 16 slots of the walk a step.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "expiry-takes-ended-residents-ahead-of-the-living-over-the-lifetimes-its-puts-ask",
+    "reason": "The sweep had one hand of eight members' reach, which held one lifetime. Where PUTs asked for lives of 60 s and 600 s and none by thirds, each of the last 1,000 living residents that the storage of an ebs plan of 1,000,000 keys evicted left beside an ended one, also behind the change of the call's first stage. No record stated how many may."
+  }
+}

@@ -2,6 +2,7 @@ use super::*;
 use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
 use crate::failover::report::{HeldShape, HostState, Members, RecoveryCheck, VolumeEntry};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+use crate::storage::warm_sim::on_case_threads;
 
 const STEP_US: u64 = 250_000;
 
@@ -316,11 +317,13 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
         shape: HeldShape::Lineage,
         page: "hold-recorded-holder",
     };
-    let rows = (faults()
+    let rows: Vec<_> = (faults()
         .into_iter()
         .map(|fault| (fault, warm as fn() -> World)))
-    .chain([(lineage, held_by_c as fn() -> World)]);
-    for (fault, world_of) in rows {
+    .chain([(lineage, held_by_c as fn() -> World)])
+    .collect();
+    on_case_threads(rows.len(), |at| {
+        let (fault, world_of) = &rows[at];
         for standby in [true, false] {
             for run_us in [0, SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
                 for period_us in [SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
@@ -332,7 +335,7 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                     named(&world, standby);
                     let mut sequence = Sequence::over(&world, period_us);
                     for _ in 0..8 {
-                        let exit = sequence.run(&world, Some(&fault), run_us);
+                        let exit = sequence.run(&world, Some(fault), run_us);
                         assert!(matches!(exit, Exit::Held { .. }), "{tag}: {exit:?}");
                     }
                     let watcher = sequence.done();
@@ -378,14 +381,16 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                 }
             }
         }
-    }
+    });
 }
 
 #[test]
 fn a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_end() {
     use crate::host::agent::RESTART_GRACE_US;
     let period_us = SECOND_US;
-    for fault in faults() {
+    let rows = faults();
+    on_case_threads(rows.len(), |at| {
+        let fault = &rows[at];
         for standby in [true, false] {
             for (run_us, pages) in [
                 (RESTART_GRACE_US - period_us, 1),
@@ -396,14 +401,14 @@ fn a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_e
                 named(&world, standby);
                 let mut sequence = Sequence::over(&world, period_us);
                 for _ in 0..4 {
-                    let exit = sequence.run(&world, Some(&fault), run_us);
+                    let exit = sequence.run(&world, Some(fault), run_us);
                     assert!(matches!(exit, Exit::Held { .. }), "{tag}: {exit:?}");
                 }
                 let fired = fired(&sequence.done().reports);
                 assert_eq!(count(&fired, fault.page), pages, "{tag}: {fired:?}");
             }
         }
-    }
+    });
 }
 
 #[test]

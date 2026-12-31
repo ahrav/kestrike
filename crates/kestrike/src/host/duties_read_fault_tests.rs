@@ -31,7 +31,7 @@ use crate::storage::gate_fixture::Control;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, object_key, region};
+use crate::storage::warm_sim::{layout, object_key, on_case_threads, region};
 use crate::storage::{EngineBudget, IO_UNIT, MetadataOutcome, RecoveryReport, Storage, WorkBudget};
 
 type Served = BTreeMap<u8, Option<Vec<u8>>>;
@@ -1309,14 +1309,16 @@ fn failed_once_holds(base: &Base, seed: u64) {
 #[test]
 fn a_read_that_fails_once_behind_a_tenure_of_steps_by_need_holds_the_start_and_the_next_start_opens_warm()
  {
-    for seed in NEED_SEEDS {
+    on_case_threads(NEED_SEEDS.len(), |at| {
+        let seed = NEED_SEEDS[at];
         failed_once_holds(&built(seed, BY_NEED), seed);
-    }
+    });
 }
 
 #[test]
 fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_opens_warm() {
-    for seed in SEEDS {
+    on_case_threads(SEEDS.len(), |at| {
+        let seed = SEEDS[at];
         let base = base(seed);
         failed_once_holds(&base, seed);
         for (unit, what) in [
@@ -1342,7 +1344,7 @@ fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_open
             let served = tally(incs[0].ran(), &base.world.held, &base.ever);
             assert_eq!(served, whole(&base.world.held), "root slot {unit}");
         }
-    }
+    });
 }
 
 #[test]
@@ -1403,7 +1405,8 @@ fn a_failed_read_whose_reissue_would_return_a_wrong_image_that_fits_is_not_issue
 
 #[test]
 fn a_second_read_that_fails_leaves_its_block_or_unit_unread_and_the_next_start_opens_warm() {
-    for seed in SEEDS {
+    on_case_threads(SEEDS.len(), |at| {
+        let seed = SEEDS[at];
         let base = base(seed);
         for (unit, form) in [
             (base.unwritten, Form::Second(Bad::Failed)),
@@ -1429,7 +1432,7 @@ fn a_second_read_that_fails_leaves_its_block_or_unit_unread_and_the_next_start_o
             );
             serves_warm(&incs[1], &base, &what);
         }
-    }
+    });
 }
 
 /// A read that fails at every start ends each start's warm load unreadable, with the checkpoint named and the
@@ -1474,7 +1477,8 @@ fn a_read_that_fails_at_every_start_holds_the_owner_s_starts_and_parks_the_stand
 
 #[test]
 fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_opens_warm() {
-    for seed in SEEDS {
+    on_case_threads(SEEDS.len(), |at| {
+        let seed = SEEDS[at];
         let base = base(seed);
         let units: Vec<u64> = (base.slot.iter().copied())
             .chain(base.certified.iter().copied())
@@ -1519,7 +1523,7 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
             );
             serves_warm(&incs[1], &base, &what);
         }
-    }
+    });
 }
 
 #[test]
@@ -1656,7 +1660,8 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
 #[test]
 fn bytes_changed_at_rest_are_read_twice_and_one_changed_block_or_data_unit_still_drops_the_checkpoint()
  {
-    for seed in SEEDS {
+    on_case_threads(SEEDS.len(), |at| {
+        let seed = SEEDS[at];
         let base = base(seed);
         let rests = |unit: u64| {
             [
@@ -1700,7 +1705,7 @@ fn bytes_changed_at_rest_are_read_twice_and_one_changed_block_or_data_unit_still
             loads[2] += served.wrong.len() as u64 + served.stale.len() as u64;
         }
         assert_eq!(loads, [20, 5 * dropped.len() as u64, 0]);
-    }
+    });
 }
 
 #[test]

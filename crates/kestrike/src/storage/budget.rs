@@ -254,6 +254,16 @@ impl WorkBudget {
         Ok(())
     }
 
+    pub(super) fn withhold(&mut self, steps: usize) -> usize {
+        let held = steps.min(self.remaining);
+        self.remaining -= held;
+        held
+    }
+
+    pub(super) fn restore(&mut self, held: usize) {
+        self.remaining += held;
+    }
+
     /// CPU steps left.
     pub fn remaining(&self) -> usize {
         self.remaining
