@@ -11,7 +11,7 @@
 use std::time::Instant;
 
 use super::owner::{CellRig, Cut, variant};
-use crate::storage::recovery::{Area, Layout, Probe, Slot, probe};
+use crate::storage::recovery::{Area, Probe, Probed, Slot, probe};
 use crate::storage::{
     CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, PersistenceProfile, PoolKind,
     QuiesceProgress, Terminal,
@@ -68,25 +68,24 @@ impl<'r, 'a, R: CellRig<'a>> Medium<'r, 'a, R> {
         super::binding::area(profile, units, facts).map_err(|why| format!("{why:?}"))
     }
 
-    /// The root slots of `area` that hold a whole root.
+    /// Root slots A and B of `area`, each decoded from its own block by the product's probe. No other block of the root
+    /// area is read.
     ///
     /// # Errors
     ///
     /// As [`read`](Self::read).
-    pub(crate) fn roots(&mut self, area: &Area) -> Result<usize, String> {
-        let (Layout { unit, .. }, mut whole) = (area.layout(), 0);
-        for slot in [Slot::A, Slot::B] {
-            let block = self.read(slot.block() * u64::from(unit), u64::from(unit))?;
-            let probed = probe(
-                crate::storage::record::Crc32c::detect(),
-                area,
-                &block,
-                slot,
-                false,
-            );
-            whole += usize::from(matches!(probed, Probe::Decoded(Ok(_))));
-        }
-        Ok(whole)
+    pub(crate) fn roots(&mut self, area: &Area) -> Result<[Probed; 2], String> {
+        let unit = u64::from(area.layout().unit);
+        let mut probed = |slot: Slot| -> Result<Probed, String> {
+            let block = self.read(slot.block() * unit, unit)?;
+            let crc = crate::storage::record::Crc32c::detect();
+            // Without `wide` the probe asks for no further block.
+            Ok(match probe(crc, area, &block, slot, false) {
+                Probe::Decoded(decoded) => Some(decoded),
+                Probe::Read(_) => None,
+            })
+        };
+        Ok([probed(Slot::A)?, probed(Slot::B)?])
     }
 
     /// The `len` bytes of the device from `start`, both whole units.

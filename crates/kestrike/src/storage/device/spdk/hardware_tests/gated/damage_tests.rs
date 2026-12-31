@@ -22,6 +22,7 @@ use super::super::cell::exercise::{
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::LEDGER;
 use super::super::cell::measure::{Steps, clock_us};
+use super::super::cell::medium::Medium;
 use super::super::cell::ops::{Class, Op, Request, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::Pattern as Acts;
@@ -49,7 +50,8 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::{BufferArena, IO_UNIT};
 
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::recovery::{LoadCause, LoadRefusal};
+use crate::storage::record::Crc32c;
+use crate::storage::recovery::{FormatId, LoadCause, LoadRefusal, Slot, encode_in};
 use crate::storage::store::Key;
 
 /// What the first tenure leaves on the device.
@@ -241,6 +243,22 @@ impl<'a> Cell<'a> {
 
     fn device(&self) -> Vec<u8> {
         self.rig.media.borrow().clone()
+    }
+
+    /// Encodes the root that slot B holds again under another volume's format, so each slot holds a whole root and the
+    /// pair is none that an open writes over.
+    fn reformatted(&mut self) {
+        let units = self.stored().layout.units;
+        let mut medium = Medium::over(&mut self.rig).unwrap();
+        let area = medium.area(units).unwrap();
+        let [_, second] = medium.roots(&area).unwrap();
+        medium.ended().unwrap();
+        let (_, root) = second.unwrap().unwrap();
+        let unit = area.layout().unit as usize;
+        let at = Slot::B.block() as usize * unit;
+        let block = &mut self.rig.media.borrow_mut()[at..at + unit];
+        let other = FormatId([7; 16]);
+        encode_in(Crc32c::detect(), &area, other, &root, Slot::B, block);
     }
 
     /// Runs `body` with the cycle's owner lock free.
@@ -1106,6 +1124,12 @@ fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     cell.rig.media.borrow_mut()[last..last + IO_UNIT].fill(0);
     let holds = format!("reads whole from LSN 0 to {} and is certified", head - 1);
     refused(&mut cell, Word::JournalUncertified, &holds);
+
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    cell.reformatted();
+    for word in Word::ALL {
+        refused(&mut cell, word, "Refused(FormatMismatch)");
+    }
 }
 
 /// P-DM-5. The check gives no verdict, exits 2 and publishes no report where the damage is not shown for the starts it

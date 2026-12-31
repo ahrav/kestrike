@@ -69,6 +69,8 @@ use crate::failover::records::{
     VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Metadata, Phase, VolumeEntry};
+use crate::host::fallback::identity;
+use crate::host::recover::labeled;
 use crate::index::KeyHasher;
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
@@ -80,7 +82,9 @@ use crate::storage::recovery::checkpoint::{
 };
 use crate::storage::recovery::delta::{self, Assembler, Block, BlockHole};
 use crate::storage::recovery::delta_replay::replayed;
-use crate::storage::recovery::{LoadCause, LoadLimits, LoadRefusal};
+use crate::storage::recovery::{
+    Decision, LoadCause, LoadLimits, LoadRefusal, Probed, decide_under, session_at,
+};
 use crate::storage::store::Key;
 use crate::storage::{IO_UNIT, OpenReason};
 
@@ -413,6 +417,24 @@ impl Stored {
         (layout.prefix_unit(checkpoint.slot, 0))
             .filter(|_| (1..=layout.slot_units).contains(&checkpoint.units))
             .ok_or_else(|| format!("the layout holds no slot of {checkpoint:?}"))
+    }
+
+    /// Whether the next start's cold open may write over the root slots `a` and `b`, by the product's own decision
+    /// under the record's label and by the format that the label asks for. Over another pair the cold fallback holds
+    /// the checkpoint, and a damaged journal then shows no drop, whatever the recovery does.
+    ///
+    /// # Errors
+    ///
+    /// The decision, for another pair.
+    fn resettable(&self, a: &Probed, b: &Probed) -> Result<(), String> {
+        let next = session_at(self.shard.generation.get(), self.shard.attempts);
+        let decided = decide_under(a, b, &next, labeled(&self.shard));
+        match decided {
+            Decision::Reset { format, .. } if identity(&self.shard, Some(format)) => Ok(()),
+            _ => Err(format!(
+                "the root pair is none that a cold open of this shard writes over: {decided:?}"
+            )),
+        }
     }
 }
 
@@ -796,7 +818,8 @@ impl Reading<'_> {
 /// # Errors
 ///
 /// [`Unstruck::Refused`] with nothing written: for a shard record with no checkpoint, a layout whose slots or journal
-/// end past the metadata prefix ([`Stored::slot`]), a root area with no whole root, a slot that reads damaged already
+/// end past the metadata prefix ([`Stored::slot`]), a root pair that no cold open writes over
+/// ([`Stored::resettable`]), a slot that reads damaged already
 /// and a device that holds no target of the word. [`Unstruck::Failed`] for a driver
 /// that did not start, a command that failed, an attempt that did not stand, a read behind the write that shows
 /// another damage than the word's, and a stop that is not proven.
@@ -833,9 +856,8 @@ fn strike<'a, R: CellRig<'a>>(
         (stored.shard.checkpoint).ok_or_else(|| refused("the shard record names no checkpoint"))?;
     let slot = stored.slot(checkpoint).map_err(Unstruck::Refused)?;
     let area = medium.area(stored.layout.units).map_err(failed)?;
-    if medium.roots(&area).map_err(failed)? == 0 {
-        return Err(refused("neither root slot holds a whole root"));
-    }
+    let [a, b] = medium.roots(&area).map_err(failed)?;
+    stored.resettable(&a, &b).map_err(Unstruck::Refused)?;
     let mut image = Image::read(medium, stored, (checkpoint, slot)).map_err(failed)?;
     let reading = Reading {
         stored,
