@@ -1263,10 +1263,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         caps.put.commands,
         whole.expect("a plan of no rate").owner.put.commands
     ));
-    let threads = |bytes: u64| {
+    let threads = |(operations, bytes): (u64, u64)| {
         let stated = Config {
             clients: rated.clients.clone(),
-            volume_iops: rated.volume_iops,
+            volume_iops: Some(operations),
             volume_bytes_per_sec: Some(bytes),
             ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
         };
@@ -1276,18 +1276,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         plan.body_check_cpus().len()
     };
     let (unaided, checked) = (2_980_u64, 10_600_u64);
+    let least = AttachShape::BODY_CHECK_OPERATIONS;
     assert_eq!(
-        [unaided * 1_000_000, unaided * 1_000_000 + 1, rates.1].map(threads),
-        [0, 1, 1]
+        [
+            (least, unaided * 1_000_000),
+            (least, unaided * 1_000_000 + 1),
+            (least - 1, rates.1),
+            (least, rates.1),
+        ]
+        .map(threads),
+        [0, 1, 0, 1]
     );
     page.states(&format!(
-        "an owner of an `ebs` volume with a stated rate above {} bytes a second asks one more",
-        grouped(unaided * 1_000_000)
+        "an owner of an `ebs` volume with stated rates above {} bytes and of at least {} operations a second asks \
+         one more",
+        grouped(unaided * 1_000_000),
+        grouped(least)
     ));
     page.states(&format!(
-        "An owner whose file states more than {} bytes a second checks the bodies of its uploads and of its \
-         hits on one thread beside its own",
-        grouped(unaided * 1_000_000)
+        "An owner whose file states more than {} bytes and at least {} operations a second checks the bodies of its \
+         uploads and of its hits on one thread beside its own",
+        grouped(unaided * 1_000_000),
+        grouped(least)
     ));
     page.states(&format!(
         "An owner's thread that checks each body itself was read to carry {} MB of fills a second on a full \
@@ -2600,7 +2610,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "On `nvme` the owner takes {} datagrams in a poll and sends as many.",
         caps.batch
     ));
-    let processors = 2 + crate::storage::AttachShape::body_checkers(DeviceKind::Nvme, None) as u64;
+    let processors =
+        2 + crate::storage::AttachShape::body_checkers(DeviceKind::Nvme, None, None) as u64;
     let drive = NvmeBinding {
         volume: "vol-0123456789abcd".to_owned(),
         capacity: 5_625_000_000_000,
@@ -2960,7 +2971,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(starts[2]),
         grouped(new_volume(16 * GIB, 1_831_821, 1_000).unwrap().rest)
     ));
-    let threads = AttachShape::body_checkers(DeviceKind::Nvme, None);
+    let threads = AttachShape::body_checkers(DeviceKind::Nvme, None, None);
     let zone = |owners: u64, volume: u64, keys: u64, engine: Option<u64>| {
         let config = configured(volume, keys, 1_000, engine).expect("the sizing configures");
         let plan = mapped_plan(&config, DeviceKind::Nvme);
@@ -4783,9 +4794,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let rated_plan = new_plan(&rated_config);
     let rated_arena = rated_plan.dataplane().arena.validate();
     let rated_backing = rated_arena.expect("the arena validates").backing_len() as u64;
+    let (operations, bytes) = RATES.expect("the rated table's rates");
+    let more = AttachShape::body_checkers(DeviceKind::Ebs, Some(operations), Some(bytes));
+    let more = [
+        "",
+        ", and each owner a CPU more for the thread that checks its bodies",
+    ][more];
     page.states(&format!(
         "Where the owners' files state 64,000 operations and 4,000,000,000 bytes a second, the {max} roles take \
-         about {} MB of memory and {} hugepages",
+         about {} MB of memory and {} hugepages{more} ([The delta region of a volume]\
+         (#the-delta-region-of-a-volume)).",
         grouped(max * rated.budgets / 1_000_000),
         max * (rated_backing / huge)
     ));

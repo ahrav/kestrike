@@ -802,9 +802,9 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
             "{other:?}"
         );
     }
-    let stated = |recovery: &[usize], bytes: u64| {
+    let stated_at = |recovery: &[usize], operations: u64, bytes: u64| {
         let rated = Config {
-            volume_iops: Some(256_000),
+            volume_iops: Some(operations),
             volume_bytes_per_sec: Some(bytes),
             ..configured()
         };
@@ -814,7 +814,23 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
         let lacks = plan.body_check_shortfall();
         (plan.body_check_cpus().to_vec(), left, lacks)
     };
+    let stated = |recovery: &[usize], bytes: u64| stated_at(recovery, 256_000, bytes);
     let most = 4_194_304_000;
+    let bound = AttachShape::BODY_CHECK_OPERATIONS;
+    for (operations, checks) in [
+        (16_000, vec![]),
+        (55_000, vec![]),
+        (bound - 1, vec![]),
+        (bound, vec![9]),
+        (256_000, vec![9]),
+    ] {
+        let (asked, _, lacks) = stated_at(&[3, 5, 9], operations, most);
+        assert_eq!(
+            (asked, lacks),
+            (checks, None),
+            "{operations} operations a second"
+        );
+    }
     assert_eq!(stated(&[3, 5, 9], most), (vec![9], vec![3, 5], None));
     assert_eq!(stated(&[3, 5], most), (vec![5], vec![3], None));
     assert_eq!(
@@ -830,17 +846,17 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     assert_eq!((checks, left), (vec![], vec![3]));
     let lacks = lacks.expect("no thread of one");
     assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
-    let ordinary = Config {
-        volume_iops: Some(16_000),
+    let least = Config {
+        volume_iops: Some(bound),
         volume_bytes_per_sec: Some(most),
         ..configured()
     };
     let entry = mapped(DeviceKind::Ebs);
-    let plan = Plan::starting(&ordinary, set(&[3, 5, 9]), Some(&entry)).expect("the rates plan");
+    let plan = Plan::starting(&least, set(&[3, 5, 9]), Some(&entry)).expect("the rates plan");
     assert_eq!(
         plan.body_checkers(),
         1,
-        "a volume of 16,000 stated operations asks its thread by its bytes"
+        "a volume at the bound asks its thread"
     );
     let unseated = plan.seated(set(&[3, 5, 9]), (&[], None), None);
     let unseated = unseated.expect("a seat with no check CPU");

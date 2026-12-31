@@ -944,8 +944,9 @@ each takes:
   recovery helpers and its store lane; an owner of a local `nvme` drive
   asks three permitted CPUs more, one for each of its body-check threads
   ([On a local NVMe device](#on-a-local-nvme-device)), and an owner of an
-  `ebs` volume with a stated rate above 2,980,000,000 bytes a second asks
-  one more ([Under a stated rate](#under-a-stated-rate));
+  `ebs` volume with stated rates above 2,980,000,000 bytes and of at least
+  64,000 operations a second asks one more
+  ([Under a stated rate](#under-a-stated-rate));
 - an attachment of the shard's volume, a Multi-Attach io2 volume that both
   hosts attach;
 - memory: an engine charge inside the engine budget; a start budget of
@@ -1450,14 +1451,18 @@ rate, on a second such volume, it was 703 in four and 1,253 in eight: eight fill
 the write slots, so the count of open writes decides. A put in eight that this
 count chose was not read. One run each, by builds that cut every large put alike.
 
-An owner whose file states more than 2,980,000,000 bytes a second checks the
-bodies of its uploads and of its hits on one thread beside its own, bound to
-a CPU on which it polls without rest (`AttachShape::body_checkers` in
+An owner whose file states more than 2,980,000,000 bytes and at least 64,000
+operations a second checks the bodies of its uploads and of its hits on one
+thread beside its own, bound to a CPU on which it polls without rest
+(`AttachShape::body_checkers` in
 `crates/kestrike/src/storage/device/shape.rs`). An owner's thread that checks
 each body itself was read to carry 2,980 MB of fills a second on a full
 volume, so a lower rate asks no thread. One thread checks 10,600 MB a second,
-and 4,194,304,000 bytes a second take 0.40 of it. Permit such an owner three
-CPUs: its own, one for recovery and one for the checks. The start takes the
+and 4,194,304,000 bytes a second take 0.40 of it. The thread
+holds its CPU at every load, so an owner whose file states fewer operations asks
+none, whatever bytes it states. It checks each body on its own thread, which is
+then its limit where large bodies fill the volume. Permit an owner that asks the
+thread three CPUs: its own, one for recovery and one for the checks. The start takes the
 thread's CPU in the host's table of owner budgets, as on `nvme`
 ([On a local NVMe device](#on-a-local-nvme-device)): one that no running
 owner polls on and no running owner's check file names. So owners of such

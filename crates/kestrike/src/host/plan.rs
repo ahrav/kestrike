@@ -1561,7 +1561,7 @@ impl Plan {
         let owners = mapped.map_or(1, owners_of);
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         let asked = mapped.map_or(0, |entry| {
-            AttachShape::body_checkers(entry.kind, config.volume_bytes_per_sec)
+            AttachShape::body_checkers(entry.kind, config.volume_iops, config.volume_bytes_per_sec)
         });
         let (recovery, checks) = checking(recovery, asked);
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
