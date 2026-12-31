@@ -523,10 +523,15 @@ const D: Tenure = Tenure { g: 3, a: 12 };
 #[test]
 fn a_page_is_handed_as_a_cause_by_its_fence_its_last_version_and_the_history_s_count() {
     use Stored::{Beside, Flag, NoFlag, Prefix, Torn};
-    type Versions = &'static [(Tenure, Stored)];
-    let both = [(1, C), (2, C)];
-    let rows: [(&str, u64, Versions, &[(u8, Tenure)]); 11] = [
-        ("past the cap", 85, &[(C, Flag)], &both),
+    type Row = (
+        &'static str,
+        u64,
+        &'static [(Tenure, Stored)],
+        &'static [(u8, Tenure)],
+    );
+    const BOTH: &[(u8, Tenure)] = &[(1, C), (2, C)];
+    let rows: [Row; 11] = [
+        ("past the cap", 85, &[(C, Flag)], BOTH),
         ("at the cap", 84, &[(C, Flag)], &[]),
         ("the first entry", 1, &[(C, Flag)], &[]),
         ("no flag", 85, &[(C, NoFlag)], &[]),
@@ -535,12 +540,12 @@ fn a_page_is_handed_as_a_cause_by_its_fence_its_last_version_and_the_history_s_c
         ("the earlier format", 85, &[(C, Prefix)], &[]),
         ("no flag behind it", 85, &[(C, Flag), (C, NoFlag)], &[]),
         ("no page behind it", 85, &[(C, Flag), (C, Torn)], &[]),
-        ("a later fence", 85, &[(C, Flag), (D, Flag)], &both),
+        ("a later fence", 85, &[(C, Flag), (D, Flag)], BOTH),
         (
             "a later fence, no flag",
             85,
             &[(C, Flag), (D, NoFlag)],
-            &both,
+            BOTH,
         ),
     ];
     for (what, count, versions, expected) in rows {
