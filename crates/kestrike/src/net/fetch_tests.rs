@@ -3795,6 +3795,8 @@ fn poll_sends_round_robin_from_its_cursor_across_marked_words() {
     slots.sort_unstable();
     assert_eq!(polled_slots(&mut client, 50, 50), slots[..50]);
     assert_eq!(polled_slots(&mut client, 50, 50), slots[50..100]);
+    // The CANCEL for the unsent GET in slot 129 shares its existing mark.
+    client.cancel(*ids.iter().find(|id| id.slot() == 129).unwrap());
     let behind = ids.iter().find(|id| id.slot() == 10).unwrap();
     client.cancel(*behind);
     let mut expected = slots[100..].to_vec();
@@ -3810,9 +3812,13 @@ fn poll_sends_round_robin_from_its_cursor_across_marked_words() {
     client.cancel(*refused);
     assert!(polled_slots(&mut client, 50, 0).is_empty());
     assert_eq!(
-        polled_slots(&mut client, 50, 50),
+        polled_slots(&mut client, 1, 1),
         [20],
         "a refused frame stays due"
+    );
+    assert!(
+        !client.core.marked(),
+        "the last send clears readiness even when it uses the whole poll budget"
     );
 }
 

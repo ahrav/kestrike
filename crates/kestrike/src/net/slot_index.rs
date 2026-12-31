@@ -381,11 +381,10 @@ pub(super) fn take_timer_scans() -> usize {
     TIMER_SCANS.with(|total| total.replace(0))
 }
 
-/// A set of request slots, one bit per slot, with a flag that is clear only while the set is empty.
+/// One bit per request slot, with a count of set bits so a poll recognizes an empty set in constant time.
 pub(super) struct Marks {
     words: Box<[Cell<u64>]>,
-    /// `any == false` guarantees an empty set; removing the last member leaves `any` true.
-    any: Cell<bool>,
+    count: Cell<u32>,
 }
 
 impl Marks {
@@ -396,23 +395,27 @@ impl Marks {
     pub(super) fn new(slots: u32) -> Self {
         Self {
             words: (0..slots.div_ceil(64)).map(|_| Cell::new(0)).collect(),
-            any: Cell::new(false),
+            count: Cell::new(0),
         }
     }
 
     #[inline]
     pub(super) fn set(&self, slot: u16) {
         let word = &self.words[usize::from(slot) / 64];
-        word.set(word.get() | 1 << (slot % 64));
-        self.any.set(true);
+        let (bits, bit) = (word.get(), 1 << (slot % 64));
+        word.set(bits | bit);
+        self.count
+            .set(self.count.get() + u32::from(bits & bit == 0));
     }
 
     #[inline]
     pub(super) fn remove(&self, slot: u16) -> bool {
         let word = &self.words[usize::from(slot) / 64];
         let (bits, bit) = (word.get(), 1 << (slot % 64));
+        let was_set = bits & bit != 0;
         word.set(bits & !bit);
-        bits & bit != 0
+        self.count.set(self.count.get() - u32::from(was_set));
+        was_set
     }
 
     pub(super) fn contains(&self, slot: u16) -> bool {
@@ -421,20 +424,20 @@ impl Marks {
 
     pub(super) fn clear(&self) {
         self.words.iter().for_each(|word| word.set(0));
-        self.any.set(false);
+        self.count.set(0);
     }
 
     pub(super) fn any(&self, member: impl FnMut(u32) -> bool) -> bool {
-        self.any.get() && Self::any_in(self.words.len(), |word| self.words[word].get(), member)
+        self.maybe_marked() && Self::any_in(self.words.len(), |word| self.words[word].get(), member)
     }
 
-    /// Whether this set may hold a member; false only while it is empty.
+    /// Whether this set holds a mark.
     #[inline]
     pub(super) fn maybe_marked(&self) -> bool {
-        self.any.get()
+        self.count.get() != 0
     }
 
-    /// Whether this set or `other` may hold a member; false only while both sets are empty.
+    /// Whether either set holds a mark.
     #[inline]
     pub(super) fn maybe_any(&self, other: &Marks) -> bool {
         self.maybe_marked() || other.maybe_marked()
@@ -452,14 +455,10 @@ impl Marks {
 
     #[inline]
     pub(super) fn next(&self, from: u32) -> Option<u32> {
-        if !self.any.get() {
+        if !self.maybe_marked() {
             return None;
         }
-        let found = Self::first(self.words.len(), from, |word| self.words[word].get());
-        if found.is_none() {
-            self.any.set(false);
-        }
-        found
+        Self::first(self.words.len(), from, |word| self.words[word].get())
     }
 
     pub(super) fn next_with(&self, other: &Marks, from: u32) -> Option<u32> {
@@ -467,14 +466,9 @@ impl Marks {
         if !self.maybe_any(other) {
             return None;
         }
-        let found = Self::first(self.words.len(), from, |word| {
+        Self::first(self.words.len(), from, |word| {
             self.words[word].get() | other.words[word].get()
-        });
-        if found.is_none() {
-            self.any.set(false);
-            other.any.set(false);
-        }
-        found
+        })
     }
 
     fn any_in(

@@ -21,7 +21,7 @@ use super::owner::OwnerConfig;
 use super::owner_tests::{PRINCIPALS, entries, key, payload};
 use super::put_tests::{Scene, request, scene, scene_with_client};
 use super::requests::{RequestId, RequestTable};
-use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+use super::rules::{Chain, Effect, MANIFEST, Rule, Selector, frames_of};
 use super::serve::ServeConfig;
 use super::serve::header;
 use super::session::{Admitted, Caps};
@@ -2053,18 +2053,21 @@ fn publish_beside_gets(batch: u32, b_put_send: u64, lag: u64) {
                 let _ = client.poll(now);
                 let (mut data_now, mut gets_now, mut first_now) = (0, 0, 0);
                 nets[0].borrow_mut().retain(1, |bytes| {
-                    let header = parse(crc, bytes, false).unwrap().header();
-                    match header.kind {
-                        Kind::Get => {
-                            first_now += u32::from(sent_gets.insert(header.request));
-                            gets_now += 1;
+                    assert!(!bytes.is_empty(), "each sent datagram carries a frame");
+                    for frame in frames_of(bytes) {
+                        let header = parse(crc, frame, false).unwrap().header();
+                        match header.kind {
+                            Kind::Get => {
+                                first_now += u32::from(sent_gets.insert(header.request));
+                                gets_now += 1;
+                            }
+                            Kind::PutData => {
+                                assert_eq!(header.index, data_sent, "fragments go out once, in order");
+                                data_sent += 1;
+                                data_now += 1;
+                            }
+                            _ => put_frames += 1,
                         }
-                        Kind::PutData => {
-                            assert_eq!(header.index, data_sent, "fragments go out once, in order");
-                            data_sent += 1;
-                            data_now += 1;
-                        }
-                        _ => put_frames += 1,
                     }
                     true
                 });
