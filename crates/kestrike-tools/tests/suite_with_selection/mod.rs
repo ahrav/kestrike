@@ -4437,12 +4437,12 @@ fn a_stop_signal_ends_the_tool_that_is_refused_a_second_open_of_its_output_pipe(
     planned.quiet_build();
     let text = "the suite prints a line that nobody reads\n".repeat(size);
     planned.step("tools").chunks.insert(0, out(text.clone()));
+    let duplicate = write
+        .try_clone()
+        .expect("the pipe's write end is duplicated");
     let mut started = case.start_after(&planned, Stdio::from(write), refuse_second_opens);
     let (streams, _) = case.stream_calls();
-    until(
-        || (unread(&output) == size).then_some(()),
-        "the pipe did not fill",
-    );
+    let held = refused_at(&output, duplicate);
     let at = until(
         || asleep(started.id(), 1).expect("the host shows the tool's system call"),
         "the tool does not sleep on its full pipe",
@@ -4456,7 +4456,7 @@ fn a_stop_signal_ends_the_tool_that_is_refused_a_second_open_of_its_output_pipe(
     );
     let err = rest(started.stderr.take().expect("standard error is a pipe"));
     assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
-    assert!(rest(output) == ahead + &text[..size - libc::PIPE_BUF]);
+    assert!(rest(output) == ahead + &text[..held - libc::PIPE_BUF]);
     assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
 }
 
