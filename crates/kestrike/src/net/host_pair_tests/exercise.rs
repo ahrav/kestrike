@@ -8548,11 +8548,31 @@ fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, ho
             panic!("{skipped}: the cycle is not met, and the host is held until its next boot");
         }
     }
-    let (status, out) = ran(binary, &["stop-proven", "--config", config]);
-    // A stop with no proof holds the host until its next boot, as in the orderly forms.
-    assert_eq!(status, Some(0), "stop-proven gave no proof: {out}");
-    let proof = opening_with(&out, "stop-proven").expect("stop-proven printed its proof");
+    let mut stop = || ran(binary, &["stop-proven", "--config", config]);
+    let proof =
+        proven_beside(&mut stop, &record, child).unwrap_or_else(|failed| panic!("{failed}"));
     eprintln!("observe: {proof}");
+}
+
+/// The one `stop-proven` of the owner's side of the form with no stop, which `stop` runs, and one
+/// read of the record behind its proof and ahead of the release, held against `child`, the child of
+/// the readiness line ([`none_served`]): a child that reached `Serving` between the look and the proof
+/// shows in this read alone. Gives the proof's line.
+///
+/// # Errors
+///
+/// The words of a stop with no proof, which holds the host until its next boot as in the orderly
+/// forms, and what the read behind the proof refused.
+fn proven_beside(
+    stop: &mut dyn FnMut() -> (Option<i32>, String),
+    record: &dyn Fn() -> Option<Vec<u8>>,
+    child: (&str, u64),
+) -> Result<String, String> {
+    let (status, out) = stop();
+    let proof = opening_with(&out, "stop-proven").filter(|_| status == Some(0));
+    let proof = proof.ok_or_else(|| format!("stop-proven gave no proof: {out}"))?;
+    none_served(record(), child).map_err(|held| format!("behind the proof: {held}"))?;
+    Ok(proof.to_owned())
 }
 
 /// The owner's side of the profile `owner-standby-takeover-unstopped` (the module's text states the
@@ -8647,6 +8667,47 @@ fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer
             "{held:?}"
         );
     }
+}
+
+/// Behind its proof the owner's side reads its record once more, against the child of the readiness
+/// line: a child that reached `Serving` between the look and the proof fails the case there, ahead of
+/// the release, which a case with no read behind the proof passes. A stop that ended otherwise than
+/// at 0 gives no proof, and no read.
+#[test]
+fn the_owner_that_runs_holds_behind_its_proof_that_no_later_child_served() {
+    let waits = "start volume=vol-0a incarnation=3 at_us=100 pid=41 started=9 command=owner run\n\
+                 end volume=vol-0a incarnation=3 at_us=900 exit=3 label=rerun\n\
+                 start volume=vol-0a incarnation=4 at_us=1900 pid=43 started=12 command=owner run\n";
+    let serves = format!("{waits}status volume=vol-0a incarnation=4 at_us=2000 phase=Serving\n");
+    let stopped = std::cell::Cell::new(None);
+    let record = || {
+        stopped
+            .get()
+            .map(|served| [waits, serves.as_str()][usize::from(served)].into())
+    };
+    let ended = |status, served| {
+        stopped.set(None);
+        let mut stop = || {
+            stopped.set(Some(served));
+            (
+                Some(status),
+                "stop-proven unit=u incarnation=4\n".to_owned(),
+            )
+        };
+        proven_beside(&mut stop, &record, ("vol-0a", 3))
+    };
+    assert_eq!(
+        ended(0, false),
+        Ok("stop-proven unit=u incarnation=4".to_owned())
+    );
+    let later = "behind the proof: a later child of this host served behind the nomination: \
+                 incarnation 4";
+    assert_eq!(ended(0, true), Err(later.to_owned()));
+    let unproven = ended(1, false).expect_err("a stop at status 1");
+    assert!(
+        unproven.starts_with("stop-proven gave no proof"),
+        "{unproven}"
+    );
 }
 
 /// The owner's side of the form with no stop holds its own child's end by the record alone:
