@@ -4069,7 +4069,11 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
     }
 }
 
-/// The opening of the one request, over the simulated owner's link with no session open. A CHALLENGE
+/// The opening of the one request, over the simulated owner's link with no session open. `asked_alone`
+/// opens a session of its own and reads key 0 as a hit behind it, and over a link that loses every
+/// datagram it ends silent with its session failed: a probe that opened no session, or sent no GET
+/// behind one, fails the first row, and one that took a link with no answer for an opened session
+/// the second. A CHALLENGE
 /// that comes behind the client's last HELLO still opens the session inside the limit, and the GET
 /// behind it is a hit: a probe that left its opening at the first `Failed`, which the client reads once
 /// its HELLOs are spent, takes that owner for a silent one.
@@ -4090,6 +4094,9 @@ fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_o
         });
         ended.expect("the body ran")
     };
+    assert_eq!(ended(vec![]), ("hit", None, "opened"));
+    let lost = Rule::new(Selector::Any, Effect::Drop);
+    assert_eq!(ended(vec![lost]), ("silent", None, "failed"));
     let late = Rule::new(Selector::Kind(Kind::Challenge), Effect::Delay(300));
     assert_eq!(ended(vec![late]), ("hit", None, "opened"));
 }
