@@ -852,17 +852,7 @@ mod on_files {
     fn lines_refuses_a_samples_path_under_the_second_name_of_a_raw_case() {
         let (scratch, paths) = planted("raw-pair-pending");
         let record = scratch.0.join("record.json");
-        let run = |paths: &[PathBuf; 3], record: Option<&Path>| {
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let outcome = decided("linux", "aarch64", &lines(paths, record));
-            let status = ran(outcome, written, &mut err);
-            let err = String::from_utf8(err).expect("the sentences are UTF-8");
-            (status, out, err)
-        };
+        let run = |paths: &[PathBuf; 3], record: Option<&Path>| stated_run(paths, &[], record);
         let refused = |path: &Path| {
             format!(
                 "measure-raw-pair: {path:?}: the path's file name ends in .pending, the name of the file of a \
@@ -1403,8 +1393,9 @@ mod on_files {
         }
         let stated = "line 2: is a failed page line with a state, and the call names the file as the first \
                       unit's form, whose failed page lines hold none";
-        let unpaged = "line 2: holds no page line at its first part, and the call names the file as the \
-                       first unit's form, which holds both readings of the statistics page at every part";
+        let unpaged = "line 2: holds no page line behind its header, where the open reading of its first \
+                       part stands, and the call names the file as the first unit's form, which holds both \
+                       readings of the statistics page at every part";
         for (text, reason) in [(&quiet, stated), (&plain, unpaged)] {
             let sentence = format!("measure-raw-pair: {path:?}: {reason}\n");
             for words in [&form[..], &both[..]] {
@@ -1424,17 +1415,11 @@ mod on_files {
         let (scratch, mut paths) = planted("raw-pair-bare");
         paths[2] = scratch.0.join("lossy.samples");
         fs::write(&paths[2], lost(|line| line.contains("\"hit\",0,"))).unwrap();
-        let (mut out, mut err) = (String::new(), Vec::new());
-        let written = |text: &str| {
-            out.push_str(text);
-            Ok(())
-        };
-        let outcome = decided("linux", "aarch64", &lines(&paths, None));
-        assert_eq!(ran(outcome, written, &mut err), 0);
+        let (status, out, err) = stated_run(&paths, &[], None);
+        assert_eq!(status, 0);
         let printed = printed();
         let kept: Vec<&str> = printed.lines().skip(3).collect();
         assert_eq!(out.lines().collect::<Vec<_>>(), kept);
-        let err = String::from_utf8(err).expect("UTF-8");
         let sentences: Vec<&str> = err.lines().collect();
         let bare = "no line: class 0 holds 472 counting read rows on the volume and 0 counting hit rows on the \
                     wire; 0 of the volume's 2211 read rows and 472 of the wire's 2211 hit rows ended \
@@ -1982,7 +1967,7 @@ mod on_files {
         fs::write(&deep[0], sixteen).unwrap();
         fs::write(&deep[2], samples_at(Which::Wire, 3, (16, 1))).unwrap();
         let volume = samples_at(Which::Volume, 3, (16, 1));
-        fs::write(&deep[1], paged(&stated(volume.clone(), 65_536, 4))).unwrap();
+        put(&deep[1], &paged(&stated(volume.clone(), 65_536, 4)));
         let mut above = deep.clone();
         above[1] = scratch.0.join("above-volume.samples");
         fs::write(&above[1], stated(volume, 49_152, 5)).unwrap();
@@ -2039,7 +2024,7 @@ mod on_files {
             let names = ["span.json", "span-volume.samples", "span-wire.samples"];
             let paths = names.map(|name| scratch.0.join(format!("{gib}-{name}")));
             fs::write(&paths[0], text).unwrap();
-            fs::write(&paths[1], paged(&renamed(Which::Volume))).unwrap();
+            put(&paths[1], &paged(&renamed(Which::Volume)));
             fs::write(&paths[2], renamed(Which::Wire)).unwrap();
             paths
         };
@@ -2085,8 +2070,9 @@ mod on_files {
             assert!(absent(&record), "no record for a refused file");
         }
         // The file that is taken stands for a run of record, with both readings at every part.
-        let taken = held(63);
-        fs::write(&taken[1], paged(&held_open(Which::Volume, 4, 63))).unwrap();
+        let mut taken = paths.clone();
+        taken[1] = scratch.0.join("held-63-volume.samples");
+        put(&taken[1], &paged(&held_open(Which::Volume, 4, 63)));
         let (status, out, _) = recorded_run(&taken, &record);
         assert_eq!(
             (status, out.lines().count()),

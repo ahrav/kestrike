@@ -3749,7 +3749,7 @@ fn the_words_of_a_failed_line_change_no_admission() {
 /// form, here the open part's close reading at line 3,005, the file's second failed line. In a file of the
 /// older form a row that is malformed, at line 4, and a failed line with a member more are refused as in
 /// any file. A file with no page line and a file whose every reading returned a page hold no failed line:
-/// the second reads the same in both forms, and neither is of the first unit's form.
+/// the second reads the same in both forms, and the reader takes neither as the first unit's form.
 #[test]
 fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
     let plain = samples(Which::Volume, 3);
@@ -3901,8 +3901,9 @@ fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order()
 /// no other file: a failed page line that holds a `state` is refused at its line, the open reading of
 /// the open part at line 2 in one file and the sixth reading alone, behind five that returned a page, in
 /// another, which reads with no name; and a file with no page line is refused at the line behind its
-/// header. A line 2 that is no JSON value keeps its own fault under the name, with whole page lines behind
-/// it: the reader says of no such line that the file holds no page line.
+/// header, in the words of what the reader read there, and so is the file that lacks the open reading of
+/// its open part alone. A line 2 that is no JSON value keeps its own fault under the name, with whole page
+/// lines behind it: the reader says of no such line that the file holds no page line.
 ///
 /// The case rejects a reader that takes the call's name for nothing: it would keep the page values of the
 /// first file and take the files with a state and the one with no page line. It rejects as well a reader
@@ -3948,10 +3949,15 @@ fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_r
         (bare.line, bare.reason.as_str()),
         (
             2,
-            "holds no page line at its first part, and the call names the file as the first unit's form, \
-             which holds both readings of the statistics page at every part"
+            "holds no page line behind its header, where the open reading of its first part stands, and \
+             the call names the file as the first unit's form, which holds both readings of the \
+             statistics page at every part"
         )
     );
+    // The file that lacks its open part's open reading alone: its lines 2 to 4. The close reading of
+    // that part and each later reading stand, and the reader says what it read at line 2.
+    let opened = read_named(&without(&held, 2..=4)).expect_err("no open reading stands at line 2");
+    assert_eq!((opened.line, opened.reason), (bare.line, bare.reason));
     // A state on a later reading alone: the sixth reading failed with its state, behind five readings
     // that returned a page.
     let status = "the page command completed with the status word 0x0004";

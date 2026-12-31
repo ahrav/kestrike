@@ -318,7 +318,8 @@ That form is the first unit's form of a volume's file, and a file of it gives pi
 knows the form from the file where a failed page line holds no state, and from the call where every page
 read returned: --page-lines first-unit-form, which an order takes from the build record of the volume
 case, names the volume's file as that form. Beside that word lines refuses, with exit 1, a failed page
-line that holds a state and a file whose first part holds no page line, and another value of the flag is
+line that holds a state and a file with no page line behind its header, where the open reading of its
+first part stands, and another value of the flag is
 a usage fault. For a file of that form lines prints no line and creates no record, with exit 1 and one
 sentence on standard error that names the file, unless the call states --purpose pilot; another value of
 that flag is a usage fault. A run of record holds both readings of the statistics page at every part, so

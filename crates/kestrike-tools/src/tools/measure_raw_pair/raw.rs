@@ -110,7 +110,8 @@
 //!   keeps one fact, in [`Raw::open_unread`]: whether that reading is a failed line. That form is the first
 //!   unit's, and a file of it whose every reading returned a page holds no line that shows it. A call that
 //!   names the volume's file as that form says so through [`Opened::named_first_unit`]: the reader then
-//!   refuses a failed line with a `state` and a file whose first part holds no page line, and states each
+//!   refuses a failed line with a `state` and a file with no page line behind its header, where the open
+//!   reading of its first part stands, and states each
 //!   reading of a
 //!   file with no failed line as [`NAMED`], with no look. [`Raw::first_unit`] says that a file is of that
 //!   form, by its own failed lines or by the call. A file that holds
@@ -1279,8 +1280,7 @@ impl<R: BufRead> Opened<R> {
     ///
     /// A schedule of another workload or seed than the header names, and a header whose `tape_sha256` is not the
     /// digest of the schedule's tape, each at line 1 and ahead of every part; a volume's file that the call
-    /// names as the first unit's form and whose first part holds no page line, at the line behind its
-    /// header, where a
+    /// names as the first unit's form and that holds no page line behind its header, at that line, where a
     /// line that is no JSON value keeps its own fault, and a wire's file so named at its line 1; and the
     /// first line
     /// that breaks the file's form or differs from the schedule, as the module's text states.
@@ -1319,7 +1319,7 @@ impl<R: BufRead> Opened<R> {
                 self.lines.value()?;
             }
             return Err(self.lines.refused(
-                "holds no page line at its first part, and the call names the file as the first unit's form, which holds both readings of the statistics page at every part",
+                "holds no page line behind its header, where the open reading of its first part stands, and the call names the file as the first unit's form, which holds both readings of the statistics page at every part",
             ));
         }
         let first = self.part(open, (Follows::Open, 0), (None, paged), (schedule, cap))?;
