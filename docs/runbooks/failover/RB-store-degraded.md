@@ -581,7 +581,10 @@
   the format-1 pages first. Such a start asks the table the reads of every unfenced page in each pass, offers
   every page it read again where a write of the pass before answered, and one page where none did. A pass kept
   from writing by a page neither fenced nor read in it, whether or not it carried that page, does not narrow
-  the limit.
+  the limit. Over such a shard the fence also tests its 600 s behind each pass with no refusal while it reads
+  every unfenced page, the pass that fences the shard's last format-1 page among them: where they have passed,
+  the start ends refused with a page unfenced, with the same entry as behind a refusal, `coverage` or
+  `unresolved-page`.
   The next start fences
   every page again. So a start ends once the table admits it a page inside each 30 s and the shard's pages
   inside 600 s, and it ends inside 30 s at two

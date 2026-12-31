@@ -2376,10 +2376,12 @@ passed since its first (`FENCE_LIMIT_US`). So beside a writer that commits
 a page inside every pass, a fence of one page ends refused 30 s behind
 its first pass, and a fence of 1,024 pages that still fences a page
 inside each 30 s ends refused 600 s behind its first. A pass that held no
-page is
+page, outside the reading of every unfenced page, is
 followed by the next whatever the time, within the fence's count of store
 calls, which is four passes over every page at two calls for each sixteen
-pages (`fence_calls`). A store class with no clock has that count alone:
+pages (`fence_calls`). Behind a pass under that reading with no held
+page, the pass that ends the reading among them, the fence tests its
+600 s first, as above, and ends refused where they have passed. A store class with no clock has that count alone:
 there a read that returned no value and a write refused on its version
 condition spend it, four passes for one page of a shard of up to sixteen
 pages, and a throttled write ends the fence. So a fence that the table admits a page inside
