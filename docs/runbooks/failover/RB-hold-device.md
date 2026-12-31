@@ -1585,8 +1585,8 @@ release held behind one, and a start or an incarnation that unwound print a line
   `the next start goes on`, ask for no reboot.
   Where a later run's line ends `the next start reads the mark again`, ask for none on the strength of the
   earlier line; the start behind it reads the mark again, and its line decides, taken by its form.
-  Where a later start of the unit prints no line that names `cell-unstopped` and reaches serving, the entry
-  was gone, and no reboot is asked.
+  Where a later start of the unit prints no line that names `cell-unstopped` and reaches serving, no entry
+  of this boot stood at either name, and no reboot is asked.
 
   Ask `{escalation_owner}` for the reboot by that word, with the host, the volume and the line: a reboot of the
   instance, which keeps the host's local disks and its attachments, by a platform reset and no kexec. A kexec

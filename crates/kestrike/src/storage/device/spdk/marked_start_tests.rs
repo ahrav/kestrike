@@ -662,13 +662,14 @@ const UNLIFTED: &str = "cell-unstopped held this boot's id, and the proof of a q
 
 /// A removal that fails behind the proofs ends the start with a line that says what the mark's name held: by
 /// then another file can stand at that name. The line names the proofs that passed, carries the removal's
-/// refusal and the files that stay in the pool, and asks for the reboot. The rows: one function beside a file
-/// that stays, two functions beside none, and one function whose mark a writer rewrites in place, which the
-/// removal's second read refuses.
+/// refusal and the files that stay in the pool, and asks for the reboot. The rows: one function and then two,
+/// each beside a file that stays in the pool, and one function beside none whose mark a writer rewrites in
+/// place, which the removal's second read refuses. A line that drops the pool's files where a network function
+/// is recorded fails the second row.
 #[test]
 fn a_removal_that_fails_behind_the_proofs_ends_the_start_with_what_the_mark_s_name_held() {
     for row in 0..3 {
-        let (stays, each, rewritten) = (row == 0, row == 1, row == 2);
+        let (stays, each, rewritten) = (row < 2, row == 1, row == 2);
         let place = Place::new("0000:c9:0e.0");
         let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
         place.killed();
