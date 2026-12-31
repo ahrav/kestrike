@@ -2839,6 +2839,65 @@ fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_tabl
     }
 }
 
+/// Three ends of `nominate` at status 1 behind a configuration it accepted and an assignment that
+/// verifies, each by its one line, with no report, none of the three lines of a run that reaches the
+/// nomination and no watermark log of one. OWN-HOST-ALONE: under a configuration whose own host line and
+/// `attachment` name another instance than the assignment's, the word ends by name with no table opened;
+/// one that named whatever instance the configuration lists goes on to the table. A table whose open is
+/// refused ends the word with the open's words, behind that one open and no request; a word that wrote
+/// its three lines ahead of the open prints them here. And a state directory with no mappings file ends
+/// the word with the mappings' refusal and no table opened; a word that took an unread file for mappings
+/// that map no volume names the volume instead.
+#[test]
+fn nominate_ends_at_status_1_by_name_for_another_listed_instance_a_shut_table_and_absent_mappings()
+{
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-short", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let words = ["nominate", "--config", config];
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: nominate: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    let log = state.join("nominate-watermark");
+    const OTHER: &str = "i-0fedcba9876543210";
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let listed = text.replace(INSTANCE, OTHER);
+    assert_eq!(
+        listed.matches(OTHER).count(),
+        2,
+        "the attachment and the own host line"
+    );
+    std::fs::write(&path, listed).expect("the configuration");
+    let (opens, calls) = (table.opens(), table.calls());
+    let another =
+        "the assignment names another instance than the configuration lists for its own host";
+    assert_eq!(nominate(&words), failed(another));
+    assert_eq!((table.opens(), table.calls()), (opens, calls));
+    std::fs::write(&path, text).expect("the configuration");
+    table.set_away(false, true);
+    assert_eq!(nominate(&words), failed(SHUT));
+    assert_eq!((table.opens(), table.calls()), (opens + 1, calls));
+    table.set_away(false, false);
+    std::fs::remove_file(kestrike::bind::mappings_path(&state)).expect("the mappings' removal");
+    let absent =
+        "the mappings: Io(Os { code: 2, kind: NotFound, message: \"No such file or directory\" })";
+    assert_eq!(nominate(&words), failed(absent));
+    assert_eq!((table.opens(), table.calls()), (opens + 1, calls));
+    assert!(!log.exists(), "{}", log.display());
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// A standard error that takes `self.0` writes whole and refuses each write behind them, and whose flush
 /// fails where `self.1` is set, as a closed pipe's and a full disk's do.
 struct Closing(usize, bool);

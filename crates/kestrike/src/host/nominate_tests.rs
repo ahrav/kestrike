@@ -4,6 +4,7 @@
 //! writes beside an owner that serves, which withdraws.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use super::{Beside, Standby, Unnominated, nominate};
 use crate::bind::supervise::WITNESS_US;
@@ -12,9 +13,11 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
+use crate::failover::fresh::tests::registrant;
 use crate::failover::identity::{Incarnation, Key as ReservationKey};
 use crate::failover::poll::{self, Reads, Verdict};
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{Host, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{
     host as owner_host, own, shard_now, shard_record, store, volume_id, volume_record_of,
@@ -23,11 +26,16 @@ use crate::failover::retire::Target;
 use crate::failover::standbys::tests::listing;
 use crate::failover::standbys::{Census, Entry, Refusal, Zone};
 use crate::failover::takeover::tests::{
-    c_host, d_host, fence_page_zero, holder_of, instance_of, successor_record, volume_now,
+    c_host, d_host, fence_page_zero, fence_page_zero_of, holder_of, instance_of, successor_record,
+    taken, volume_now,
 };
+use crate::host::fencer_tests::{commands, shared_table};
+use crate::host::recover::Role;
+use crate::host::standby_tests::stood_with_no_handle_within;
+use crate::host::{Exit, Rerun, role};
 use crate::storage::gate_fixture::{bounds_of, limits};
-use crate::storage::store::sim::{MemLog, Point, Recorder, Request, Shared, hooked};
-use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::{client, shard};
 
 /// The zone whose census a lab cell's nomination writes, written out: zone 1. The cases read and write
@@ -92,18 +100,24 @@ fn standby(bounds: &Bounds) -> Standby<'_> {
 }
 
 /// D's own enrollment over `over`, as its wait makes it once the records show its attach: under its own
-/// gate, through a client of its own, with the local record of the key its attach gives.
-fn enroll<S: Store>(over: S, bounds: &Bounds) {
+/// gate, through a client of its own, with the local record of the key its attach gives. Returns that
+/// local record, as D's state directory holds it behind the enrollment.
+fn enroll<S: Store>(over: S, bounds: &Bounds) -> LocalRecord {
     let gate = StandbyGate::qualified();
     let holder = holder_of(d_host());
+    let kept = RefCell::new(None);
     let persist = |key: ReservationKey| {
         let signed = key.incarnation().get() == SIGNED;
         let record = successor_record(d_host(), key.encode(), 0x5d);
-        signed.then_some(record).ok_or(AdmissionError::Key)
+        let record = signed.then_some(record).ok_or(AdmissionError::Key)?;
+        kept.replace(Some(record.clone()));
+        Ok(record)
     };
     let mut own = Client::open(over, MemLog::default()).unwrap();
     enroll_standby(&gate, shard(), &holder, bounds, &mut own, persist)
         .expect("the standby enrolls the pair of its recorded attach");
+    kept.into_inner()
+        .expect("the enrollment persisted a record")
 }
 
 /// The `(g, owner, E)` of the cases' owner at `attempts`, from the fixture's generation.
@@ -164,8 +178,9 @@ impl<S: Store> Store for Behind<'_, S> {
 }
 
 /// What a nomination did beside its store: the witnesses it wrote, the clock's reading at each listing
-/// it asked for and at that listing's return, how often it waited, and how often it looked for the
-/// service.
+/// it asked for and at that listing's return, how often it waited, how often it looked for the
+/// service, the local record the fixture's standby persisted at its enrollment, and the clock's reading
+/// at the nomination's end.
 #[derive(Debug, Default)]
 struct Beheld {
     witnesses: Vec<Revalidated>,
@@ -173,6 +188,8 @@ struct Beheld {
     returned_us: Vec<u64>,
     waits: usize,
     looks: usize,
+    local: Option<LocalRecord>,
+    ended_us: u64,
 }
 
 /// One nomination of D over `over`, a store that reaches `store`, with a standby that enrolls at the
@@ -196,9 +213,35 @@ fn nominated_taking<S: Store>(
     store: &Shared,
     over: S,
     traced: Option<&Recorder>,
-    mut at: impl FnMut(&'static str),
+    at: impl FnMut(&'static str),
     took: (u64, u64),
 ) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
+    nominated_failing(store, over, traced, at, took, None)
+}
+
+/// [`nominated_taking`] with one call of one callback that fails. `fails` names the callback, `clock`,
+/// `wait`, `listing` or `witness`, and the count of its calls that pass ahead of the one that fails: the
+/// clock gives no reading, the wait and the witness's write give an error, and the listing is not
+/// stated. The call that fails does nothing else: no time passes in it, the fixture's standby does not
+/// enroll in it, and it is counted among no waits, listings or witnesses. Each later call passes.
+/// Under the name `former` no call fails: the listing that so many listings precede names the former
+/// owner's instance beside the standby's, and every other listing the standby's alone. Under the name
+/// `empty` no call fails either: that listing names no instance.
+fn nominated_failing<S: Store>(
+    store: &Shared,
+    over: S,
+    traced: Option<&Recorder>,
+    mut at: impl FnMut(&'static str),
+    took: (u64, u64),
+    fails: Option<(&'static str, usize)>,
+) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
+    let called = Cell::new(0_usize);
+    let fail = |callback: &'static str| {
+        let counted =
+            |(failing, ahead)| failing == callback && called.replace(called.get() + 1) == ahead;
+        fails.is_some_and(counted)
+    };
+    let failed = || std::io::Error::other("the fixture fails this call");
     let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
     let (now, ended) = (Cell::new(START_US), Cell::new(false));
     let wrote = || {
@@ -219,28 +262,43 @@ fn nominated_taking<S: Store>(
         &mut reconciler,
         &standby(&bounds),
         Beside {
-            now_us: &mut || Some(now.get()),
+            now_us: &mut || (!fail("clock")).then(|| now.get()),
             pause: &mut || {
+                if fail("wait") {
+                    return Err(failed());
+                }
                 now.set(now.get() + WAIT_US);
                 beheld.borrow_mut().waits += 1;
                 (*at.borrow_mut())("wait");
                 if !enrolled.replace(true) && volume_now(store).enrolled(d_host()).is_none() {
-                    match traced {
+                    let local = match traced {
                         Some(traced) => enroll(traced.clone(), &bounds),
                         None => enroll(store.clone(), &bounds),
-                    }
+                    };
+                    beheld.borrow_mut().local = Some(local);
                     (*at.borrow_mut())("enrolled");
                 }
                 Ok(())
             },
             listed: &mut || {
+                if fail("listing") {
+                    return Err(crate::failover::attachments::Unlisted);
+                }
+                let (none, both) = (fail("empty"), fail("former"));
                 beheld.borrow_mut().listed_us.push(now.get());
                 (*at.borrow_mut())("listing");
                 now.set(now.get() + took.0);
                 beheld.borrow_mut().returned_us.push(now.get());
-                Ok(vec![instance_of(d_host()).as_str().to_owned()])
+                let own = (!none).then(d_host);
+                let rows = own.into_iter().chain(both.then(owner_host));
+                Ok(rows
+                    .map(|host| instance_of(host).as_str().to_owned())
+                    .collect())
             },
             witness: &mut |witness| {
+                if fail("witness") {
+                    return Err(failed());
+                }
                 if let Some(traced) = traced {
                     traced.device("witness");
                 }
@@ -256,7 +314,9 @@ fn nominated_taking<S: Store>(
             },
         },
     );
-    (ended, beheld.into_inner())
+    let mut beheld = beheld.into_inner();
+    beheld.ended_us = now.get();
+    (ended, beheld)
 }
 
 /// The writes of `traced`, in order.
@@ -343,6 +403,58 @@ fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead
     assert_eq!(marked, Some((0, instance_of(owner_host()))));
 }
 
+/// The two halves of a lab takeover over one store and one clock. A nomination runs to its mark. The
+/// standby's arm then runs for D over the records it left, with the local record that D's enrollment
+/// persisted, on the clock as the nomination left it, and with a connect that finds no handle, as a
+/// standby's does that waits at its controller's proven stop. The nomination's witness has expired on
+/// that clock, so the fence's mark starts the takeover. The arm writes once, the compare-and-swap of the
+/// shard's record, which names D owner at `E = 5` with no standby; its connect refuses, so the run ends
+/// `Rerun(Takeover)` with no device command, the former owner's registration still the reservation's one
+/// holder; and the next start reads the role `Restart`. The arm's wait is asked to stop in its third view
+/// period, behind the one in which the mark starts the takeover: over a nomination whose records the
+/// takeover refuses the arm starts nothing, ends `Stopped` with no write, and the case fails at its
+/// assertion of the arm's end. So fails a nomination that left the owner's entry ended with no mark, one
+/// that designated for another target than the shard's record holds, and one whose attach record the
+/// standby's own record does not answer. The case shows that the two simulated halves agree, and nothing
+/// of a device.
+#[test]
+fn the_standby_s_arm_takes_over_on_the_records_a_nomination_left_and_reruns_with_no_handle() {
+    let store = served();
+    let (ended, beheld) = nominated(&store, store.clone(), None, |_| {});
+    let witness = ended.ok().flatten().expect("the nomination's witness");
+    let local = beheld.local.expect("the record D's enrollment persisted");
+    let now = Cell::new(beheld.ended_us);
+    assert!(witness.until_us < now.get(), "the witness has expired");
+    let registry = shared_table(vec![registrant(owner_pair(), 1, true)]);
+    let before = shard_now(&store);
+    let (exit, tenure, device, wrote) =
+        stood_with_no_handle_within(&store, (d_host(), local), &registry, &now, witness, 3);
+    assert_eq!(
+        exit,
+        Some(Exit::Rerun(Rerun::Takeover)),
+        "the arm took over"
+    );
+    assert_eq!((tenure, device), (None, "refused"));
+    assert!(commands(&registry).is_empty(), "no device command");
+    assert_eq!(wrote, [Key::Shard(shard())], "the one compare-and-swap");
+    let after = shard_now(&store);
+    assert_eq!(after, taken(&before, d_host()));
+    assert_eq!(
+        (after.owner, after.attempts, after.standby),
+        (d_host(), ATTEMPTS + 1, None)
+    );
+    let holders = registry.borrow().entries.clone();
+    let holders: Vec<_> = holders.iter().filter(|entry| entry.holder).collect();
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    assert_eq!(
+        holders[0].pair,
+        owner_pair(),
+        "the former owner's pair holds"
+    );
+    let next = role(&mut client(&store), shard(), &holder_of(d_host()));
+    assert_eq!(next, Ok(Role::Restart));
+}
+
 /// A target that moves under the reservation is retried from a new read: the owner's `E` rises from 4 to
 /// 5 behind the nomination's read of the target, at the reservation's read of the census, so the
 /// reservation finds another `(g, owner, E)` than the one it was given. The nomination reads the record
@@ -367,6 +479,113 @@ fn a_stale_target_is_retried_from_a_new_read() {
     };
     assert_eq!(slot(&store), Some(named));
     assert_eq!(shard_now(&store).standby, Some(d_host()));
+}
+
+/// A store over `inner` that runs `then` once, at the request of `at.2`'s kind on the key `at.0` that
+/// `at.1` further such requests on that key precede: ahead of a write, behind a write's reply or behind
+/// a read's.
+struct Counted {
+    inner: Shared,
+    at: (Key, usize, Point),
+    then: Option<Box<dyn FnOnce()>>,
+}
+
+impl Counted {
+    fn run(&mut self, key: &Key, point: Point) {
+        if (*key, point) != (self.at.0, self.at.2) {
+            return;
+        }
+        match self.at.1.checked_sub(1) {
+            Some(left) => self.at.1 = left,
+            None => {
+                if let Some(then) = self.then.take() {
+                    then();
+                }
+            }
+        }
+    }
+}
+
+impl Store for Counted {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        let read = self.inner.read(key);
+        self.run(key, Point::AfterRead);
+        read
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.run(key, Point::BeforeWrite);
+        let outcome = self.inner.write(key, write);
+        self.run(key, Point::AfterWrite);
+        outcome
+    }
+}
+
+/// STALE-RETRIES at the designation and at the second read of the target. The owner's `E` rises from 4 to
+/// 5 at one of three places: behind the census slot's write, so the designation finds another target
+/// than its slot's; ahead of the designation's write, the nomination's second write of the shard's record,
+/// so that write loses its version condition; and behind the designation's write, ahead of the second
+/// read of the target. In each the nomination starts again at the read of the target, and writes one
+/// witness, which names `E = 5`, as the census slot does. A nomination that ended at the designation's
+/// refusal fails the first two rows, and one that read the target once writes its witness for `E = 4` in
+/// the third, a target the shard's record no longer holds.
+#[test]
+fn a_target_that_moves_at_the_designation_is_retried_and_the_one_witness_names_the_new_target() {
+    let record = Key::Shard(shard());
+    let rows = [
+        (
+            "behind the slot's write",
+            (Key::Standbys(ZONE), 0, Point::AfterWrite),
+        ),
+        (
+            "ahead of the designation's write",
+            (record, 1, Point::BeforeWrite),
+        ),
+        (
+            "behind the designation's write",
+            (record, 1, Point::AfterWrite),
+        ),
+    ];
+    let named = Entry {
+        target: target(ATTEMPTS + 1),
+        host: d_host(),
+    };
+    let mut wrong = Vec::new();
+    for (row, at) in rows {
+        let store = served();
+        let moved = store.clone();
+        let bump = move || {
+            let mut owner = client(&moved);
+            let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            owner.bump(&read).expect("the owner's next attempt");
+        };
+        let over = Counted {
+            inner: store.clone(),
+            at,
+            then: Some(Box::new(bump)),
+        };
+        let (ended, beheld) = nominated(&store, over, None, |_| {});
+        let held = ended.as_ref().ok() == Some(&Some(witness(ATTEMPTS + 1)))
+            && beheld.witnesses == [witness(ATTEMPTS + 1)]
+            && slot(&store) == Some(named)
+            && shard_now(&store).standby == Some(d_host());
+        if !held {
+            let stands = (slot(&store), shard_now(&store).standby);
+            wrong.push((row, format!("{ended:?}"), beheld.witnesses, stands));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, end, witnesses, (slot, standby)): {wrong:#?}"
+    );
 }
 
 /// STALE-RETRIES inside the fence. At the 450th wait behind the end of the owner's entry, in the second
@@ -459,6 +678,77 @@ fn the_second_listing_of_the_mark_is_asked_a_settle_time_behind_the_first_s_retu
         let apart = beheld.listed_us[second] - beheld.returned_us[first];
         assert_eq!(apart, 300_000_000, "the listings {first} and {second}");
     }
+    assert!(volume_now(&store).deposed(owner_host()).is_some());
+}
+
+/// FENCE-STATED: each of the mark's three samples of the listing is stated anew, the two that stand a
+/// settle time apart and the newest. Three rows put the former owner's instance into one sample alone:
+/// the first listing of the mark, the second, and the newest, with the standby's instance alone in every
+/// other listing, the end's among them. Each ends with the fence's refusal: the owner's entry stands
+/// ended with no mark, and no service is looked for. The newest listing is asked for in the third row
+/// alone, since the mark's step refuses over the two samples ahead of it. A
+/// nomination that stated a listing once and used its rows again for a later sample, the end's for the
+/// first, the first's for the second or the second's for the newest, writes the mark in the row whose
+/// one sample it never read.
+#[test]
+fn the_former_instance_in_one_sample_of_the_mark_s_listings_ends_the_nomination_with_no_mark() {
+    let rows = [
+        ("the first listing of the mark", 1, 3),
+        ("the second listing of the mark", 2, 3),
+        ("the mark's newest listing", 3, 4),
+    ];
+    let mut wrong = Vec::new();
+    for (row, call, asked) in rows {
+        let store = served();
+        let former = Some(("former", call));
+        let (ended, beheld) =
+            nominated_failing(&store, store.clone(), None, |_| {}, (0, 0), former);
+        let refused = ReconcileError::Conflict;
+        let held = matches!(&ended, Err(Unnominated::Fence(fence)) if *fence == refused)
+            && volume_now(&store).ended(owner_host())
+            && volume_now(&store).deposed(owner_host()).is_none()
+            && (beheld.listed_us.len(), beheld.looks) == (asked, 0);
+        if !held {
+            let marked = volume_now(&store).deposed(owner_host());
+            wrong.push((row, format!("{ended:?}"), marked, beheld));
+        }
+    }
+    assert!(wrong.is_empty(), "(row, end, mark, beside): {wrong:#?}");
+}
+
+/// FENCE-STATED: the end of the owner's entry is asked over a listing that names both instances of the
+/// pair, the owner's added to the caller's statement, so the end is refused over a statement in which
+/// the standby's instance does not stand. The fixture's listing names no instance at its first call, the
+/// end's, and the standby's instance at every later one. The end is refused over the first listing with
+/// no write, and the nomination starts again at the read of the target: it writes a second witness, at
+/// the first one's expiry, and the owner's entry is live when each of the two is written. It then ends
+/// the entry over its second listing and marks it. A nomination that asked the end over its caller's
+/// statement alone ends the owner's entry over the listing that names no instance, behind one witness:
+/// the owner stands down for a standby that no listing showed.
+#[test]
+fn an_end_over_a_listing_with_no_standby_is_refused_and_the_nomination_starts_again() {
+    let store = served();
+    let live = RefCell::new(Vec::new());
+    let at = |point: &'static str| {
+        if point == "witness" {
+            let ended = volume_now(&store).ended(owner_host());
+            live.borrow_mut().push(!ended);
+        }
+    };
+    let empty = Some(("empty", 0));
+    let (ended, beheld) = nominated_failing(&store, store.clone(), None, at, (0, 0), empty);
+    let second = Revalidated {
+        until_us: 9_001_000,
+        ..witness(ATTEMPTS)
+    };
+    assert_eq!(
+        (beheld.witnesses.as_slice(), live.into_inner().as_slice()),
+        (&[witness(ATTEMPTS), second][..], &[true, true][..]),
+        "two witnesses, with the owner's entry live at each"
+    );
+    assert_eq!(ended.ok(), Some(Some(second)));
+    let listed = [5_001_000, 9_001_000, 316_001_000, 616_001_000, 616_001_000];
+    assert_eq!(beheld.listed_us, listed);
     assert!(volume_now(&store).deposed(owner_host()).is_some());
 }
 
@@ -561,6 +851,304 @@ fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
     assert_eq!(writes(&traced), ordered()[..4]);
     assert_eq!(slot(&store), Some(taken));
     assert_eq!(shard_now(&store).standby, None);
+}
+
+/// A store over `inner`, which reaches `store`, in which one write ends unknown, as a write that timed
+/// out: the write of `key` that `ahead` further writes of that key precede. The store takes that write
+/// where `commit` and never otherwise, and its answer is lost in both.
+struct LosesAnswer<S> {
+    inner: S,
+    store: Shared,
+    key: Key,
+    ahead: Option<usize>,
+    commit: bool,
+}
+
+impl<S: Store> Store for LosesAnswer<S> {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if *key == self.key
+            && let Some(ahead) = self.ahead
+        {
+            if ahead == 0 {
+                let commit = self.commit;
+                self.store.schedule(Arm::Timeout { commit });
+            }
+            self.ahead = ahead.checked_sub(1);
+        }
+        self.inner.write(key, write)
+    }
+}
+
+/// REFUSAL-ENDS for a write whose answer is lost. The write of the fence's mark ends unknown in two rows:
+/// in the first the store took it, in the second it never did. In both the nomination ends with the
+/// fence's error, which holds the store's unknown outcome. It looks for no service, waits no further time,
+/// writes no second witness and sends no request behind the mark's, and the volume's record holds the
+/// owner's mark in the first row alone. A nomination that started again behind the unknown answer finds
+/// its own committed mark in the first row, takes it for a mark that stood and goes on to its look and its
+/// report; in the second row it waits both settle times again and writes the mark a second time. The
+/// word's usage discards the cycle of a nomination whose write ended unknown.
+#[test]
+fn a_mark_whose_write_ends_unknown_ends_the_nomination_with_the_fence_s_error_and_no_look() {
+    for commit in [true, false] {
+        let store = served();
+        let traced = Recorder::new(&store);
+        // The mark is the nomination's third write of the volume's record, behind its attach record and
+        // the end of the owner's entry: the standby's enrollment goes through a client of its own.
+        let over = LosesAnswer {
+            inner: traced.clone(),
+            store: store.clone(),
+            key: Key::Volume(volume_id()),
+            ahead: Some(2),
+            commit,
+        };
+        let (ended, beheld) = nominated(&store, over, Some(&traced), |_| {});
+        let unknown = ReconcileError::Store(StoreError::Unknown);
+        assert!(
+            matches!(&ended, Err(Unnominated::Fence(refused)) if *refused == unknown),
+            "commit={commit}: {ended:?}"
+        );
+        assert_eq!(beheld.witnesses, [witness(ATTEMPTS)], "commit={commit}");
+        assert_eq!(
+            (beheld.looks, beheld.waits),
+            (0, 1 + 4 + 600),
+            "commit={commit}"
+        );
+        assert_eq!(writes(&traced), ordered(), "commit={commit}");
+        let marked = volume_now(&store).deposed(owner_host());
+        assert_eq!(marked.is_some(), commit, "the mark stored");
+    }
+}
+
+/// REFUSAL-ENDS for an answer that is lost at each write ahead of the mark, as the case above holds it
+/// for the mark: the attach record, the census slot, the designation and the end of the owner's entry.
+/// Each write ends unknown in two rows, taken by the store in the first and never in the second. The
+/// nomination ends with the error of the step whose write it was, which holds the store's unknown
+/// outcome; it sends no request behind that write, writes no witness behind it and looks for no service;
+/// and the store holds the write in the first row alone. A nomination that started again behind such an
+/// answer reaches its mark and its report in each of the eight rows.
+#[test]
+fn a_write_ahead_of_the_mark_that_ends_unknown_ends_the_nomination_with_its_step_s_error() {
+    type Step = fn(&Unnominated) -> Option<&ReconcileError>;
+    type Stored = fn(&Shared) -> bool;
+    // A write's name, its key and how many of the nomination's writes of that key precede it, its step,
+    // how many of a whole nomination's writes are sent, how many witnesses, and whether the store holds it.
+    type Row = (&'static str, Key, usize, Step, usize, usize, Stored);
+    let rows: [Row; 4] = [
+        (
+            "the attach record",
+            Key::Volume(volume_id()),
+            0,
+            |end| match end {
+                Unnominated::Attach(refused) => Some(refused),
+                _ => None,
+            },
+            1,
+            0,
+            |store| volume_now(store).attach_key(d_host()).is_some(),
+        ),
+        (
+            "the census slot",
+            Key::Standbys(ZONE),
+            0,
+            |end| match end {
+                Unnominated::Census(refused) => Some(refused),
+                _ => None,
+            },
+            5,
+            0,
+            |store| slot(store).is_some(),
+        ),
+        (
+            "the designation",
+            Key::Shard(shard()),
+            1,
+            |end| match end {
+                Unnominated::Designation(refused) => Some(refused),
+                _ => None,
+            },
+            6,
+            0,
+            |store| shard_now(store).standby == Some(d_host()),
+        ),
+        (
+            "the end of the owner's entry",
+            Key::Volume(volume_id()),
+            1,
+            |end| match end {
+                Unnominated::Fence(refused) => Some(refused),
+                _ => None,
+            },
+            8,
+            1,
+            |store| volume_now(store).ended(owner_host()),
+        ),
+    ];
+    let unknown = ReconcileError::Store(StoreError::Unknown);
+    let mut wrong = Vec::new();
+    for (row, key, ahead, step, sent, witnessed, stored) in rows {
+        for commit in [true, false] {
+            let store = served();
+            let traced = Recorder::new(&store);
+            let over = LosesAnswer {
+                inner: traced.clone(),
+                store: store.clone(),
+                key,
+                ahead: Some(ahead),
+                commit,
+            };
+            let (ended, beheld) = nominated(&store, over, Some(&traced), |_| {});
+            let wrote = writes(&traced);
+            let held = ended.as_ref().err().and_then(step) == Some(&unknown)
+                && wrote == ordered()[..sent]
+                && beheld.witnesses == [witness(ATTEMPTS)][..witnessed]
+                && beheld.looks == 0
+                && stored(&store) == commit;
+            if !held {
+                let end = format!("{ended:?}");
+                wrong.push((row, commit, end, wrote, stored(&store)));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, commit, end, writes, stored): {wrong:#?}"
+    );
+}
+
+/// A store over `inner` whose next read gives no value where `fails` is set, which that read clears.
+struct FailsRead<'f, S> {
+    inner: S,
+    fails: &'f Cell<bool>,
+}
+
+impl<S: Store> Store for FailsRead<'_, S> {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        match self.fails.replace(false) {
+            true => Err(Unavailable),
+            false => self.inner.read(key),
+        }
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+}
+
+/// REFUSAL-ENDS beside the store's refusals: a callback that fails, and a read that gives no value,
+/// each end the nomination with the end that names it, with no look for the service and no write
+/// behind the ones that stood ahead of the failure. Each row fails one call and holds the end, how many
+/// of the ten writes of a whole nomination stand, in their order, and how many witnesses. The witness's
+/// write: six writes, through the designation. The clock at the reading that dates the witness: the same
+/// six. The clock at its hundredth reading behind that one, inside the first settle time: nine, through
+/// the end of the owner's entry and its write-back, and no mark. The listing of the end: seven, through
+/// the witness. The first listing of the mark: nine. The first wait for the witness's expiry: seven. And
+/// the wait for the pair's first read of the volume's record behind the standby's enrollment: four, the
+/// attach record and the enrollment, with no slot. A nomination that went on behind one of the seven
+/// reaches its mark and its look in that row.
+#[test]
+fn a_callback_or_a_read_that_fails_ends_the_nomination_with_its_end_and_no_further_write() {
+    type Named = fn(&Unnominated) -> bool;
+    type Failing = (
+        &'static str,
+        Option<(&'static str, usize)>,
+        Named,
+        usize,
+        usize,
+    );
+    let clock: Named = |end| matches!(end, Unnominated::Clock);
+    let listing: Named = |end| matches!(end, Unnominated::Listing);
+    let rows: [Failing; 7] = [
+        (
+            "the witness's write",
+            Some(("witness", 0)),
+            |end| matches!(end, Unnominated::Witness(_)),
+            6,
+            0,
+        ),
+        (
+            "the clock ahead of the witness",
+            Some(("clock", 0)),
+            clock,
+            6,
+            0,
+        ),
+        (
+            "the clock inside a settle time",
+            Some(("clock", 100)),
+            clock,
+            9,
+            1,
+        ),
+        (
+            "the listing of the end",
+            Some(("listing", 0)),
+            listing,
+            7,
+            1,
+        ),
+        (
+            "the first listing of the mark",
+            Some(("listing", 1)),
+            listing,
+            9,
+            1,
+        ),
+        (
+            "the first wait for the witness's expiry",
+            Some(("wait", 1)),
+            |end| matches!(end, Unnominated::Look(_)),
+            7,
+            1,
+        ),
+        (
+            "a read behind the standby's enrollment",
+            None,
+            |end| matches!(end, Unnominated::Records(StoreError::Unavailable)),
+            4,
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (row, fails, named, stand, witnessed) in rows {
+        let store = served();
+        let traced = Recorder::new(&store);
+        let unread = Cell::new(false);
+        let over = FailsRead {
+            inner: traced.clone(),
+            fails: &unread,
+        };
+        let at = |point: &'static str| unread.set(fails.is_none() && point == "enrolled");
+        let (ended, beheld) = nominated_failing(&store, over, Some(&traced), at, (0, 0), fails);
+        let wrote = writes(&traced);
+        let held = ended.as_ref().is_err_and(named)
+            && wrote == ordered()[..stand]
+            && beheld.witnesses == [witness(ATTEMPTS)][..witnessed]
+            && beheld.looks == 0;
+        if !held {
+            wrong.push((row, format!("{ended:?}"), wrote, beheld));
+        }
+    }
+    assert!(wrong.is_empty(), "(row, end, writes, beside): {wrong:#?}");
 }
 
 /// A nomination ends by name ahead of its first write where the records do not show the pair it is given:
@@ -840,18 +1428,27 @@ fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, 
 /// at the first read of the wait for the pair and waits for nothing, and D's own record refuses that key
 /// ([`enroll`]). A nomination that read no incarnation waits in both rows for an enrollment that the
 /// standby's own record refuses in every period.
+/// The entry's incarnation stands above the assignment's in both rows. In a third the assignment signs 3,
+/// below which the second attach entry's incarnation, 2, stands: the nomination ends by name ahead of its
+/// first write there too, and one that refused an entry above its assignment's incarnation alone goes on
+/// to its attach record.
 #[test]
 fn an_attach_entry_under_another_incarnation_than_the_assignment_s_ends_the_nomination_by_name() {
     let bounds = bounds_of(limits());
-    let store = served();
-    let traced = Recorder::new(&store);
-    let first = Standby {
-        incarnation: Incarnation::new(1).unwrap(),
-        ..standby(&bounds)
-    };
-    let ended = short(&first, traced.clone());
-    assert!(matches!(ended, Err(Unnominated::Incarnation)), "{ended:?}");
-    assert_eq!(writes(&traced), []);
+    for signed in [1, 3] {
+        let store = served();
+        let traced = Recorder::new(&store);
+        let other = Standby {
+            incarnation: Incarnation::new(signed).unwrap(),
+            ..standby(&bounds)
+        };
+        let ended = short(&other, traced.clone());
+        assert!(
+            matches!(ended, Err(Unnominated::Incarnation)),
+            "an assignment that signs {signed}: {ended:?}"
+        );
+        assert_eq!(writes(&traced), [], "an assignment that signs {signed}");
+    }
 
     let store = served();
     let third = store.clone();
@@ -866,13 +1463,15 @@ fn an_attach_entry_under_another_incarnation_than_the_assignment_s_ends_the_nomi
 
 /// A store over `inner` that runs `then` ahead of the write of the shard's record that `ahead` further
 /// writes of that record precede, and that takes at most [`BackedWrites::MOST`] requests on that record:
-/// a nomination that retries one step without end fails its case.
+/// a nomination that retries one step without end fails its case. `wrote` holds each write through this
+/// store in order, by its key and whether the store committed it.
 struct BackedWrites {
     inner: Shared,
     ahead: usize,
     seen: usize,
     asked: usize,
     then: Option<Box<dyn FnOnce()>>,
+    wrote: Rc<RefCell<Vec<(Key, bool)>>>,
 }
 
 impl BackedWrites {
@@ -912,9 +1511,17 @@ impl Store for BackedWrites {
             }
             self.seen += 1;
         }
-        self.inner.write(key, write)
+        let outcome = self.inner.write(key, write);
+        let committed = matches!(outcome, Outcome::Committed(_));
+        self.wrote.borrow_mut().push((*key, committed));
+        outcome
     }
 }
+
+/// One row of a write-back that lost its condition: its name, how many writes of the shard's record
+/// precede the one that loses, the nomination's writes in order, each with whether the store took it,
+/// and its witnesses.
+type LostWriteBack<'r> = (&'r str, usize, &'r [(Key, bool)], &'r [Revalidated]);
 
 /// STALE-RETRIES at the two write-backs. The attach record and the end of the owner's entry each write
 /// the shard's record back at the version they read. In the first two rows another client writes that
@@ -923,47 +1530,125 @@ impl Store for BackedWrites {
 /// the end's, its third. The write-back loses its condition and the step returns `Conflict`; the
 /// nomination writes the attach record again, or starts again at the read of the target, and ends with
 /// the owner's mark. A nomination that took that `Conflict` for a refusal ends short in both rows, in the
-/// second behind the owner's end with no mark. In the third row page 0 holds no fence, so the attach
-/// record's check of the owner's service fails with `Conflict` behind a write-back that the store took:
-/// the nomination ends with that refusal. One that retried every `Conflict`, or every one behind which
-/// the shard record's version had moved, writes the attach record without end, each time raising that
-/// version itself.
+/// second behind the owner's end with no mark.
+///
+/// Each of the two rows holds that the other client's write ran, and the nomination's own writes in
+/// their order, each with whether the store took it. In the first row the write-back that the store
+/// refused is followed by a second one, which the store takes, ahead of the census slot: a nomination
+/// that took the refused write-back for an attach record written goes on to its wait, where the
+/// fixture's standby enrolls and writes the shard's record back itself, and reaches its mark with no
+/// second write-back of its own. In the second row the refused write-back stands behind the end of the
+/// owner's entry, and the nomination starts again at the read of the target: it writes a second witness,
+/// eleven seconds behind the first, since the end's write took seven and the witness's expiry four, and
+/// then writes the shard's record back and the mark. A nomination that wrote the fence again with no new
+/// read of the target reaches its mark behind one witness.
+///
+/// The third row runs over the same records, in which page 0 is fenced in the record's generation. Ahead
+/// of the attach record's write-back, the nomination's first write of the shard's record, the fixture
+/// raises page 0's fence to the next generation's, as a later tenure's fencing leaves it. The store takes
+/// the attach entry and the write-back, and the check of the owner's service behind the write-back fails
+/// with `Conflict`: the nomination ends with that refusal, with its entry and its write-back standing and
+/// three requests on the shard's record, its first read, the attach record's read and the write-back.
+/// One that retried every `Conflict`, or every one behind which the shard record's version had moved,
+/// as its own write-back moved it here, makes a second attempt, which asks for the shard's record again
+/// and is refused at its first check.
 #[test]
 fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cause_ends_it() {
-    for (row, ahead) in [("the attach record's", 0), ("the end's", 2)] {
+    let (volume, record) = (Key::Volume(volume_id()), Key::Shard(shard()));
+    let census = Key::Standbys(ZONE);
+    let again = Revalidated {
+        until_us: 16_001_000,
+        ..witness(ATTEMPTS)
+    };
+    let rows: [LostWriteBack<'_>; 2] = [
+        (
+            "the attach record's",
+            0,
+            &[
+                (volume, true),
+                (record, false),
+                (record, true),
+                (census, true),
+                (record, true),
+                (volume, true),
+                (record, true),
+                (volume, true),
+            ],
+            &[witness(ATTEMPTS)],
+        ),
+        (
+            "the end's",
+            2,
+            &[
+                (volume, true),
+                (record, true),
+                (census, true),
+                (record, true),
+                (volume, true),
+                (record, false),
+                (record, true),
+                (volume, true),
+            ],
+            &[witness(ATTEMPTS), again],
+        ),
+    ];
+    for (row, ahead, writes, witnesses) in rows {
         let store = served();
         let beside = store.clone();
+        let ran = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&ran);
         let back = move || {
             let mut other = client(&beside);
             let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
             (other.replace(&read, *read.value())).expect("another client's write-back");
+            seen.set(true);
         };
+        let wrote = Rc::default();
         let over = BackedWrites {
             inner: store.clone(),
             ahead,
             seen: 0,
             asked: 0,
             then: Some(Box::new(back)),
+            wrote: Rc::clone(&wrote),
         };
-        let (ended, _) = nominated(&store, over, None, |_| {});
+        let (ended, beheld) = nominated(&store, over, None, |_| {});
         assert!(ended.is_ok(), "{row} write-back: {ended:?}");
         let marked = volume_now(&store).deposed(owner_host());
         assert!(marked.is_some(), "{row} write-back: no mark");
+        assert!(ran.get(), "{row} write-back: the other client wrote");
+        assert_eq!(*wrote.borrow(), writes, "{row} write-back");
+        assert_eq!(beheld.witnesses, witnesses, "{row} write-back");
     }
-    let volume = volume_record_of(volume_id(), owner_host(), owner_pair());
-    let unfenced = store(shard_record(ATTEMPTS), volume);
+    let store = served();
+    let beside = store.clone();
+    let raised = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&raised);
+    let raise = move || {
+        let next = shard_record(ATTEMPTS).generation.get() + 1;
+        fence_page_zero_of(&beside, shard(), next);
+        seen.set(true);
+    };
+    let wrote = Rc::default();
     let over = BackedWrites {
-        inner: unfenced.clone(),
-        ahead: usize::MAX,
+        inner: store.clone(),
+        ahead: 0,
         seen: 0,
         asked: 0,
-        then: None,
+        then: Some(Box::new(raise)),
+        wrote: Rc::clone(&wrote),
     };
+    let asked = |store: &Shared| store.0.borrow().requests(&record);
+    let before = asked(&store);
     let ended = short(&standby(&bounds_of(limits())), over);
     assert!(
         matches!(&ended, Err(Unnominated::Attach(ReconcileError::Conflict))),
         "{ended:?}"
     );
+    assert!(raised.get(), "the fence of page 0 was raised");
+    assert_eq!(*wrote.borrow(), [(volume, true), (record, true)]);
+    assert!(volume_now(&store).attach_key(d_host()).is_some());
+    assert_eq!(asked(&store) - before, 3, "one attempt");
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report

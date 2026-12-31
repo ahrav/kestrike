@@ -371,6 +371,9 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
 /// refuse, so it is not kept: the provision ends `Key` ahead of its first write. The second host is number 5
 /// between the hosts 1 and 9: a provision that signed the host's number signs 5 there, and one that counted
 /// every owner line, or every other owner line, signs 3 there and 2 on the lowest host of a pair.
+/// An assignment that stands under the incarnation above the configuration's is not kept either, on each
+/// of the four hosts, the lowest among them, where no incarnation stands below the configuration's: a
+/// provision that refused a kept assignment below its own incarnation alone keeps it in each row.
 #[test]
 fn the_assignment_s_incarnation_is_one_above_the_owner_hosts_numbered_below_the_host() {
     let hosts = "i-0aaaaaaaaaaaaaaa0\nhost.5=i-0123456789abcdef0\nhost.9=i-0bbbbbbbbbbbbbbb0";
@@ -388,18 +391,21 @@ fn the_assignment_s_incarnation_is_one_above_the_owner_hosts_numbered_below_the_
         assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
         let verified = lock.verified_assignment().expect("the assignment verifies");
         assert_eq!(verified.fields().incarnation.get(), signed, "{lines:?}");
-        if signed == 1 {
-            continue;
-        }
         let key = fs::read(rig.state.path("host.key")).unwrap();
         let key: [u8; 32] = key.try_into().expect("a host key of 32 bytes");
-        let first = lab_assignment(HOST, VOLUME.into(), 1, Incarnation::new(1).unwrap());
-        let first = first.sign(&key).expect("the signer takes the fields");
-        fs::write(rig.state.path("assignment"), first).unwrap();
-        let before = rig.entries();
-        let refused = Unprovisioned::KeptAssignment(AdmissionError::Key);
-        assert_eq!(provision.written(&lock, HOST, no_draw), Err(refused));
-        assert_eq!(rig.entries(), before, "nothing is written");
+        for other in [1, signed + 1] {
+            if other == signed {
+                continue;
+            }
+            let stands = lab_assignment(HOST, VOLUME.into(), 1, Incarnation::new(other).unwrap());
+            let stands = stands.sign(&key).expect("the signer takes the fields");
+            fs::write(rig.state.path("assignment"), stands).unwrap();
+            let before = rig.entries();
+            let refused = Unprovisioned::KeptAssignment(AdmissionError::Key);
+            let kept = provision.written(&lock, HOST, no_draw);
+            assert_eq!(kept, Err(refused), "{lines:?}: incarnation {other}");
+            assert_eq!(rig.entries(), before, "nothing is written");
+        }
     }
 }
 
