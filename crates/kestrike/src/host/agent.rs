@@ -477,9 +477,10 @@ struct Left {
 /// `Claim` orders the kept statuses of one volume, of which a report carries one ([`Left::place`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Claim {
-    /// The last status of a tenure whose entry holds a store alarm of [`Agent::kept_counts`].
+    /// The last status of a tenure whose entry holds a store alarm of [`Agent::kept_counts`]. A report is owed to it
+    /// at any report period, so it does not expire.
     Store,
-    /// Every other kept status.
+    /// Every other kept status. It expires a restart grace behind its receipt.
     Fresh,
 }
 
@@ -1545,7 +1546,9 @@ impl Agent {
         let grace = self.grace();
         (self.left).retain(|left| match &left.kept {
             Stays::Exit(_) => true,
-            Stays::Final(_, taken) | Stays::Last(_, taken) => now.saturating_sub(*taken) <= grace,
+            Stays::Final(_, taken) | Stays::Last(_, taken) => {
+                left.claim != Claim::Fresh || now.saturating_sub(*taken) <= grace
+            }
         });
         let expired: Vec<VolumeId> = (self.carried.iter())
             .filter(|&&(_, at)| now.saturating_sub(at) > grace)

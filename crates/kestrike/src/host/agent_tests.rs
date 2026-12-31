@@ -11154,6 +11154,20 @@ fn of_two_tenures_ended_between_two_seals_the_store_s_goes_first_and_the_count_s
     }
 }
 
+/// At a report period of 70 s the seal falls 65 s behind the status that took the ended tenure's row, past the 60 s
+/// in which a status kept for a count expires. The report holds the withdrawn tenure, and the next one does not.
+#[test]
+fn a_tenure_ended_for_the_store_stands_in_a_report_sealed_past_the_restart_grace() {
+    let ended = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
+    let received = [
+        (3_000 * MS, ended_under(None, Watermark::Clear)),
+        (4_000 * MS, ended),
+        (5_000 * MS, starting(2)),
+    ];
+    let reports = sealed_reports(70_000 * MS, 2, &received);
+    assert_eq!(reports, [vec![reported(&ended)], vec![]]);
+}
+
 /// A tenure parks and its park ends, all between two seals. The parked status names no tenure and keeps the ended
 /// tenure's entry. A report that held the tenure ahead of its park is its one report. Without one, the next report
 /// holds the parked entry and no later report does.
