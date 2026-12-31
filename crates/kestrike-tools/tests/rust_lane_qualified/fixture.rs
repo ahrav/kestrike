@@ -252,13 +252,27 @@ fn cached_quint(lane: &Lane, home: &Path) -> PathBuf {
     let apalache = read(quint_apalache(declaration.as_os_str()));
     let tree = home.join(".cache/kestrike-quint").join(key);
     let compared = shell_word(&tree.join("compared"));
-    let asked = format!(
-        "scripts/tool.sh judge-quint installed --jdk {0}/jdk --node {0}/node --apalache {0}/home/{apalache} --modules {0}/npm/node_modules",
-        tree.display()
-    );
+    let at = tree.display();
+    let asked: Vec<String> = [
+        "scripts/tool.sh".into(),
+        "judge-quint".into(),
+        "installed".into(),
+        "--jdk".into(),
+        format!("{at}/jdk"),
+        "--node".into(),
+        format!("{at}/node"),
+        "--apalache".into(),
+        format!("{at}/home/{apalache}"),
+        "--modules".into(),
+        format!("{at}/npm/node_modules"),
+    ]
+    .iter()
+    .map(|word: &String| shell_word(Path::new(word)))
+    .collect();
+    // `@Q` quotes each word, so the two joined lists are equal only word by word.
     let bash = format!(
-        "#!/bin/bash\nif [ \"$*\" = {} ]; then\n  : > {compared}\n  exit\nfi\nexec /bin/bash \"$@\"\n",
-        shell_word(Path::new(&asked))
+        "#!/bin/bash\nasked=({})\nif [ \"${{*@Q}}\" = \"${{asked[*]@Q}}\" ]; then\n  : > {compared}\n  exit\nfi\nexec /bin/bash \"$@\"\n",
+        asked.join(" ")
     );
     let node = format!(
         "#!/bin/bash\n[ -e {compared} ] && [ \"${{*:2}}\" = --version ] || exit 1\necho stand-in\n"

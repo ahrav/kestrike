@@ -129,13 +129,12 @@ fn each_qualified_lane_credits_only_its_rows_passed_by_exact_id() {
         if job == "long-run" {
             assert_eq!(lane.read("evidence/quintversion.txt"), "stand-in\n");
             let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
-            let led = format!(
-                "PATH={0}/npm/node_modules/.bin:{0}/node/bin:",
-                tree.display()
-            );
+            let path = dumped.lines().find_map(|line| line.strip_prefix("PATH="));
+            let path = path.expect("the suite's search path").split(':');
+            let led = ["npm/node_modules/.bin", "node/bin"].map(|at| tree.join(at));
             assert!(
-                dumped.lines().any(|line| line.starts_with(&led)),
-                "{dumped}"
+                path.take(2).eq(led.iter().map(|at| at.to_str().unwrap())),
+                "the suite's search path opens otherwise than with {led:?}"
             );
             assert!(
                 summary.contains("- long-run: marks: device_commands 3/4, device_growth 0/0"),
@@ -283,16 +282,13 @@ fn a_qualified_lane_blocks_an_incomplete_search_that_prints_its_witness() {
     refused(example, "search", Output::BoundOnly, 0, &expected, true);
 }
 
-/// Each row's `HOME` holds the lane's stand-in Quint tree in no form that one entry of a search path
-/// can name for every child.
+/// Each row's `HOME` is spelled in a way that no entry of a search path can hold for every child. The
+/// lane refuses the spelling; no row lays a Quint tree under it.
 #[test]
 fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_first_quint_step() {
-    for home in ["ho:me", "home"] {
+    for home in ["/ho:me", "home", ""] {
         let mut fixture = Fixture::new("long-run");
-        fixture.home = match home {
-            "home" => home.into(),
-            _ => fixture.lane.path(home),
-        };
+        fixture.home = home.into();
         let (step, _) = fixture.run(Output::Passing, 0);
         assert_eq!(step.code, Some(1), "{home}: {step:?}");
         let failure = fixture.lane.read("evidence/failure.txt");
@@ -306,12 +302,13 @@ fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_f
 }
 
 /// A search path passes over a file that its user cannot execute, so another `node` behind the pinned
-/// one would start the pinned Quint.
+/// one would start the pinned Quint. The mode keeps an execute bit, as the comparison of the installed
+/// tree asks, and denies it to the file's owner.
 #[test]
 fn the_long_run_lane_refuses_a_pinned_node_that_it_cannot_execute() {
     let fixture = Fixture::new("long-run");
     let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o610);
     std::fs::set_permissions(tree.join("node/bin/node"), mode).expect("the pinned node's mode");
     executable(
         &fixture.lane.bin().join("node"),
@@ -363,6 +360,10 @@ fn the_long_run_lane_refuses_a_checkout_that_changes_during_its_quint_steps() {
         let failure = lane.read("evidence/failure.txt");
         let refusal = "the run's evidence is of no one commit\n";
         assert!(failure.ends_with(refusal), "{change}: {failure}");
+        assert!(
+            !lane.path("evidence/report.json").exists(),
+            "{change}: {step:?}"
+        );
     }
 }
 

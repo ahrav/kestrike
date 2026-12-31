@@ -1748,10 +1748,15 @@ workspace() {
 # so credit needs those tests passed and each row's lines in run.txt, a
 # library target's on one test thread. It
 # reuses the workspace lane's target cache when it
-# runs on the same host.
+# runs on the same host. A lane that starts tools of its own ahead of it gives
+# the commit it recorded before them, and another commit here ends the lane.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
+  [ "$#" -eq 1 ] || [ "$2" = "$LANE_COMMIT" ] || {
+    rm -f -- "$EVIDENCE/commit.txt" || true
+    fail "the checkout stood at ${2:-no one commit} for the lane's own tools and at ${LANE_COMMIT:-no one commit} for its suite; the run's evidence is of no one commit"
+  }
   build_settings
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -3894,15 +3899,14 @@ case "${1:-}" in
   preflight) preflight ;;
   workspace) workspace ;;
   long-run)
-    # The lane records its commit ahead of its first tool, and `qualified` records it again. Behind it the arm
-    # requires both records to name the same commit, or none: a run with no record gets no credit.
+    # The lane records its commit ahead of its first tool.
     commit_record
     QUINT_COMMIT=$LANE_COMMIT
-    QUINT_PREFIX=$(quint_prefix)
     # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
-    # so under such a prefix the bare name could reach another `quint`.
-    [[ $QUINT_PREFIX == /* && $QUINT_PREFIX != *:* ]] \
-      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: $QUINT_PREFIX"
+    # so under such a `HOME` the bare name could reach another `quint`.
+    [[ ${HOME-} == /* && $HOME != *:* ]] \
+      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
+    QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
     # A search path passes over a file that this user cannot execute.
@@ -3911,11 +3915,7 @@ case "${1:-}" in
     export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
     # `command` starts the pinned program; the bare word names this script's function `quint`.
     step quintversion command quint --version
-    qualified "$1"
-    [ "$LANE_COMMIT" = "$QUINT_COMMIT" ] || {
-      rm -f -- "$EVIDENCE/commit.txt" || true
-      fail "the checkout stood at ${QUINT_COMMIT:-no one commit} for the Quint steps and at ${LANE_COMMIT:-no one commit} for the suite; the run's evidence is of no one commit"
-    } ;;
+    qualified "$1" "$QUINT_COMMIT" ;;
   campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;
   loom) loom "${2:?usage: rust-lane.sh loom MODULE}" ;;
