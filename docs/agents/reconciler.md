@@ -5922,6 +5922,14 @@ role with the five actions that this section lists below. Without the
 table, or under a role that lacks `dynamodb:DescribeTable`, each start
 exits 1 and the service manager starts the unit again 75 s later.
 
+Hold the unit's lock through both commands, and require `whole` and no standing
+R1 hold. Read this unit's
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+evidence. A full read with no watermark referral in it passes, unless an
+outside write is known. Otherwise read the escalation: the disable of that step
+writes no hold, but it bars this act until the party that settles the file has
+recorded its leave for this act, also where the step found the unit disabled or
+left its boot protection unproved. Where you are unsure, do not act: escalate.
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:
 
@@ -5948,7 +5956,7 @@ and a `disable` behind a stop drops all three. The read that shows it is
 `systemctl show -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID kestrike-reconciler`,
 whose empty `InvocationID` says that nothing was kept. The runbooks read
 those values of a stopped unit, so enable the unit on each host that runs
-it and that no such hold holds.
+it and that no such hold and no such disable holds.
 
 Read a first deployment's start as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
@@ -6011,7 +6019,9 @@ first. Behind the five parts, read under two locks that it has
 kept since part 1, the run makes the two commands on
 the new host and then releases both locks.
 
-An upgrade, or a way back, on a host whose unit runs goes in this order.
+An upgrade, or a way back, on a host whose unit runs goes in this order. Make
+the enable's checks under the lock ahead of either change, and stay under the
+lock through the start or the restart.
 Keep the file that runs at a path that no unit starts, under the digest of
 the status reader entry's running-file record: the install removes its
 name, and the process holds the file only until it ends. Copy it from
@@ -6181,8 +6191,9 @@ why; the first test prints none.
 
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
-a hold stands. Answer `yes` only behind `locked` and `whole` and only
-where no hold stands by that step's rule; every other answer ends the
+a hold stands. Answer `yes` only behind `locked` and `whole` and only where no
+hold stands by that step's rule and no such disable over the watermark, as the
+enable above states it; every other answer ends the
 block with nothing stopped:
 
 ```sh
