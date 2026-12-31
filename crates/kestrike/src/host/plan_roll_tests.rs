@@ -1554,6 +1554,13 @@ fn six_tenures_in_a_row(put_us: u64) {
     );
 }
 
+/// Each PUT starts as the one before it ends, so a roll meets more of them for each millisecond in which it refuses
+/// than at any stated pace.
+#[test]
+fn six_tenures_with_no_pause_between_their_puts_publish_99_puts_in_100() {
+    six_tenures_in_a_row(0);
+}
+
 /// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
 /// is read on the first round behind that write.
 #[test]
