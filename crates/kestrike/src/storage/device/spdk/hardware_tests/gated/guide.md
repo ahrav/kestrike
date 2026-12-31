@@ -987,7 +987,7 @@ mark's `zone_loop` and `writers` and holds no `detach`. No made word stands in t
 holds no registration of an earlier cycle. Every start and command takes `KESTRIKE_CELL_TAKEOVER=joined`.
 
 1. H1: `wipe`, `prepare`, and `start` with the instant. H2: `wipe`.
-2. H1: the crash exercise's `fill`, until its line `INSTANT` stands, and then its `kill`, which exits 0.
+2. H1: the crash exercise's `fill` with the same instant, until its line `INSTANT` stands, and then its `kill`, which exits 0.
 3. The provider: a listing that names both instances, and then the detach of H1's. The caller keeps the detach's answer and
    the reading at its return.
 4. The provider: a first listing at least the settle time, 300 seconds, behind that return, and a second at least as far

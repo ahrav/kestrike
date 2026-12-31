@@ -21,12 +21,13 @@ use super::super::super::cell::owner::Opened;
 use super::super::super::cell::pattern::Pattern;
 use super::super::super::cell::rules::{Arm, Opening};
 use super::super::super::cell::state;
+use super::super::super::cell::tools::hex;
 
 use super::super::crash::{Reused, checking, reusing};
 use super::super::crash_tests::{
     Changing, Cycle, Hosting, driven, held_record, tagged, tenure_as, tenure_over, untouched,
 };
-use super::super::instants::{Armed, Given, Instant, Record, recorded};
+use super::super::instants::{Armed, Given, Instant, Record, line, recorded};
 use super::super::owner::Tenured;
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor;
@@ -34,13 +35,16 @@ use super::super::successor_tests::{
     copied, laid, outcomes, played, successor_record, taking, words,
 };
 use super::commands::{issuing, successor as shown};
-use super::disk_tests::roomy;
+use super::disk_tests::{SESSION, roomy};
+use super::fence::Fence;
 use super::fence_tests::{Checked, Run, checked, ran, standing, without};
 use super::form::Form;
 use super::form_tests::{accepted, enters};
+use super::marked::mark;
 use super::records::ASK;
 use super::verdict::Taking;
 use crate::failover::fresh::tests::own as issued;
+use crate::storage::gate_fixture::encode_report;
 use crate::storage::owner_fixture::TestPlatform;
 
 const FORM: Form = Form::Joined;
@@ -358,10 +362,10 @@ fn missing(exercise: &Exercise, arm: Arm, key: u64) -> (Option<Value>, Value) {
 }
 
 /// One verdict holds the two hosts' halves. The second host's half: with no fence record, with a fence that names no
-/// preempt and with no reuse record behind the hold's range the cycle has none, whatever the former's records show. It has
-/// none with no reuse record behind a hold that names no range, and none under the arm `control`. The first host's half: a
-/// fill that the former acknowledged and owed at its kill, and that the second host misses, fails the same verdict behind a
-/// good fence, also where the arm withholds a pass.
+/// preempt or whose first Report does not show the former's pair holding, and with no reuse record behind the hold's range
+/// the cycle has none, whatever the former's records show. It has none with no reuse record behind a hold that names no
+/// range, and none under the arm `control`. The first host's half: a fill that the former acknowledged and owed at its
+/// kill, and that the second host misses, fails the same verdict behind a good fence, also where the arm withholds a pass.
 #[test]
 fn one_verdict_holds_the_killed_former_and_the_second_host() {
     let (step, (halves, whole, misses)) = joined(Instant::PayloadWrite, |exercise| {
@@ -369,20 +373,28 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
         let key = ledger(exercise).lines[0].key;
         assert_eq!((asked(exercise).0, reused(exercise)), (0, 0));
         let judges = || judged(exercise);
-        let unfenced = |text: &str| {
-            let mut fence: Value = serde_json::from_str(text).unwrap();
-            fence["commands"].as_array_mut().unwrap().remove(2);
-            Some(format!("{fence}\n"))
+        let fenced = |change: fn(&mut Fence)| {
+            move |text: &str| {
+                let mut fence: Fence = serde_json::from_str(text).unwrap();
+                change(&mut fence);
+                Some(line(&fence))
+            }
         };
+        let unfenced = fenced(|fence| drop(fence.commands.remove(2)));
+        let unheld = fenced(|fence| {
+            let report = fence.commands[0].report.as_mut().unwrap();
+            report.rows.iter_mut().for_each(|row| row.holder = false);
+        });
         let unranged = |text: &str| {
             let mut hold: Record = serde_json::from_str(text).unwrap();
             hold.ranges.clear();
-            Some(super::super::instants::line(&hold))
+            Some(line(&hold))
         };
         let unread = || without(dir, ("reuse", 2), &|_| None, judges);
         let halves = [
             without(dir, ("fence", 2), &|_| None, judges),
             without(dir, ("fence", 2), &unfenced, judges),
+            without(dir, ("fence", 2), &unheld, judges),
             unread(),
             without(dir, ("instant", 1), &unranged, unread),
             checked(exercise, Arm::Control, Some(FORM), 2),
@@ -392,7 +404,8 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
     });
     let reasons = [
         "cell-fence.2 does not stand",
-        "cell-fence.2 is no record",
+        "no Preempt-and-Abort that names the former's key and succeeded",
+        "no Report ahead of its Preempt-and-Abort that shows the former's pair alone holding",
         "the reuse covers 0 of the 1 ranges",
         "cell-reuse.2 does not stand",
         "KESTRIKE_CELL_ARM is control",
@@ -414,14 +427,15 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
         );
     }
     let refused = control.1["refused"].as_str().unwrap();
-    assert!(refused.contains(reasons[4]), "{refused}");
+    assert!(refused.contains(reasons[5]), "{refused}");
 }
 
 /// `successor` prints no line and leaves neither an ask nor a fence record where the carried records show no hold of the
-/// former: with no instant record, with one that answers an ask, with one of another session than the former's open, of
-/// another instant than the former was armed with, or beside no armed record, no record of the form, and beside an end record
-/// that reads a clean stop. It exits 2 for each. A hold and an open that agree on another session than the takeover's record
-/// names, and a takeover's record of a made mark, are exit 1. With the carried records whole it prints its line.
+/// former: with no instant record, with one that answers an ask, with one of another session than the former's open or of
+/// another instant than the former was armed with, beside no armed record and beside no record of the form, and beside an
+/// end record that reads a clean stop. It exits 2 for each. A hold and an open that agree on another session than the
+/// takeover's record names, a takeover's record of a made mark, and one whose first Report shows no holder, are exit 1. With
+/// the carried records whole it prints its line.
 #[test]
 fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
     let (step, (refused, others, whole)) = joined(Instant::PayloadWrite, |exercise| {
@@ -434,7 +448,7 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
                     "session" => record.session = value.as_u64().unwrap(),
                     _ => record.instant = value.as_str().unwrap().to_owned(),
                 }
-                Some(super::super::instants::line(&record))
+                Some(line(&record))
             }
         };
         let session = ledger(exercise).lines[0].session;
@@ -478,11 +492,18 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
             record["detach"] = "none".into();
             Some(format!("{record}\n"))
         };
+        let unheld = |text: &str| {
+            let mut record: Value = serde_json::from_str(text).unwrap();
+            record["reports"][0]["bytes"] = hex(&encode_report(2, &[])).into();
+            record["reports"][0]["rows"] = json!([]);
+            Some(format!("{record}\n"))
+        };
         let others = [
             without(dir, ("open", 1), &reopened, || {
                 without(dir, instant, &later, ask)
             }),
             without(dir, ("successor", 2), &made, ask),
+            without(dir, ("successor", 2), &unheld, ask),
         ];
         (refused, others, asked(exercise))
     });
@@ -490,14 +511,14 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
     for (row, refused) in refused.into_iter().enumerate() {
         assert_eq!(refused, silent(2), "row {row}");
     }
-    assert_eq!(others, [silent(1), silent(1)]);
+    assert_eq!(others, [silent(1), silent(1), silent(1)]);
     let fence = standing(step.hosts[1].dir(), "fence", 2);
     assert_eq!((whole.0, tagged(&whole.1, "SUCCESSOR")), (0, fence));
 }
 
 /// The device kept no registration of the detached former, so the second host's first Report does not show that pair
-/// holding. The cycle is none of the form: `successor` prints no line and the check gives no verdict. The control is the
-/// case above on each held instant, whose registration is kept.
+/// holding. The product refuses the takeover there: the second host opens nothing, `successor` prints no line and the check
+/// gives no verdict. The control is the case above on each held instant, whose registration is kept.
 #[test]
 fn a_first_report_that_does_not_show_the_killed_former_holding_gives_no_verdict() {
     let forgets = |doubled: &Doubled| {
@@ -510,9 +531,23 @@ fn a_first_report_that_does_not_show_the_killed_former_holding_gives_no_verdict(
         reused(exercise);
         (line, judged(exercise))
     });
-    assert_eq!(line, (1, String::new()), "{:?}", step.tenures[1]);
+    let took = &step.tenures[1];
+    assert_eq!(took.open, Opened::Refused, "{took:?}");
+    assert_eq!(line, (1, String::new()));
     let (exit, result, report) = check;
     assert_eq!((exit, result), (1, None), "{report}");
+}
+
+/// `mark` bounds the acknowledgments of a former that serves. It refuses the word `joined` with 2 ahead of every other word
+/// and of its look for an owner.
+#[test]
+fn mark_bounds_no_former_that_was_killed() {
+    let cycle = Cycle::new();
+    let var = |name: &str| -> Option<std::ffi::OsString> { panic!("mark reads {name}") };
+    let listening = |_: &Path| -> Result<bool, String> { panic!("mark looks for an owner") };
+    let of = ((own_euid(), FORM), (issued(), shape().bytes));
+    let marked = ran(|timing, out| mark(&var, &cycle.exercise, of, (&listening, timing), out));
+    assert_eq!(marked, (2, String::new()));
 }
 
 /// The second host's start asks for the same hold ahead of its launch, in this form alone. Over a directory with no start,
@@ -528,7 +563,7 @@ fn the_second_host_s_start_goes_on_behind_a_carried_hold_alone() {
         state::publish(dir, &record_name("open", 1), accepted(base).as_bytes()).unwrap();
         Armed::lodged(dir, base, 1, &given(instant)).unwrap();
         if let Some(held) = held {
-            let line = super::super::instants::line(&held);
+            let line = line(&held);
             state::publish(dir, &record_name("instant", 1), line.as_bytes()).unwrap();
         }
         successor::behind(base, Some(FORM))
@@ -541,9 +576,15 @@ fn the_second_host_s_start_goes_on_behind_a_carried_hold_alone() {
             assert!(refused.starts_with("cell-instant.1 "), "{refused}");
         }
     }
-    let pass = Instant::parse("walk-done");
-    let refused = laid(pass, None).unwrap_err();
-    assert!(refused.starts_with("cell-instant.1 "), "{refused}");
+    let mut pass = held_record("walk-done", (1, 1), &[]);
+    let ahead = json!({"slot": 0, "session": SESSION, "capture": 1, "units": 1});
+    let stands = json!({
+        "stage": "walk-done", "unit": null, "ahead": ahead, "published": null, "removal": null,
+    });
+    pass.pass = serde_json::from_value(stands).unwrap();
+    let refused = laid(Instant::parse("walk-done"), Some(pass)).unwrap_err();
+    let none = "cell-instant.1 states no hold with a device write outstanding";
+    assert!(refused.starts_with(none), "{refused}");
 
     let empty = Cycle::new();
     let refused = successor::behind(empty.base(), Some(FORM)).unwrap_err();

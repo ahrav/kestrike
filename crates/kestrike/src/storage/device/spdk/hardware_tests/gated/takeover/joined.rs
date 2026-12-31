@@ -28,7 +28,7 @@ use crate::failover::evidence::Pair;
 ///
 /// [`former`]'s refusal, a former that was given another form or none, a record of the hold or an armed record that does not
 /// read, no record of the hold, and one that is no hold with a device write outstanding at the instant and under the session
-/// of its start.
+/// of its start. [`Record::read`] refuses a hold's word beside the number of an ask and a hold with nothing outstanding.
 pub(crate) fn witnessed(base: &Base, ordinal: u64) -> Result<u64, String> {
     let (former, dir) = (former(base, ordinal)?, base.state.as_path());
     matched(base, former, Some(Form::Joined))?;
@@ -39,8 +39,7 @@ pub(crate) fn witnessed(base: &Base, ordinal: u64) -> Result<u64, String> {
     let armed = Armed::read(dir, base, former)?.map(|armed| armed.instant);
     let armed =
         armed.filter(|instant| [Instant::PayloadWrite, Instant::SuffixWrite].contains(instant));
-    let held =
-        record.ask.is_none() && armed.is_some_and(|instant| instant.word() == record.instant);
+    let held = armed.is_some_and(|instant| instant.word() == record.instant);
     let session = opening(dir, former, base)?.and_then(|(open, _)| open.session);
     match held && session == Some(record.session) {
         true => Ok(record.session),
