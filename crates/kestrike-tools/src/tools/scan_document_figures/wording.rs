@@ -1,5 +1,5 @@
 //! [`tells`] detects wording that reports a run. [`figure`] detects a number written in digits. Both take
-//! text that [`bare`] returned.
+//! text that [`bare`] and then [`plain`] returned.
 
 use std::sync::LazyLock;
 
@@ -46,9 +46,11 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 
 const UNIT: &str = r"(?:ns|us|µs|ms|s|(?:nano|micro|milli)?seconds?|min|minutes?|hours?|percent|IOPS|[KMGT]i?B(?:/s| (?:a|per) second))\b|%";
 
+const PER: &str = r"/(?:s|sec|second|min|minute|h|hour)\b";
+
 /// A code span that holds a unit and nothing else.
 static UNIT_SPAN: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"(?i)^`(?P<unit>\s*(?:{UNIT}|\w+/s\b)\s*)`$")));
+    LazyLock::new(|| compiled(&format!(r"(?i)^`(?P<unit>\s*(?:{UNIT}|\w+{PER})\s*)`$")));
 
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?:^|[^\w.,-]|[^\w][.,-])(?P<number>\d[\w.,]*)"));
@@ -60,7 +62,7 @@ static APART: LazyLock<Regex> =
 /// A number beside the unit that makes it a time, a rate or a share.
 static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second|/(?:s|sec|second|min|minute|h|hour))\b|\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{{2,}}\b|1(?:,0{{3}})+\b|a (?:hundred|thousand|million)\b)",
+        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second\b|{PER})|\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{{2,}}\b|1(?:,0{{3}})+\b|a (?:hundred|thousand|million)\b)",
     ))
 });
 
@@ -69,22 +71,34 @@ static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
 static STATISTIC: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?i)\b(?:percentile|median|ratio|fraction|(?:hit|miss) rate)\b"));
 
-/// The end of a text whose next number counts a place in a document or names a version.
-static LABEL: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?i)\b(?:version|row|step|line|section|part|case|table|page)s? $"));
+/// The end of a text whose next number counts a place in a document or names a version. Behind the plural
+/// of a label the numbers of one list count alike.
+static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"(?i)\b(?:version|row|step|line|section|part|case|table|page)(?:s? +|s +(?:\d[\w.,]* +(?:(?:and|or|to) +)?)+)$",
+    )
+});
 
 /// The rest of a fraction, then the word behind the number.
 static BEHIND: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"^(?:/\d[\d.,]*)?(?: (?P<word>[A-Za-z]\w*))?"));
+    LazyLock::new(|| compiled(r"^(?P<fraction>/\d[\d.,]*)?(?: +(?P<word>[A-Za-z]\w*))?"));
+
+/// The end of a column's head that states the unit of its cells as a size.
+static SIZED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?i)(?:[(,]|\bin)\s*(?:[KMGT]i?B|bytes?)\s*\)?\s*$"));
 
 /// The words behind a number that name no unit and no counted thing.
-const FOLLOWING: [&str; 26] = [
+const FOLLOWING: [&str; 36] = [
     "in", "on", "at", "of", "for", "with", "and", "or", "to", "against", "where", "when", "while",
     "under", "over", "by", "as", "from", "but", "than", "times", "there", "here", "per", "ahead",
-    "behind",
+    "behind", "during", "after", "before", "until", "since", "across", "without", "within",
+    "between", "if",
 ];
 
-static AHEAD: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*[*_]*\s*[~<>]?\s*[*_]*\d[\w.,]*"));
+static AHEAD: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*[~<>]?\s*\d[\w.,]*"));
+
+/// Signs of emphasis with a letter or a digit on both sides belong to a name.
+static EMPHASIS: LazyLock<Regex> = LazyLock::new(|| compiled(r"[*_]+"));
 
 pub(super) fn compiled(pattern: &str) -> Regex {
     Regex::new(pattern).expect("each pattern of this tool is a constant that its cases compile")
@@ -112,49 +126,72 @@ pub fn bare(text: &str) -> String {
     out
 }
 
-pub fn figure(bare: &str) -> bool {
+/// `plain` replaces each sign of emphasis in `bare` with a space.
+pub fn plain(bare: &str) -> String {
+    let named = |sign: Option<char>| sign.is_some_and(char::is_alphanumeric);
+    let mut out = bare.to_owned();
+    for signs in EMPHASIS.find_iter(bare) {
+        let (ahead, behind) = (&bare[..signs.start()], &bare[signs.end()..]);
+        if !(named(ahead.chars().next_back()) && named(behind.chars().next())) {
+            out.replace_range(signs.range(), &" ".repeat(signs.len()));
+        }
+    }
+    out
+}
+
+pub fn figure(plain: &str) -> bool {
     NUMBER
-        .captures_iter(bare)
+        .captures_iter(plain)
         .any(|found| !APART.is_match(&found["number"]))
 }
 
-/// `valued` is true where a [`STATISTIC`] word stands in `bare` beside a number that has no unit, counts
-/// nothing and is no [`LABEL`]'s.
-fn valued(bare: &str) -> bool {
-    STATISTIC.is_match(bare)
-        && NUMBER.captures_iter(bare).any(|found| {
+/// `valued` is true where a [`STATISTIC`] word stands in `plain` beside a fraction, or beside a number that
+/// has no unit and counts nothing. A [`LABEL`]'s number is neither.
+fn valued(plain: &str) -> bool {
+    STATISTIC.is_match(plain)
+        && NUMBER.captures_iter(plain).any(|found| {
             let number = found.name("number").expect("each match holds the group");
-            if APART.is_match(number.as_str()) || LABEL.is_match(&bare[..number.start()]) {
+            if APART.is_match(number.as_str()) || LABEL.is_match(&plain[..number.start()]) {
                 return false;
             }
             BEHIND
-                .captures(&bare[number.end()..])
-                .and_then(|behind| behind.name("word").map(|word| word.as_str().to_lowercase()))
-                .is_none_or(|word| FOLLOWING.contains(&word.as_str()))
+                .captures(&plain[number.end()..])
+                .is_none_or(|behind| {
+                    let word = behind.name("word").map(|word| word.as_str().to_lowercase());
+                    behind.name("fraction").is_some()
+                        || word.is_none_or(|word| FOLLOWING.contains(&word.as_str()))
+                })
         })
 }
 
 /// `quantity` is true for a number in digits that is a time, a rate or a share: by the unit beside it, or
 /// by a word such as `percentile` or `ratio` in the text where the number has no unit.
-pub fn quantity(bare: &str) -> bool {
-    figure(bare) && (QUANTITY.is_match(bare) || valued(bare))
+pub fn quantity(plain: &str) -> bool {
+    figure(plain) && (QUANTITY.is_match(plain) || valued(plain))
 }
 
-pub fn opens(bare: &str) -> bool {
-    AHEAD.find(bare).is_some_and(|found| figure(found.as_str()))
+pub fn opens(plain: &str) -> bool {
+    AHEAD
+        .find(plain)
+        .is_some_and(|found| figure(found.as_str()))
 }
 
-pub fn tells(bare: &str) -> bool {
+/// `sized` is true for the head of a column whose cells are sizes.
+pub fn sized(plain: &str) -> bool {
+    SIZED.is_match(plain)
+}
+
+pub fn tells(plain: &str) -> bool {
     let ahead = |found: &Captures<'_>, words: &[&str]| {
         found
             .name("ahead")
             .is_some_and(|ahead| words.contains(&ahead.as_str().to_lowercase().as_str()))
     };
-    NAMED_FORM.is_match(bare)
+    NAMED_FORM.is_match(plain)
         || PAST_FORM
-            .captures_iter(bare)
+            .captures_iter(plain)
             .any(|found| !ahead(&found, &["has", "have"]))
-        || EITHER_FORM.captures_iter(bare).any(|found| {
+        || EITHER_FORM.captures_iter(plain).any(|found| {
             !ahead(&found, &PARTICIPLE) && !found["verb"].to_lowercase().ends_with("eed")
         })
 }

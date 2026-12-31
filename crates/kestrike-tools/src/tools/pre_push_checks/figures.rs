@@ -2,14 +2,14 @@
 //! scan also covers pages that earlier pushes of the branch changed. A push publishes every commit it sends:
 //! each other sent commit that changes a page is judged for the text that the tip no longer holds.
 
-use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsFd;
 
 use crate::environ::Environ;
-use crate::git;
+use crate::git::GitError;
 use crate::hook::{Failure, Line, Plan, argument, short};
-use crate::text::{Text, words};
+use crate::text::Text;
+use crate::tools::no_python::{output, started};
 use crate::tools::scan_document_figures::{NAME, Range, scan};
 
 use super::{Exit, cancel, say};
@@ -46,37 +46,47 @@ impl Scanned {
     }
 }
 
+/// `read` returns what Git writes for `args`. It is an error where Git writes an `error:` or `fatal:` line,
+/// also behind exit 0, so a listing that Git cut short never reads as one with no page.
+fn read(environ: &Environ, args: &[&str]) -> Result<String, Failure> {
+    let start = |args: &[&str], piped: bool| started(environ, args, piped);
+    let failed = |sentence| Failure::Git(GitError::Failed(sentence));
+    let listed = output(&start, args).map_err(failed)?;
+    Ok(String::from_utf8_lossy(&listed).into_owned())
+}
+
 fn changes_pages(environ: &Environ, base: &Text, tip: &Text) -> Result<bool, Failure> {
-    let args: [OsString; 10] = [
-        "diff".into(),
-        "--no-renames".into(),
-        "--no-relative".into(),
-        "--ignore-submodules=none".into(),
-        "--name-only".into(),
-        "-z".into(),
-        argument(base),
-        argument(tip),
-        "--".into(),
-        PAGES.into(),
-    ];
-    Ok(!git::git(environ, &args)?.is_empty())
+    let listed = read(
+        environ,
+        &[
+            "diff",
+            "--no-renames",
+            "--no-relative",
+            "--ignore-submodules=none",
+            "--name-only",
+            "-z",
+            &base.to_string(),
+            &tip.to_string(),
+            "--",
+            PAGES,
+        ],
+    )?;
+    Ok(!listed.is_empty())
 }
 
 /// `passing` returns the commits that `line` sends below its tip and that change a page.
 fn passing(environ: &Environ, line: &Line) -> Result<Vec<Text>, Failure> {
-    let mut args = vec![
-        OsString::from("rev-list"),
-        "--full-history".into(),
-        argument(&line.tip),
-    ];
-    if let Some(base) = &line.base {
-        args.push("--not".into());
-        args.push(argument(base));
+    let (tip, base) = (
+        line.tip.to_string(),
+        line.base.as_ref().map(Text::to_string),
+    );
+    let mut args = vec!["rev-list", "--full-history", &tip];
+    if let Some(base) = &base {
+        args.extend(["--not", base]);
     }
-    args.push("--".into());
-    args.push(PAGES.into());
-    let listed = git::git(environ, &args)?;
-    Ok(words(&listed)
+    args.extend(["--", PAGES]);
+    Ok(read(environ, &args)?
+        .split_whitespace()
         .map(Text::from)
         .filter(|commit| *commit != line.tip && line.sent.contains(commit))
         .collect())

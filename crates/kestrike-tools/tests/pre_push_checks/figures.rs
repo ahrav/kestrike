@@ -122,6 +122,26 @@ fn a_reading_that_a_later_commit_of_the_push_takes_out_fails_it_at_its_commit_al
 }
 
 #[test]
+fn a_listing_that_git_ends_with_an_error_line_and_exit_0_fails_the_push() {
+    let fx = Fixture::new();
+    fx.commit(&[(PAGE, READING)]);
+    fx.git(&["rm", "-q", "--", PAGE]);
+    let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    for command in ["diff", "rev-list"] {
+        fx.wrap_git_around(&format!(
+            "case \" $* \" in *\" {command} \"*\" -- :(top)docs \"*) echo 'error: unable to read' >&2; exit 0;; esac"
+        ));
+        let run = fx.push(&[(&head, ZERO)]);
+        assert_eq!(run.code, Some(2), "{command}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("error: unable to read"),
+            "{command}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
 fn two_lines_of_one_tip_with_one_fork_scan_its_pages_once() {
     let fx = Fixture::new();
     let held = fx.commit(&[("crates/plain.rs", "edited\n")]);

@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::wording::{bare, compiled, opens, quantity, tells};
+use super::wording::{bare, compiled, opens, plain, quantity, sized, tells};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -135,7 +135,7 @@ impl Reader {
     }
 
     fn table(&mut self, rows: &[(usize, String)]) {
-        let introduced = tells(&std::mem::take(&mut self.lead));
+        let introduced = tells(&plain(&std::mem::take(&mut self.lead)));
         let mut heads: Vec<bool> = Vec::new();
         for (at, (line, row)) in rows.iter().enumerate() {
             if at == 1 {
@@ -150,10 +150,15 @@ impl Reader {
                     from = end;
                     reports(sentence)
                 });
-                told || at > 0 && (introduced || headed) && (quantity(cell) || opens(cell))
+                let cell = plain(cell);
+                told || at > 0 && (introduced || headed) && (quantity(&cell) || opens(&cell))
             });
             if at == 0 {
-                heads = cells.iter().map(|cell| tells(cell)).collect();
+                heads = cells
+                    .iter()
+                    .map(|cell| plain(cell))
+                    .map(|cell| tells(&cell) && !sized(&cell))
+                    .collect();
             }
             self.push(*line, row.clone(), reading);
         }
@@ -161,7 +166,8 @@ impl Reader {
 }
 
 fn reports(bare: &str) -> bool {
-    quantity(bare) && tells(bare)
+    let read = plain(bare);
+    quantity(&read) && tells(&read)
 }
 
 fn ends(bare: &str) -> Vec<usize> {
@@ -207,6 +213,10 @@ fn fence(line: &str) -> Option<(char, usize)> {
     (length >= 3 && !(sign == '`' && rest.contains(sign))).then_some((sign, length))
 }
 
+fn ends_table(line: &str) -> bool {
+    line.is_empty() || line.starts_with("<!--") || line.starts_with('#') || fence(line).is_some()
+}
+
 pub fn page(text: &str) -> Page {
     let lines: Vec<&str> = text
         .lines()
@@ -244,7 +254,7 @@ pub fn page(text: &str) -> Page {
         } else if line.contains('|') && next.contains('|') && DELIMITER.is_match(next) {
             reader.sentences();
             let first = at - 1;
-            while at < lines.len() && !lines[at].is_empty() && !lines[at].starts_with("<!--") {
+            while at < lines.len() && !ends_table(lines[at]) {
                 at += 1;
             }
             let rows: Vec<(usize, String)> = (first..at)
@@ -256,6 +266,9 @@ pub fn page(text: &str) -> Page {
             let heading = line.starts_with('#');
             if item > 0 || heading {
                 reader.sentences();
+            }
+            if heading {
+                reader.mark = None;
             }
             reader.prose.push((number, words(&line[item..])));
             if heading {

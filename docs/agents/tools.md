@@ -2275,7 +2275,7 @@ bash scripts/tool.sh scan-document-figures [--base BASE] [--head HEAD] [--at COM
 
 The tool refuses a commit that adds to a page under `docs/` a time, a rate or a share that a run
 read, and lists each one that passed by a mark. With `--at` it judges one commit on the way to HEAD, for
-the text that HEAD no longer holds. [Figures of a run](writing.md#figures-of-a-run) gives
+the figures that HEAD no longer holds. [Figures of a run](writing.md#figures-of-a-run) gives
 the rule and the marks, and the tool's help states what it misses. Exit 0 passes, 1 refuses, 2 has no
 verdict and 120 is a failed write.
 

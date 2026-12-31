@@ -22,7 +22,7 @@ use crate::tools::record_places::top::Launch;
 use crate::tools::tracker_references::{commit, shown};
 
 use pages::Kind;
-use scan::{Compared, PLACEHOLDERS, Verdict, compared};
+use scan::{Compared, Free, PLACEHOLDERS, Verdict, compared};
 
 const USAGE: &str = "usage: scan-document-figures [-h] [--base BASE] [--head HEAD] [--at COMMIT]";
 
@@ -67,8 +67,8 @@ fn help() -> String {
          that stands at the merge base, in any file under docs/ or in any .md file, is free, also\n\
          where it moved or is wrapped anew. With no BASE no text is free.\n\n\
          A push publishes each of its commits. With --at the tool judges COMMIT, a commit on the way\n\
-         to HEAD, in the place of HEAD: the text that its parents, the merge base and HEAD do not\n\
-         hold, so a figure that a later commit took out again.\n\n\
+         to HEAD, in the place of HEAD: the figures that its parents, the merge base and HEAD do not\n\
+         hold under docs/, so one that a later commit took out again.\n\n\
          A sentence is refused where it holds a time, a rate or a share in digits and its wording\n\
          tells of a run: a verb of the past, or a word such as reading or percentile. A table row is\n\
          refused where a cell holds such a sentence, and where the head of a column or the sentence\n\
@@ -90,13 +90,15 @@ fn help() -> String {
          {} and {} are refused outside a code\n\
          span, and no mark frees them.\n\n\
          The tool misses a figure in words, a figure in a code span, a figure whose sentence tells\n\
-         of no run by the words the tool knows, a count that a run read, and a figure in a picture.\n\n\
+         of no run by the words the tool knows, a count that a run read, a figure in a picture, and a\n\
+         unit that a page stores in another encoding than UTF-8.\n\n\
          Exit 0 where nothing is refused. Exit 1 with one line on standard output for each refused\n\
          and each marked part, as the verdict, path, line number and text, and the cure on standard\n\
          error. Exit 2 with one line on standard error where the range has no verdict, as where Git\n\
          fails or the two commits share no history, and where the command line is refused. Exit 120\n\
          where a write fails. A file with a NUL byte in its first 8000 bytes is no text: a picture\n\
-         ({}) is listed as unread, and any other such file is refused.\n\n\
+         ({}) is listed as unread, and any other such file is refused,\n\
+         also where it only moved.\n\n\
          optional arguments:\n  \
          -h, --help   show this help message and exit\n  \
          --base BASE  the commit whose merge base with HEAD holds the text that is free\n  \
@@ -136,19 +138,19 @@ fn compare(environ: &Environ, range: &Range<'_>) -> Result<Compared, String> {
     let base = range.base.map(|base| commit(&start, "--base", base));
     let base = base.transpose()?;
     let head = commit(&start, "--head", range.head)?;
-    let mut free = Vec::new();
+    let mut free = Free::default();
     if let Some(base) = base {
         let fork = merge_base(environ, &base, &head)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("{base} and {head} share no history"))?;
-        free.push(fork);
+        free.fork = Some(fork);
     }
     let Some(at) = range.at else {
         return compared(&start, &free, &head);
     };
     let at = commit(&start, "--at", at)?;
-    free.extend(parents(&start, &at)?);
-    free.push(head);
+    free.judged = parents(&start, &at)?;
+    free.judged.push(head);
     compared(&start, &free, &at)
 }
 

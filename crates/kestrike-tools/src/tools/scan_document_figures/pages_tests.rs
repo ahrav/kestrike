@@ -95,6 +95,7 @@ fn a_cell_stands_below_its_own_head_whatever_signs_the_row_holds() {
         "|| 11 | 4",
         "| | 11 |",
         "| PUT | **11** | 4 |",
+        "| PUT | _11_ | 4 |",
         "PUT | 11 | 4",
     ] {
         assert_eq!(readings(&format!("{head}{row}\n")), [3], "{row}");
@@ -111,6 +112,21 @@ fn a_cell_stands_below_its_own_head_whatever_signs_the_row_holds() {
             Vec::<usize>::new(),
             "{row}"
         );
+    }
+}
+
+#[test]
+fn a_column_whose_head_states_a_size_as_its_unit_holds_no_reading() {
+    let below = |head: &str| readings(&format!("| Case | {head} |\n| --- | --- |\n| GET | 11 |\n"));
+    for head in [
+        "Median object size (KiB)",
+        "Median object size, bytes",
+        "Median object in KiB",
+    ] {
+        assert_eq!(below(head), Vec::<usize>::new(), "{head}");
+    }
+    for head in ["Median rate (KiB/s)", "Median of reads of 4 KiB"] {
+        assert_eq!(below(head), [3], "{head}");
     }
 }
 
@@ -169,7 +185,19 @@ fn a_mark_frees_no_fenced_block_and_no_heading() {
     for (text, untaken) in [
         (format!("<!-- figures: bound -->\n{fenced}"), 1),
         (format!("<!-- figures: bound -->\nIt was so.\n{fenced}"), 0),
+        (
+            format!("<!-- figures: bound -->\n| A | B |\n| --- | --- |\n| a | b |\n{fenced}"),
+            0,
+        ),
         ("<!-- figures: bound -->\n## It took 11 ms\n".to_owned(), 1),
+        (
+            "<!-- figures: bound -->\nIt was so.\n## It took 11 ms\n".to_owned(),
+            0,
+        ),
+        (
+            "<!-- figures: bound -->\n| A | B |\n| --- | --- |\n## It took 11 ms\n".to_owned(),
+            0,
+        ),
     ] {
         let read = page(&text);
         assert_eq!(read.untaken.len(), untaken, "{text}");

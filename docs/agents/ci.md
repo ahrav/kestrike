@@ -7937,9 +7937,11 @@ brought. In a clone without that ref, and for a tip that shares no history with
 it, the base is FROM. A ref line with no comparison base has the tip's pages
 judged whole, with no text free. A push publishes each commit it sends, so the
 tool also judges each sent commit below the tip that changes a path under
-`docs/`, for the text that neither its parents nor the base nor the tip holds:
-a figure that one commit adds and a later one takes out fails the push, and the
-cure is to rewrite the commit. The tool prints
+`docs/`, for the figures that neither its parents nor the base nor the tip holds:
+one that a commit adds and a later one takes out fails the push, and the
+cure is to rewrite the commit. A sent commit that `refs/remotes/origin/main`
+holds is not judged, as where a clone of a fork pushes to a remote that is
+behind the fork's `main`. The tool prints
 `pre-push: TIP: tool.sh scan-document-figures --base BASE` before a tip's scan
 and `pre-push: COMMIT: tool.sh scan-document-figures --base BASE --head TIP --at COMMIT`
 before a sent commit's, each id cut to 12 characters and without `--base` where

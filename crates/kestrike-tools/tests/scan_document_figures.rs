@@ -199,34 +199,81 @@ fn a_picture_is_listed_as_unread_and_a_page_with_a_nul_byte_is_refused() {
         .flat_map(u16::to_le_bytes)
         .collect();
     repo.commit(&[(PAGE, page)]);
-    let cure = refuses(
-        &repo,
-        &base,
-        "refused page docs/page.md: it holds a NUL byte\n",
-    );
-    assert!(cure.contains("UTF-8"), "{cure}");
+    for (base, picture) in [
+        (&base, ""),
+        (&repo.base, "unread docs/chart.png: it holds a NUL byte\n"),
+    ] {
+        let lines = format!("{picture}refused page docs/page.md: it holds a NUL byte\n");
+        let cure = refuses(&repo, base, &lines);
+        assert!(cure.contains("UTF-8"), "{cure}");
+    }
 }
 
 #[test]
 fn a_commit_on_the_way_is_judged_for_the_text_that_neither_its_parents_nor_the_ends_hold() {
     let repo = Repo::new("figures-at");
     let base = repo.commit(&[(PAGE, "The base took 11 ms.\n")]);
-    let side = repo.commit(&[("docs/side.md", "The side took 22 ms.\n")]);
-    repo.git(&["checkout", "-q", "--detach", &base]);
-    repo.commit(&[("notes.txt", "One.\n")]);
+    let branch = |page: &str, text: &str| {
+        repo.git(&["checkout", "-q", "--detach", &base]);
+        repo.git(&["rm", "-q", "--", PAGE]);
+        repo.commit(&[(page, text)])
+    };
+    let side = branch("docs/side.md", "The side took 22 ms.\n");
+    branch("docs/first.md", "The first took 55 ms.\n");
     repo.git(&["merge", "-q", "--no-commit", &side]);
     let at = repo.commit(&[(
         "docs/other.md",
-        "The base took 11 ms.\n\nThe side took 22 ms.\n\nThe tip took 33 ms.\n\nIt took 44 ms.\n",
+        "The base took 11 ms.\n\nThe side took 22 ms.\n\nThe first took 55 ms.\n\n\
+         The tip took 33 ms.\n\nIt took 44 ms.\n",
     )]);
     let parents = repo.git(&["rev-list", "--max-count=1", "--parents", &at]);
     assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
-    repo.git(&["rm", "-q", "--", "docs/other.md", "docs/side.md"]);
+    repo.git(&[
+        "rm",
+        "-q",
+        "--",
+        "docs/other.md",
+        "docs/side.md",
+        "docs/first.md",
+    ]);
     repo.commit(&[("docs/kept.md", "The tip took 33 ms.\n")]);
     let args = ["--base", &base, "--at", &at];
     let run = finished(spawn_with_input(&mut tool(&repo, &args), ""));
-    let cure = refused(run, "refused figure docs/other.md:7: It took 44 ms.\n");
+    let cure = refused(run, "refused figure docs/other.md:9: It took 44 ms.\n");
     assert!(cure.contains("rewrite the commit"), "{cure}");
+}
+
+#[test]
+fn a_copy_that_no_scan_judges_frees_no_figure_of_a_commit_on_the_way() {
+    let table = |head: &str| format!("| Case | {head} |\n| --- | --- |\n| GET | 11 |\n");
+    for (parent, page, tip, line) in [
+        (
+            ("README.md", "The drive took 11 ms.\n".to_owned()),
+            "The drive took 11 ms.\n".to_owned(),
+            "One.\n".to_owned(),
+            "1: The drive took 11 ms.",
+        ),
+        (
+            ("docs/first.md", table("Workers")),
+            table("Median (ms)"),
+            "One.\n".to_owned(),
+            "3: | GET | 11 |",
+        ),
+        (
+            ("docs/first.md", "One.\n".to_owned()),
+            table("Median (ms)"),
+            table("Workers"),
+            "3: | GET | 11 |",
+        ),
+    ] {
+        let repo = Repo::new("figures-copy");
+        repo.commit(&[parent]);
+        let at = repo.commit(&[(PAGE, page)]);
+        repo.commit(&[(PAGE, tip)]);
+        let args = ["--base", &repo.base, "--at", &at];
+        let run = finished(spawn_with_input(&mut tool(&repo, &args), ""));
+        refused(run, &format!("refused figure docs/page.md:{line}\n"));
+    }
 }
 
 #[test]

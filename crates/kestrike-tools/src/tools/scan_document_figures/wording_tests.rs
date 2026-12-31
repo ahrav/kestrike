@@ -1,7 +1,7 @@
-use super::{bare, opens, quantity, tells};
+use super::{bare, opens, plain, quantity, tells};
 
 fn refused(text: &str) -> bool {
-    let read = bare(text);
+    let read = plain(&bare(text));
     quantity(&read) && tells(&read)
 }
 
@@ -28,8 +28,13 @@ fn a_sentence_that_tells_of_a_run_beside_a_time_a_rate_or_a_share_is_a_reading()
         "The pass took 11–22 `ms`.",
         "The pass took 11 `ms`.",
         "The client was held to 1,111 `gets/s`.",
+        "The client was held to 1,111 `gets/sec`.",
+        "The pass took _11_ ms, and the next **22** ms.",
         "The cache hit ratio was 2/3.",
+        "The cache hit ratio was 2/3 during recovery.",
+        "The cache hit ratio was 2/3 requests.",
         "The hit rate was 0.22 there.",
+        "The hit rate was 0.22 during recovery.",
         "The median was 11, and raw's was 22.",
         "Of the two sides the median was 1.1 times raw's.",
     ] {
@@ -72,6 +77,8 @@ fn a_run_told_in_words_or_in_names_holds_no_figure() {
         "The median was read by 1.2.3, on the 11th.",
         "The median of 11 runs was read by 1.2.3.",
         "The median was unavailable in version 1.2.",
+        "The median was unavailable in versions 1.2 and 1.3.",
+        "The median stood in rows 4, 11 and 22.",
         "The median was unavailable on December 31, 2026.",
         "The median was unavailable from 31 December to May 2027 and on May 11.",
         "The median is that of row 4.",
@@ -90,9 +97,10 @@ fn a_cell_opens_with_its_number_or_holds_it_behind_words() {
         "~2.2 us",
         "2.2 million, by a pass over half of the drive",
         "**11**",
+        "_11_",
         " _~11_ ",
     ] {
-        assert!(opens(&bare(cell)), "{cell}");
+        assert!(opens(&plain(&bare(cell))), "{cell}");
     }
     for cell in [
         "",
@@ -100,9 +108,10 @@ fn a_cell_opens_with_its_number_or_holds_it_behind_words() {
         "`11`",
         "step 11",
         "11th",
+        "_11th_",
         "the 4 rows that the page lists",
     ] {
-        assert!(!opens(&bare(cell)), "{cell}");
+        assert!(!opens(&plain(&bare(cell))), "{cell}");
     }
 }
 
@@ -114,4 +123,5 @@ fn a_name_is_written_over_byte_for_byte() {
     let unit = "é 11 `µs` and `µs x`";
     assert_eq!(bare(unit), "é 11  µs  and XXXXXXX");
     assert_eq!(bare(unit).len(), unit.len());
+    assert_eq!(plain("é _11_ **a_b**"), "é  11    a_b  ");
 }
