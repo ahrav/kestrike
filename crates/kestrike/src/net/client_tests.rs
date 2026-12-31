@@ -1507,6 +1507,8 @@ struct Limits {
     fail_next: Cell<bool>,
     /// When set, the calls that still succeed or refuse before one call fails before taking anything.
     fail_after: Cell<Option<usize>>,
+    /// The end's recovery is due: it answers each send [`DatagramError::RecoveryDue`] until its next reclaim, which runs the recovery.
+    recovery_due: Cell<bool>,
     /// The lengths of the datagrams each call was given, a failed or refused call included.
     offered: RefCell<Vec<Vec<usize>>>,
 }
@@ -1549,6 +1551,7 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     }
 
     fn reclaim(&mut self) {
+        self.limits.recovery_due.set(false);
         self.end.reclaim();
     }
 
@@ -1559,6 +1562,9 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         let lengths = batch.iter().map(Outgoing::len).collect();
         self.limits.offered.borrow_mut().push(lengths);
+        if self.limits.recovery_due.get() {
+            return Err(DatagramError::RecoveryDue);
+        }
         let scripted = match self.limits.fail_after.get() {
             Some(0) => {
                 self.limits.fail_after.set(None);

@@ -1244,6 +1244,89 @@ fn a_failed_call_is_followed_by_a_call_for_the_datagrams_after_its_first() {
     );
 }
 
+/// A transport whose recovery is due refuses each call until its reclaim, and the client reads each refusal as a
+/// failed call: with nine GETs due as datagrams of 8 and 1, the first call is given both and loses the eight, and the
+/// second call is given the lone one and loses it. The poll makes one call for each datagram, sends none, records the
+/// input-output error and keeps no frame due. Its reclaim runs the recovery, and the nine GETs retry as lost ones do,
+/// one retry interval later. A close over the transport, its recovery due again, makes one call for each CANCEL and
+/// ends with none sent and `blocked` unset.
+#[test]
+fn a_transport_whose_recovery_is_due_is_called_once_for_each_datagram_and_keeps_no_frame_due() {
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 33);
+    let now = turn * 100;
+    gets(&mut client, 9, now);
+    limits.offered.borrow_mut().clear();
+    limits.recovery_due.set(true);
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, false, Some(Some(libc::EIO)))
+    );
+    assert_eq!(
+        *limits.offered.borrow(),
+        [vec![1536, 192], vec![192]],
+        "one call for each datagram, each given the datagrams that are left"
+    );
+    assert!(sent(&net).is_empty(), "the transport took none");
+    assert_eq!(
+        counters(&client),
+        ([0; MAX_PACKED_GETS], 0, buckets(&[])),
+        "a refused datagram moves no counter"
+    );
+    assert!(
+        !limits.recovery_due.get(),
+        "the poll's reclaim ran the recovery"
+    );
+    assert_eq!(
+        client.next_deadline_us(),
+        Some(now + WIDE.fetch.retry_us),
+        "the next work is the retry of the lost GETs, and no frame is due ahead of it"
+    );
+    let report = client.poll(now + 100);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, false, None),
+        "none of the nine GETs is due behind the recovery"
+    );
+    limits.offered.borrow_mut().clear();
+    let report = client.poll(now + WIDE.fetch.retry_us);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (2, false, None)
+    );
+    assert_eq!(*limits.offered.borrow(), [vec![1536, 192]]);
+    let retried = |from: u64, to: u64| -> Vec<_> {
+        (from..to)
+            .map(|n| (Kind::Get, n << 48 | n, 10 + n))
+            .collect()
+    };
+    assert_eq!(sent(&net), [(1536, retried(0, 8)), (192, retried(8, 9))]);
+    assert_eq!(client.fetch_report().get_retries, 9);
+    assert_eq!(
+        counters(&client),
+        ([1, 0, 0, 0, 0, 0, 0, 1], 27_000, buckets(&[(11, 9)])),
+        "each lost GET takes its first send when its retry is taken"
+    );
+    // A close runs no reclaim between its sends, so over a transport whose recovery is due it ends once each CANCEL led a refused call.
+    limits.offered.borrow_mut().clear();
+    limits.recovery_due.set(true);
+    let (closed, _transport) = client.close(now + WIDE.fetch.retry_us);
+    assert_eq!(
+        (closed.sent, closed.blocked, closed.failed),
+        (0, false, Some(Some(libc::EIO)))
+    );
+    let offered: Vec<usize> = limits.offered.borrow().iter().map(Vec::len).collect();
+    assert_eq!(
+        offered,
+        [8, 8, 7, 6, 5, 4, 3, 2, 1],
+        "one call for each of the nine CANCELs, each given the datagrams that are left, eight at most"
+    );
+    assert!(sent(&net).is_empty(), "no CANCEL left");
+}
+
 /// A poll whose hand-out is GET, 22 CANCELs of other requests, GET holds the 22 CANCELs and sends them after the two
 /// GETs, packed, in hand-out order, each under the sequence it took when staged, and allocates nothing: the 24 frames
 /// fill the batch, and the hold scratch holds every CANCEL. The hand-out starts at the cursor, slot 23, where the

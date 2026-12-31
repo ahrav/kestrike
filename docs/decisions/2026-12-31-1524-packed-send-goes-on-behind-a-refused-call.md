@@ -1,0 +1,74 @@
+# 2026-12-31. The engine client's packed send goes on behind a refused call, and the entry on a send's count says so
+
+The loop of `send_staged` in `crates/kestrike/src/net/client.rs` stands
+as it is. It treats a call that a transport refuses with
+`DatagramError::RecoveryDue` as it treats a failed call: it records the
+input-output error, counts the datagram that leads the call as sent and
+lost, and builds the next call of the same poll from the datagram
+behind it. No stop is added.
+
+This reads one sentence of the entry of 2026-12-26 in
+`docs/DECISIONS.md` that opens "A send's returned count holds every
+datagram the transport took from its caller" against that loop, and
+narrows the sentence in its place. The entry keeps its date and its
+place, and no other word of it moves.
+
+The sentence as it stood:
+
+> The engine's client reads the answer as the input-output error the
+> refusal gave before and offers no such frame again, so every number
+> and counter a hosted caller reads stands.
+
+The sentence as it stands now:
+
+> The engine's client reads the answer as the input-output error the
+> refusal gave before and keeps no frame of a refused call due: the
+> datagram that leads the call counts as sent and lost, as behind a
+> failed call, and a packed send offers the datagrams behind it to the
+> poll's next call, which the transport refuses in its turn until its
+> reclaim, so every number and counter a hosted caller reads stands.
+
+Reason: the entry chose the client's handling of a failed send,
+unchanged, so that every number a hosted caller reads stands. The loop
+had today's form on the entry's date, and the change the entry records
+gave the client one line, the error number that `code_of` returns for
+the new variant. The clause "offers no such frame again" was wide in
+one word. Inside the one poll a packed send does offer the datagrams
+behind the leading one again, to calls that a transport whose recovery
+is due refuses. What the entry chose is that none of them stays due.
+
+With such a transport a poll of several datagrams makes one call for
+each datagram. It adds nothing to `PollReport::sent`, records `failed`
+with the input-output error and leaves `blocked` unset. No frame is
+put back and no wake of a refused send is set, so each GET counts as
+handed over and retries as a lost one does. `Client::close` ends when
+no frame is due, with every CANCEL consumed and none sent.
+
+Two stops were weighed and not taken. A stop that counts every frame
+the poll has left as lost at the first refusal changes no number for a
+transport that keeps the `Datagrams` contract. It saves calls that
+each end at the transport's early check, in a turn whose device awaits
+its recovery, and it costs a second error arm in the loop. A stop that
+leaves the frames behind the leading datagram due changes what a
+hosted caller reads: the client's next deadline, the turn a GET's
+ladder starts from, what `close` reports and when it ends. That is the
+custody rule the entry gave the owner and did not give the client, and
+nothing asks for it here.
+
+The doc of `DatagramError::RecoveryDue` in
+`crates/kestrike/src/net/datagram.rs` now says what both send paths of
+the client do with the datagrams of a refused call: the send of one
+datagram offers nothing again, and the packed send offers the
+datagrams behind the leading one to the poll's next call.
+
+The case
+`a_transport_whose_recovery_is_due_is_called_once_for_each_datagram_and_keeps_no_frame_due`
+of `crates/kestrike/src/net/client_tests/packed.rs` gives the packed
+send a transport that answers `RecoveryDue` until its reclaim and holds
+the numbers above. It rejects either stop built for that error alone,
+which every case that stood before it passes. The test transport
+`Throttled` of `crates/kestrike/src/net/client_tests.rs` gains the
+limit that makes its recovery due.
+
+This narrows one sentence of the entry named above and replaces no
+decision.
