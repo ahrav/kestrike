@@ -10525,6 +10525,8 @@
             "storage::volume::tick_tests::a_later_command_granted_after_the_window_expired_ends_the_read_quiesced",
             "storage::volume::tick_tests::negative_control_a_later_command_the_device_refuses_fails_the_quiesced_end",
             "storage::volume::unwritten_tests::a_never_formatted_atomic_device_waits_formats_on_request_and_reopens_warm_whatever_bytes_it_holds",
+            "storage::volume::unwritten_tests::a_warm_load_behind_a_host_loss_serves_the_eligible_set_alone_whatever_bytes_its_unwritten_units_hold",
+            "storage::volume::unwritten_tests::control_a_forged_record_on_unwritten_units_serves_a_key_outside_the_eligible_set",
             "storage::volume::volume_tests::a_close_before_the_first_tick_leaves_the_times_without_an_origin",
             "storage::volume::volume_tests::a_full_device_queue_ends_the_ticks_submit_attempts",
             "storage::volume::volume_tests::a_full_write_room_refuses_a_write_with_its_buffer_back",
