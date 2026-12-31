@@ -56,23 +56,33 @@ fn an_install_no_record_names_is_sent_to_a_regeneration_and_on_x86_64_to_the_por
     );
 }
 
-/// The words of the refusal by the header digest behind the record's name, for every target.
-pub(crate) const ROUTES: &str = " records; read what DPDK's configuration found on the host that built \
-                      the install, the `found` and `Has header` lines of that build's output, \
-                      against the install's rte_build_config.h: a library that a build host's \
-                      discovery finds or misses changes a line of that header. Two routes go on: \
-                      build the install again on a host that holds the development files of the \
-                      record's host, with crates/spdk-sys/native/install.sh build PREFIX into a \
-                      new, empty PREFIX, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; \
-                      or, in a private checkout on a host that crates/spdk-sys/regenerate.sh \
-                      serves, run that script against this install and then \
-                      crates/spdk-sys/native/install.sh record with the install's prefix";
+/// The words of the refusal by the header digest behind the record's name, for a record whose
+/// line shows the build's `options`: the first route names the build with them.
+pub(crate) fn routes(options: &str) -> String {
+    std::format!(
+        " records; read what DPDK's configuration found on the host that built the install, \
+         the `found` and `Has header` lines of that build's output, against the install's \
+         rte_build_config.h: a library that a build host's discovery finds or misses changes a \
+         line of that header. Two routes go on: build the install again on a host that holds \
+         the development files of the record's host, with \
+         crates/spdk-sys/native/install.sh build PREFIX{options} into a new, empty PREFIX, \
+         with each further option the install's own build took, and set SPDK_PKG_CONFIG_PATH \
+         to PREFIX/lib/pkgconfig; or, in a private checkout on a host that \
+         crates/spdk-sys/regenerate.sh serves, run that script against this install and then \
+         crates/spdk-sys/native/install.sh record with the install's prefix"
+    )
+}
 
 /// An install whose headers digest otherwise than its record's is told the record, the header
 /// that holds what the build host's library discovery found, and both routes on. The portable
 /// build is named for an x86-64 record of a `-march=native` install alone: the portable
 /// record's install and an AArch64 install have no such second cause. For the sanitized record
-/// of such an install the portable build is named with `--enable-asan`.
+/// of such an install the portable build is named with `--enable-asan`. The first route names
+/// the build that gives an install of the record's kind: with `--enable-asan` for each
+/// sanitized record, with `--target-arch=x86-64-v2` for each portable one, with both for the
+/// portable sanitized one and bare for a plain native one. A text that named the bare build
+/// for every record would send the builder of a sanitized or a portable install to a build
+/// whose install selects another record.
 #[test]
 fn an_install_of_other_headers_is_sent_to_the_build_host_s_lookups_and_both_routes() {
     let digest = "1".repeat(64);
@@ -91,43 +101,67 @@ fn an_install_of_other_headers_is_sent_to_the_build_host_s_lookups_and_both_rout
                      otherwise as well: crates/spdk-sys/native/install.sh build PREFIX \
                      --target-arch=x86-64-v2 --enable-asan into a new, empty PREFIX builds the \
                      portable install";
-    for (record, recorded, named) in [
+    let asan = |target: &str, core: &str| -> String {
+        std::format!(
+            "Target: {target}. Sanitizer: address. Flags: -I/opt/spdk-v25.05.1-asan/include \
+             -include rte_config.h {core} -Inative"
+        )
+    };
+    // The record, its target line, the options of the first route's build and the sentence on
+    // the portable build.
+    for (record, recorded, options, named) in [
         (
             "src/generated/installs/x86_64-unknown-linux-gnu-native-asan",
-            "Target: x86_64-unknown-linux-gnu. Sanitizer: address. Flags: \
-             -I/opt/spdk-v25.05.1-asan/include -include rte_config.h -march=native -mrtm -Inative"
-                .to_string(),
+            asan(x86, "-march=native -mrtm"),
+            " --enable-asan",
             sanitized,
         ),
         (
             "src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2",
             line(arm, "-mcpu=neoverse-v2"),
             "",
+            "",
+        ),
+        (
+            "src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2-asan",
+            asan(arm, "-mcpu=neoverse-v2"),
+            " --enable-asan",
+            "",
         ),
         (
             "src/generated/installs/x86_64-unknown-linux-gnu-native",
             line(x86, "-march=native -mrtm"),
+            "",
             native.as_str(),
         ),
         (
             "src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2",
             line(x86, "-march=x86-64-v2 -mrtm"),
+            " --target-arch=x86-64-v2",
+            "",
+        ),
+        (
+            "src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2-asan",
+            asan(x86, "-march=x86-64-v2 -mrtm"),
+            " --target-arch=x86-64-v2 --enable-asan",
             "",
         ),
         (
             "src/generated/installs/aarch64-unknown-linux-gnu-native",
             line(arm, "-march=native"),
             "",
+            "",
         ),
         (
             "src/generated/installs/x86_64-unknown-linux-gnu-native-tuned",
             line(x86, "-march=native-tuned -mrtm"),
             "",
+            "",
         ),
     ] {
         assert_eq!(
             other_headers(&digest, Path::new(record), &recorded),
-            std::format!("{opening}{record}{ROUTES}{named}"),
+            std::format!("{opening}{record}{}{named}", routes(options)),
             "{record}"
         );
     }

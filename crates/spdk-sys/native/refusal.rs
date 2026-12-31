@@ -7,20 +7,46 @@
 use std::path::Path;
 use std::string::String;
 
-/// The build of the portable x86-64 install for an install of the target line `line`. The
-/// portable install's flags name `-march=x86-64-v2` and select a shipped record on every x86-64
-/// host, and `install.sh build` takes a prefix that is absent or empty alone. A sanitized
-/// install's line holds ` Sanitizer: address. `, and its portable build takes `--enable-asan`
-/// as well: the portable sanitized install selects a record of its own, and the build named
-/// without that option gives an install of no sanitizer.
-fn portable(line: &str) -> String {
-    let sanitized = match line.contains(" Sanitizer: address. ") {
+/// The option `install.sh build` takes for a sanitized install, or no text for an install of
+/// no sanitizer. A sanitized install's target line holds ` Sanitizer: address. `.
+fn sanitizer(line: &str) -> &'static str {
+    match line.contains(" Sanitizer: address. ") {
         true => " --enable-asan",
         false => "",
+    }
+}
+
+/// The build of the portable x86-64 install for an install of the target line `line`. The
+/// portable install's flags name `-march=x86-64-v2` and select a shipped record on every x86-64
+/// host, and `install.sh build` takes a prefix that is absent or empty alone. The portable
+/// build of a sanitized install takes `--enable-asan` as well: the portable sanitized install
+/// selects a record of its own, and the build named without that option gives an install of no
+/// sanitizer.
+fn portable(line: &str) -> String {
+    std::format!(
+        "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{} into a new, \
+         empty PREFIX",
+        sanitizer(line)
+    )
+}
+
+/// The build that gives an install of the kind the target line `line` records, as far as the
+/// line shows it: `--target-arch=x86-64-v2` for an x86-64 line whose flags name that core, and
+/// `--enable-asan` for a sanitized one. A build named without them gives a native install of no
+/// sanitizer, which selects another record than the refused install's. The line holds no other
+/// option of the build that made the install, so the text asks for each further one in words.
+fn again(line: &str) -> String {
+    let portable = line.starts_with("Target: x86_64-")
+        && line.split(' ').any(|flag| flag == "-march=x86-64-v2");
+    let core = if portable {
+        " --target-arch=x86-64-v2"
+    } else {
+        ""
     };
     std::format!(
-        "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{sanitized} into \
-         a new, empty PREFIX"
+        "crates/spdk-sys/native/install.sh build PREFIX{core}{} into a new, empty PREFIX, with \
+         each further option the install's own build took",
+        sanitizer(line)
     )
 }
 
@@ -49,10 +75,11 @@ pub fn unrecorded(wanted: &str, target: &str, lines: &[&String]) -> String {
 /// for the target line `recorded`, which the install's flags selected. DPDK's configuration
 /// writes what it finds on the build host into `rte_build_config.h`, a header the digest covers,
 /// so the text sends the builder to that header and to the build's detections and names both
-/// routes on: a build on a host with the development files of the record's host, and a
-/// regeneration in a private checkout, which changes that checkout's records alone. A record
-/// whose flags name `-march=native` holds the headers of one CPU's build, so for an x86-64
-/// install that selected such a record the text names the portable build as well.
+/// routes on: a build on a host with the development files of the record's host, named with the
+/// options the record's line shows, and a regeneration in a private checkout, which changes
+/// that checkout's records alone. A record whose flags name `-march=native` holds the headers
+/// of one CPU's build, so for an x86-64 install that selected such a record the text names the
+/// portable build as well.
 pub fn other_headers(digest: &str, record: &Path, recorded: &str) -> String {
     let native = recorded.starts_with("Target: x86_64-")
         && recorded.split(' ').any(|flag| flag == "-march=native");
@@ -71,11 +98,11 @@ pub fn other_headers(digest: &str, record: &Path, recorded: &str) -> String {
          `Has header` lines of that build's output, against the install's rte_build_config.h: a \
          library that a build host's discovery finds or misses changes a line of that header. \
          Two routes go on: build the install again on a host that holds the development files \
-         of the record's host, with crates/spdk-sys/native/install.sh build PREFIX into a new, \
-         empty PREFIX, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; or, in a private \
-         checkout on a host that crates/spdk-sys/regenerate.sh serves, run that script against \
-         this install and then crates/spdk-sys/native/install.sh record with the install's \
-         prefix{portable}",
-        record.display()
+         of the record's host, with {}, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; \
+         or, in a private checkout on a host that crates/spdk-sys/regenerate.sh serves, run \
+         that script against this install and then crates/spdk-sys/native/install.sh record \
+         with the install's prefix{portable}",
+        record.display(),
+        again(recorded)
     )
 }

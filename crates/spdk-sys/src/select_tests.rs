@@ -6586,9 +6586,16 @@ fn the_build_s_refusal_of_other_headers_names_the_record_the_header_and_both_rou
     );
     let record = Path::new(env!("SPDK_SYS_INSTALL")).file_name().unwrap();
     let record = record.to_str().unwrap();
+    // The first route names the build with the options the record's line shows. The case is
+    // compiled for an install of no sanitizer, so the portable record's option is the one a
+    // record of this host can show.
+    let options = match record == PORTABLE {
+        true => " --target-arch=x86-64-v2",
+        false => "",
+    };
     let named = std::format!(
         ") differ from the ones src/generated/installs/{record}{}",
-        crate::refusal_tests::ROUTES
+        crate::refusal_tests::routes(options)
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
     let native = [NATIVE, NATIVE_ASAN].contains(&record);
@@ -6981,7 +6988,10 @@ fn a_build_refuses_an_install_whose_environment_archive_defines_no_sigbus_range_
          its SIGBUS handler returns to a fault outside every mapped BAR; build the install again \
          with crates/spdk-sys/native/install.sh build PREFIX into a new, empty PREFIX, since the \
          script refuses {prefix} as occupied, and set SPDK_PKG_CONFIG_PATH to \
-         PREFIX/lib/pkgconfig\n",
+         PREFIX/lib/pkgconfig; give that build \
+         each option the refused install's own build took, --enable-asan and \
+         --target-arch among them: a build without them gives an install of another \
+         kind\n",
         archive.display()
     );
     assert!(
@@ -7036,7 +7046,10 @@ fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_confi
          or a detach frees while the controller is enabled; build the install again with \
          crates/spdk-sys/native/install.sh build PREFIX into a new, empty PREFIX, since the \
          script refuses {prefix} as occupied, and set SPDK_PKG_CONFIG_PATH to \
-         PREFIX/lib/pkgconfig\n",
+         PREFIX/lib/pkgconfig; give that build \
+         each option the refused install's own build took, --enable-asan and \
+         --target-arch among them: a build without them gives an install of another \
+         kind\n",
         archive.display()
     );
     assert!(
@@ -7105,7 +7118,10 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_kept_controller_coun
          connect that fails frees its admin queue rings while the controller is enabled; build \
          the install again with crates/spdk-sys/native/install.sh build PREFIX into a new, empty \
          PREFIX, since the script refuses {prefix} as occupied, and set SPDK_PKG_CONFIG_PATH to \
-         PREFIX/lib/pkgconfig\n",
+         PREFIX/lib/pkgconfig; give that build \
+         each option the refused install's own build took, --enable-asan and \
+         --target-arch among them: a build without them gives an install of another \
+         kind\n",
         archive.display()
     );
     assert!(
@@ -7163,7 +7179,10 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_reaping_poll() {
          and the completion poll that leaves delayed submissions unrung; build the install again \
          with crates/spdk-sys/native/install.sh build PREFIX into a new, empty PREFIX, since the \
          script refuses {prefix} as occupied, and set SPDK_PKG_CONFIG_PATH to \
-         PREFIX/lib/pkgconfig\n",
+         PREFIX/lib/pkgconfig; give that build \
+         each option the refused install's own build took, --enable-asan and \
+         --target-arch among them: a build without them gives an install of another \
+         kind\n",
         archive.display()
     );
     assert!(
@@ -8397,7 +8416,10 @@ fn the_build_refuses_an_install_whose_ena_driver_returns_no_einval_from_its_metr
          a metric by its ID behind a failed copy counts bytes of the stack as the metric; \
          build the install again with crates/spdk-sys/native/install.sh build PREFIX into a new, \
          empty PREFIX, since the script refuses {prefix} as occupied, and set \
-         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig",
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; give that build \
+         each option the refused install's own build took, --enable-asan and \
+         --target-arch among them: a build without them gives an install of another \
+         kind",
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);

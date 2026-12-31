@@ -608,12 +608,17 @@ fn shown(prefix: &[u8]) -> String {
 /// The remedy that ends the refusal of an install under `prefix` that lacks a patch.
 /// `install.sh build` takes a prefix that is absent or empty and refuses every other as
 /// occupied, the one the refused install stands under among them, so the remedy names a build
-/// into another prefix and the variable through which the crate's build reads that one.
+/// into another prefix and the variable through which the crate's build reads that one. The
+/// build named bare gives a native install of no sanitizer, and the check that refuses reads no
+/// option of the build that made the install, so the remedy asks for each of them in words and
+/// names the two that choose the install's record.
 fn rebuilt(prefix: &str) -> String {
     std::format!(
         "build the install again with crates/spdk-sys/native/install.sh build PREFIX into a \
          new, empty PREFIX, since the script refuses {prefix} as occupied, and set \
-         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig"
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; give that build each option the refused \
+         install's own build took, --enable-asan and --target-arch among them: a build without \
+         them gives an install of another kind"
     )
 }
 

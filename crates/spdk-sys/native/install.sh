@@ -114,7 +114,9 @@
 # builder to what DPDK's configuration found on the build host and to the
 # install's rte_build_config.h, and gives the two routes on: a build on a
 # host with the development files of the record's host, into a new, empty
-# prefix, and a regeneration in a private checkout. Where no record names the
+# prefix and with the options of the install's own build, since a build
+# named bare gives a native install of no sanitizer, and a regeneration in a
+# private checkout. Where no record names the
 # install's target and core, `record` names the regeneration, and on x86-64
 # the portable build as well (`--target-arch=x86-64-v2`), whose record every
 # x86-64 host's portable install selects; for a `-march=native` install the
@@ -533,7 +535,7 @@ record() (
   # The two digests alone tell a builder nothing of what moved them, so the refusal names where to read it and
   # both routes on.
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest $recorded, and this install's headers digest $headers; read what DPDK's configuration found on the build host, the \`found\` and \`Has header\` lines of the build's output, against $includedir/rte_build_config.h: a library that the host's discovery finds or misses changes a line of that header. Two routes go on: build again on a host that holds the development files of the record's host, into a new, empty prefix, or run regenerate.sh against this install in a private checkout on a host that regenerate.sh serves, then install.sh record $prefix$native"
+    || die "$install records headers with digest $recorded, and this install's headers digest $headers; read what DPDK's configuration found on the build host, the \`found\` and \`Has header\` lines of the build's output, against $includedir/rte_build_config.h: a library that the host's discovery finds or misses changes a line of that header. Two routes go on: build again on a host that holds the development files of the record's host, into a new, empty prefix and with each option this install's own build took, --enable-asan and --target-arch among them, or run regenerate.sh against this install in a private checkout on a host that regenerate.sh serves, then install.sh record $prefix$native"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
