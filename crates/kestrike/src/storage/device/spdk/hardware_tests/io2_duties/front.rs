@@ -5,7 +5,9 @@
 //! Invariants:
 //!
 //! - AT-INTENDED: a front of an open tape starts a row at the first step that reads its clock at or past the row's
-//!   intended time, the span's begin and the row's offset, and finds a flight free. The row's sample holds that intended
+//!   intended time, the span's begin and the row's offset, and finds a flight free. While one is free a step looks for such
+//!   a row behind each of its turns of the client, so its last look stands behind every other reading of it. The row's
+//!   sample holds that intended
 //!   time whatever its start. The rows start in their order, so a tape is refused where a row is due ahead of the one before
 //!   it: that row's sample would hold a wait that no owner caused. [`Tape::checked`] walks the rows for that. A caller runs
 //!   it ahead of the reading that the span begins at, so that no sample holds the walk, and nothing here holds it to that.
@@ -191,9 +193,10 @@ impl<'r> Front<'r> {
     }
 
     /// One step: turns `client` and hands `take` the sample of each request of an open tape that ended, then starts what
-    /// is due while a flight is free, and turns `client` once more where it started something, which offers it in this step
-    /// already. Returns whether the last request has ended. Ahead of the client's session a step turns the client alone, and
-    /// a row that is due by then waits for the session inside its sample.
+    /// is due while a flight is free. Where it started something it does both again, so what it started is offered in this
+    /// step already, and a row that came due meanwhile starts in it too. Returns whether the last request has ended. Ahead
+    /// of the client's session a step turns the client alone, and a row that is due by then waits for the session inside its
+    /// sample.
     ///
     /// # Errors
     ///
@@ -238,18 +241,20 @@ impl<'r> Front<'r> {
             );
             return Err(Cut::new(why));
         }
-        self.turned(client, clock, take)?;
-        let standing = self.standing;
-        while client.ready() && client.in_flight() < flights as usize {
-            let start_us = client.read(clock)?;
-            let Some((intended_us, request)) = self.due(start_us) else {
-                break;
-            };
-            client.start((intended_us, start_us), request, self.objects)?;
-            self.standing += 1;
-        }
-        if self.standing > standing {
+        loop {
             self.turned(client, clock, take)?;
+            let standing = self.standing;
+            while client.ready() && client.in_flight() < flights as usize {
+                let start_us = client.read(clock)?;
+                let Some((intended_us, request)) = self.due(start_us) else {
+                    break;
+                };
+                client.start((intended_us, start_us), request, self.objects)?;
+                self.standing += 1;
+            }
+            if self.standing == standing {
+                break;
+            }
         }
         Ok(self.next == self.rows.len() && self.owed.is_empty() && self.standing == 0)
     }

@@ -68,9 +68,9 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// A get whose owner answers nothing is resent 30 times, behind a first wait of 3 ms that doubles to 24 ms, and then ends
 /// as failed. Those waits come to 693 ms where each poll is on time. A fill's control frame is resent each 3 ms up to the
 /// request's deadline: the owner answers a repeated PREPARE only once the fill is ready for its data, and it can hold a
-/// fill in silence until then, while the fill waits for a free run, a write command or a buffer. A resend falls due once
-/// a poll at most. Where the watch steps a front once in each of its calls, at most four polls of this client stand
-/// between two of the owner on the same thread, so a stall of that thread spends four resends of the get's ladder at most.
+/// fill in silence until then, while the fill waits for a free run, a write command or a buffer. A resend falls due its
+/// whole wait behind the one ahead of it and once a poll at most, so a stall of the owner's thread spends one resend of a
+/// ladder in the poll behind it, and a further poll spends one only behind a further wait.
 /// The session's opening gives up behind 50 resends 20 ms apart.
 ///
 /// # Errors
