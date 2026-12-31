@@ -2799,7 +2799,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   and a name `r#as` is a name and renames nothing. A name `r#use` opens no import, and a parameter `$use`
   opens one unless `as` or one `:` stands directly behind it, so a cast by either is no rename; inside an
   import, ahead of the `;` that ends it, one outside every bracket opened since its opening and no separator
-  of a repetition, the pieces behind such a word are read a second time as a `use` with no repetition is
+  of a repetition, such a word is read in one of two ways. Where the walk of the import ended ahead of the
+  word, as at a `$(` of another form, the walk is taken up at the word and reads the repetitions behind it.
+  Where the walk read the word, the pieces behind it are read a second time as a `use` with no repetition is
   read, and there a parameter ahead of `as` brings its word. A repetition's separator is passed unread, so a
   name that stands as one is brought under no name.
   A name spelled with a byte above 127 counts as any name, since
@@ -3088,8 +3090,8 @@ Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcomma
 the four pathspec variables set to 0 and `LC_ALL=C`. Git then reads each object as the repository stores it,
 also where the repository's configuration sets `core.useReplaceRefs=true`, and each commit with the parents
 it stores, also where a local graft file names others; an object that a partial clone lacks is a failed read
-with no verdict. The tools `tracker-references`, `record-places` and `activation-records` start their Git
-children under the same variables, and so with no graft file as well.
+with no verdict. The tools `tracker-references`, `record-places`, `activation-records` and, with `--commit`,
+`workload-inputs` start their Git children under the same variables, and so with no graft file as well.
 A Git older than 2.45.0 does not read `GIT_NO_LAZY_FETCH` and starts the fetch, which
 the empty protocol list refuses. A Git child that exits with success and writes a line that opens
 with `error:` or `fatal:` to standard error has no verdict: Git lists a sparse index whose folded
