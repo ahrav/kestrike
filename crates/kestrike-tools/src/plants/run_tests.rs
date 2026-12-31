@@ -431,6 +431,33 @@ fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() 
     assert!(held == expected, "{} of {}", held.len(), expected.len());
 }
 
+/// A progress line on a stream that is no pipe, whose own descriptor does not block, waits for room as one
+/// on a pipe does. The stream is a socket that took bytes until it refused one, and the kernel refuses
+/// each `poll` of the line's thread, so the line's write meets the refusal: a recorded signal ends the
+/// line, which is no failed write.
+#[test]
+fn a_progress_line_that_a_full_socket_refuses_ends_on_a_recorded_signal() {
+    use std::io::Write;
+    let (_held, mut stream) = std::os::unix::net::UnixStream::pair().expect("the pair is made");
+    stream
+        .set_nonblocking(true)
+        .expect("the socket waits for nothing");
+    for size in [4096, 1] {
+        while stream.write(&[b'x'; 4096][..size]).is_ok() {}
+    }
+    let mut stream = Sink(std::os::fd::OwnedFd::from(stream).into());
+    let interrupt = crate::process::Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let said = std::thread::spawn(move || {
+        polls_refused().expect("premise: the kernel refuses each poll of the line's thread");
+        progress(&mut stream, &"p-first: missed".into(), &interrupt)
+    });
+    assert_eq!(
+        said.join().expect("the line's thread returns"),
+        Err(Halt::Interrupted(libc::SIGTERM))
+    );
+}
+
 /// Writing a progress line to a readerless pipe fails the run with `EPIPE`.
 #[test]
 fn a_progress_line_on_a_pipe_with_no_reader_fails_with_the_write_s_error() {

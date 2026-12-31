@@ -3781,6 +3781,25 @@ fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
     }
 }
 
+/// A failed listing whose text ends at no line end gets one, so the tool's own next line starts at a line's
+/// start.
+#[test]
+fn a_failed_listing_that_leaves_its_last_line_open_gets_a_line_feed_ahead_of_the_tool_s_line() {
+    let case = Case::new();
+    let mut planned = passing();
+    let failing = planned.step(LIST[1]);
+    failing.exit = 7;
+    failing.chunks.push(err("error: the listing failed".into()));
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 7, "{}", ended.err);
+    let printed = planned.text(&LIST);
+    assert!(printed.ends_with("error: the listing failed"));
+    assert_eq!(
+        ended.err,
+        format!("{printed}\n{}", closing(7, [0, 7, 0, 0]))
+    );
+}
+
 /// A test filter that the caller gives ahead of `--` goes to every call: the build step's, the streams'
 /// and both listings', so the listings lack the tests it leaves out as the run does. The judge refuses
 /// the run all the same: the summary of each target counts the tests the filter left out, and the
@@ -4259,8 +4278,8 @@ fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
         );
         assert!(streams.into_iter().all(gone));
         let err = rest(started.stderr.take().expect("standard error is a pipe"));
-        // The line of a stop is written where a `poll` reports room, and here none does.
-        assert_eq!((code, err.as_str()), (128 + libc::SIGTERM, ""));
+        // The pipe of standard error is empty, so it takes the line of the stop with no `poll`.
+        assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
         assert_eq!(unread(&output), filled, "the pipe holds the case's bytes");
         assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
     }

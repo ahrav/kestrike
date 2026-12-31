@@ -9,7 +9,7 @@ use crate::chaos_receipt_replay::streams::{
 };
 use crate::links::support::{Tree, abstraction_row, rows};
 use crate::pre_push_checks::push::{Tool, finished, waited};
-use crate::process_support::polls_refused;
+use crate::process_support::{argument_answered, polls_refused};
 
 /// What the check of an arm's tree gives: a pass, or the refusal of each row in `REFUSED`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +310,27 @@ fn a_line_that_a_full_pipe_refused_is_written_whole_once_the_pipe_is_read() {
         String::from_utf8_lossy(&read),
         String::from_utf8_lossy(&expected)
     );
+}
+
+/// A check whose catch of SIGXFSZ the kernel refuses exits 2 and writes no line: under that signal's default
+/// action a write past the file size limit would end the tool by the signal and leave a cut line. The tree
+/// holds two refusals, which a check that goes on behind the refused catch would print.
+#[test]
+fn a_check_that_cannot_catch_sigxfsz_exits_2_and_writes_no_line() {
+    use std::os::unix::process::CommandExt;
+    let tree = tree(Verdict::Refuses);
+    let args = ["check".as_ref(), "--root".as_ref(), tree.root.as_os_str()];
+    let mut tool = command(&tree.scratch.0, &args);
+    let refused = || {
+        let signal = libc::SIGXFSZ.cast_unsigned();
+        argument_answered(libc::SYS_rt_sigaction, 0, signal, libc::EPERM)
+    };
+    // SAFETY: `argument_answered` makes system calls alone, and it neither formats nor allocates. Where the
+    // kernel refuses its filter, the start returns that error.
+    unsafe { tool.pre_exec(refused) };
+    let run = tool.output().expect("the tool starts");
+    let said = (text(&run.stdout), text(&run.stderr));
+    assert_eq!((run.status.code(), said), (Some(2), ("", "")));
 }
 
 /// The tool performs the check entirely in its own process, so the default and ignored SIGCHLD

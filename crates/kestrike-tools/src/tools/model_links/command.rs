@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::links::{Outcome, check};
 use crate::paths::{resolve, walks_whole};
-use crate::process::{INTERRUPT, Interrupted, install_handlers};
-use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
-use crate::tla_check::{REFUSED_PAUSE, second_open};
+use crate::process::{INTERRUPT, install_handlers};
+use crate::stream::catch_file_size_signal;
+use crate::tla_check::{put_all, second_open};
 
 const USAGE: &str = "usage: model-links [-h] {check} ...";
 const CHECK_USAGE: &str = "usage: model-links check [-h] [--root ROOT]";
@@ -37,14 +37,12 @@ const CHECK: [Opt; 2] = [
 ];
 
 /// `run` reads the command word and `--root` from `args`, then checks the root `--root` names, or `top`
-/// where it names none. A refusal of the arguments returns the reader's code.
+/// where it names none. A refusal of the arguments returns the reader's code. Where SIGXFSZ cannot be
+/// caught, `run` returns 2 and writes no line: a write past the file size limit would end the tool by that
+/// signal and leave a cut line.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    if let Err(error) = catch_file_size_signal() {
-        return written(
-            io::stderr().as_fd(),
-            [format!("{PREFIX}SIGXFSZ cannot be caught: {error}\n")],
-            2,
-        );
+    if catch_file_size_signal().is_err() {
+        return 2;
     }
     let help = format!(
         "{USAGE}\n\n{}\npositional arguments:\n  {{check}}\n    check     check the registry against \
@@ -128,41 +126,22 @@ fn framed(line: &impl std::fmt::Display) -> String {
     format!("{PREFIX}{line}\n")
 }
 
-/// `written` writes `lines` in order to `stream`, so a descriptor opened read-only fails
-/// the write, and returns `code`. Each slice of at most [`SLICE`] bytes waits in [`writable`] until the
-/// stream becomes writable, and `emit` then writes it. A pipe is written through a [`second_open`] of it
-/// that does not block and takes a slice whole or not at all: where another writer fills it between the
-/// two, the slice waits again behind a pause. Where no second open is made, that write can wait until the
-/// stream's reader takes data, and a signal recorded during it is read at the next look at the record. A
-/// signal observed during the wait or behind a full pipe, after a line
-/// or at the final check returns its status; a write that fails returns that status or [`UNWRITTEN`].
+/// `written` writes `lines` in order to `stream` through [`put_all`], so a descriptor opened read-only
+/// fails the write, and returns `code`. A signal recorded while a line waits for room, after a line or at
+/// the final check returns its status; a write that fails returns that status or [`UNWRITTEN`]. Where no
+/// second open of a pipe is made, a write can sleep until the stream's reader takes data, and a signal
+/// recorded during it is read when it returns.
 fn written(stream: BorrowedFd<'_>, lines: impl IntoIterator<Item = String>, code: u8) -> u8 {
     let second = second_open(stream);
-    let stream = second.as_ref().map_or(stream, AsFd::as_fd);
     for line in lines {
-        let mut rest = line.as_str();
-        while !rest.is_empty() {
-            if let Err(Interrupted(signal)) = writable(stream, || INTERRUPT.check()) {
-                return signalled(signal);
-            }
-            let mut end = rest.len().min(SLICE);
-            while !rest.is_char_boundary(end) {
-                end -= 1;
-            }
-            let (slice, after) = rest.split_at(end);
-            match emit(stream, slice) {
-                Ok(()) => rest = after,
-                Err(error) if second.is_some() && error.kind() == io::ErrorKind::WouldBlock => {
-                    if let Some(signal) = INTERRUPT.recorded() {
-                        return signalled(signal);
-                    }
-                    std::thread::sleep(REFUSED_PAUSE);
-                }
-                Err(_) => return INTERRUPT.recorded().map_or(UNWRITTEN, signalled),
-            }
-        }
+        let put = put_all(stream, second.as_ref(), line.as_bytes(), || {
+            INTERRUPT.check()
+        });
         if let Some(signal) = INTERRUPT.recorded() {
             return signalled(signal);
+        }
+        if put.is_err() {
+            return UNWRITTEN;
         }
     }
     INTERRUPT.recorded().map_or(code, signalled)

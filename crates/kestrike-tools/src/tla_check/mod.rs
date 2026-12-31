@@ -50,4 +50,6 @@ pub use log::{
 };
 #[cfg(target_os = "linux")]
 pub use run::{RunFailure, run_case};
-pub(crate) use second_open::{REFUSED_PAUSE, second_open};
+#[cfg(test)]
+pub(crate) use second_open::REFUSED_PAUSE;
+pub(crate) use second_open::{Unwritten, put_all, second_open};

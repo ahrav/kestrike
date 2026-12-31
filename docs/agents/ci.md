@@ -1805,21 +1805,21 @@ ends as stated below. Where the kernel refuses a
 stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
-the error: the line goes to standard error in pieces, each once a `poll`
-that does not wait reports that the stream takes data. The tool writes each of
+the error: the line goes to standard error, and where the stream has no room
+for it, the line or its rest is dropped. The tool writes each of
 its two streams, where the stream is a pipe, through a second open of that
 pipe that does not block, so neither this line nor a piece of the run's output
-waits for room in a write where another writer takes it between the `poll` and
-the write, and the caller's descriptor keeps its file status flags. It makes no
+waits for room in a write, and the caller's descriptor keeps its file status
+flags. It makes no
 second open of a stream that is no pipe, where its descriptors have no entry
 under `/proc`, and where the open is refused, as of a pipe that another user
-made: there it writes on the caller's descriptor, a write behind the `poll`
+made: there it writes on the caller's descriptor behind a `poll` that reports
+room, the write
 can wait until the stream's reader takes data, and while it waits the tool
 looks at no command and reads no stop
-signal. Where the stream takes no data, or a write moves no
-byte or fails, the line or its rest is dropped; a write that `EINTR`
-interrupts is no such failure and is tried again, where the stream then
-takes data. A run's output can so lack the line of a send
+signal. Where a write moves no
+byte or fails, the line or its rest is dropped as well; a write that `EINTR`
+interrupts is no such failure and is tried again. A run's output can so lack the line of a send
 that the kernel refused. One command it
 does not wait for in that way: a command that stops under a trace, whose stop
 the kernel reports to the tool's wait as a status that is no end. The tool
@@ -8220,13 +8220,14 @@ repository; `prune` acts on every worktree entry of the repository and keeps
 an entry that holds a `locked` file (read on Git 2.50.1,
 with an add ended by SIGKILL at each of those points and with an entry of
 `locked` and an empty `gitdir`). A line to
-standard error is written in slices of at most 512 bytes, and before each
-slice the tool waits while the stream cannot take a write; a recorded signal
+standard error is written in pieces of at most `PIPE_BUF` bytes, 4096 on
+Linux, and a piece for which the stream has no room waits; a recorded signal
 ends that wait with `128 + n`. Where the stream is a pipe, the tool writes it
-through a second open that does not block, so another writer that takes the
-room between the poll and the write holds no slice's write: the tool waits
-again. Where no second open is made, as of a stream that is no pipe or a pipe
-that another user made, such a write can wait until the stream's
+through a second open that does not block: it writes first and waits behind a
+write that the full pipe refused, so no write holds it. Where no second open is
+made, as of a stream that is no pipe or a pipe that another user made, each
+piece waits until the stream reports room, and where another writer takes that
+room the write can wait until the stream's
 reader takes data.
 A removal that Git refuses prints the same line, the worktree stays
 registered, and the checks' results decide the exit. A check, or `git worktree add` and what it starts, that

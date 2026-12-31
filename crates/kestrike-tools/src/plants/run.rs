@@ -30,9 +30,8 @@ use super::verdict::NoVerdict;
 use crate::environ::{Environ, set};
 use crate::ownership::make_private;
 use crate::process::Interrupt;
-use crate::stream::{SLICE, writable};
 use crate::text::{Text, text};
-use crate::tla_check::{REFUSED_PAUSE, second_open};
+use crate::tla_check::{Unwritten, put_all, second_open};
 
 /// The variable by which a caller gives Cargo another lock file than the one beside the workspace's
 /// manifest. A runner that builds in a tree of its own takes the caller's value out, so that Cargo
@@ -441,22 +440,11 @@ impl<'a> Run<'a> {
     }
 }
 
-/// `said` writes `line` and a line feed to `err` and flushes it.
-///
-/// # Errors
-///
-/// The write or the flush fails.
-pub(crate) fn said(err: &mut impl Write, line: &Text) -> io::Result<()> {
-    writeln!(err, "{line}")?;
-    err.flush()
-}
-
-/// A stream that takes the run's progress lines.
+/// A stream that takes the run's lines.
 pub trait Progress: Write {
-    /// `descriptor` is the open descriptor the stream writes to, which [`Run::run_store`] polls for
-    /// room before each slice of a line, or `None` for a stream that holds none, whose write reports
-    /// its error. A stream that gives one holds no byte back: a line for a pipe is written through a
-    /// second open of that pipe, and the stream's own `write` is not called.
+    /// `descriptor` is the open descriptor that [`progress`] writes a line to, or `None` for a stream that
+    /// holds none, whose write reports its error. A stream that gives one holds no byte back, and its own
+    /// `write` is not called for a line.
     fn descriptor(&self) -> Option<BorrowedFd<'_>>;
 }
 
@@ -466,14 +454,9 @@ impl Progress for io::Stderr {
     }
 }
 
-/// `progress` writes `line` and a line feed to `err` in slices of at most [`SLICE`] bytes and flushes
-/// it. Before each slice it waits until `err` can take a write, reading `interrupt` every 20 ms while
-/// it waits, so a signal recorded while the stream is full ends the wait and the rest of the line is
-/// not written. Where the stream's descriptor is a pipe's, `progress` writes the slices through a
-/// [`second_open`] of the pipe that does not block and not through `err`, which holds no byte back:
-/// where another writer fills the pipe between the poll and the write, the write returns and the slice
-/// waits again, behind a look at `interrupt` and a pause of [`REFUSED_PAUSE`]. Where no second open is made, a write of `err` behind the
-/// poll can wait until the stream's reader takes data.
+/// `progress` writes `line` and a line feed to `err` through [`put_all`] and flushes it. It reads
+/// `interrupt` while the line waits for room, so a signal recorded while the stream is full ends the wait
+/// and the rest of the line is not written.
 ///
 /// # Errors
 ///
@@ -491,28 +474,20 @@ pub(crate) fn progress(
         ))
     };
     let text = format!("{line}\n");
-    let second = err.descriptor().and_then(second_open);
-    for slice in text.as_bytes().chunks(SLICE) {
-        let Some(mut pipe) = second.as_ref() else {
-            if let Some(descriptor) = err.descriptor() {
-                writable(descriptor, || interrupt.check())?;
-            }
-            err.write_all(slice).map_err(failed)?;
-            continue;
-        };
-        // The pipe takes the slice, of fewer bytes than `PIPE_BUF`, whole or not at all.
-        loop {
-            writable(pipe.as_fd(), || interrupt.check())?;
-            match pipe.write_all(slice) {
-                Ok(()) => break,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    interrupt.check()?;
-                    std::thread::sleep(REFUSED_PAUSE);
-                }
-                Err(error) => return Err(failed(error)),
-            }
-        }
-    }
+    let Some(stream) = err.descriptor() else {
+        return err
+            .write_all(text.as_bytes())
+            .and_then(|()| err.flush())
+            .map_err(failed);
+    };
+    let second = second_open(stream);
+    let put = put_all(stream, second.as_ref(), text.as_bytes(), || {
+        interrupt.check()
+    });
+    put.map_err(|unwritten| match unwritten {
+        Unwritten::Stopped(signal) => signal.into(),
+        Unwritten::Failed(error) => failed(error),
+    })?;
     err.flush().map_err(failed)
 }
 

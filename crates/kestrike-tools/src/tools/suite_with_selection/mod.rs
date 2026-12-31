@@ -412,9 +412,9 @@ mod linux {
     use super::runner;
     use crate::ownership::SHARED;
     use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
-    use crate::stream::{catch_file_size_signal, writable};
+    use crate::stream::catch_file_size_signal;
     use crate::temp_dir::make_temp_dir;
-    use crate::tla_check::second_open;
+    use crate::tla_check::{Unwritten, put_all, second_open};
 
     /// The sticky bit of a directory's mode, under which an entry is renamed or removed by its own owner,
     /// by the directory's owner and by root alone.
@@ -427,8 +427,7 @@ mod linux {
     const PIECE: usize = 1 << 16;
     /// The time between two looks at the files of the commands that run and at the stop record.
     const TICK: Duration = Duration::from_millis(100);
-    /// The pause between two polls of the commands that run inside one [`TICK`], and between two tries of
-    /// a write that a full pipe refused.
+    /// The pause between two polls of the commands that run inside one [`TICK`].
     const PAUSE: Duration = Duration::from_millis(5);
     const PREFIX: &str = "suite-with-selection.";
 
@@ -772,72 +771,38 @@ mod linux {
         }
     }
 
-    /// The descriptor through which the tool writes the caller's stream `own`, standard output or
-    /// standard error: a [`second_open`] of its pipe, on which no write waits for room, or `own` where
+    /// The [`second_open`] of the caller's stream `own`, standard output or standard error, or `None` where
     /// none is made. The open is made at the stream's first write and kept for the tool's life.
-    fn outlet(own: BorrowedFd<'_>) -> BorrowedFd<'_> {
+    fn outlet(own: BorrowedFd<'_>) -> Option<&'static File> {
         static SECOND: [OnceLock<Option<File>>; 2] = [OnceLock::new(), OnceLock::new()];
         SECOND[usize::from(own.as_raw_fd() == ERR)]
             .get_or_init(|| second_open(own))
             .as_ref()
-            .map_or(own, File::as_fd)
     }
 
-    /// Whether the stream behind `through` takes data at once.
-    fn takes(through: BorrowedFd<'_>) -> bool {
-        let mut polled = libc::pollfd {
-            fd: through.as_raw_fd(),
-            events: libc::POLLOUT,
-            revents: 0,
-        };
-        // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
-        let ready = unsafe { libc::poll(&mut polled, 1, 0) };
-        ready > 0
-    }
-
-    /// Writes `data` to the descriptor `sink`, one of the caller's two streams, through its [`outlet`],
-    /// and returns [`End::Stop`] where a stop signal has arrived before the stream took all of it. A piece
-    /// is at most `PIPE_BUF` bytes and is written once [`writable`] returns, which waits until the stream
-    /// can take a write. It returns at once for a stream that reports an error or a hang-up and for one
-    /// opened for reading alone, whose write then reports the failure, and where the poll itself fails,
-    /// which says nothing of the write behind it. A pipe takes such a piece whole or, where another writer
-    /// has filled it behind the poll, not at all, and `put` tries it again behind a [`PAUSE`], a look for
-    /// a stop and a poll. On a caller's own descriptor, where the outlet is no second open, the write can
-    /// wait until the stream's reader takes data. A stop signal that arrives during such a write is read
-    /// ahead of the next piece, and `put` looks for none behind the last.
+    /// Writes `data` to the descriptor `sink`, one of the caller's two streams, through [`put_all`] and the
+    /// stream's [`outlet`], and returns [`End::Stop`] where a stop signal has arrived before the stream took
+    /// all of it. It looks for a stop ahead of each `PIPE_BUF` bytes and while they wait for room, and not
+    /// behind the last. On a caller's own descriptor, where there is no outlet, a write can sleep until the
+    /// stream's reader takes data, and a stop signal that arrives during it is read ahead of the next.
     fn put(sink: libc::c_int, data: &[u8]) -> Result<(), End> {
         let (out, err) = (io::stdout(), io::stderr());
-        let through = outlet(if sink == OUT {
+        let own = if sink == OUT {
             out.as_fd()
         } else {
             err.as_fd()
-        });
-        let mut left = data;
-        while !left.is_empty() {
-            let stop = |Interrupted(signal)| End::Stop(signal);
+        };
+        let stop = |Interrupted(signal)| End::Stop(signal);
+        for piece in data.chunks(libc::PIPE_BUF) {
             INTERRUPT.check().map_err(stop)?;
-            writable(through, || INTERRUPT.check()).map_err(stop)?;
-            let piece = &left[..left.len().min(libc::PIPE_BUF)];
-            // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
-            let wrote =
-                unsafe { libc::write(through.as_raw_fd(), piece.as_ptr().cast(), piece.len()) };
-            match usize::try_from(wrote) {
-                Ok(wrote) => left = &left[wrote..],
-                Err(_) => {
-                    let error = io::Error::last_os_error();
-                    if !matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                    ) {
-                        return Err(End::Fault(format!(
-                            "cannot write to descriptor {sink}: {error}"
-                        )));
-                    }
-                    if error.kind() == io::ErrorKind::WouldBlock {
-                        thread::sleep(PAUSE);
+            put_all(own, outlet(own), piece, || INTERRUPT.check()).map_err(|unwritten| {
+                match unwritten {
+                    Unwritten::Stopped(signal) => stop(signal),
+                    Unwritten::Failed(error) => {
+                        End::Fault(format!("cannot write to descriptor {sink}: {error}"))
                     }
                 }
-            }
+            })?;
         }
         Ok(())
     }
@@ -1416,7 +1381,15 @@ mod linux {
             let status = ended(&mut [(calls, Some(shared))], |_| Ok(()))?[0];
             statuses.push(status);
             if status != 0 {
-                pieces(&mut written, |piece| put(ERR, piece))?;
+                let mut last = None;
+                pieces(&mut written, |piece| {
+                    last = piece.last().copied();
+                    put(ERR, piece)
+                })?;
+                // The tool's next line starts at a line's start.
+                if last.is_some_and(|byte| byte != b'\n') {
+                    put(ERR, b"\n")?;
+                }
             }
         }
         let arch = architecture(work)?;
@@ -1502,34 +1475,18 @@ mod linux {
         })
     }
 
-    /// Writes `line` to standard error in pieces of at most `PIPE_BUF` bytes, each where the stream takes
-    /// data at once, through the [`outlet`] that [`put`] writes through: no write to a pipe waits for
-    /// room, also
-    /// where another writer fills the pipe between the `poll` and the `write`. Where the outlet is no
-    /// second open, the caller's own descriptor, that write can wait until the stream's reader takes data.
+    /// Writes `line` to standard error through [`put_all`] and the [`outlet`] that [`put`] writes through,
+    /// and drops what is left of it where the stream has no room or a write fails: no write to a pipe waits
+    /// for a reader. Where there is no outlet, a write on the caller's own descriptor can wait until the
+    /// stream's reader takes data.
     /// `say` looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
     /// failed removal, the tool has its end, and no step behind the line reads the stop record; where it
     /// writes the line of a signal that the kernel refused, calls still run, and [`signalled`] states
-    /// which step reads the record next. Where the stream takes no data, or a write moves no byte or
-    /// fails for another cause than an interruption, a pipe that is full by then among them, the rest of
-    /// the line is dropped; a write that `EINTR`
-    /// interrupts is tried again, behind a new look whether the stream takes data.
+    /// which step reads the record next.
     fn say(line: &str) {
         let err = io::stderr();
-        let through = outlet(err.as_fd());
-        let mut left = line.as_bytes();
-        while !left.is_empty() && takes(through) {
-            let piece = &left[..left.len().min(libc::PIPE_BUF)];
-            // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
-            let wrote =
-                unsafe { libc::write(through.as_raw_fd(), piece.as_ptr().cast(), piece.len()) };
-            match usize::try_from(wrote) {
-                Ok(0) => return,
-                Ok(wrote) => left = &left[wrote..],
-                Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return,
-            }
-        }
+        let own = err.as_fd();
+        let _ = put_all(own, outlet(own), line.as_bytes(), || Err(()));
     }
 
     /// The directory the work directory is made in, as an absolute path with its links resolved:

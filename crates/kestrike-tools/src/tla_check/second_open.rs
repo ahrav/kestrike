@@ -1,5 +1,5 @@
-//! A second open of a caller's output pipe, for a tool that waits in `poll` with a check between two
-//! polls.
+//! A second open of a caller's output pipe, and the one loop that writes a tool's text to a stream which
+//! another process may hold.
 //!
 //! A `poll` that reports room says nothing of the write behind it: another writer of the pipe can take
 //! that room between the two, and on a descriptor that blocks the write then sleeps until the pipe's
@@ -10,13 +10,85 @@
 //! the pipe while another process holds it.
 
 use std::fs::File;
-use std::os::fd::BorrowedFd;
+use std::io::{self, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
+
+use crate::stream::{Unbuffered, writable};
 
 /// The pause between two tries of a write that a full pipe refused. A `poll` that waits for room stands
 /// between them too, but one that fails returns at once, and the tries would then follow each other with
 /// no pause.
 pub(crate) const REFUSED_PAUSE: Duration = Duration::from_millis(20);
+
+/// Why [`put_all`] left the rest of a text unwritten.
+pub(crate) enum Unwritten<E> {
+    /// The caller's check ended the wait for room.
+    Stopped(E),
+    /// A write failed.
+    Failed(io::Error),
+}
+
+/// `put_all` writes `text` to `stream`: through `second`, a [`second_open`] of its pipe, or on `stream`
+/// itself where there is none. One write takes at most `PIPE_BUF` bytes, which a pipe takes whole or not
+/// at all, so a refused write is made again with the same bytes and each byte is written once. In UTF-8
+/// text each write ends at a character's edge.
+///
+/// Through a second open `put_all` writes first and waits in [`writable`] behind a refusal alone. A `poll`
+/// reports room only once a whole slot of the pipe is free, so a short text would wait there although the
+/// pipe's last page has room for it. On `stream` itself a write can block, so there each write stands
+/// behind the wait; where another writer takes the room between the two, the write waits until the pipe's
+/// reader takes data, with no check.
+///
+/// `check` runs while `put_all` waits for room and at no other time, so a stream with room takes the whole
+/// text whatever `check` answers. A write that is refused behind a `poll` is made again behind a pause of
+/// [`REFUSED_PAUSE`].
+///
+/// # Errors
+///
+/// [`Unwritten::Stopped`] with the error of `check`, and [`Unwritten::Failed`] with a write's error other
+/// than `EINTR` and `EAGAIN`. Either can leave a prefix of `text` written.
+pub(crate) fn put_all<E>(
+    stream: BorrowedFd<'_>,
+    second: Option<&File>,
+    text: &[u8],
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<(), Unwritten<E>> {
+    let through = second.map_or(stream, File::as_fd);
+    let mut left = text;
+    let mut waits = second.is_none();
+    while !left.is_empty() {
+        if waits {
+            writable(through, &mut check).map_err(Unwritten::Stopped)?;
+        }
+        match Unbuffered(through).write(piece(left)) {
+            Ok(0) => return Err(Unwritten::Failed(io::ErrorKind::WriteZero.into())),
+            Ok(count) => {
+                left = &left[count..];
+                waits = second.is_none();
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                check().map_err(Unwritten::Stopped)?;
+                if waits {
+                    std::thread::sleep(REFUSED_PAUSE);
+                }
+                waits = true;
+            }
+            Err(error) => return Err(Unwritten::Failed(error)),
+        }
+    }
+    Ok(())
+}
+
+/// The start of `left` that one write takes: at most `PIPE_BUF` bytes, and up to three fewer to end at a
+/// character's edge. Bytes that hold no edge there are no UTF-8 text and are cut at `PIPE_BUF`.
+fn piece(left: &[u8]) -> &[u8] {
+    let most = left.len().min(libc::PIPE_BUF);
+    let edge = |&end: &usize| left.get(end).is_none_or(|byte| byte & 0xc0 != 0x80);
+    let end = (most.saturating_sub(3)..=most).rev().find(edge);
+    &left[..end.unwrap_or(most)]
+}
 
 /// `second_open` opens the pipe of `stream` a second time for writing, through [`open_pipe`], so that a
 /// write that finds it full fails with `EAGAIN` at once. A tool whose text has to go out then polls the
@@ -45,3 +117,7 @@ pub(crate) fn second_open(stream: BorrowedFd<'_>) -> Option<File> {
 pub(crate) fn second_open(_stream: BorrowedFd<'_>) -> Option<File> {
     None
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "second_open_tests.rs"]
+mod tests;

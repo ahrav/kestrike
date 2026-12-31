@@ -1261,6 +1261,82 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
     );
 }
 
+/// A cleanup line that finds standard error full waits for room, and a signal ends that wait: the run exits
+/// 143 within the bound and the line is not written. A `git` shim refuses the removal of the plant's
+/// worktree, which the cleanup asks for behind the plant's progress line, once the pipe is full to its last
+/// byte. The signal goes once the tool waits, whose next line is the one that names the worktree.
+#[test]
+fn a_cleanup_line_that_waits_on_a_full_pipe_ends_on_a_signal() {
+    let mut fx = Fixture::new();
+    let (arrived, gate) = (fx.scratch.join("arrived"), fx.scratch.join("gate"));
+    let (name, path) = fx.git_shim(
+        "remove",
+        &format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; exit 1",
+            arrived.display(),
+            gate.display()
+        ),
+    );
+    let (pipe, mut held) = fifo(&fx);
+    let mut run = fx.spawn_with(&["p-stale"], &[], false, |command| {
+        command
+            .env(name, &path)
+            .stdout(std::process::Stdio::null())
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&pipe)
+                    .expect("the FIFO opens for the tool's writes"),
+            );
+    });
+    marked(&mut run.child, &arrived, &|| true);
+    let ahead = drained(&mut held);
+    assert!(
+        String::from_utf8_lossy(&ahead).contains("p-stale: "),
+        "premise: the plant's progress line stands ahead of the cleanup"
+    );
+    let fill = filled(&pipe);
+    std::fs::write(&gate, "").expect("the gate opens");
+    let pid = run.child.id();
+    crate::chaos_receipt_replay::streams::waits_on_a_second_open(pid, 2);
+    marked(&mut run.child, &gate, &|| childless(pid));
+    run.signal(libc::SIGTERM, false);
+    let status = ended(&mut run.child, "the tool ends after the signal");
+    assert_eq!(status.code(), Some(143), "{status:?}");
+    assert!(
+        fx.work.join("plants/p-stale/tree").exists(),
+        "premise: the worktree remained"
+    );
+    assert!(!fx.score.exists());
+    assert_eq!(
+        drained(&mut held),
+        vec![b'x'; fill],
+        "the pipe holds the fill alone"
+    );
+}
+
+/// A run whose catch of SIGXFSZ the kernel refuses exits 4 ahead of its checks and writes no line: under
+/// that signal's default action a write past the file size limit would end the tool by the signal and leave
+/// a cut line.
+#[test]
+fn a_run_that_cannot_catch_sigxfsz_exits_4_and_writes_no_line() {
+    use std::os::unix::process::CommandExt;
+    let mut fx = Fixture::new();
+    let args = fx.args(&["p-stale"], &[], None);
+    let mut command = fx.command(&args, &fx.environment(&[]), &fx.repo);
+    let refused = || {
+        let signal = libc::SIGXFSZ.cast_unsigned();
+        crate::process_support::argument_answered(libc::SYS_rt_sigaction, 0, signal, libc::EPERM)
+    };
+    // SAFETY: `argument_answered` makes system calls alone, and it neither formats nor allocates. Where the
+    // kernel refuses its filter, the start returns that error.
+    unsafe { command.pre_exec(refused) };
+    let run = command.output().expect("the tool starts");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert_eq!((run.status.code(), said.as_ref()), (Some(4), ""));
+    assert!(!fx.work.exists(), "the run made {}", fx.work.display());
+}
+
 /// The line of a failure that ends the run waits for room on standard error once the cleanup has run,
 /// and a signal ends that wait: the run exits 143 within the bound and the line is not written. A
 /// proof rerun leaves at the proof's target a link into a directory the run cannot search, which
