@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-by-format`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first five, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -143,7 +143,7 @@ installs none, so there the page cannot fire and this row counts the stretch ahe
 
 Three neighbouring states leave a shard with no serving owner while its first owner lives and its first
 acquisition refuses on every attempt. The loop reads that owner live, so this row counts none of them. The
-catalog holds a row for each, and a missing ticket rules none of them out: no build of this tree seals the entry
+catalog holds a row for each, and a missing ticket rules none of them out: no shipped build of this tree seals the entry
 that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-activation.md) states.
 
 - The attachment listing omits the host's own attachment. The acquisition refuses with no retirement request and
