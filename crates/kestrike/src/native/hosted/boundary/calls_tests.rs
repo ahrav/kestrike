@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
 use super::super::handle_tests::quiet;
-use super::super::runtime::{Failure, spawn};
+use super::super::runtime::{Failure, reserved, spawn};
 use super::super::{
     Config, ConfigError, Counters, KeyFunction, Outcome, PeerRow, Runtime, Stage, StartError,
     Supervision,
@@ -29,8 +29,9 @@ use crate::failover::identity::Exhid;
 use crate::native::Link;
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
 use crate::native::bringup_tests::{
-    Plant, Script, UP, hosted_start, process_latch, run_in_scratch,
+    Plant, Script, UP, hosted_start, hosted_start_under, process_latch, run_in_scratch,
 };
+use crate::native::env::Reservation;
 use crate::native::hosted_tests::QUIET;
 use crate::net::driver::table::{Table, Work};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
@@ -456,10 +457,12 @@ fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
     assert!(result.untouched());
 }
 
-/// One scripted process: the latch its starts share, and the starts whose polling thread reached its stages.
+/// One scripted process: the latch its starts share, the starts whose polling thread reached its stages, and the calls of its starts' reserve.
 struct Scripted {
     latch: &'static AtomicBool,
     reached: Arc<AtomicUsize>,
+    /// The calls of the reserve a start of this process is given, each counted ahead of its take of the latch.
+    reserves: Arc<AtomicUsize>,
 }
 
 impl Scripted {
@@ -467,7 +470,23 @@ impl Scripted {
         Self {
             latch: process_latch(),
             reached: Arc::default(),
+            reserves: Arc::default(),
         }
+    }
+
+    /// The reserve of one start of this process: it counts its call and then takes the process's latch.
+    fn reserve(&self) -> impl FnOnce() -> Option<Reservation<'static>> + use<> {
+        let (latch, reserves) = (self.latch, Arc::clone(&self.reserves));
+        move || {
+            reserves.fetch_add(1, Ordering::SeqCst);
+            Reservation::of(latch)
+        }
+    }
+
+    /// The calls of the reserve and the starts whose polling thread reached its stages, so far.
+    fn counts(&self) -> (usize, usize) {
+        let reserves = self.reserves.load(Ordering::SeqCst);
+        (reserves, self.reached.load(Ordering::SeqCst))
     }
 
     /// The hosted client's start over the bring-up's scripted stages, whose acquisition stage `fail` refuses.
@@ -475,7 +494,7 @@ impl Scripted {
         let reached = Arc::clone(&self.reached);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
-        hosted_start(config, self.latch, move |script| {
+        hosted_start_under(config, self.latch, self.reserve(), move |script| {
             reached.fetch_add(1, Ordering::SeqCst);
             script.fail.set(fail);
             script.sized.set(Some(sized));
@@ -643,7 +662,7 @@ fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_
     }
 }
 
-/// The number of `entries` among the start errors, as `kestrike.h` writes it. It is the one number a case of this file writes: a start whose places are refused is to return this number and no other.
+/// The number of `entries` among the start errors, as `kestrike.h` writes it: a start whose places are refused is to return this number and no other.
 #[cfg(debug_assertions)]
 const ENTRIES: i32 = 122;
 
@@ -659,9 +678,6 @@ const ENTRIES: i32 = 122;
 fn a_start_whose_places_are_refused_returns_the_entries_number_unspent_ahead_of_every_native_step()
 {
     use std::cell::Cell;
-
-    use super::super::runtime::reserved;
-    use crate::native::env::Reservation;
 
     let latch = process_latch();
     let valid = config();
@@ -837,7 +853,7 @@ fn a_contained_start_returns_its_number_and_writes_the_stages_it_holds_and_no_to
     }
 }
 
-/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 25 names has one number and no two names the same one. Each of the nineteen stages has one, a contained start has one, and none of them is another kind's number or a result every call returns.
+/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 26 names has one number and no two names the same one. Each of the nineteen stages has one, a contained start has one, and none of them is another kind's number or a result every call returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -859,7 +875,7 @@ fn each_start_error_has_a_number_of_its_own() {
         let numbered = *names.entry(name).or_insert(number);
         assert_eq!(numbered, number, "{refused:?}: two numbers for {name}");
     }
-    assert_eq!(names.len(), 25, "the field names the handle gives");
+    assert_eq!(names.len(), 26, "the field names the handle gives");
     let up = UP.map(Stage::Dataplane);
     let stages = [Stage::Thread, Stage::Memory, Stage::Driver];
     for stage in stages.into_iter().chain(up) {
@@ -884,7 +900,7 @@ fn each_start_error_has_a_number_of_its_own() {
     assert_eq!(abi::start_error(&StartError::Started), START_STARTED);
     let contained = StartError::Contained { held: Vec::new() };
     assert_eq!(abi::start_error(&contained), START_CONTAINED);
-    assert_eq!(numbers.len(), 25 + 19 + 6);
+    assert_eq!(numbers.len(), 26 + 19 + 6);
 }
 
 /// A cause no number reads: the boundary gives a refused stage alone.
@@ -1367,6 +1383,88 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
     });
 }
 
+/// The number of a client's `fetch_boxes` among the start errors, as `kestrike.h` writes it.
+const CLIENTS_FETCH_BOXES: i32 = 126;
+
+/// A complete record with the library's own head words and one refused value, which `change` sets, returns `number` ahead of the start's reservation, and the corrected record starts in the same process. On a scripted process of its own, the record goes through the boundary's start over the hosted start's first half, under the scene's counted reserve: the reserve is not called, no place is prepared and nothing is launched, the answer is `number`, which the calling case writes itself, and the result stands byte for byte as it stood. The corrected record then starts through the boundary over the scripted stages under the same latch: the start returns `OK` behind one call of the reserve and one arrival at the stages, its token's handle answers, and its stop reports the whole release.
+///
+/// The case that calls this rejects a load that does not judge its member, a refusal made behind the reservation, a refusal under another member's number or under a stage's, and a refused start that writes its result.
+fn returned_ahead_of_the_reservation(member: &str, number: i32, change: fn(&mut Config)) {
+    use std::cell::Cell;
+
+    let scene = Scripted::new();
+    let mut refused = config();
+    change(&mut refused);
+    let record = stated(&refused);
+    let mut result = Untouched::<StartResult>::new();
+    let (prepared, launched) = (Cell::new(0), Cell::new(false));
+    let first_half = |config: Config| reserved(config, scene.reserve());
+    let counted = |entries: u32| {
+        prepared.set(prepared.get() + 1);
+        tables::prepare(entries)
+    };
+    // A record the checks let through is read at the reservation it took: its held start is dropped here, ahead of the scripted stages, which hold the fixture's own counts.
+    let unlaunched = |_| {
+        launched.set(true);
+        Err(StartError::Started)
+    };
+    // SAFETY: the record's pointers name storage `record` holds, and the out-parameter is the case's own.
+    let code = unsafe {
+        calls::start_over(
+            &record.record,
+            result.out(),
+            first_half,
+            counted,
+            unlaunched,
+        )
+    };
+    assert_eq!(
+        scene.counts(),
+        (0, 0),
+        "`{member}`: the start took the reservation and returned {code}"
+    );
+    assert_eq!((prepared.get(), launched.get()), (0, false), "`{member}`");
+    assert_eq!(code, number, "`{member}`");
+    assert!(result.untouched(), "`{member}`");
+
+    let valid = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let start = |config| scene.start(config, None);
+    let code = start_over(&valid.record, &mut result, start);
+    assert_eq!(code, OK, "`{member}` corrected");
+    assert_eq!(scene.counts(), (1, 1), "`{member}` corrected");
+    let mut now = sentinel::<u64>();
+    assert_eq!(now_us(handle_of(result.runtime), &mut now), OK);
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
+    let whole = StopReport {
+        outcome_present: PRESENT,
+        held_present: ABSENT,
+        held: 0,
+        stages_present: ABSENT,
+        stages_count: 0,
+        stages: [0; abi::STAGES],
+        outcome: abi::outcome(Outcome::Stopped),
+    };
+    assert_eq!(
+        report, whole,
+        "`{member}` corrected: the release ran to its end"
+    );
+}
+
+/// A record whose client's fetch boxes are one below its fetch window returns the number of `fetch_boxes` ahead of the start's reservation, and the corrected record starts and stops under the same latch.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn fetch_boxes_below_the_fetch_window_return_their_number_ahead_of_the_reservation_and_the_corrected_record_starts()
+ {
+    returned_ahead_of_the_reservation("fetch_boxes", CLIENTS_FETCH_BOXES, |config| {
+        config.clients[0].fetch.boxes = config.clients[0].fetch.window - 1;
+    });
+}
+
 /// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before: the clock again between two reads of the handle's own, which no fixed answer is.
 #[test]
 fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
@@ -1760,7 +1858,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The count of turns holds a number of its own, and the record does not map it.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The datagrams received, the frames refused as too late, the count of turns and the longest turn hold numbers of their own, and the record maps none of the four.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1796,6 +1894,8 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         busy: WIDE + 2,
         late_results: WIDE + 3,
         strangers: WIDE + 35,
+        received: WIDE + 39,
+        stale: WIDE + 40,
         bw_in_allowance_exceeded: Some(WIDE + 24),
         bw_out_allowance_exceeded: Some(WIDE + 25),
         pps_allowance_exceeded: Some(WIDE + 26),
@@ -1809,6 +1909,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         port_recoveries: Some(WIDE + 34),
         link: Link::Lost,
         poll_turns: WIDE + 36,
+        poll_longest_us: Some(WIDE + 39),
         key_epoch: (1 << 16) + 37,
         rekeys_decided: WIDE + 38,
     };
@@ -2059,6 +2160,8 @@ fn reporting(rows: Vec<PeerRow>) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Se
         if !std::mem::replace(&mut reported, true) {
             let counters = crate::net::driver::Counters {
                 strangers: 5,
+                received: 0,
+                stale: 0,
                 ..quiet()
             };
             shell.report(counters, Some(&mut rows.clone().into_iter()), 0);

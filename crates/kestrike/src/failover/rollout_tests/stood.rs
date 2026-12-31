@@ -115,6 +115,7 @@ fn withheld_three_bounds(cause: Withheld) -> (Gate, World, Action) {
 
 #[test]
 fn a_cause_outside_the_action_that_withholds_its_first_copy_spends_none_of_its_progress_bound() {
+    let _memory = crate::host::plan::tests::holding_mib(270);
     on_threads(WITHHELD.len(), |at| {
         let cause = WITHHELD[at];
         let (mut gate, mut world, restart) = withheld_three_bounds(cause);

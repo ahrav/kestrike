@@ -13,10 +13,13 @@ use super::super::cell::owner::OpenRecord;
 use super::super::cell::shape::Record;
 use super::super::cell::state;
 use super::given::Given;
-use super::requests::Row;
+use super::requests::{Hits, Row};
 
 /// Every record's name starts with `PREFIX`.
 pub(super) const PREFIX: &str = "cell-batch.";
+
+/// The member that the record of a run with the word `each` holds beside the others, with that word. A run of row `hit` with the word sent one get of each filled key, and a run of row `fill` sent no get, as with a count; the record of either states its `fills` as its `hits`. The record of a run with a count of hits holds no such member.
+pub(super) const HIT_KEYS: &str = "hit_keys";
 
 pub(super) fn name(run: &str, cycle: u64) -> String {
     format!("{PREFIX}{run}.{cycle}")
@@ -98,7 +101,7 @@ pub(super) fn published(dir: &Path, name: &str, line: &str) -> Result<(), String
     })
 }
 
-/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. The record's member `workload` holds the kind word and the SHA-256 that `given` read of the workload file whose sizes the run took. Its member `shape` states the shape of `given`, which is the shape the frame hands every attach of the run: for a shape record the run named, the record's values and the SHA-256 of its file, and for the harness's default its six values with no digest, so a reader compares two records by their values and need not know the default.
+/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. The record's member `hits` holds the batch's count of hits. For a run with the word `each` that count is the count of fills, and the record names the word in a further member, [`HIT_KEYS`]; the record of a run with a count of hits holds no such member. The record's member `workload` holds the kind word and the SHA-256 that `given` read of the workload file whose sizes the run took. Its member `shape` states the shape of `given`, which is the shape the frame hands every attach of the run: for a shape record the run named, the record's values and the SHA-256 of its file, and for the harness's default its six values with no digest, so a reader compares two records by their values and need not know the default.
 pub(super) fn line(
     given: &Given,
     open: &OpenRecord,
@@ -109,11 +112,11 @@ pub(super) fn line(
     let batch = &given.batch;
     let named = batch.shape.record.as_ref().map(Record::json);
     let shape = named.unwrap_or_else(|| json!(batch.shape.values()));
-    let record = json!({
+    let mut record = json!({
         "row": batch.row.word(),
         "seed": batch.pattern.seed,
         "fills": batch.pattern.keys,
-        "hits": batch.hits,
+        "hits": batch.hits(),
         "concurrency": batch.shape.concurrency,
         "open": opened["open"],
         "reason_code": opened["reason_code"],
@@ -124,10 +127,13 @@ pub(super) fn line(
         "workload": {"kind": given.kind, "sha256": given.workload_sha256},
         "shape": shape,
     });
+    if batch.hits == Hits::Each {
+        record[HIT_KEYS] = Hits::EACH.into();
+    }
     format!("{record}\n")
 }
 
-/// What `judged` reads of a record: the row, the count of the row's own requests, the seed and the concurrency, the open ahead of the counted work and the two lines. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`. `count`, `seed` and `concurrency` are each `None` where the record holds no unsigned whole number for it, and a line is `None` where the record holds no string for it.
+/// What `judged` reads of a record: the row, the count of the row's own requests, the seed and the concurrency, the open ahead of the counted work, the two lines, and whether the record names the word `each` in its member [`HIT_KEYS`]. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`. `count`, `seed` and `concurrency` are each `None` where the record holds no unsigned whole number for it, and a line is `None` where the record holds no string for it. A run with the word `each` states its fills as its hits, whichever row it is: row `hit` sent one get of each filled key, and row `fill` sent none. So a record that names the word beside `hits` that are not its `fills` holds no count of either row. A null in the member's place reads as no member, as a null in a count's place reads as no count.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Read {
     pub(super) row: Row,
@@ -139,6 +145,7 @@ pub(super) struct Read {
     pub(super) format_version: u64,
     pub(super) batch: Option<String>,
     pub(super) work: Option<String>,
+    pub(super) each: bool,
 }
 
 /// A member of the record that is judged as an unsigned whole number: a JSON integer token with no sign. Any other value in its place is no number, and is not read further.
@@ -175,13 +182,15 @@ impl Text {
     }
 }
 
-/// The members of a record that the checker reads, decoded by their names and their types. The decoding refuses a record that repeats one of them, where a map of JSON values would keep the last, and takes no object in a number's or a string's place.
+/// The members of a record that the checker reads, decoded by their names and their types. The decoding refuses a record that repeats one of them, where a map of JSON values would keep the last, and takes no object in a number's or a string's place. The member [`HIT_KEYS`] is a string where the record holds it, and a null in its place decodes as an absent member.
 #[derive(Deserialize)]
 struct Stored {
     row: String,
     open: String,
     reason_code: String,
     format_version: u64,
+    #[serde(default)]
+    hit_keys: Option<String>,
     #[serde(default)]
     fills: Option<Whole>,
     #[serde(default)]
@@ -196,18 +205,24 @@ struct Stored {
     work: Option<Text>,
 }
 
-/// `read` returns `None` for a text that is no JSON object with a row of `fill` or `hit`, the open's word and reason code as strings and its format version as an unsigned whole number, and for an object that repeats a member the checker reads.
+/// `read` returns `None` for a text that is no JSON object with a row of `fill` or `hit`, the open's word and reason code as strings and its format version as an unsigned whole number, for an object that repeats a member the checker reads, and for an object whose member [`HIT_KEYS`] holds another value than the word `each`. A null in that member's place is no such value: the record reads as one with no such member.
 pub(super) fn read(text: &str) -> Option<Read> {
     let object = text.trim_start().starts_with('{');
     let stored: Stored = serde_json::from_str(text).ok().filter(|_| object)?;
     let row = Row::parse(&stored.row)?;
+    let each = match stored.hit_keys.as_deref() {
+        None => false,
+        Some(Hits::EACH) => true,
+        Some(_) => return None,
+    };
+    let (fills, hits) = (Whole::number(stored.fills), Whole::number(stored.hits));
     let counted = match row {
-        Row::Fill => stored.fills,
-        Row::Hit => stored.hits,
+        Row::Fill => fills,
+        Row::Hit => hits,
     };
     Some(Read {
         row,
-        count: Whole::number(counted),
+        count: counted.filter(|_| !each || fills == hits),
         seed: Whole::number(stored.seed),
         concurrency: Whole::number(stored.concurrency),
         open: stored.open,
@@ -215,5 +230,6 @@ pub(super) fn read(text: &str) -> Option<Read> {
         format_version: stored.format_version,
         batch: Text::text(stored.batch),
         work: Text::text(stored.work),
+        each,
     })
 }

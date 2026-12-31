@@ -25,6 +25,9 @@ mod admission_tests;
 #[path = "duties_transfer_writes_tests.rs"]
 mod writes_tests;
 
+#[path = "duties_transfer_membership_tests.rs"]
+mod membership_tests;
+
 #[path = "handoff_replay_tests.rs"]
 mod handoff_replay_tests;
 
@@ -1063,8 +1066,20 @@ type Due = fn(&TestDuties<'_>) -> bool;
 /// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
 /// the first object or step that failed.
 fn standby_serves(left: &Requested) -> Result<(), String> {
-    use super::step_tests::{Choices, Reached, run_cycle_as, warm_objects};
-    let mut held = warm_objects();
+    standby_serves_exactly(left, super::step_tests::warm_objects())
+}
+
+/// [`standby_serves`] for the membership `held`, exact over the keys of [`KEYS`](super::step_tests::KEYS): each object
+/// of `held` is served with its bytes and each other of those keys answers missing. `Err` as well for an object of
+/// `held` outside those keys, and for a standby that ended before it answered for every one of them.
+fn standby_serves_exactly(
+    left: &Requested,
+    mut held: super::step_tests::Held,
+) -> Result<(), String> {
+    use super::step_tests::{Choices, KEYS, Reached, run_cycle_as};
+    if let Some(n) = held.keys().find(|n| !KEYS.contains(n)) {
+        return Err(format!("object {n}: held outside the keys {KEYS:?}"));
+    }
     let (mut choices, mut reached) = (Choices::of(1), Reached::default());
     crate::host::serve::tests::inline(|| {
         run_cycle_as(
@@ -1076,8 +1091,11 @@ fn standby_serves(left: &Requested) -> Result<(), String> {
             (&mut held, &mut choices, &mut reached),
             None,
         )
-        .map(drop)
-    })
+    })?;
+    match reached.checks {
+        judged if judged == KEYS.count() as u64 => Ok(()),
+        judged => Err(format!("the standby answered for {judged} of {KEYS:?}")),
+    }
 }
 
 /// NoEmissionAfterTransfer and TransferNamesStandby: an accepted transfer request withdraws the serving tenure,
@@ -6665,7 +6683,7 @@ fn an_exit_that_meets_under(
             let (delivered_at, handed_at, counts, quarantined) = &probe;
             let storage = owner.storage();
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let named = cut.is_some();
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             if owner.transfer().is_some() && handed_at.get().is_none() {
@@ -6964,7 +6982,7 @@ fn a_restart_sent_again(
             let storage = owner.storage();
             session.set(Some(owner.tenure().get()));
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             let ends = storage.with_suffix(|log| (log.head(), log.exit_reach()));
             let over = cut

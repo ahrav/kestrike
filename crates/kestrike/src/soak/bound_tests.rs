@@ -2185,9 +2185,12 @@ fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_o
 /// read stands on each of the shape's eight read commands: seven completions are posted, and the last read's
 /// command was written and stands unrung, as a submit behind the pick of the poll before leaves it. The device
 /// finishes what a ring releases before the next pick. The first ring of the poll that reads the clock at the
-/// deadline, its own pick's, releases that one command, no later ring releases any, and the takes behind it
-/// credit all eight. A soak that gave its first pick the takes' reap would leave the command unrung and end its
-/// read Stalled.
+/// deadline, its own pick's, releases that one command and is the one ring of that poll, and the take behind it
+/// credits the eighth read, so all eight end credited. A soak whose first pick reaped as a take does keeps the
+/// command unrung and ends its read Stalled. A soak whose take polled through the ordinary pick, or that polled
+/// the volume once more behind its takes, credits every read as well and rings twice, the second ring
+/// releasing zero commands: the count of the rings tells that soak apart. The case counts the rings of the
+/// poll's picks and, at the simulated device, the rings the poll made past a pick, which stay at zero.
 #[test]
 fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_alone() {
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
@@ -2217,21 +2220,21 @@ fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
     registry.borrow_mut().completes_rung = true;
     let picks = registry.borrow().rung.len();
+    let direct = control.rung().len();
     soak.poll();
     registry.borrow_mut().completes_rung = false;
     let rung = registry.borrow().rung[picks..].to_vec();
-    let later: usize = rung.iter().skip(1).sum();
     assert_eq!(
         (
-            rung.first().copied(),
-            later,
+            rung.as_slice(),
+            control.rung().len() - direct,
             soak.reads.len(),
             soak.stalled,
             soak.failure()
         ),
-        (Some(1), 0, 0, 0, None),
-        "(the commands the poll's first ring released, the commands its later rings released, the reads the \
-         ledger holds, the reads marked Stalled, the failure)"
+        (&[1][..], 0, 0, 0, None),
+        "(the commands each ring of the poll's picks released, one entry a ring, the rings the poll made past \
+         a pick, the reads the ledger holds, the reads marked Stalled, the failure)"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, None);
@@ -2344,6 +2347,11 @@ fn a_take_whose_reap_took_a_completion_of_no_command_does_not_end_the_taking() {
 /// bound, behind three picks, and the judgment ends the second read Stalled with its completion still at the
 /// device. A soak that took until an idle take, or under a wider bound, makes a fourth pick and credits the
 /// read, and one that ended its taking at a take with nothing to hand over makes two picks.
+/// The poll's one ring, its own pick's, releases zero commands: every command the device holds stood rung. Both
+/// takes reap, the take that spends the last place of the bound among them. A soak whose take at the bound
+/// polled through the ordinary pick makes the same three picks, ends the same read Stalled and rings twice.
+/// The case counts the rings of the poll's picks and, at the simulated device, the rings the poll made past a
+/// pick, which stay at zero.
 #[test]
 fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_them_ends_stalled() {
     use crate::storage::device::sim::Injection;
@@ -2355,7 +2363,7 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
         patience: PATIENT.patience,
         ..SMALL_BODIES
     };
-    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
     publish(&mut soak, 0);
     let tokens = held_reads(&mut soak, &control, 0, 2);
     soak.poll();
@@ -2389,8 +2397,11 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
     control.post(tokens[1]);
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
     gate_fixture::PICK_CAP.set(Some(1));
+    let rings = registry.borrow().rung.len();
+    let direct = control.rung().len();
     let ((), events) = gate_fixture::traced(|| soak.poll());
     gate_fixture::PICK_CAP.set(None);
+    let rung = registry.borrow().rung[rings..].to_vec();
     let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
     let posted: Vec<CommandToken> = (control.held().iter())
         .filter(|command| command.posted)
@@ -2399,19 +2410,300 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
     assert_eq!(
         (
             events.iter().filter(picks).count(),
+            rung.as_slice(),
+            control.rung().len() - direct,
             soak.volume.report().stale - stale,
             soak.reads.len(),
             soak.stalled,
             soak.failure(),
             posted.as_slice()
         ),
-        (3, 2, 1, 1, Some(stalled), &tokens[1..]),
-        "(the picks of the poll, the completions that matched no command, the reads the ledger holds, the \
-         reads marked Stalled, the failure, the commands whose completion stands posted at the device): \
-         {events:?}"
+        (3, &[0][..], 0, 2, 1, 1, Some(stalled), &tokens[1..]),
+        "(the picks of the poll, the commands each ring of the poll's picks released, one entry a ring, the \
+         rings the poll made past a pick, the completions that matched no command, the reads the ledger \
+         holds, the reads marked Stalled, the failure, the commands whose completion stands posted at the \
+         device): {events:?}"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, Some(stalled));
+}
+
+thread_local! {
+    /// `CANCELLED_BEHIND` records `(read.id, read.stalled, traced_picks())` each time a close cancels a read.
+    static CANCELLED_BEHIND: std::cell::RefCell<Vec<(u64, bool, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `traced_picks` counts the reserving double's picks since the active `traced` call began.
+fn traced_picks() -> usize {
+    gate_fixture::PICK_EVENTS.with_borrow(|events| {
+        (events.iter().flatten())
+            .filter(|event| matches!(event, PickEvent::Pick { .. }))
+            .count()
+    })
+}
+
+fn note_cancelled_behind(read: &super::Read) {
+    CANCELLED_BEHIND.with_borrow_mut(|met| met.push((read.id, read.stalled, traced_picks())));
+}
+
+/// With one command left behind the poll of its gather, the close takes twice, then cancels the read whose
+/// completion remains posted. The close compares zero bytes of that read.
+/// Two workload reads stay held through the read-back.
+/// At the second head of the read-back's loop that finds both reads held and unposted, the device posts four
+/// completions, and from there it returns one per pick.
+/// The device returns the first read's completion, two injected completions for later generations of the second
+/// read's slot, then the second read's completion.
+/// The second read's deadline falls after its cancel.
+/// The test increments the second read's expected content generation.
+/// Comparing the second read's bytes against the incremented generation would produce a `Bytes` failure.
+/// The pick that completes the first read belongs to the gather ahead of the cancels, the poll and the takes
+/// the close makes behind its read-back, and leaves one command in the table; the close's later polls drain.
+/// The bound then allows two takes, and each take reaps one injected completion.
+/// Three picks after the device posts the completions, the close cancels only the second read.
+/// At its cancel, the second read's `stalled` flag is `false`, and the volume ends one read more `Cancelled`.
+/// Because the soak requested the cancellation, the close reports its failure as `None`.
+/// The volume counts both injected completions as stale.
+/// The two-take bound leaves the second read's posted completion pending at its cancel.
+/// The case runs under a patience of thirty seconds, read on the host's clock, and rests on none of it
+/// expiring inside the read-back.
+#[test]
+fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behind_them_is_cancelled_uncompared()
+ {
+    use crate::storage::device::sim::Injection;
+    use crate::storage::device::{Completion, DeviceStatus};
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: Duration::from_secs(30),
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    assert!(
+        soak.witnesses.served,
+        "premise: the volume served, so the close reads its key back"
+    );
+    let tokens = held_reads(&mut soak, &control, 0, 2);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (2, None),
+        "premise: the device holds both reads"
+    );
+    let last = soak.reads.last_mut().expect("two reads");
+    last.generation += 1;
+    let kept = last.id;
+    let (stale, ended_cancelled) = {
+        let report = soak.volume.report();
+        (report.stale, report.cancelled)
+    };
+    let passes = Rc::new(Cell::new(0_u32));
+    let posted_behind = Rc::new(Cell::new(0_usize));
+    let (heads, picked, device) = (
+        Rc::clone(&passes),
+        Rc::clone(&posted_behind),
+        control.clone(),
+    );
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        let reads = |command: &crate::storage::device::sim::HeldCommand| {
+            command.operation == Operation::Read && !command.posted
+        };
+        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 2 {
+            heads.set(heads.get() + 1);
+            if heads.get() == 2 {
+                device.release(tokens[0]);
+                device.post(tokens[0]);
+                // Both injected completions name later generations of the second read's slot, so the volume
+                // counts them as stale.
+                for generation in [1, 2] {
+                    device.inject(
+                        Completion {
+                            token: CommandToken::from_raw(tokens[1].raw() + (generation << 16)),
+                            status: DeviceStatus::Kernel(4096),
+                        },
+                        Injection::Foreign,
+                    );
+                }
+                device.release(tokens[1]);
+                device.post(tokens[1]);
+                gate_fixture::PICK_CAP.set(Some(1));
+                picked.set(traced_picks());
+            }
+        }
+    })));
+    CANCELLED_BEHIND.take();
+    soak.observe_cancel = Some(note_cancelled_behind);
+    let (ended, _events) = gate_fixture::traced(|| soak.close());
+    super::AT_EXPIRY.take();
+    assert_eq!(
+        passes.get(),
+        2,
+        "premise: the device posted its four completions at the second head of the read-back that found both \
+         reads held and unposted"
+    );
+    let cancelled: Vec<(u64, bool, usize)> = (CANCELLED_BEHIND.take().into_iter())
+        .map(|(id, stalled, picks)| (id, stalled, picks - posted_behind.get()))
+        .collect();
+    let (Closed::Drained(volume) | Closed::Retained(volume)) = ended.closed;
+    let report = volume.report();
+    assert_eq!(
+        (
+            cancelled.as_slice(),
+            report.cancelled - ended_cancelled,
+            report.stale - stale,
+            ended.failure
+        ),
+        (&[(kept, false, 3)][..], 1, 2, None),
+        "(the reads whose cancel the close requested, each by its identity, its Stalled mark and the picks \
+         between the posting and the request, the reads the volume ended Cancelled, the completions the volume \
+         counted as stale, the close's failure)"
+    );
+}
+
+/// A take whose reaping pick took the ends of parts is busy though it ended no read, so the taking goes on to
+/// the take that ends the reads. The soak runs over the shipped driver of the kind `hdd` on its scripted native
+/// layer. Five reads of one command each are due, the most that leave in parts beside one another: the driver
+/// cuts a read in parts of 32,768 bytes, eight for a body above seven parts, and sends a read whole where it
+/// finds five reads at the device. So the driver sent 40 requests. The script orders them by address, the five
+/// first parts ahead of the five second parts and so on to the five eighth parts, and lets each completion
+/// poll find eight finished, the most one pick of the soak's volume takes. A read ends behind its eighth part,
+/// and the eighth parts are entries 36 to 40. The ordinary pick of the deadline's poll takes entries 1 to 8 and
+/// ends no command, so the table holds five commands behind the poll and the bound is six takes. The first
+/// three takes reap entries 9 to 16, 17 to 24 and 25 to 32, and none ends a read; the fourth reaps entries 33
+/// to 40, which end all five: one ordinary poll, four reaping polls, every read credited. A soak that ends its
+/// taking at a take that ended no read stops behind the first take and ends all five reads Stalled.
+#[test]
+fn five_due_reads_that_the_hdd_driver_splits_in_eight_parts_are_credited_behind_takes_that_end_no_read()
+ {
+    use crate::failover::evidence::Registrant;
+    use crate::storage::device::{
+        scripted_finishes_by_address, scripted_hdd_over, scripted_medium, scripted_registrants,
+    };
+    const ADDRESS: &str = "scripted:soak-hdd-parts";
+    const READS: usize = 5;
+    const PARTS: usize = 8;
+    let hdd = AttachShape::expected(DeviceKind::Hdd, 8192);
+    let part = AttachShape::read_part_bytes(DeviceKind::Hdd).expect("the kind hdd reads in parts");
+    assert_eq!(
+        (
+            hdd.buffer_bytes,
+            hdd.read_commands,
+            part,
+            AttachShape::whole_beside(DeviceKind::Hdd)
+        ),
+        (262_144, 8, 32_768, Some(READS as u32)),
+        "premise: a command of the kind hdd moves 262,144 bytes, its shape holds eight read commands, a read \
+         leaves in parts of 32,768 bytes, and a read that finds five reads at the device leaves whole"
+    );
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        body_cap: (hdd.buffer_bytes - 4096) as usize,
+        ..SMOKE
+    };
+    let validated = storage_config(&config, &QUICK_BOUND, crate::storage::test_recovery(), &hdd)
+        .expect("the soak's storage configuration");
+    let storage = storage_indexed(&validated, &QUICK_BOUND, TestPlatform::heap(4096))
+        .expect("the soak's storage");
+    set_clock(&storage, &[Some(1)]);
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        Some(gate_fixture::limits()),
+        hdd.maintenance_pool(DeviceKind::Hdd),
+        &hdd,
+        None,
+    )
+    .expect("the soak's arena");
+    let grant = (SPDK.queue_depth, QUEUE_ENTRIES, hdd.buffer_bytes);
+    let mut disk = scripted_hdd_over(ADDRESS, grant);
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(4096).unwrap());
+    drop(probe);
+    disk.set_reservation_limits(gate_fixture::limits());
+    disk.set_facts_as(DeviceKind::Hdd, facts_for(1 << 30, hdd.buffer_bytes));
+    scripted_medium();
+    let holder = Registrant {
+        cntlid: 1,
+        holder: true,
+        pair: gate_fixture::own(),
+    };
+    scripted_registrants(None, gate_fixture::encode_report(2, &[holder]));
+    let volume = attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        hdd.table_depth,
+    )
+    .map_err(|(error, _)| error)
+    .expect("the soak's attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, config, Vec::new());
+    soak.clock = Some(Stepped::by(0, SOAK_STEP));
+    for _ in 0..200 {
+        if soak.live {
+            break;
+        }
+        soak.poll();
+    }
+    assert!(
+        soak.live && soak.failure().is_none(),
+        "premise: the soak's volume is live: {:?}",
+        soak.failure()
+    );
+    assert_eq!(soak.fill(0), Ok(()));
+    for _ in 0..100 {
+        if soak.published[0].is_some() {
+            break;
+        }
+        soak.poll();
+    }
+    let body = soak.published[0].as_ref().map(|held| held.len);
+    assert!(
+        body.is_some_and(|len| len > (PARTS - 1) * part as usize),
+        "premise: key 0 is published with a body above seven parts: {body:?}, {:?}",
+        soak.failure()
+    );
+    let submits = |calls: &[Call]| calls.iter().filter(|call| **call == Call::Submit).count();
+    let before = submits(&calls());
+    for _ in 0..READS {
+        assert_eq!(soak.read(0), Ok(()));
+    }
+    let table = soak.volume.table_report();
+    assert_eq!(
+        (
+            soak.reads.len(),
+            submits(&calls()) - before,
+            table.pending + table.abandoned,
+            soak.failure()
+        ),
+        (READS, READS * PARTS, READS as u32, None),
+        "premise: five reads are out, each one command that the driver sent as eight requests, forty in all, \
+         and the table holds their five commands"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("five reads");
+    scripted_finishes_by_address(&[8; 5]);
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    let ahead = calls().len();
+    soak.poll();
+    let polled = calls().split_off(ahead);
+    let made = |poll: Call| polled.iter().filter(|call| **call == poll).count();
+    assert_eq!(
+        (
+            made(Call::Poll),
+            made(Call::Reap),
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure()
+        ),
+        (1, 4, 0, 0, None),
+        "(the ordinary completion polls of the deadline's poll, its reaping polls, one for each take, the \
+         reads the ledger holds, the reads marked Stalled, the failure): {polled:?}"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
 }
 
 /// A take reaches a due read's completion that the full pick of the deadline's poll left at the device. A read
@@ -4413,6 +4705,30 @@ pub(super) fn another_instance(state: &Path) -> String {
     )
 }
 
+/// The cause and the remedy lines that a start prints behind a refusal of the host's VFIO posture, written out.
+/// The cause ends on what the command carries: no `KESTRIKE_ALLOW_NO_IOMMU=1` under the policy that allows no
+/// host without an IOMMU, and the word under the policy that allows one.
+fn cause_and_remedy_written(allow_no_iommu: bool) -> String {
+    let carried = if allow_no_iommu {
+        "carries"
+    } else {
+        "carries no"
+    };
+    format!(
+        "\nkestrike-soak: cause: one of these holds: the mount table cannot be read or fails its check; the \
+         IOMMU class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be \
+         read; the host has no guest IOMMU, and that parameter is not Y or the command gives no \
+         KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the vfio-pci driver \
+         is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
+         kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot be read \
+         or fails its check, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci \
+         where it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+         until every binding of this host is released: on a host with a guest IOMMU whose parameter reads Y, \
+         set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 only where the \
+         host stands on the no-IOMMU allowlist, and bind nothing on any other such host"
+    )
+}
+
 #[test]
 fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_acts() {
     use crate::native::{RegistrationError, RegistrationStep};
@@ -4425,25 +4741,13 @@ fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_act
         };
         super::bound::registration_refusal(&error, allowed)
     };
-    for (allowed, carried) in [(false, "carries no"), (true, "carries")] {
+    for allowed in [false, true] {
         assert_eq!(
             refused(RegistrationStep::Mode, allowed),
             format!(
-                "registration: Mode\nkestrike-soak: cause: one of these holds: the mount table cannot be read \
-                 or fails its check; the IOMMU class /sys/class/iommu or \
-                 /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host has no \
-                 guest IOMMU, and that parameter is not Y or the command gives no KESTRIKE_ALLOW_NO_IOMMU=1; \
-                 the host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
-                 The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
-                 kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot \
-                 be read or fails its check, run kestrike-soak in the host's own mount namespace; otherwise \
-                 load vfio-pci where it is not loaded; a change of \
-                 /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-                 until every binding of this host is released: on a host with a guest IOMMU whose parameter \
-                 reads Y, set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 \
-                 only where the host stands on the no-IOMMU allowlist, and bind nothing on any other such \
-                 host; where none of those causes holds, DPDK chose an address mode that the host's posture \
-                 does not take: escalate with this output to the owner of the host's bindings"
+                "registration: Mode{}; where none of those causes holds, DPDK chose an address mode that the \
+                 host's posture does not take: escalate with this output to the owner of the host's bindings",
+                cause_and_remedy_written(allowed)
             )
         );
     }
@@ -5613,23 +5917,33 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
         };
         (ahead.to_owned(), behind.to_owned())
     };
-    // Each start asks through the soak's one check, of the reading its caller hands it.
+    // Each start asks through the soak's one check, of the reading its caller hands it, ahead of each call that
+    // builds what a device is given or initializes the environment.
+    let check = "posture_admitted(observed,policy)?;";
     let rows = [
         (
             include_str!("bound.rs"),
             "\npub(super) fn bound_run<",
-            "posture_admitted(observed,policy)?;",
+            "first_build(",
+        ),
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
             "Environment::initialize_reserved(",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub(super) fn opened(",
-            "posture_admitted(observed,policy)?;",
             "inspection_arena(",
         ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "Environment::initialize_held(",
+        ),
     ];
-    for (source, head, asked, taken) in rows {
-        let (ahead, behind) = asked_once(source, head, asked);
+    for (source, head, taken) in rows {
+        let (ahead, behind) = asked_once(source, head, check);
         assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
         assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
     }
@@ -5702,6 +6016,30 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             "{head}: the look at the mark between the lock and {behind}: {looked}"
         );
     }
+    // Each start asks behind its claim of the device under the record's mark. On a shared reach the run takes
+    // that claim in this function, so the order decides which refusal an operator reads: the claim's, of a device
+    // that took the recorded address, stands ahead of the posture's. Each row holds the claim as a statement of
+    // the start's own body, with what binds it and what follows it: the rows hold the order of the body's
+    // statements as written, and run no start.
+    let claims = [
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
+            ";letclaim=claimed(&Host::system(),&nvme,host.mark,claim)?;letlimits=reserved(reach,reservations);",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "{letclaim=matchclaimed(host,provenance,device,out){Ok(claim)=>claim,Err(ended)=>returnended,};",
+        ),
+    ];
+    for (source, head, claim) in claims {
+        let (ahead, _) = asked_once(source, head, check);
+        assert!(
+            ahead.contains(claim),
+            "{head}: {claim} ahead of the check: {ahead}"
+        );
+    }
     // The check asks FRAME-HELD of its one reading, ahead of the rule of the address modes.
     let (ahead, behind) = asked_once(
         include_str!("bound.rs"),
@@ -5716,28 +6054,54 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
         behind.contains("observed.admitted(policy)"),
         "the rule of the address modes behind FRAME-HELD, of the same reading: {behind}"
     );
-    // A start's file calls it once, in the entry the program calls, which hands it the native reading.
+    // A start's file refers to it once outside its definition, in the entry the program calls, which hands it
+    // the native reading: a call, a call that names its types and the function handed on as a value all count.
+    // The handing is held from the opening of the closure that makes it, so no statement stands between that
+    // opening and the reader. The file reads the posture directly twice, through whichever port: the read it
+    // hands to the look at the mark of the boot, which the rows above hold between the owner lock and the
+    // entry's next step, and the read it hands to the start. It names the native port three times: in its
+    // import and in those two reads. The counts cover the direct call sites of the start's own file, and the
+    // count of the reads holds the plain path `DmaObserved::read` alone: a read through a qualified path, as
+    // `<DmaObserved>::read`, a read behind an alias or a helper, or one in another file stands outside them.
     let callers = [
         (
             include_str!("bound.rs"),
             "\npub fn soak_bound(",
             "bound_run",
-            "bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
+            "|guard,receipt|{bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub fn device_acceptance(",
             "opened",
-            "letobserved=||DmaObserved::read(&NativeDma);\
-             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)",
+            "|lock,provenance,device,out|{letobserved=||DmaObserved::read(&NativeDma);\
+             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)}",
         ),
     ];
     for (source, head, start, handed) in callers {
         let words = tokens(source);
-        let calls = words
+        let references = words
+            .windows(2)
+            .filter(|pair| pair[0] != "fn" && pair[1] == start);
+        assert_eq!(
+            references.count(),
+            1,
+            "{start}: the references to the start in its file"
+        );
+        let reads = words
             .windows(3)
-            .filter(|call| call[0] != "fn" && call[1] == start && call[2] == "(");
-        assert_eq!(calls.count(), 1, "{start}: the calls in the start's file");
+            .filter(|read| **read == ["DmaObserved", "::", "read"]);
+        assert_eq!(
+            reads.count(),
+            2,
+            "{start}: the direct reads of the posture in the start's file, the look's and the start's"
+        );
+        let native = words.iter().filter(|word| **word == "NativeDma");
+        assert_eq!(
+            native.count(),
+            3,
+            "{start}: the native port in the file, its import and the entry's two reads"
+        );
         asked_once(source, head, handed);
     }
 }
@@ -6816,22 +7180,31 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// run that went on to its environment would end with that stage's refusal. The run's storage has no stand-in,
 /// so every row's volume has no bytes: the run's admission passes such a volume, and the storage's configuration
 /// refuses it ahead of every mapping. A run that reached its storage ahead of the check would therefore end on
-/// `metadata units: past the volume`, on a host with hugepages and on one with none.
+/// `metadata units: past the volume`, on a host with hugepages and on one with none, where its thread may use
+/// two CPUs.
+///
+/// A premise stands ahead of the rows: the child's thread may use a CPU below the native environment's limit on a
+/// core's number. The run asks for such a CPU ahead of its admission and of its check, and a thread with none
+/// ends there in every row, with no read of the posture, which the case does not take for an end of a row.
 ///
 /// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
 /// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
 /// admission would end on the posture's line, behind one read.
 ///
 /// In the fourth row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
-/// that allows such a host. The run goes on past its check, behind one read, and ends at its storage's
-/// configuration, which refuses the row's volume. The row shows that the run went on past the check and no more:
-/// the stages behind the check have no stand-in.
+/// that allows such a host. The run goes on past its check, behind one read, and ends at the first stage behind
+/// the check that refuses. Where the child's thread may use two CPUs or more, that is the storage's
+/// configuration, which refuses the row's volume. Where it may use one, the run's recovery limits, which stand
+/// between the check and the storage, find no CPU apart from the owner's and name that CPU. The row shows that the
+/// run went on past the check and no more: the stages behind the check have no stand-in.
 ///
 /// In the fifth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
 /// page. The run ends at its check on the registration's own line for such a host, behind the same one read: the
 /// check holds FRAME-HELD to the seam's reading. A run that read the host itself for that rule would pass it on a
-/// host that shows no such road, and end at its storage's configuration. In the sixth row the policy forbids the
-/// posture over the same reading: the run ends on the posture's line, which names the road in the reading.
+/// host that shows no such road, and end on the posture's line, since the rule of the address modes refuses a
+/// reading that holds a road. In the sixth row the policy forbids the posture over the same reading: the run ends
+/// on the posture's line, which names the reading's two observations and leaves the road out, since closing it
+/// would not admit the host under that policy.
 #[test]
 fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
  {
@@ -6893,6 +7266,20 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 allow_no_iommu: true,
                 ..quick
             };
+            let allowed = CpuSet::current().expect("premise: the child's affinity mask reads");
+            let limit = spdk_sys::RTE_MAX_LCORE as usize;
+            assert!(
+                allowed.cpus().any(|cpu| cpu < limit),
+                "premise: the child's thread may use a CPU below {limit}, the native environment's limit on a \
+                 core's number: the run asks for one ahead of its admission and of its check, and ends there \
+                 without one"
+            );
+            let past_the_check = match (allowed.len(), allowed.cpus().next()) {
+                (1, Some(owner)) => {
+                    format!("recovery CPUs: none apart from the owner's CPU {owner}")
+                }
+                _ => "metadata units: past the volume".to_owned(),
+            };
             let rows = [
                 (
                     BoundConfig {
@@ -6929,7 +7316,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                         ..quick
                     },
                     physical,
-                    "metadata units: past the volume",
+                    past_the_check.as_str(),
                     1,
                 ),
                 (
@@ -6950,16 +7337,22 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     },
                     open,
                     "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
-                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU \
-                     pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: \
-                     131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
-                     host) }",
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
                     1,
                 ),
             ];
+            // On a thread that may use one CPU alone, the recovery limits end each row that passes the check,
+            // ahead of the start's files, of its stop guard and of its look at the mark: such a row ends on their
+            // line whatever stands behind them, and no row's guard stands.
+            let one_cpu = allowed.len() == 1;
+            let under_the_mark = if one_cpu {
+                past_the_check.as_str()
+            } else {
+                marked_tests::MARKED
+            };
             let rows = rows.map(|row| (row, false)).into_iter().chain([
-                ((listed, physical, marked_tests::MARKED, 1), true),
-                ((listed, iommu, "metadata units: past the volume", 1), true),
+                ((listed, physical, under_the_mark, 1), true),
+                ((listed, iommu, past_the_check.as_str(), 1), true),
             ]);
             for ((bound, shown, line, read), marked) in rows {
                 let laid = marked.then(|| setup.lock.lay_boot_mark(&recorded.boot).unwrap());
@@ -6992,7 +7385,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     "the run ends with the row's line"
                 );
                 assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
-                let taken = bound.allow_no_iommu && shown == physical;
+                let taken = bound.allow_no_iommu && shown == physical && !one_cpu;
                 assert_eq!(
                     guard.is_some(),
                     taken,
@@ -7033,59 +7426,89 @@ pub(super) fn refusal_of(line: &str, allow_no_iommu: bool) -> String {
     if !line.starts_with("DMA policy: ") {
         return line.to_owned();
     }
-    let mode = crate::native::RegistrationError {
-        step: RegistrationStep::Mode,
-        code: None,
-        page: None,
-        retained: false,
-    };
-    let registration = super::bound::registration_refusal(&mode, allow_no_iommu);
-    let (worded, _) = registration
-        .split_once("; where none of those causes holds")
-        .expect("the registration's mode refusal ends on its tail");
-    let worded = worded
-        .strip_prefix("registration: Mode")
-        .expect("the registration's mode refusal starts with its step");
-    format!("{line}{worded}")
+    format!("{line}{}", cause_and_remedy_written(allow_no_iommu))
 }
 
 /// A posture for which the registration's rule admits no address mode ends the check of the two starts on its
 /// own line, the policy and the reading, with the cause and the remedy that the registration's mode refusal
-/// gives under the same policy behind it, under each of the two policies.
+/// gives under the same policy behind it, under each of the two policies. Three readings decide that the host
+/// pins nothing: an IOMMU class that cannot be read beside VFIO in IOMMU mode, and a guest IOMMU beside VFIO in
+/// no-IOMMU mode or beside no reading of that mode. The last two hold that the check admits no host for its guest
+/// IOMMU alone, and that the line prints the guest IOMMU it was shown. The three others leave the pin undecided, a
+/// reading that would decide it being missing: the environment's initialization would refuse each of them behind
+/// what a start builds, so a check that left them to that stage would pass them here.
 #[test]
 fn the_starts_check_refuses_with_the_cause_and_the_remedy_of_the_registration_s_mode_refusal() {
     use super::bound::posture_admitted;
     use crate::native::{DmaObserved, DmaPolicy};
-    let unreadable = DmaObserved {
-        guest_iommu: None,
-        vfio_no_iommu: Some(false),
+    let reading = |guest_iommu, vfio_no_iommu| DmaObserved {
+        guest_iommu,
+        vfio_no_iommu,
         movable: None,
     };
-    for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
-        let refused = posture_admitted(|| unreadable, DmaPolicy { allow_no_iommu }).unwrap_err();
-        let line = format!(
-            "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for \
-             DmaObserved {{ guest_iommu: None, vfio_no_iommu: Some(false), movable: None }}"
-        );
+    let readings = [
+        (
+            reading(None, Some(false)),
+            Some(false),
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false), movable: None }",
+        ),
+        (
+            reading(None, Some(true)),
+            None,
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: Some(true), movable: None }",
+        ),
+        (
+            reading(None, None),
+            None,
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: None, movable: None }",
+        ),
+        (
+            reading(Some(false), None),
+            None,
+            "DmaObserved { guest_iommu: Some(false), vfio_no_iommu: None, movable: None }",
+        ),
+        (
+            reading(Some(true), Some(true)),
+            Some(false),
+            "DmaObserved { guest_iommu: Some(true), vfio_no_iommu: Some(true), movable: None }",
+        ),
+        (
+            reading(Some(true), None),
+            Some(false),
+            "DmaObserved { guest_iommu: Some(true), vfio_no_iommu: None, movable: None }",
+        ),
+    ];
+    for (observed, pin, shown) in readings {
         assert_eq!(
-            refused,
-            refusal_of(&line, allow_no_iommu),
-            "the posture's line, then the registration's cause and remedy"
+            observed.frames(),
+            pin,
+            "premise: {shown}: the pin's decision"
         );
-        let lines: Vec<&str> = refused.lines().collect();
-        let [_, cause, remedy] = lines[..] else {
-            panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
-        };
-        assert!(
-            cause.starts_with("kestrike-soak: cause: ")
-                && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
-            "the cause says what the command carries: {cause}"
-        );
-        assert!(
-            remedy.starts_with("kestrike-soak: remedy: ")
-                && remedy.ends_with("any other such host"),
-            "the remedy ends ahead of the registration's tail: {remedy}"
-        );
+        for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
+            let refused = posture_admitted(|| observed, DmaPolicy { allow_no_iommu }).unwrap_err();
+            let line = format!(
+                "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for {shown}"
+            );
+            assert_eq!(
+                refused,
+                refusal_of(&line, allow_no_iommu),
+                "the posture's line, then the registration's cause and remedy"
+            );
+            let lines: Vec<&str> = refused.lines().collect();
+            let [_, cause, remedy] = lines[..] else {
+                panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
+            };
+            assert!(
+                cause.starts_with("kestrike-soak: cause: ")
+                    && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
+                "the cause says what the command carries: {cause}"
+            );
+            assert!(
+                remedy.starts_with("kestrike-soak: remedy: ")
+                    && remedy.ends_with("any other such host"),
+                "the remedy ends ahead of the registration's tail: {remedy}"
+            );
+        }
     }
 }
 
