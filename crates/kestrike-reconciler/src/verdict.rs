@@ -10,8 +10,10 @@
 //! `volume=<id> state=<state> status=<status> verdict=<Available|Impaired|Lost|none>`, each value under its variant
 //! name. An incomplete read prints no volume line.
 //!
-//! - COMPLETE-AS-THE-LOOP: a run makes the loop's own volume read, `observe::volume_read`, the one function that
-//!   feeds a listing to a volume memory, for `ZoneLoop::observe` and for this module. A read is therefore complete as
+//! - COMPLETE-AS-THE-LOOP: a run makes the loop's own volume read, `rows_read` of `observe`, the one function that
+//!   feeds a listing to a volume memory, for `ZoneLoop::observe` and for this module. The run calls it by its
+//!   public form, `observe::volume_read`, which drops the rows of a listing the read refuses; the tick keeps those
+//!   rows as sightings. A read is therefore complete as
 //!   `Completeness::volumes` of a tick is: the source returned a whole listing, the listing names each volume in
 //!   one form and the volume memory took it. The verdict of a volume is `VolumeMemory::health` for it. This
 //!   module holds no listing code, no one-form test and no verdict rule.

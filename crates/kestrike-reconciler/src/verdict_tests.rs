@@ -408,8 +408,10 @@ fn a_refused_listing_behind_a_whole_one_feeds_the_memory_no_listing_and_ends_the
     assert_eq!(continued, [Some(Health::Lost), Some(Health::Lost)]);
 }
 
-/// The command's verdicts are the loop's. The loop's own volume read (`volume_read`, which feeds a listing to the
-/// volume memory in `ZoneLoop::observe`) takes one listing at the loop's first tick, and the run over that
+/// The command's verdicts are the loop's. The loop's own volume read (`rows_read`, which feeds a listing to the
+/// volume memory in `ZoneLoop::observe`, called here through its public form, `volume_read`, which drops a
+/// refused listing's rows where the tick keeps them as sightings) takes one listing at the loop's first tick, and
+/// the run over that
 /// listing prints, for each volume the read returned, the health that memory holds for it: `Available`,
 /// `Impaired`, or `none` where it holds no value. The healths are pinned on the memory and the lines are
 /// written out, so the two do not agree on an empty memory.
