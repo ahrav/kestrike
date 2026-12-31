@@ -7509,6 +7509,7 @@
             "net::takeover_history_tests::fleet::host_tests::control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_the_fixpoint_rule",
             "net::takeover_history_tests::fleet::host_tests::control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_owes_an_object",
             "net::takeover_history_tests::fleet::host_tests::control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_the_fixpoint_rule",
+            "net::takeover_history_tests::fleet::host_tests::control_a_takeover_whose_device_reads_a_unit_of_another_slot_fails_the_check_of_its_reads",
             "net::takeover_history_tests::fleet::host_tests::control_an_exit_one_clause_short_of_its_script_fails_the_duty_exit_rule",
             "net::takeover_history_tests::fleet::host_tests::each_episode_fires_once_when_its_trigger_holds_and_its_heal_undoes_it",
             "net::takeover_history_tests::fleet::host_tests::each_kind_of_hold_publishes_the_status_the_product_builds_for_it_and_none_where_it_builds_none",
