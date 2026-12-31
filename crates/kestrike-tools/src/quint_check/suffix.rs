@@ -21,8 +21,10 @@ use super::{
     Case, CaseFields, Command, Declaration, Depth, Expected, Family, Refusal, Settings, Trace,
     Traces, forms,
 };
+#[cfg(target_os = "linux")]
+use crate::fixtures;
 use crate::fixtures::case::{grouped, module};
-use crate::fixtures::{self, close};
+use crate::fixtures::close;
 use crate::json::{Integer, Object, Value};
 
 #[path = "suffix_attempt.rs"]
@@ -36,6 +38,7 @@ const MODEL: &str = "suffix.qnt";
 const FIXTURES: &str = "crates/kestrike/src/storage/suffix_replay_fixtures";
 const REPLAY_TEST: &str = "storage::suffix_replay_tests::generated_suffix_traces_replay";
 /// The seed of every replay trace.
+#[cfg(target_os = "linux")]
 const REPLAY_SEED: u64 = 0x5f00;
 /// The actions the replay has a call for. It compares each trace up to its first step of another action, and the run of
 /// [`LANDS_BEHIND_THE_FRONT`] up to an earlier one.
@@ -833,6 +836,7 @@ fn uncertified(settings: &Settings) -> Value {
 /// # Panics
 ///
 /// Where [`replayed`] refuses a run, as the listing of the family's cases does.
+#[cfg(target_os = "linux")]
 pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
     let runs = replayed().unwrap_or_else(|refusal| panic!("{refusal}"));
     runs.into_iter()

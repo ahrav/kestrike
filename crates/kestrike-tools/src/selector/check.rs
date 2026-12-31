@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
 use std::mem::take;
 use std::num::NonZero;
 use std::ops::Range;
@@ -6792,6 +6793,7 @@ fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 
 /// The kernel package and the test target of its library, which the inventory lists under
 /// the package's name.
+#[cfg(target_os = "linux")]
 const LIBRARY: &str = "kestrike";
 
 /// The declaration by which a root of the kernel package brings in the attribute that hands
@@ -6799,9 +6801,11 @@ const LIBRARY: &str = "kestrike";
 /// root file's own text and in no file the root includes: the lane text's case
 /// `each_unit_test_of_the_kestrike_builds_in_exactly_one_target` holds the library's root
 /// and the root of each harnessed target of the package's sources to that line.
+#[cfg(target_os = "linux")]
 const ATTRIBUTE: &str = "extern crate unit_test_attribute";
 
 /// What [`Keepers::kept`] answers for a unit test that a root declares.
+#[cfg(target_os = "linux")]
 pub(crate) enum Kept {
     /// The root brings in no unit-test attribute: the test is a standard `#[test]` of the
     /// target that compiles the root, and no `unit_test!` hands it elsewhere.
@@ -6840,6 +6844,7 @@ pub(crate) enum Kept {
 /// refuses it where the file's own `super::` paths do not resolve at the second place, and
 /// clippy's lint `duplicate_mod`, which the `workspace` lane's step `clippy` runs with
 /// warnings denied, refuses a file loaded as two modules.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 pub(crate) struct Keepers {
     /// What one tree's read keeps for the next: the macros that [`module_below`] exempts, and
@@ -6854,6 +6859,7 @@ pub(crate) struct Keepers {
     net: BTreeSet<String>,
 }
 
+#[cfg(target_os = "linux")]
 impl<'a> Loaded<'a> {
     /// `of_sources` is the record of the crate's sources below `top` alone, which [`Keepers`]
     /// reads through: its two inventories, its registry and its catalog are empty, and `kept`
@@ -6875,6 +6881,7 @@ impl<'a> Loaded<'a> {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Keepers {
     /// `kept` answers for the unit test `name` that the root at `root`, a path from `top`,
     /// declares.

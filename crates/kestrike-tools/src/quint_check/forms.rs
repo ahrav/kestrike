@@ -41,6 +41,7 @@ pub fn opening_end(model: &[u8]) -> usize {
         .unwrap_or(model.len())
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn is_copy(input: &str, file: &str) -> bool {
     input == file || input == &file[..opening_end(file.as_bytes())]
 }

@@ -3913,7 +3913,8 @@ record can state each name below it. It leaves out `target` and `.git` of `TOP` 
 symbolic link. For the first name that `inexact` of `crates/kestrike-tools/src/kani/surface.rs`
 flags, the rule the Kani judge holds the tracked names to, it prints one line that gives the name with
 its escapes and exits 1; it exits 3 where a directory cannot be listed. The Kani lane starts it ahead
-of its listing.
+of its listing. The word runs on Linux, where the Kani judge's rule is built, and on every other
+system it exits 1 with `lane-read: the word exact-names needs Linux` on standard error.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
 `scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists fifty-two
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for

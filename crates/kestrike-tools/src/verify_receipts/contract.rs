@@ -17,21 +17,27 @@
 //! records under the tree's, the base's under those of the merge base.
 //! [`base_contract`] uses tree-entry object ids for catalog and inventory reads.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+#[cfg(target_os = "linux")]
+use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Output, Stdio};
 
+#[cfg(target_os = "linux")]
 use super::admit::{limited, read_strict};
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
 use super::register::{Files, try_strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT, nonblank};
+#[cfg(target_os = "linux")]
 use super::values::{member, members};
 use crate::environ::{Environ, get, remove, set};
-use crate::json::{self, Object, Text, Unfit, Value};
+#[cfg(target_os = "linux")]
+use crate::json;
+use crate::json::{Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
 use crate::text::{strip_str, text};
@@ -175,6 +181,7 @@ pub fn contract_judgment(
     Ok((refusals, changes))
 }
 
+#[cfg(target_os = "linux")]
 fn coded(contract: &Object) -> BTreeSet<String> {
     let mut rows = BTreeSet::new();
     for member in ["labels", "label_first_code", "wire"] {
@@ -196,6 +203,7 @@ fn coded(contract: &Object) -> BTreeSet<String> {
 
 /// Changes to [`coded`] rows require `tree.schema > base.schema`. A violation produces a
 /// `contract-schema` [`Refusal`].
+#[cfg(target_os = "linux")]
 fn schema_judgment(name: &str, base: &Value, tree: &Value) -> Result<Option<Refusal>, Fault> {
     let (from, to) = (member(base, "schema")?, member(tree, "schema")?);
     let (held, now) = (coded(members(base)?), coded(members(tree)?));
@@ -614,6 +622,7 @@ pub struct Compared {
 ///
 /// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`contract_judgment`]
 /// and from [`read_strict`] for a contract of [`NUMBERED`] that the base holds.
+#[cfg(target_os = "linux")]
 pub fn contract_command(
     top: &Path,
     catalog: &Value,

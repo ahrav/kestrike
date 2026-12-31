@@ -12,6 +12,7 @@ use super::declared::{
 };
 #[cfg(target_os = "linux")]
 use super::evidence::evidence;
+#[cfg(target_os = "linux")]
 use super::exact::exact_names;
 use super::killed::killed;
 use super::listed::other_features;
@@ -102,6 +103,13 @@ fn evidence(
     _usage: &str,
 ) -> Result<String, Stop> {
     Err(Stop::refused("the word evidence needs Linux"))
+}
+
+/// The walk holds each name to the Kani judge's rule, which is built for Linux alone, so on every
+/// other system `exact_names` refuses each call with exit status 1 and a line that names Linux.
+#[cfg(not(target_os = "linux"))]
+fn exact_names(_top: &Path) -> Result<String, Stop> {
+    Err(Stop::refused("the word exact-names needs Linux"))
 }
 
 /// `run` ends as [`finish`] ends [`answer`] on `args` and the inventory of the working directory.

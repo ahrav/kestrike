@@ -1,18 +1,32 @@
-//! `clock-daemon-build` builds the clock daemon and checks the executable against the audited digest.
+//! On Linux, `clock-daemon-build` builds the clock daemon and checks the executable against the audited
+//! digest; on another host [`run`] refuses the build with exit 2.
 
+#[cfg(target_os = "linux")]
 use std::ffi::{OsStr, OsString};
+#[cfg(target_os = "linux")]
 use std::fs::File;
+#[cfg(target_os = "linux")]
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::Stdio;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "linux")]
 use crate::environ::{self, Environ};
+#[cfg(target_os = "linux")]
 use crate::git::REPOSITORY_VARIABLES;
+#[cfg(target_os = "linux")]
 use crate::process::{self, INTERRUPT};
-use crate::tools::json_field::document::{Stop, finish};
+use crate::tools::json_field::document::Stop;
+#[cfg(target_os = "linux")]
+use crate::tools::json_field::document::finish;
 
 pub const NAME: &str = "clock-daemon-build";
 
@@ -27,14 +41,19 @@ pub const PATCH_SHA256: &str = "dcc8967a8757a7737ab54bd5cf45a99c83b8be7a453faad0
 pub const TARGET: &str = "aarch64-unknown-linux-musl";
 pub const AUDITED_SHA256: &str = "1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b";
 
+#[cfg(target_os = "linux")]
 const PATCH_BYTES: u64 = 1 << 20;
+#[cfg(target_os = "linux")]
 const EXECUTABLE_BYTES: u64 = 1 << 28;
+#[cfg(target_os = "linux")]
 const GIT_LIMIT: Duration = Duration::from_secs(600);
+#[cfg(target_os = "linux")]
 const CARGO_LIMIT: Duration = Duration::from_secs(3600);
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
+#[cfg(target_os = "linux")]
 fn hex(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -43,10 +62,12 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
+#[cfg(target_os = "linux")]
 fn words(words: &[&'static str]) -> Vec<&'static OsStr> {
     words.iter().map(|word| OsStr::new(*word)).collect()
 }
 
+#[cfg(target_os = "linux")]
 fn whole(path: &Path, limit: u64) -> Result<Vec<u8>, Stop> {
     let unread = |error: String| Stop::refused(format!("{} is not read: {error}", path.display()));
     let file = File::open(path).map_err(|error| unread(error.to_string()))?;
@@ -60,6 +81,7 @@ fn whole(path: &Path, limit: u64) -> Result<Vec<u8>, Stop> {
     Ok(bytes)
 }
 
+#[cfg(target_os = "linux")]
 fn ran(
     program: &str,
     args: &[&OsStr],
@@ -120,6 +142,7 @@ pub fn verdict(built: &str, executable: &Path) -> Result<String, Stop> {
     })
 }
 
+#[cfg(target_os = "linux")]
 pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String, Stop> {
     let [dir] = args else {
         return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
@@ -182,6 +205,7 @@ pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String,
     verdict(&hex(&whole(&executable, EXECUTABLE_BYTES)?), &executable)
 }
 
+#[cfg(target_os = "linux")]
 fn built_under(
     here: &str,
     home: &OsStr,
@@ -230,6 +254,7 @@ fn built_under(
     Ok(Path::new(here).join(format!("target/{TARGET}/release/clockbound")))
 }
 
+#[cfg(target_os = "linux")]
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
     finish(NAME, || {
@@ -237,4 +262,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             .map_err(|error| Stop::exit(2, &format!("{NAME}: the signal handlers: {error}")))?;
         build(top, args, &environ)
     })
+}
+
+/// `run` refuses the build with exit 2 on a host other than Linux, whose process controls the
+/// build's steps need.
+#[cfg(not(target_os = "linux"))]
+pub fn run(_top: &Path, _args: &[std::ffi::OsString]) -> u8 {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(b"clock-daemon-build: error: the tool needs Linux\n");
+    2
 }

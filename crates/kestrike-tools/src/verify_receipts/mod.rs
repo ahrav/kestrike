@@ -134,9 +134,10 @@ pub use command::child;
 pub use completion::Completion;
 #[cfg(target_os = "linux")]
 pub use contained::{child_document, child_value, ran_past, returned_more};
+#[cfg(target_os = "linux")]
+pub use contract::contract_command;
 pub use contract::{
-    Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
-    names_record,
+    Base, Change, Compared, UNCOMPARED, base_contract, contract_judgment, names_record,
 };
 pub use controls::{control_gaps, control_runs};
 #[cfg(target_os = "linux")]

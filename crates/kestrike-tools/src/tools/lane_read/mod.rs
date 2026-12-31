@@ -12,6 +12,7 @@ mod command;
 pub mod declared;
 #[cfg(target_os = "linux")]
 mod evidence;
+#[cfg(target_os = "linux")]
 mod exact;
 pub mod killed;
 pub mod listed;
