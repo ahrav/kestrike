@@ -102,6 +102,35 @@ fn attached(layout: Layout, session: &Session) -> Storage<TestPlatform> {
     storage
 }
 
+/// A store, its client, the shard record as the client's fence left it, and the session that the fence activated.
+type Activated = (Shared, Client<Shared, MemLog>, Read<ShardRecord>, Session);
+
+/// A store whose record names an empty checkpoint of session `names`, its client, and the session that the client's
+/// fence of that record activates, behind the fenced record as the client read it.
+pub(in crate::storage) fn activated(names: u64) -> Result<Activated, String> {
+    let store = Shared::new();
+    let (_, mut seeded, _) = tenure(0, &[]);
+    let seeded = *read(&mut seeded).value();
+    let earlier = seeded.checkpoint.map(|named| NamedCheckpoint {
+        session: names,
+        ..named
+    });
+    seed_shard(
+        &store,
+        ShardRecord {
+            standby: Some(Host::new(9).unwrap()),
+            checkpoint: earlier,
+            ..seeded
+        },
+    );
+    let mut client = client(&store);
+    let original = client.read(Key::Shard(shard())).unwrap();
+    let bumped = fence(&mut client, &original)?;
+    let read = bumped.committed().clone();
+    let session = Session::activate(bumped).unwrap();
+    Ok((store, client, read, session))
+}
+
 /// Fences the record `read` for the next tenure, which moves its attempt alone.
 fn fence(client: &mut Client<Shared, MemLog>, read: &Read<ShardRecord>) -> Result<Bumped, String> {
     let bumped = client
@@ -131,30 +160,11 @@ impl Manifest {
     }
 
     fn new(uncertified: u64) -> Result<(Self, Vec<u8>), String> {
-        let store = Shared::new();
         let layout = replay_layout();
-        let (_, mut seeded, _) = tenure(0, &[]);
-        let seeded = *read(&mut seeded).value();
-        let earlier = seeded.checkpoint.map(|named| NamedCheckpoint {
-            session: SESSION - 2,
-            ..named
-        });
-        seed_shard(
-            &store,
-            ShardRecord {
-                standby: Some(Host::new(9).unwrap()),
-                checkpoint: earlier,
-                ..seeded
-            },
-        );
-        let mut client = client(&store);
-        let original = client.read(Key::Shard(shard())).unwrap();
-        let bumped = fence(&mut client, &original)?;
-        let read = bumped.committed().clone();
-        let session = Session::activate(bumped).unwrap();
+        let (store, client, read, session) = activated(SESSION - 2)?;
         let storage = attached(layout, &session);
         let named = read.value().checkpoint;
-        let holders = (original.value().owner, original.value().standby);
+        let holders = (read.value().owner, read.value().standby);
         let set = PossiblyNamed::new((shard(), session.get()), layout, named);
         let bounds = SuffixBounds {
             limits: replay_limits(uncertified),
@@ -508,6 +518,33 @@ fn transferred(drain: &Option<Drain>) -> bool {
     (drain.as_ref()).is_some_and(|drain| drain.plan.state() == Stage::Transferred)
 }
 
+/// What the slot reader loads from `image`, a prefix of `layout`: the checkpoint that `named` names, with the suffixes
+/// that stand beside it from its cut on, for a reader of `session` under `limits`.
+pub(in crate::storage) fn loaded(
+    image: &[u8],
+    layout: &Layout,
+    named: (NamedCheckpoint, u64, &[Suffix]),
+    session: u64,
+    limits: LoadLimits,
+) -> Result<SlotLoad, String> {
+    use crate::storage::checkpoint::SlotReader;
+    use crate::storage::checkpoint::tests::{Inline, drive};
+    use crate::storage::recovery::checkpoint_tests::routing;
+
+    let mut reader = SlotReader::new(
+        Crc32c::detect(),
+        layout,
+        shard(),
+        named,
+        session,
+        (limits, &EngineBudget::unlimited()),
+        routing(4),
+    )
+    .map_err(|error| format!("reader: {error:?}"))?;
+    drive(&mut reader, image, |_| 0);
+    Ok(Inline::load(reader))
+}
+
 /// Compares the model's phase with those that the driver's state stands for. The machine has one state for the model's
 /// `fillsStopped` and `published`, since the driver hands it a Publish's outcome at the stop of mutations.
 fn phase(drain: &Option<Drain>, lost: bool, refused: bool, st: &State) -> Result<(), String> {
@@ -539,10 +576,8 @@ fn compare_rows(
     name: &str,
     handover: Handover,
 ) -> Result<SlotLoad, String> {
-    use crate::storage::checkpoint::SlotReader;
-    use crate::storage::checkpoint::tests::{Inline, drive, load_limits};
+    use crate::storage::checkpoint::tests::load_limits;
     use crate::storage::recovery::GuardedLoad;
-    use crate::storage::recovery::checkpoint_tests::routing;
 
     let record = manifest.read.value();
     let named = record.checkpoint.ok_or("no named checkpoint")?;
@@ -556,18 +591,9 @@ fn compare_rows(
         (suffixes.iter_mut()).for_each(|suffix| suffix.certified = suffix.start);
     }
     let certified = suffixes.iter().all(|suffix| suffix.certified == suffix.end);
-    let mut reader = SlotReader::new(
-        Crc32c::detect(),
-        manifest.set.layout(),
-        shard(),
-        (named, record.cut, &suffixes),
-        manifest.session.get(),
-        (load_limits(3), &EngineBudget::unlimited()),
-        routing(4),
-    )
-    .map_err(|error| format!("reader: {error:?}"))?;
-    drive(&mut reader, image, |_| 0);
-    let mut slot = Inline::load(reader);
+    let named = (named, record.cut, &*suffixes);
+    let session = manifest.session.get();
+    let mut slot = loaded(image, manifest.set.layout(), named, session, load_limits(3))?;
     if recovers && handover == Handover::Crowded {
         slot.suffix.crowded = Some(2);
     }

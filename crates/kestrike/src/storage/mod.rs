@@ -803,6 +803,8 @@ mod join;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod join_refusal_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod join_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod kept;
