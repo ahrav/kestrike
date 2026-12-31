@@ -1426,16 +1426,19 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
 
 Add a case here when it starts to read sources outside its own module's
-directory, or to call `oracle::guard_tests::workspace`. Four scans wait
-for the full gate, since each program would be one more build:
+directory, or to call `oracle::guard_tests::workspace`. These scans wait
+for the full gate because the short gate does not build their programs.
 
 - `net::world_tests::narrate::rules::tests::` of `net_unit` judges the
   texts of the simulation's rules.
 - `net::world_tests::bundle::tests::the_test_executable_links_the_control_mark`
   of `net_unit` looks for one mark in the crate's files.
-- `choke_point_tests::` of `campaign-supervisor` and
+- `choke_point_tests::` of `campaign-supervisor` reads its own crate.
+- In `kestrike-reconciler`,
   `status::tests::the_service_opens_no_deploy_phase_and_calls_no_actuation`
-  of `kestrike-reconciler` read their own crate alone.
+  reads the crate's sources. The case
+  `state::tests::the_library_s_test_sources_start_a_child_at_the_guard_s_spawn_alone`
+  reads `fixture.rs` and each `*_tests.rs` in its `src/` directory.
 
 ##### Sources read from another crate
 
@@ -1452,6 +1455,9 @@ that lead out of their crate.
 | `tools/hardware_lane.rs` under `crates/kestrike-tools/src/` | `campaign-supervisor`: hardware usage |
 | `tools/native_install/cleared.rs` and `tools/native_install/prefix.rs` under `crates/kestrike-tools/src/` | `spdk-sys`: selection |
 | `measure/fio.rs` and `tools/measure_judge.rs` under `crates/kestrike-tools/src/` | `kestrike`: io2 cases of its library |
+| Every source path in `verification/measurement/targets/workload-io2.json`, including the files under `measure/` and `tools/baseline_executor/` and the files `tools/measure_judge.rs` and `tools/measure_tape.rs` under `crates/kestrike-tools/src/` | `kestrike` library case `each_input_the_io2_workload_s_seal_pins_holds_its_pinned_digest` |
+| `stage.rs`, `tenure.rs` and `start.rs` under `crates/kestrike-aws/src/bin/kestrike-owner/run/` | `kestrike` cases in `storage::device::spdk::withheld_tests` |
+| `crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs` | `kestrike` case `host::incarnation::tests::refused_starts` |
 
 Keep the worker's other build settings and thread limits. Only the
 remaining tests of other crates may wait. Record each result under its
