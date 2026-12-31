@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 131 |
+| Revision | 132 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1239,7 +1239,7 @@ behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end
 | 1 | The start was refused ahead of the first owner. It took no device, or each device is shown stopped. | The supervisor's next start. |
 | 2 | The command line, the configuration or the key file is refused, or the build does not serve the drive. No device was taken. | Correct what the line names and start the unit by hand: it starts nothing behind status 2. |
 | 3 | No owner starts again in this process, or the host's table has no room for what an owner's end kept mapped. A line of that owner names the sum. | The supervisor's next start, which starts every owner. |
-| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range did not end within 30 s of its stop, where a write of the owner failed, and where the owner gave no status for 60 s and did not end within 30 s of its stop. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
+| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range did not end within 30 s of its stop, where a write of the owner failed, and where the owner had served, gave no status for 60 s and did not end within 30 s of its stop, each counted by the loop's turns. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
 | 8 | A line of the run was not written whole. The line ahead of the last one names the end. | The act of that end, and a report to `{escalation_owner}` that the unit's stream took no whole line. |
 | 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The operator's `reset`. It empties the store of every owner of the drive and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
 | 10 | The mark of the boot ended the start ahead of its bring-up: the start's proofs lifted the mark, or the mark stands. | The act that the line states: the next start where it holds `the next start goes on`, else the reboot, as [the section on the mark](#a-start-that-the-mark-of-the-boot-refuses) says. |
@@ -1265,7 +1265,7 @@ memory run one owner behind another, and the drive's controller stops behind the
 The longest road through the bounds is a drive that proves its stop late: 366 s plus 60 s for each owner, which is
 486 s for 2 owners, 606 s for 4 and 846 s for 8. The two rows with no bound come on top.
 
-The owner's unit is set for one owner. It ends the process by a kill 40 s behind the stop (`TimeoutStopSec`), which is
+The owner's unit is set for one owner. It ends the process by a kill 150 s behind the stop (`TimeoutStopSec`), which is
 shorter than each sum, so a stop with a drive that answers late ends by that kill. On a host with an IOMMU the next
 start serves. On a host with no IOMMU the kill leaves the mark of the boot: the next start lifts it and ends, and the
 start behind that one serves. Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
