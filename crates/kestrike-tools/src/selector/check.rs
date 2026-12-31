@@ -6070,9 +6070,14 @@ const VALUED: [&str; 7] = [
 /// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
 /// keeper's run. The test executable refuses `--ignored` beside `--include-ignored` and runs no
 /// test: the reader takes no such command. The command
-/// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
-/// of its own, and the library's target with every test target of the package by `--tests` or
-/// by `--all-targets`. The reader lists no default targets of a package: on a command that names
+/// selects the library's target by `--lib`, by `--benches` or by naming no target, a test target
+/// by a `--test` of its own, and the library's target with every test target of the package by
+/// `--tests` or by `--all-targets`. Under `--benches` Cargo runs the library's test executable
+/// while the `[lib]` table of the package's manifest does not set `bench` to `false`, and it runs
+/// no test target. A `--test` value is read without its quotes and names a target by a plain
+/// name, as `-p` names a package: the reader takes no command with another value, such as a
+/// pattern, since it lists no test targets of a package that a pattern could match. The reader
+/// lists no default targets of a package: on a command that names
 /// no target, a name that another unit-test target alone builds is refused, though Cargo would
 /// run it there.
 fn cargo_test(words: &[Word]) -> Option<CargoTest> {
@@ -6088,6 +6093,10 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     let (mut packages, mut tests) = (Vec::new(), Vec::new());
     let (mut library, mut every, mut others) = (false, false, false);
     let mut names = words.len();
+    let plain = |name: &str| {
+        let part = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
+        !name.is_empty() && name.chars().all(part)
+    };
     let mut rest = (test + 1..words.len()).map(|at| (at, words[at].text.as_str()));
     while let Some((at, word)) = rest.next() {
         let (option, value) = word
@@ -6102,20 +6111,21 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
             }
             "-p" | "--package" | "--test" => {
                 let value = value.or_else(|| rest.next().map(|(_, next)| next.to_owned()))?;
+                if !plain(&value) {
+                    return None;
+                }
                 if option == "--test" {
                     tests.push(value);
                 } else {
                     packages.push(value);
                 }
             }
-            "--lib" => library = true,
+            "--lib" | "--benches" => library = true,
             "--tests" | "--all-targets" => every = true,
             "--workspace" | "--all" => return None,
             "--no-run" | "--help" => return None,
             "--config" | "--target" | "--manifest-path" => return None,
-            "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
-                others = true
-            }
+            "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--bench" => others = true,
             glued
                 if glued.strip_prefix('-').is_some_and(|flags| {
                     flags
@@ -6131,10 +6141,6 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     let [package] = &packages[..] else {
         return None;
     };
-    let plain = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
-    if package.is_empty() || !package.chars().all(plain) {
-        return None;
-    }
     if words[names..].iter().any(|word| word.text == "--") {
         return None;
     }

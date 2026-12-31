@@ -2,6 +2,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use toml::de::{DeTable, DeValue};
+
 use super::super::catalog_form::{REWRITE, catalog_form, form_problem};
 use super::{Loaded, findings, gaps, load, put_census_problems};
 use crate::json::{self, Value};
@@ -10101,6 +10103,94 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
         append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
         assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{line}");
     }
+}
+
+/// Cargo's `--benches` runs the library's test executable and no test target, so a command of it
+/// selects the library's target alone. A library test on it is placed there and answers for its
+/// keeper, and a test of `failover_unit` is refused as on a command of `--lib`. `--bench NAME` names
+/// a benchmark and no library, and behind the command's `--` the test executable's own `--bench`
+/// runs benchmarks in the tests' place: a library test on either is refused.
+#[test]
+fn a_command_of_benches_selects_the_library_s_target_alone() {
+    let rows = [
+        (
+            format!("-p kestrike --benches -- --exact {GATE_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --benches -- --exact {HOST_CASE}"),
+            vec![format!(
+                "the test {HOST_CASE} of host that a lane runs in the library's target by name builds in failover_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --bench a_bench -- --exact {GATE_CASE}"),
+            vec![format!(
+                "the test {GATE_CASE} of storage that a lane runs in no test target by name builds in the library's target"
+            )],
+        ),
+        (
+            format!("-p kestrike --benches -- --bench --exact {GATE_CASE}"),
+            vec![format!(
+                "scripts/rust-lane.sh names {GATE_CASE} outside a Cargo test command and a declaration that this check reads"
+            )],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(words, _)| (words.clone(), commanded(words)))
+        .collect();
+    assert_eq!(found, rows);
+    let words = format!("-p kestrike --benches -- --exact {CHURN_CASE}");
+    assert_eq!(sole_witness(&words), [""; 0]);
+}
+
+/// Cargo leaves the library out of `--benches` where the `[lib]` table of the package's manifest
+/// sets `bench` to `false`. The reader takes `--benches` for the library's target and reads no
+/// manifest, so the kernel crate's manifest sets no such value.
+#[test]
+fn the_kernel_crate_s_manifest_keeps_the_library_a_target_of_benches() {
+    let manifest = top().join("crates/kestrike/Cargo.toml");
+    let manifest = fs::read_to_string(manifest).expect("the manifest reads");
+    let manifest = DeTable::parse(&manifest).expect("the manifest is TOML");
+    let library = manifest.get_ref().get("lib").map(|table| table.get_ref());
+    let bench = library.and_then(|table| table.get("bench"));
+    let bench = bench.map(|value| value.get_ref());
+    assert!(
+        !matches!(bench, Some(DeValue::Boolean(false))),
+        "[lib] sets bench to false, and `cargo test --benches` runs no library test"
+    );
+}
+
+/// A `--test` value names a target by a plain name. Cargo expands a pattern over the package's test
+/// targets, which the reader does not list, so it takes no command with one, in either form of the
+/// option and for each of a pattern's marks. The name of such a command is one that no command
+/// explains: a test of `failover_unit` is refused as a placement in the library's target, and a
+/// library test beside `--lib` is refused and leaves its keeper's problem, whatever the pattern
+/// matches.
+#[test]
+fn a_command_whose_test_target_is_no_plain_name_explains_no_name() {
+    let refused = vec![format!(
+        "the test {HOST_CASE} of host that a lane runs in the library's target by name builds in failover_unit"
+    )];
+    for target in [
+        "--test 'failover_*'",
+        "--test 'failover_uni?'",
+        "--test='failover_[u]nit'",
+    ] {
+        let words = format!("-p kestrike {target} -- --exact {HOST_CASE}");
+        assert_eq!(commanded(&words), refused, "{target}");
+    }
+    let words = format!("-p kestrike --lib --test 'no_such_*' -- --exact {CHURN_CASE}");
+    assert_eq!(
+        sole_witness(&words),
+        [
+            format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+            format!(
+                "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+            ),
+        ]
+    );
 }
 
 /// A filter that is a keeper's module whole selects the keeper's tests with and without the
