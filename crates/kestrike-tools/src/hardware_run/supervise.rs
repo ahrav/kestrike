@@ -39,11 +39,14 @@ const REAP: Duration = Duration::from_secs(10);
 /// `crates/kestrike/src/storage/device/spdk/connect.rs` writes them behind `kestrike: ` and the
 /// park's cause and ahead of a line feed (`noticed` of that file), whatever the cause, so the lane
 /// reads these words and no cause. A cause of two lines carries them at the end of its second
-/// line. Two parks of the cache crate behind a stop that is not shown go through neither and write
-/// no such line, so the lane does not read them: the lost channel of
-/// `crates/kestrike/src/native/containment.rs`, which parks its callers with no line printed, and
-/// the stop-fault case of `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`, which
-/// prints an `observe: ` line and parks.
+/// line. A park of the cache crate behind a stop that is not shown that goes through neither
+/// writes no such line, so the lane does not read it and kills its process at a kill point as it
+/// kills a case that serves. A search of `crates/kestrike/` for `thread::park()` and for a loop
+/// of sleeps finds such parks, and this file's row of "Rules held twice" in
+/// `docs/agents/tools.md` names those it finds and says why no role runs one of them to a kill
+/// point. A role declares `kill` only over a case whose every park behind a stop that is not
+/// shown goes through `hold` or `hold_once`. No check holds that rule: it is the manifest
+/// editor's to keep.
 pub(super) const NOTICE_END: &str = "custody stays held until the host is contained";
 
 /// The shared start truncates `stdout` before `stderr`.
