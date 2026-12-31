@@ -245,12 +245,13 @@ the processor's caches. Tables in pages of 2 MiB shorten it, and by more over
 tens of millions of objects than under a million. The start's line
 `bytes in 2 MiB pages:` says whether an owner has them.
 
-A checkpoint pass takes longer the more slots the owner holds. A pass begins with
-half of the journal's region left, 131,073 blocks of a region of 262,147. On `nvme`
-it goes at 533 MB a second while the journal presses, writes and read-backs
-together. On a local drive an owner alone took uploads of 1,000 bytes as fast as
-it could, each of which evicted one object, over 15.1 million slots: each pass
-ended while the region had room, and no upload was sent again.
+A checkpoint pass takes longer the more slots the owner holds. Once the
+owner has published a checkpoint, a pass begins with half of the journal's region
+left, 131,073 blocks of a region of 262,147. A start with no checkpoint owes its first
+pass at once. On `nvme` a pass goes at up to 533 MB a second while the journal
+presses, writes and read-backs together. On a local drive an owner alone took
+uploads of 1,000 bytes as fast as it could, each of which evicted one object, over
+15.1 million slots: each pass ended while the region had room, and no upload was sent again.
 
 Uploads wait for room where a pass outlasts that half. In simulation that comes
 with more slots, and with a longer walk of them. The start of an owner of 15.1
@@ -1547,9 +1548,9 @@ first is the one that the volume ends on.
 | --- | --- | --- | --- |
 | The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
 | Its operations | The stated operations a second, 64,000 on that volume | One for each hit and at most two for each PUT, more where a large object leaves in up to 8 commands, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
-| The journal's room | The blocks of two passes. By the start's count, which takes in the walk of the slots, two passes over 1.53 million objects fill 16,387 blocks at 3,380 a second, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)). The line `journal` of `kestrike-inspect plan` counts the units of a pass alone, so it gives a higher rate for the same keys | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
+| The journal's room | The blocks of two passes. By the start's count for a volume that states no rate, which takes in the walk of the slots, two passes over 1.53 million objects fill 16,387 blocks at 3,380 a second, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)). The line `journal` of `kestrike-inspect plan` counts the units of a pass alone, so it gives a higher rate for the same keys | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
 | The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The passage on a slow store, below |
-| The owner's one thread | 108,000 PUTs of 4,096 bytes a second. The plan asks a second thread for the checks of the bodies where the file states more than 2,980,000,000 bytes and at least 64,000 operations a second. What one thread carries of large bodies is not known here | Each PUT | [Under a stated rate](#under-a-stated-rate) |
+| The owner's one thread | The plan keeps free slots for up to 108,000 PUTs of 4,096 bytes a second, which is no measured limit of this volume. The plan asks a second thread for the checks of the bodies where the file states more than 2,980,000,000 bytes and at least 64,000 operations a second. What one thread carries of large bodies is not known here | Each PUT | [Under a stated rate](#under-a-stated-rate) |
 
 Past the first two a request takes longer. Past the journal's room and past
 the certified end a PUT waits and then ends refused, with none of its bytes
@@ -1569,7 +1570,8 @@ burst was read. With one host attached, a bare program whose writes the volume
 joins wrote more than the one above; it was not read with two. No volume stated
 between 16,000 and 256,000 operations was read with two hosts. Read your own
 volume while it is full and evicts, with the second host attached, and plan below
-that reading. `measure-host run` evicts nothing, so its rate is none for this load.
+that reading. Do not use `measure-host run` for this: it writes over the whole drive
+and evicts nothing.
 
 **A slow store ends such a volume while its journal has room.** The bound of 2,048
 blocks above the certified end is the same on every volume of 2,048 keys or more. At
@@ -1583,7 +1585,9 @@ sooner does, or fewer blocks a second.
 **A step of load can be refused in part while the pass is late.** In the simulated
 cases of `host::plan::tests::pace` the journal took the records of each fill through
 a step of 4 s from 900 blocks a second to 3,960 over 1,532,000 objects, and to 6,000
-over 968,000. No client's PUT ran there, and no case holds a higher step.
+over 968,000. The objects are a count that the case gives the pass, which walks the
+slots faster than the plan does. No client's PUT ran there, and no case holds a higher
+step.
 
 ## On a local NVMe device
 
@@ -1785,12 +1789,12 @@ volume whose units do not hold the mark and one largest object beside it.
 owner from its BEGIN until its object is published, and that waits for the
 write of its body. So a drive whose writes are slow and do not fail slows the
 puts and by itself refuses none: in one write time a client publishes at most its
-11 puts, and an owner at most its 23 over all its clients. The owner's ceiling is so
-1,150 a second at 20 ms a write, 460 at 50 ms and 115 at 200 ms. In simulation none
-was refused so. With the journal full beside them a put took up to two write times. A client's further put waits at
-the client, and ends `NotStarted` where its deadline comes first. The same rule
-holds on `ebs` and on `hdd` at their own counts of puts, and on `hdd` a put past
-the client's count ends `Failed` with status 7. Act on the drive: a restart of
+11 puts, and two clients together 22 of the owner's 23. The ceiling of an owner with
+two clients is so 1,100 a second at 20 ms a write, 440 at 50 ms and 110 at 200 ms.
+In simulation none was refused so. With the journal full beside them a put took up to
+two write times. A client's further put waits at the client, and ends `NotStarted`
+where its deadline comes first. The same rule holds on `ebs` and on `hdd` at their
+own counts of puts, and on `hdd` a put past the client's count ends `Failed` with status 7. Act on the drive: a restart of
 the owner meets the same one.
 
 **What a slow store costs an owner.** What a removal frees returns once the
@@ -2146,14 +2150,15 @@ of one stretch, the rewrites it gave up and the rewrites it abandoned at a
 hit's deadline (`Volume::read_count`); set the
 bytes against the drive's for drive-writes a day. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
-reads it from the vendor. For each 1,000 MB of hits a second the shares come to
-96 GB written an hour for bodies of 8 KiB, whose records take three pages, and to
-30 for 64 KiB. For drive writes a day, take those gigabytes times your own rate of
-hits in 1,000 MB a second, times 24 hours, over the drive's gigabytes: 2,000 MB of
-hits a second of bodies of 8 KiB write a drive of 3,750 GB 1.2 times a day.
-Both are reckoned upper bounds and no run: at
-most two rewrites stand at once, and a hit whose rewrite finds no room goes
-on without it. Read `percentage_used` of the drive's own health log ahead of
+reads it from the vendor. For each 1,000 MB a second that hits read from the drive the
+shares come to 96 GB written an hour for bodies of 8 KiB, whose records take three
+pages, and to 30 for 64 KiB. For drive writes a day, take those gigabytes times your
+own rate of such reads in 1,000 MB a second, times 24 hours, over the drive's
+gigabytes: 2,000 MB a second read for bodies of 8 KiB write a drive of 3,750 GB 1.2
+times a day. A hit of such a body reads all three pages, 12 KiB. No run gave
+these figures. They hold for records that start equally often at each page of a block
+of 64 KiB, and hits that ask again and again for records that lie across two blocks
+write more. Read `percentage_used` of the drive's own health log ahead of
 a long run and behind it. A rewrite goes only while a write slot beyond the
 fills' next is free and no fill waits, and at most two stand at once. The
 volume's switch turns them on and off (`Volume::rewrite_in_place`). Turning
@@ -3142,9 +3147,10 @@ behind such a write:
   [The delta region of a volume](#the-delta-region-of-a-volume) give the count for
   your keys. In simulated cases of `host::plan::tests::pace` the journal took the
   records of each fill for 20 seconds at these rates over this region, beside a store
-  of 20 ms a call. No client's PUT ran there:
+  of 20 ms a call. The objects are a count that the case gives the pass, which walks
+  the slots faster than the plan does. No client's PUT ran there:
 
-  | Objects the volume holds | Blocks a second |
+  | Objects given to the pass | Blocks a second |
   | --- | --- |
   | 1,500,000 | 3,500 |
   | 1,532,000, with unit commands of 2.2 ms | 3,400 |
@@ -3227,7 +3233,8 @@ behind such a write:
   | `ebs`, no rate stated | 16,384 | 3,300, the most that the plan counts | 2.5 million |
   | `hdd` | 65,536 | 5,818, what the plan counts for a large volume | 1.8 million |
 
-  A new volume lays out the next longer region for these counts
+  A new volume that is large enough and has the bandwidth lays out the next longer
+  region for these counts
   ([The delta region of a volume](#the-delta-region-of-a-volume)), which fits
   four times the objects at the same blocks a second: 54 million on
   `nvme`, 10 million on `ebs` and 7.5 million on `hdd`.
@@ -3430,14 +3437,15 @@ throttled again 1 ms behind the pass, and 100 ms behind a pass with a read
 that returned no value, and an owner asks its own throttled page again a
 thirty-second of its view period later. So such a start takes longer than alone, and
 in a model of the table it took longer again under a wait of 100 ms behind each
-throttled pass. A table that
-holds the purges' asks and the start's units over 30 s ends such a start
-inside 30 s under either wait: `W >= N x r x U + P x U / 30` write units a
-second for `N` owners at `r` INVALIDATEs a second each on pages of their
-own, `U` write units a page write and `P` pages of the starting shard. For
+throttled pass. A table that admits the start's reads and holds the purges' asks and
+the start's units over 30 s ends such a start inside 30 s under either wait:
+`W >= N x r x U + P x U / 30` write units a second for `N` owners at `r`
+INVALIDATEs a second each on pages of their own, `U` write units a page write and `P` pages of the starting shard. For
 the 28 owners of 5 INVALIDATEs a second each, beside a start of 430 pages at 301
-write units a page write, that is 46,455 write units a second. No
-provider's store was called for these figures.
+write units a page write, that is 46,455 write units a second. This is the
+demand on writes alone, and the start's reads come beside it
+([Store reads](agents/reconciler.md#store-reads)). No provider's store was called for
+these figures.
 
 Two rules for a planner follow from the two bounds:
 
@@ -3704,8 +3712,9 @@ ceiling's bytes.
   detaches of a tick (`calls_per_tick`), and where the volume's listing omits
   the owner's instance from one settle time and one tick behind the detach
   on. While the listing keeps the instance, no mark comes, and a person
-  forces the detach
-  ([RB-retirement](runbooks/failover/RB-retirement.md#step-f2-force-the-detach-of-a-fenced-instance)).
+  first finds out why
+  ([RB-retirement step F1](runbooks/failover/RB-retirement.md#step-f1-find-what-stops-the-fence)).
+  Only that runbook, with its proof and its approval, leads to a forced detach.
   The standby's agent sends its nomination once in each detector window, and
   the takeover that the first one behind the mark starts writes the shard
   record. The successor's start follows, and no document gives its time.

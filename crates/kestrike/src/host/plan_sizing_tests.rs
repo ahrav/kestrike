@@ -481,10 +481,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         return;
     }
     let mut page = Page::read();
-    page.states(
-        "**`measure-host run` destroys all data on each drive that it is given.** It writes over the drives ahead of its \
-         measuring, so name only drives that hold nothing you keep.",
-    );
+    let destroys = "**`measure-host run` destroys all data on each drive that it is given.** It writes over the drives \
+                    ahead of its measuring, so name only drives that hold nothing you keep.";
+    let evicts_nothing = "Do not use `measure-host run` for this: it writes over the whole drive and evicts nothing.";
+    page.states(destroys);
+    page.states(evicts_nothing);
+    for paragraph in page.raw.split("\n\n").map(flat) {
+        assert!(
+            !paragraph.contains("measure-host run")
+                || paragraph.starts_with(destroys)
+                || paragraph.contains(evicts_nothing),
+            "a paragraph that names the command warns of the loss itself: {paragraph}"
+        );
+    }
 
     let (objects, volumes) = page.table();
     assert_eq!(objects, [4096, 20_000, 65_536, EXTENT_PAYLOAD - 64]);
@@ -1198,7 +1207,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "`W >= N x r x U + P x U / 30` write units a second for `N` owners at `r` INVALIDATEs a second each on \
          pages of their own, `U` write units a page write and `P` pages of the starting shard. For the 28 owners of 5 \
          INVALIDATEs a second each, beside a start of 430 pages at 301 write units a page write, that is {} write \
-         units a second.",
+         units a second. This is the demand on writes alone, and the start's reads come beside it",
         grouped(asked_beside)
     ));
 
@@ -2507,7 +2516,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
     page.states(&format!(
-        "A pass begins with half of the journal's region left, {} blocks of a region of 262,147. On `nvme` it goes at \
+        "Once the owner has published a checkpoint, a pass begins with half of the journal's region left, {} blocks \
+         of a region of 262,147. A start with no checkpoint owes its first pass at once. On `nvme` a pass goes at up to \
          {pressed} MB a second while the journal presses, writes and read-backs together. On a local drive an owner alone took \
          uploads of 1,000 bytes as fast as it could, each of which evicted one object, over 15.1 million slots: each \
          pass ended while the region had room, and no upload was sent again.",
@@ -2820,10 +2830,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(slots as u64),
         grouped(units)
     ));
-    let written = [20, 50, 200].map(|write_ms| caps.put.puts as u64 * 1_000 / write_ms);
+    let both = two.clients.len() as u64 * caps.put.peer_puts as u64;
+    let written = [20, 50, 200].map(|write_ms| both * 1_000 / write_ms);
     page.states(&format!(
-        "in one write time a client publishes at most its {} puts, and an owner at most its {} over all its clients. The \
-         owner's ceiling is so {} a second at 20 ms a write, {} at 50 ms and {} at 200 ms.",
+        "in one write time a client publishes at most its {} puts, and two clients together {both} of the owner's {}. \
+         The ceiling of an owner with two clients is so {} a second at 20 ms a write, {} at 50 ms and {} at 200 ms.",
         caps.put.peer_puts,
         caps.put.puts,
         grouped(written[0]),
@@ -2977,7 +2988,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(blocks_a_second)
     ));
     page.states(&format!(
-        "{} PUTs of 4,096 bytes a second. The plan asks a second thread",
+        "The plan keeps free slots for up to {} PUTs of 4,096 bytes a second, which is no measured limit of \
+         this volume. The plan asks a second thread",
         grouped(crate::storage::Rest::OWNER_REMOVES)
     ));
     let ahead = uncertified / 2;
@@ -2990,7 +3002,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(
         "In the simulated cases of `host::plan::tests::pace` the journal took the records of each fill through a step of \
-         4 s from 900 blocks a second to 3,960 over 1,532,000 objects, and to 6,000 over 968,000.",
+         4 s from 900 blocks a second to 3,960 over 1,532,000 objects, and to 6,000 over 968,000. The objects are a \
+         count that the case gives the pass, which walks the slots faster than the plan does.",
     );
     let lowered = |queue: u32| {
         let driver = crate::storage::DriverGrant {
@@ -4071,7 +4084,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("The entry below on the journal's region holds what a simulated owner took.");
     page.states(
         "In simulated cases of `host::plan::tests::pace` the journal took the records of each fill for 20 seconds at these \
-         rates over this region, beside a store of 20 ms a call. No client's PUT ran there: | Objects the volume holds \
+         rates over this region, beside a store of 20 ms a call. The objects are a count that the case gives the pass, \
+         which walks the slots faster than the plan does. No client's PUT ran there: | Objects given to the pass \
          | Blocks a second | | --- | --- | | 1,500,000 | 3,500 | | 1,532,000, with unit commands of 2.2 ms | 3,400 | | \
          3,000,000, with unit commands of 0.5 ms, on a volume that states 256,000 operations and 4,194,304,000 bytes a \
          second | 3,200 |",
@@ -4143,9 +4157,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "the same over the next longer region of each kind, 65,536 blocks on `ebs`"
     );
     page.states(
-        "A new volume lays out the next longer region for these counts ([The delta region of a \
-         volume](#the-delta-region-of-a-volume)), which fits four times the objects at the same blocks a second: 54 \
-         million on `nvme`, 10 million on `ebs` and 7.5 million on `hdd`.",
+        "A new volume that is large enough and has the bandwidth lays out the next longer region for these \
+         counts ([The delta region of a volume](#the-delta-region-of-a-volume)), which fits \
+         four times the objects at the same blocks a second: 54 million on `nvme`, 10 million on `ebs` and 7.5 million \
+         on `hdd`.",
     );
     page.states(
         "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, or 262,144 on a new \
@@ -4484,6 +4499,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tick + marks,
         period + 2 * tick + marks
     ));
+    page.states(
+        "While the listing keeps the instance, no mark comes, and a person first finds out why ([RB-retirement step \
+         F1](runbooks/failover/RB-retirement.md#step-f1-find-what-stops-the-fence)).",
+    );
     page.states(&format!(
         "The page `shard-unserved` counts a shard that nobody serves to {} s at that configuration",
         grouped(seconds(zone.unserved_us()))
@@ -5138,8 +5157,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "{by_units} by the units alone, {carried} with the walk"
     );
     page.states(&format!(
-        "By the start's count, which takes in the walk of the slots, two passes over 1.53 million objects fill {} \
-         blocks at {} a second",
+        "By the start's count for a volume that states no rate, which takes in the walk of the slots, two \
+         passes over 1.53 million objects fill {} blocks at {} a second",
         grouped(delta),
         grouped(((carried + 5) / 10 * 10) as u64)
     ));
@@ -5547,16 +5566,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (read + touches_at_16_places * 500) / (touches_at_16_places * 1_000)
     };
     page.states(&format!(
-        "For each 1,000 MB of hits a second the shares come to {} GB written an hour for bodies of 8 KiB, whose records \
-         take three pages, and to {} for 64 KiB",
+        "For each 1,000 MB a second that hits read from the drive the shares come to {} GB written an hour \
+         for bodies of 8 KiB, whose records take three pages, and to {} for 64 KiB",
         hourly(16 + 2, 3),
         hourly(16 * 2, 17)
     ));
     let (hits_mb, drive_gb) = (2_000, 3_750);
     let tenths = (hourly(16 + 2, 3) * hits_mb / 1_000 * 24 * 10 + drive_gb / 2) / drive_gb;
     page.states(&format!(
-        "take those gigabytes times your own rate of hits in 1,000 MB a second, times 24 hours, over the drive's \
-         gigabytes: {} MB of hits a second of bodies of 8 KiB write a drive of {} GB {}.{} times a day.",
+        "take those gigabytes times your own rate of such reads in 1,000 MB a second, times 24 hours, over the \
+         drive's gigabytes: {} MB a second read for bodies of 8 KiB write a drive of {} GB {}.{} times a day. A \
+         hit of such a body reads all three pages, 12 KiB. No run gave these figures. They hold for records that start \
+         equally often at each page of a block of 64 KiB, and hits that ask again and again for records \
+         that lie across two blocks write more.",
         grouped(hits_mb),
         grouped(drive_gb),
         tenths / 10,
