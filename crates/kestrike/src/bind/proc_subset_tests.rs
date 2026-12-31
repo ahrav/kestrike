@@ -6,6 +6,11 @@
 //! reader of a whole `proc` to that field: under a record that names
 //! `subset=` there, no entry below `proc` is read as the kernel's own, so an
 //! entry the option hides is not read as absent from the kernel.
+//!
+//! The records' last fields are the kernel's: `proc_show_options` prints
+//! `subset=pid` behind `gid=` and `hidepid=` and prints no `hidepid=off`,
+//! read at v5.8 and at v6.12, and one run on a 6.1 kernel printed each of
+//! the fields the cases take from it.
 
 use std::fs;
 use std::io;
@@ -20,10 +25,16 @@ const ROOT: &str =
     "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
 /// The superblock options of a `proc` mounted with no option of its own.
 const PLAIN: &str = "rw";
+/// The superblock options of a `proc` mounted with `subset=pid`, and of a
+/// plain one behind a remount with that option.
+const SUBSET: &str = "rw,subset=pid";
 /// The superblock options of a `proc` mounted with `hidepid=invisible` and
-/// `subset=pid`, as the kernel prints them: `subset=pid` stands behind the
-/// other options of the file system.
-const SUBSET: &str = "rw,hidepid=invisible,subset=pid";
+/// `subset=pid`: `subset=pid` stands behind the other options of the file
+/// system.
+const HIDDEN_SUBSET: &str = "rw,hidepid=invisible,subset=pid";
+/// The three records each table is read under, with whether the `proc` is
+/// the whole one.
+const RECORDS: [(&str, bool); 3] = [(PLAIN, true), (SUBSET, false), (HIDDEN_SUBSET, false)];
 /// The fixture's `proc/uptime`, an entry `subset=pid` hides.
 const UPTIME: &str = "100.00 400.00";
 
@@ -40,19 +51,26 @@ fn sys_bind_ending(superblock: &str) -> String {
     format!("23 22 0:24 /sys /proc/sys ro,nosuid,nodev,noexec,relatime - proc proc {superblock}\n")
 }
 
-/// One table twice, its `proc` record ending `rw` and ending
+/// One table under three `proc` records, ending `rw`, `rw,subset=pid` and
 /// `rw,hidepid=invisible,subset=pid`. Under the first, each entry below
 /// `proc` is the kernel's own: one the option would hide, one it would
 /// show, and the entries below the bind of `/proc/sys` on itself, through
 /// which the binder reads the instance and boot IDs and the kernel's
-/// release. Under the second, `Host::shown` refuses each of them with an
+/// release. Under the other two, `Host::shown` refuses each of them with an
 /// error of a kind other than `NotFound`, and each reader gives no answer:
 /// the mount on top at `proc` is no whole `proc`, and neither is the mount
-/// the bind is attached to. A fixture's files stand under either table, so
-/// the record alone tells the two apart, as it does on a host.
+/// the bind is attached to. A fixture's files stand under each table, so
+/// the record alone tells them apart, as it does on a host.
+///
+/// The bind under a parent that names the option is a layout a host can
+/// hold: where the kernel takes a remount of a plain `proc` with
+/// `subset=pid` under a standing bind of its `sys` directory, both records
+/// name the option, since the bind shows the same superblock, and the bind
+/// goes on showing the entries below `sys`. The rule refuses them with
+/// every other entry.
 ///
 /// A `whole` that judges a record by its type and its root alone passes
-/// each entry under the second table.
+/// each entry under the second and the third record.
 #[test]
 fn an_entry_below_a_proc_whose_record_names_subset_is_refused_where_the_plain_record_shows_it() {
     let fixture = Fixture::new(4096);
@@ -62,7 +80,7 @@ fn an_entry_below_a_proc_whose_record_names_subset_is_refused_where_the_plain_re
         let shown = host.kernel(&entry).map(drop);
         shown.map_err(|refused| refused.kind())
     };
-    for (superblock, shown) in [(PLAIN, true), (SUBSET, false)] {
+    for (superblock, shown) in RECORDS {
         let answer = if shown {
             Ok(())
         } else {
@@ -110,13 +128,15 @@ fn an_entry_below_a_proc_whose_record_names_subset_is_refused_where_the_plain_re
 /// The superblock options of a `proc` record, its last field, decide
 /// whether the mount is the whole `proc`, and they decide it wherever they
 /// name `subset=`: directly behind the access mode, behind other options,
-/// and ahead of one. The kernel writes the option behind its other options
-/// of the file system, and the rule reads each of them, so an option
-/// written behind it changes nothing. The per-mount options, the record's
-/// sixth field, decide nothing: the words `subset=pid` there leave a plain
-/// `proc` whole, and their absence there leaves a restricted one refused. A
-/// read-only `proc` is whole as a writable one is. The option is procfs's
-/// own: the same words on a `sysfs` record leave the `sysfs` whole.
+/// and ahead of one. The kernel, read at v5.8 and at v6.12, writes
+/// `subset=pid` behind its other options of the file system, so the row
+/// with an option behind it holds a record that no such kernel writes: the
+/// rule reads each option, wherever it stands. The per-mount options, the
+/// record's sixth field, decide nothing: the words `subset=pid` there leave
+/// a plain `proc` whole, and their absence there leaves a restricted one
+/// refused. A read-only `proc` is whole as a writable one is. The option is
+/// procfs's own: the same words on a `sysfs` record leave the `sysfs`
+/// whole.
 ///
 /// Each row is held to `Host::whole` and to `Host::shown` of an entry below
 /// the base. A `whole` that reads the per-mount options refuses the row
@@ -204,23 +224,34 @@ fn a_proc_record_is_whole_by_its_superblock_options_alone_wherever_they_name_sub
 /// the ID of the mount whose root `proc` as spelled is, and only where that
 /// record is the whole `proc`. A record there that names `subset=` gives no
 /// such place, so the entry is refused, where the same record without the
-/// option shows it. The fixture names the mount at another spelling than
-/// the base's canonical name, and the case plants the mount's ID at the
-/// base.
+/// option shows it, and so is an entry below the bind of that mount's `sys`
+/// directory on itself. The fixture names the mount at another spelling
+/// than the base's canonical name, and the case plants the mount's ID at
+/// the base.
 #[test]
 fn a_proc_base_judged_from_its_mount_s_place_is_refused_where_that_record_names_subset() {
     let fixture = respelled();
     let host = &fixture.host;
     fs::write(host.proc.join(PLANTED_BASE), "22\n").unwrap();
-    for (superblock, shown) in [(PLAIN, true), (SUBSET, false)] {
-        fixture.table(&format!(
-            "{RESPELLED_ROOT}{RESPELLED_SYS}22 20 0:24 / /host/proc rw - proc proc {superblock}\n"
-        ));
-        assert_eq!(
-            host.kernel_text(&host.proc.join("uptime")).as_deref(),
-            shown.then_some(UPTIME),
-            "the uptime from the place of the proc mount, its record ending {superblock}"
-        );
+    for (superblock, shown) in RECORDS {
+        let proc = format!("22 20 0:24 / /host/proc rw - proc proc {superblock}\n");
+        let bind = format!("23 22 0:24 /sys /host/proc/sys ro - proc proc {superblock}\n");
+        for (rows, entry, text, layout) in [
+            (proc.clone(), "uptime", UPTIME, "the proc mount alone"),
+            (
+                format!("{proc}{bind}"),
+                "sys/kernel/osrelease",
+                RELEASE,
+                "the bind of its sys directory on itself",
+            ),
+        ] {
+            fixture.table(&format!("{RESPELLED_ROOT}{RESPELLED_SYS}{rows}"));
+            assert_eq!(
+                host.kernel_text(&host.proc.join(entry)).as_deref(),
+                shown.then_some(text),
+                "{entry} from the place of the proc mount, {layout}, the proc record ending {superblock}"
+            );
+        }
     }
 }
 
@@ -269,10 +300,12 @@ fn soft_offline_ends_with_an_error_where_the_proc_hides_its_switches() {
         Ok(Some(false)),
         "premise: the files of a proc that hides sys, under the plain record"
     );
-    fixture.table(&format!("{ROOT}{}", proc_ending(SUBSET)));
-    assert_eq!(
-        read(),
-        Err(io::ErrorKind::Other),
-        "a proc that hides sys, its record ending {SUBSET}"
-    );
+    for superblock in [SUBSET, HIDDEN_SUBSET] {
+        fixture.table(&format!("{ROOT}{}", proc_ending(superblock)));
+        assert_eq!(
+            read(),
+            Err(io::ErrorKind::Other),
+            "a proc that hides sys, its record ending {superblock}"
+        );
+    }
 }
