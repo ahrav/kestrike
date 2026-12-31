@@ -1193,9 +1193,12 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
   host's reports too, and only there: a role other than `owner` in step C1 names no such host. Each writer
   host's reports are a history of their own: a rise on one host's reports latches nothing on the other's.
 - **Action:** over those reports read `entries.unanswered`, `entries.served`, `entries.report_age_us`,
-  `entries.read_failed`, `entries.write_failed` and `entries.tenure`, and send the entry to
-  `{escalation_provider}`, with the volume's status where step C2 read one: into the case where step C2 opened
-  one, and to the escalation of step C2 for instance storage.
+  `entries.read_failed`, `entries.write_failed` and `entries.tenure`. Where step C2 opened a provider case,
+  send the entry and the volume's status into it. For instance storage, send the entry to the escalation of
+  step C2, at `{escalation_provider}`. For an EBS volume whose two replies show no impairment, send nothing:
+  the entry and the two replies stand with this step's evidence, and step C2's read is made again at the end
+  of this step's timeout. Where it then shows the impairment, step C2's deviation opens the case and the
+  entry goes into it.
 - **Expected invariant:** the reports that follow show the same tenure. A count that stands shows no increment
   that a report can show. It is no proof that the device answered the counted command, and none that nothing
   more was counted: a count at 4,294,967,294 is a lower bound, and two reports can carry one status. A rise on
@@ -1214,7 +1217,8 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
   counts from zero; a restart that holds at a device check is [step D1](#step-d1-read-the-hold).
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the reports read, the provider case id where one is open, and the route taken.
+- **Evidence:** the reports read, the provider case id where one is open, or that nothing was sent, with the
+  entry and the replies of step C2's read and of that read made again, and the route taken.
 
 ## A start that the mark of the boot refuses
 
