@@ -20,7 +20,7 @@ use super::super::cell::exercise::{Ended, Exercise, end_record, last_start, open
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::LEDGER;
 use super::super::cell::measure::clock_us;
-use super::super::cell::ops::{Class, Op, Request};
+use super::super::cell::ops::{Class, Op, Request, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::Pattern as Acts;
 use super::super::cell::rules::{Clock, Event, Opening};
@@ -533,11 +533,26 @@ fn edited(text: &str, edit: impl Fn(&mut Value)) -> Option<String> {
     Some(format!("{value}\n"))
 }
 
+/// The fills of the pattern of `keys` keys with a row in `unit`, by a search of its bytes: a row opens with the 32
+/// bytes of its entry's key, and the entry's version stands 48 bytes on, little-endian. No decoder reads the unit.
+fn rows(unit: &[u8], keys: u64) -> Vec<(u64, u64)> {
+    let row = |key: u64| {
+        let name = key_bytes(key);
+        let at = unit.windows(name.len()).position(|bytes| *bytes == name)?;
+        let version = unit[at + 48..at + 56].try_into().unwrap();
+        Some((key, u64::from_le_bytes(version)))
+    };
+    (0..keys).filter_map(row).collect()
+}
+
 /// P-DM-1. The step changes the four bytes behind the header's bound in one unit, and that unit is the recorded one;
-/// the word `none` changes no byte of the device. Over a volume record whose prefix ends inside the slot the step
-/// refuses, since the slot's later units are payload there.
+/// the word `none` changes no byte of the device. The damaged unit of the slot is the lowest that holds a row of one
+/// fill while another stands on other units, and the step lists the fills with a row there, both as the slot's own
+/// bytes show them. Over a volume record whose prefix ends inside the slot the step refuses, since the slot's later
+/// units are payload there.
 ///
-/// Rejects a step that damages nothing, one that writes outside its target and one that writes past the prefix.
+/// Rejects a step that damages nothing, one that writes outside its target, one that writes past the prefix, one that
+/// takes another unit than the lowest, and one that lists what a load of the damaged slot loses.
 #[test]
 fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_changes_no_byte() {
     use Word::{CheckpointUnit, JournalCertified, JournalUncertified};
@@ -568,8 +583,17 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
             };
             let blocks = delta_blocks(&layout);
             let unit = match (word, damage.target) {
-                (CheckpointUnit, Target::Unit(unit)) if unit > 0 => {
-                    layout.prefix_unit(named.slot, unit).unwrap()
+                (CheckpointUnit, Target::Unit(unit)) => {
+                    let place = |unit: u32| layout.prefix_unit(named.slot, unit).unwrap();
+                    let held = |unit: u32| {
+                        let at = place(unit) as usize * IO_UNIT;
+                        rows(&pristine[at..at + IO_UNIT], cell.cycle.acts.keys)
+                    };
+                    let fills: BTreeSet<_> = (1..named.units).flat_map(held).collect();
+                    let splits = |unit: &u32| (1..fills.len()).contains(&held(*unit).len());
+                    let lowest = (1..named.units).find(splits).expect("such a unit");
+                    assert_eq!((unit, &damage.takes), (lowest, &held(lowest)));
+                    place(unit)
                 }
                 (JournalCertified, Target::Lsn(0)) => layout.units - blocks,
                 (JournalUncertified, Target::Lsn(CERTIFIED)) => {

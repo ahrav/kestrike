@@ -23,7 +23,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ use super::crash::{Handed, failed, reported, window};
 use super::instants::{line, recorded};
 use super::status;
 use crate::failover::records::{
-    Layout, NamedCheckpoint, ShardRecord, UNIT_OVERHEAD, VolumeRecord, delta_blocks,
+    Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Phase, VolumeEntry};
 use crate::index::KeyHasher;
@@ -71,7 +71,7 @@ use crate::storage::device::BlockWrite;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::checkpoint::{
-    Checkpoint, Reread, SlotDecode, SlotLoad, UnitDamage, run,
+    self, Checkpoint, Chunk, Reread, SlotDecode, SlotLoad, UnitDamage, run,
 };
 use crate::storage::recovery::delta::{self, Assembler, Block, BlockHole};
 use crate::storage::recovery::delta_replay::replayed;
@@ -99,6 +99,10 @@ const BURST: usize = 4;
 const BURST_AT: usize = UNIT_OVERHEAD;
 
 const _: () = assert!(BURST_AT + BURST <= IO_UNIT);
+
+// [`Reading::placed`] places the rows of the encode's forms, which hold [`UNIT_ENTRIES`] rows a data unit; the compact
+// form, which holds more, is read and never written.
+const _: () = assert!(checkpoint::WRITTEN_FORM != checkpoint::READ_FORM);
 
 /// What the step damages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -402,6 +406,9 @@ fn burst(unit: &mut [u8]) {
     }
 }
 
+/// The data units of a slot that hold a row of each fill of the pattern.
+type Placed = BTreeMap<Fill, RangeInclusive<u32>>;
+
 /// What the step damages, with the two lists of [`Struck`].
 struct Chosen {
     target: Target,
@@ -487,15 +494,46 @@ impl Reading<'_> {
         entries.filter_map(own).collect()
     }
 
-    /// The product's load of `slot`, whose one damage is the failed chunk check of `unit`.
-    fn chunk_failed(&self, slot: &[Vec<u8>], unit: u32) -> Result<SlotLoad, String> {
+    /// The data units that hold a row of each fill of the pattern, in the intact slot that `load` read. The cache's
+    /// encode places a row an extent, in the load's order, [`UNIT_ENTRIES`] to a data unit from unit 1 on. No load of
+    /// a damaged slot enters it, so a recovery that loses more than the damage takes is held to a list that is none of
+    /// its own.
+    ///
+    /// # Errors
+    ///
+    /// The reason, for rows that fill another count of units than the slot has.
+    fn placed(&self, load: &SlotLoad) -> Result<Placed, String> {
+        let (mut rows, mut placed) = (0, Placed::new());
+        for (_, entry, extents) in load.shards.iter().flatten().flat_map(Chunk::placed) {
+            let first = rows;
+            rows += extents.len() as u64;
+            let unit = |row: u64| 1 + (row / UNIT_ENTRIES) as u32;
+            if let Some(fill) = self.fill(&entry.identity.key, entry.identity.version) {
+                placed.insert(fill, unit(first)..=unit(rows - 1));
+            }
+        }
+        match checkpoint::units(rows) == u64::from(self.checkpoint.units) {
+            true => Ok(placed),
+            false => Err(format!(
+                "the slot's {rows} rows do not fill its {} units",
+                self.checkpoint.units
+            )),
+        }
+    }
+
+    /// Whether the product's load of `slot` meets the failed chunk check of `unit` as its one damage.
+    ///
+    /// # Errors
+    ///
+    /// The damage that the load met instead.
+    fn chunk_failed(&self, slot: &[Vec<u8>], unit: u32) -> Result<(), String> {
         let load = self.loaded(slot)?;
         let one = load.damage.as_ref().is_some_and(|damage| {
             let first = damage.first == UnitDamage::Chunk { unit };
             first && damage.failed == [unit] && damage.unread.is_empty()
         });
         match one {
-            true => Ok(load),
+            true => Ok(()),
             false => Err(format!(
                 "unit {unit} behind its damage reads {:?}",
                 load.damage
@@ -582,8 +620,7 @@ impl Reading<'_> {
                 load.verdict, load.damage
             ));
         }
-        let whole = self.kept(&load);
-        let mut names = whole.clone();
+        let mut names = self.kept(&load);
         let walks = image
             .journals
             .iter()
@@ -591,9 +628,7 @@ impl Reading<'_> {
         let walks: Vec<Walk> = walks.collect();
         match word {
             Word::None => Ok(None),
-            Word::CheckpointUnit => self
-                .of_slot(&image.units, &whole.into_values().collect(), &walks)
-                .map(Some),
+            Word::CheckpointUnit => self.of_slot(&self.placed(&load)?, &walks).map(Some),
             Word::JournalCertified | Word::JournalUncertified => {
                 let newest = image.journals.last().zip(walks.last());
                 let (journal, walk) = newest.ok_or("the shard record names no suffix")?;
@@ -602,34 +637,25 @@ impl Reading<'_> {
         }
     }
 
-    /// The lowest data unit that holds a row of a fill of `whole` while another of them stands on other units alone:
-    /// the product's load of the slot with that unit damaged drops the first and keeps the second.
-    fn of_slot(
-        &self,
-        slot: &[Vec<u8>],
-        whole: &BTreeSet<Fill>,
-        walks: &[Walk],
-    ) -> Result<Chosen, String> {
-        let units = slot.len() as u32;
-        let mut found = None;
-        for unit in 1..units {
-            let mut damaged = slot.to_vec();
-            burst(&mut damaged[unit as usize]);
-            let kept = self.kept(&self.chunk_failed(&damaged, unit)?);
-            let kept: BTreeSet<Fill> = kept.into_values().collect();
-            if !kept.is_empty() && kept != *whole {
-                found = Some((unit, whole.difference(&kept).copied().collect::<Vec<_>>()));
-                break;
-            }
-        }
-        let (unit, takes) = found.ok_or_else(|| {
+    /// The lowest data unit that holds a row of a fill of `placed` while another of them stands on other units alone.
+    fn of_slot(&self, placed: &Placed, walks: &[Walk]) -> Result<Chosen, String> {
+        let on = |unit: u32| {
+            let held = placed
+                .iter()
+                .filter(move |(_, units)| units.contains(&unit));
+            held.map(|(fill, _)| *fill)
+        };
+        let units = self.checkpoint.units;
+        let unit = (1..units).find(|&unit| (1..placed.len()).contains(&on(unit).count()));
+        let unit = unit.ok_or_else(|| {
             format!(
                 "the slot holds {} data units and {} fills of the pattern: none of the units holds a row of one \
                  while another stands whole on other units",
                 units - 1,
-                whole.len()
+                placed.len()
             )
         })?;
+        let takes: Vec<Fill> = on(unit).collect();
         let mut last = BTreeMap::new();
         for entry in walks.iter().flat_map(|(entries, _)| entries) {
             last.extend(entry.removed.map(|(key, _)| (key, None)));

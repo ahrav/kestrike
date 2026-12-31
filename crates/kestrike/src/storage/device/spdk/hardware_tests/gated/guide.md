@@ -3707,8 +3707,9 @@ load replays, with the cache's own decoders. It refuses a volume record whose sl
 prefix, so every unit that it reads or writes is one of that prefix and no payload unit.
 
 - `checkpoint-unit`: the lowest data unit, never unit 0, that holds a row of a fill of the pattern while another
-  fill of the pattern stands on other units alone. The step finds it by the cache's load of the slot with that
-  unit damaged in memory.
+  fill of the pattern stands on other units alone. The step places the rows by the intact slot: the cache's encode
+  writes one row an extent, in the order that the slot's load gives, 41 rows to a data unit. No load of the damaged
+  slot enters the list of what the damage takes.
 - `journal-certified`: the lowest block below the certified end that holds a whole record of a key of the pattern.
 - `journal-uncertified`: the lowest whole block at or above that end behind which a block that passes its identity
   and its checksum names a later command.
