@@ -1322,11 +1322,13 @@ publication.
 A Rust file under `crates/*/src/` has one rule of its own. The
 [whole-tree scans](#whole-tree-scans) run before publication, since a
 change in any module can fail one and its author has no reason to run
-it. Every other deferred test may read or include such a file. That
+it. A deferred test of the file's own crate may read or include it. That
 test names the file or its directory, so it stands with the tests that
 compile the code: the author runs it on the reviewed head, and the full
-gate runs it after publication. The files that always take the full
-gate, listed first above, keep it.
+gate runs it after publication. Use the full gate first for
+[a file that a deferred test of another crate reads](#sources-read-from-another-crate),
+since no guide sends its author to that test. The files that always take
+the full gate, listed first above, keep it.
 
 For each class record its exact paths, both profile digests,
 the comparison interval, full results,
@@ -1407,6 +1409,7 @@ too and stand in the first table.
 | `--lib` | `oracle::guard_tests::` |
 | `--lib` | `oracle::reach_guard_tests::` |
 | `--lib` | `sim::chaos_guard_tests::` |
+| `--lib` | `sim::chaos::tests::the_test_executable_links_the_mark` |
 | `--lib` | `soak::release_tests::the_unregister_word_stands_in_one_driver_method_whose_token_the_soak_s_release_alone_makes` |
 | `--lib` | `storage::device::spdk::hardware_tests::warm_cycle::bootstrap_deadline::tests::` |
 | `--test failover_unit` | `failover::reach_readers_tests::` |
@@ -1420,12 +1423,35 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::device::loss_pairing::every_implementor_of_disk_holds_a_row_with_its_case` |
 | `--test storage_unit` | `storage::readiness_tests::every_production_readiness_word_writer_is_named` |
 | `--test storage_unit` | `storage::volume::open::tests::every_code_has_a_row_and_every_row_names_a_test_that_exists` |
+| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
 
 Add a case here when it starts to read sources outside its own module's
-directory, or to call `oracle::guard_tests::workspace`. One such scan
-waits for the full gate: `narrate::rules::tests::` of `net_unit` judges
-the texts of the simulation's rules, and its program would be one more
-build.
+directory, or to call `oracle::guard_tests::workspace`. Four scans wait
+for the full gate, since each program would be one more build:
+
+- `net::world_tests::narrate::rules::tests::` of `net_unit` judges the
+  texts of the simulation's rules.
+- `net::world_tests::bundle::tests::the_test_executable_links_the_control_mark`
+  of `net_unit` looks for one mark in the crate's files.
+- `choke_point_tests::` of `campaign-supervisor` and
+  `status::tests::the_service_opens_no_deploy_phase_and_calls_no_actuation`
+  of `kestrike-reconciler` read their own crate alone.
+
+##### Sources read from another crate
+
+A deferred test of another crate reads the text of each file below. Use
+the full gate first for a change to one. Search the tests of the other
+crates again before listing a class, for `include_str!` and for paths
+that lead out of their crate.
+
+| Files | Reader |
+| --- | --- |
+| `bind/local_fs.rs`, `host/config.rs`, `host/keys.rs`, `native/containment.rs`, `native/hosted.rs`, `native/hosted/words.rs`, `net/driver/mod.rs`, `net/geometry.rs`, `net/session.rs` and `soak/mod.rs` under `crates/kestrike/src/` | `kestrike-c`: values that the C programs state again |
+| `net/observe.rs`, `net/world_tests.rs`, `oracle/obligation.rs`, `sim/trace.rs`, and `bundle.rs`, `catalog.rs`, `cluster.rs`, `fleet.rs` and `narrate/rules.rs` under `net/world_tests/`, all under `crates/kestrike/src/` | `campaign-supervisor`: calibration controls |
+| `crates/kestrike/src/host/plan.rs` | `kestrike-aws`: the owner's service |
+| `tools/hardware_lane.rs` under `crates/kestrike-tools/src/` | `campaign-supervisor`: hardware usage |
+| `tools/native_install/cleared.rs` and `tools/native_install/prefix.rs` under `crates/kestrike-tools/src/` | `spdk-sys`: selection |
+| `measure/fio.rs` and `tools/measure_judge.rs` under `crates/kestrike-tools/src/` | `kestrike`: io2 cases of its library |
 
 Keep the worker's other build settings and thread limits. Only the
 remaining tests of other crates may wait. Record each result under its
