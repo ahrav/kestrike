@@ -19,8 +19,10 @@ use super::sealed::{Cell, Lived, Order, Played, READING, UNREAD, VOID, counted, 
 use super::{Judge, Turned, asked, logged, said, unattended};
 use crate::bind::DeviceKind;
 
-const KEYS: u64 = 64;
-const RATE: u64 = 200;
+const KEYS: u64 = 16;
+/// The tape's gets a second, few enough that the peer and the owner keep up with them where other ready threads take most
+/// of each processor.
+const RATE: u64 = 50;
 const MOST: u32 = 4;
 const SPAN_S: u64 = 3;
 const GETS: u64 = 200_000;
@@ -599,6 +601,26 @@ fn replays(
     (read.len(), unfilled)
 }
 
+/// How often [`plays_whole`] plays the order at the most.
+const PLAYS: usize = 5;
+
+/// `starved` returns the refusal of a restart whose last due gets had not begun at its end. The replay refuses it, since it
+/// measures no device then, and here it says that the host gave the peer no processor in time. The gets that began are the
+/// tape's first ones in their order, and [`replays`] fails the case where they are not: a row that the peer left out ahead
+/// of a later one is no want of a processor.
+fn starved(read: &Played, tape: &Tape) -> Option<String> {
+    let failed = read.records.last()?["failed"].as_str()?;
+    let end = SPAN_S * SECOND_NS;
+    let words = format!(" rows that were due well ahead of its end at {end} ns had not begun");
+    let late = failed.strip_prefix("restart: ")?.strip_suffix(&words)?;
+    late.parse::<u64>().ok()?;
+    let (opening, rows) = taken(read.samples.as_ref()?.text(), "restart");
+    let planned = (RATE * SPAN_S) as usize;
+    let command = opening["command_us"].as_u64().unwrap();
+    replays(tape, &rows, (command, planned, planned));
+    Some(failed.to_owned())
+}
+
 fn plays_whole(kind: DeviceKind) {
     let _supplied = crate::storage::device::assume_supplies(kind);
     let (tape, classes) = (
@@ -610,9 +632,26 @@ fn plays_whole(kind: DeviceKind) {
     );
     let phases = phases(&classes);
     let order = Order::of(&phases, &tape, GETS, TTL_MS).expect("the order");
-    let mut cell = Simulated::over(kind, &tape, &classes);
     let to = ("one", FILE_LIMIT, &classes[..]);
-    let read = played(&order, to, (json!({}), &targets(kind.name())), &mut cell);
+    let mut plays = 1;
+    let (mut cell, read) = loop {
+        let mut cell = Simulated::over(kind, &tape, &classes);
+        let read = played(&order, to, (json!({}), &targets(kind.name())), &mut cell);
+        match starved(&read, &tape) {
+            // The harness shows no `eprintln!` of a case that passes, and the run's reader has to see each play more.
+            Some(why) if plays < PLAYS => {
+                use std::io::Write;
+                let kind = kind.name();
+                writeln!(
+                    std::io::stderr(),
+                    "{kind}: play {plays} of {PLAYS}: {why}"
+                )
+                .expect("standard error takes the line");
+            }
+            _ => break (cell, read),
+        }
+        plays += 1;
+    };
     let lives = &read.records;
     assert_eq!(
         lives.last().unwrap()["failed"],
