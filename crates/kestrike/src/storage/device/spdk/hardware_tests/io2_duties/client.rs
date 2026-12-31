@@ -16,10 +16,12 @@
 //!   one-to-one function of the version. A class of fewer bytes starts no flight.
 //! - DECIDED: each flight ends once, at the latest in the first turn that opens the owner's longest wait behind the
 //!   flight's own start or later and that no cut ends ahead of it. Each turn whose poll finds the link failed is a cut, and
-//!   client refuses for good. A turn that a cut of its caller's or an unread clock ends leaves the ends that it had not
-//!   handed out to the next one. The product's client expires a get that is undecided at the reading that opens a turn, so
 //!   so is each turn behind an opening of the session that failed: no such turn polls, so an answer of the owner that comes
 //!   late opens no session. So is each turn up to the deadline of a request that the
+//!   client refuses for good. A turn fixes the end of each flight that its poll ended, with the reading behind that poll,
+//!   ahead of the first cut that can follow. The ends that a cut keeps it from handing out go to the next turn as they were
+//!   fixed. A turn whose second reading fails has no time for what its poll read, so each such end is an error at the
+//!   reading that opened the turn. The product's client expires a get that is undecided at the reading that opens a turn, so
 //!   a get that it read whole in a turn opened ahead of the deadline is a hit, also where that turn's poll returned behind
 //!   the deadline or a later turn hands the get out. A fill is held to the reading that ends its sample: at its deadline
 //!   or behind it the fill ends as an error, though the owner can have published it. So does a request that the client
@@ -201,6 +203,9 @@ pub(super) struct Flight {
     pub(super) class: Class,
     /// The product client's handle, from the turn in which it had room for the request.
     id: Option<RequestId>,
+    /// The request's end and the reading that ends its sample, from the turn that read the end up to the one that hands it
+    /// out.
+    end: Option<(Outcome, u64)>,
     doing: Doing,
 }
 
@@ -255,7 +260,11 @@ impl Flight {
     ///
     /// # Errors
     ///
-    /// The cut names a fill's PREPARE or a fragment of it that the product's client refuses for good.
+    /// The cut names a fill's PREPARE or a fragment of it that the product's client refuses for good. No case can plant one
+    /// in a turn: the product refuses a PREPARE so for a second shape or a time to live of 0, and a fragment for its length,
+    /// and this function hands over one PREPARE a fill, under one constant, and the fragments that the product's own cut
+    /// gives. [`prepares`] and [`offers`] hold which answers are cuts, and [`TapeClient::turn`] returns the first cut that
+    /// comes from here.
     fn moved(&mut self, client: &mut Wire<'_>, end_us: u64) -> Result<Option<Outcome>, Cut> {
         let late = end_us >= self.deadline_us;
         let Some(id) = self.id else {
@@ -399,7 +408,8 @@ pub(super) struct TapeClient<'m> {
     /// sample, and so is a get that the product's client has not taken. A get that it took is held to it at the reading that
     /// opens a turn alone, so one that completes in the poll of a turn that opened ahead of its deadline hits, however late
     /// the reading behind that poll is. A stall of the owner's thread is one of the client's as well. So a stall past this
-    /// between two turns ends as failed each request that stands, but for a get that was complete ahead of it.
+    /// between two turns ends as failed each request that stands, but for one whose end a turn ahead of it read and a cut
+    /// kept from being handed out.
     wait_us: u64,
     /// The last reading of the clock.
     read_us: u64,
@@ -540,6 +550,7 @@ impl<'m> TapeClient<'m> {
             request,
             class,
             id: None,
+            end: None,
             doing,
         });
         Ok(())
@@ -548,8 +559,9 @@ impl<'m> TapeClient<'m> {
     /// One turn of the client. The first turn asks for the session. Each turn offers what stands to be sent, as far as the
     /// client's slots and its batch have room, and takes one batch from the link, in one poll of the product's client. It
     /// then calls `ended` for each flight that this batch or its deadline ended, with one reading of `clock` for all of
-    /// them. That reading stands directly behind the poll, ahead of each comparison and copy of a fragment and of each call
-    /// of `ended`, and behind the timers and the sends of that same poll.
+    /// them. An end that a cut kept an earlier turn from handing out comes among them, with that turn's reading. The reading
+    /// stands directly behind the poll, ahead of each comparison and copy of a fragment and of each call of `ended`, and
+    /// behind the timers and the sends of that same poll.
     ///
     /// # Errors
     ///
@@ -579,12 +591,29 @@ impl<'m> TapeClient<'m> {
             return Err(Cut::new(format!("client: the link failed, {error:?}")));
         }
         self.unfailed()?;
-        let end_us = self.read(clock)?;
+        let read = self.read(clock);
+        let end_us = *read.as_ref().unwrap_or(&now_us);
+        let mut cut = None;
+        for flight in self
+            .flights
+            .iter_mut()
+            .filter(|flight| flight.end.is_none())
+        {
+            match flight.moved(&mut self.client, end_us) {
+                Ok(Some(_)) if read.is_err() => flight.end = Some((Outcome::Error, end_us)),
+                Ok(end) => flight.end = end.map(|outcome| (outcome, end_us)),
+                Err(refused) => cut = cut.or(Some(refused)),
+            }
+        }
+        read?;
+        if let Some(cut) = cut {
+            return Err(cut);
+        }
         let mut at = 0;
-        while let Some(flight) = self.flights.get_mut(at) {
-            match flight.moved(&mut self.client, end_us)? {
+        while let Some(flight) = self.flights.get(at) {
+            match flight.end {
                 None => at += 1,
-                Some(outcome) => {
+                Some((outcome, end_us)) => {
                     let flight = self.flights.remove(at);
                     self.ended.extend(flight.id);
                     ended(flight, outcome, end_us)?;

@@ -526,6 +526,108 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
     assert_eq!(ends, [in_time, late]);
 }
 
+/// One poll reads the acknowledgments of two fills, both a microsecond ahead of their deadline, and the caller cuts the turn
+/// at the first end. The second end keeps the poll's own reading: the next turn, which opens behind the deadline, hands it
+/// out as acknowledged and with that reading, and not as a fill whose end came late. The two fills are of one fragment and
+/// leave together, so the case waits, with no turn of the client, until both `PutResult` frames stand in the link. Where
+/// the owner refuses one, as it does ahead of its log's opening, or answers apart, both are sent again under a next version.
+#[test]
+fn an_end_that_a_cut_left_keeps_the_reading_of_the_poll_that_read_it() {
+    let sized = mixed(8);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let (mut begun_us, mut version, mut waits) = (0, 0, 0);
+    watched(&sized, &mut |turn| {
+        let mut client = turn.client.borrow_mut();
+        let now = now_us();
+        if client.ready() && client.in_flight() == 0 {
+            (begun_us, version, waits) = (now, version + 1, 0);
+            for key in [3, 7] {
+                let fill = Request {
+                    version,
+                    ..request(Op::Fill, key)
+                };
+                client.start((now, now), fill, objects).unwrap();
+            }
+        }
+        let stand = frames(&client.net, 0).into_iter();
+        let results = stand.filter(|frame| frame.kind == Kind::PutResult).count();
+        let both = client.in_flight() == 2;
+        if both && results == 1 && waits < 1_000 {
+            waits += 1;
+            return false;
+        }
+        if !both || results < 2 {
+            client
+                .turn(&mut || Some(now), &mut |_, _, _| Ok(()))
+                .unwrap();
+            return false;
+        }
+        let deadline = begun_us + WAIT_US;
+        let mut ends = Vec::new();
+        for (readings, cuts) in [
+            ([deadline - 2, deadline - 1], true),
+            ([deadline + 5; 2], false),
+        ] {
+            let cut = || Err(Cut::new("the caller's own"));
+            let end = &mut |flight: Flight, outcome, end_us| {
+                ends.push((flight.request.key, outcome, end_us));
+                if cuts { cut() } else { Ok(()) }
+            };
+            let mut readings = readings.into_iter();
+            let turned = client.turn(&mut || readings.next(), end);
+            assert_eq!(turned, if cuts { cut() } else { Ok(()) });
+            assert_eq!(client.in_flight(), usize::from(cuts));
+        }
+        assert_eq!(ends, [3, 7].map(|key| (key, Outcome::Acked, deadline - 1)));
+        true
+    });
+}
+
+/// A turn whose second reading fails has no time for the end that its poll read. That end is an error in the next turn, at
+/// the reading that opened the turn which read it: here a get whose miss stood in the link, which would else be a miss at a
+/// reading behind which the owner served once more.
+#[test]
+fn an_end_with_no_reading_behind_its_poll_is_an_error() {
+    let sized = mixed(4);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    watched(&sized, &mut |turn| {
+        let mut client = turn.client.borrow_mut();
+        let now = now_us();
+        let stand = frames(&client.net, 0).into_iter();
+        if stand.filter(|frame| frame.kind == Kind::Error).count() == 0 {
+            if client.ready() && client.in_flight() == 0 {
+                client
+                    .start((now, now), request(Op::Get, 0), objects)
+                    .unwrap();
+            }
+            let end = &mut |_: Flight, outcome, _| panic!("the get ended {outcome:?}");
+            client.turn(&mut || Some(now), end).unwrap();
+            return false;
+        }
+        let mut ends = Vec::new();
+        for (readings, turned) in [
+            ([Some(now), None], Err(Cut::new("clock"))),
+            ([Some(now + 7); 2], Ok(())),
+        ] {
+            assert_eq!(client.in_flight(), 1);
+            let end = &mut |_: Flight, outcome, end_us| {
+                ends.push((outcome, end_us));
+                Ok(())
+            };
+            let mut readings = readings.into_iter();
+            assert_eq!(client.turn(&mut || readings.next().flatten(), end), turned);
+        }
+        assert_eq!(ends, [(Outcome::Error, now)]);
+        true
+    });
+}
+
 /// A get whose last bytes come in a poll that opens a microsecond ahead of its deadline hits, although the reading that
 /// ends its sample stands at the deadline. The product's client expires a get by the reading that opens the turn alone, and
 /// what it completed there was whole and in time. A client that held a get's end to the deadline, as it holds a fill's,
