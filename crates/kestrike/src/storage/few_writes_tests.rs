@@ -5,6 +5,7 @@ use super::device::{
     Buffer, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind, RefusalReason,
     SubmitRefusal,
 };
+use super::lookup_tests::lookup;
 use super::publish_tests::{BATCH_MAX, PAGE, budget, index_config, key, storage_config};
 use super::record::Crc32c;
 use super::test_platform::TestPlatform;
@@ -13,7 +14,9 @@ use super::volume_fixture::{
     read_back, record_bytes, settle, step,
 };
 use super::writable_tests::{bytes, locator_of, reserve};
-use super::{EXTENT_PAYLOAD, ReadStatus, Storage, StorageConfig, WritableFill};
+use super::{
+    EXTENT_PAYLOAD, FillPublishError, LookupError, ReadStatus, Storage, StorageConfig, WritableFill,
+};
 use crate::index::IndexConfig;
 
 const LEN: usize = 241_011;
@@ -229,6 +232,14 @@ fn small_writes_open<'s, 'a>(
     open
 }
 
+fn is_missing(storage: &Storage<TestPlatform>, name: u8) -> bool {
+    let mut reader = storage.register().expect("a reader's place");
+    matches!(
+        lookup(&mut reader, &key(name), 4),
+        Err(LookupError::Missing)
+    )
+}
+
 fn stepped(dev: &mut Device<'_, '_>) {
     let mut out = Vec::with_capacity(16);
     for _ in 0..4 {
@@ -290,7 +301,11 @@ fn a_failed_part_of_a_body_in_eight_ends_its_fill_as_a_failed_write_ends_one_in_
                 "{row}: no part goes out a second time"
             );
             let refused = (body.fill).publish(&mut dev.volume, u64::MAX, 4, &mut budget());
-            assert!(refused.is_err(), "{row}: a failed body is not published");
+            assert_eq!(refused.err(), Some(FillPublishError::Incomplete), "{row}");
+            assert!(
+                is_missing(&storage, 1),
+                "{row}: a failed body is not published"
+            );
             let next = Body::whole(&storage, &arena, &mut dev, 2);
             settle(&mut dev.volume, &dev.control);
             assert_eq!(
@@ -461,10 +476,13 @@ fn a_body_that_ends_with_parts_unsent_owes_none_of_them() {
     for body in begun {
         body.fill.abort();
     }
+    // Sixteen others are the most beside which a body goes in eight, so one part owed yet would leave this one in four.
+    let open = small_writes_open(&storage, &mut dev, 6..22);
     let next = Body::whole(&storage, &arena, &mut dev, 5);
     assert_eq!(next.spans(&storage, &dev.control), EIGHT);
     settle(&mut dev.volume, &dev.control);
     assert!(next.stands_whole(&storage, &dev));
+    drop(open);
 }
 
 #[test]
