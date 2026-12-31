@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::super::super::holder::Sole;
 use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
 use super::super::cell::cap::Capped;
+use super::super::cell::device::Spdk;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
@@ -20,7 +22,7 @@ use super::hold::{
     pending, standing,
 };
 use super::instant::Instant;
-use super::owner::Inside;
+use super::owner::{Direct, Inside};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by, widened};
 use super::relay::Relayed;
 use crate::bind::authority_tests::owner_setup;
@@ -34,8 +36,9 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, arena_with, attached, config_for};
 use crate::storage::{
     CommandTable, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
-    DeviceStatus, Disk, DmaRange, EngineBudget, Fenced, IO_UNIT, Operation, PersistenceProfile,
-    PoolKind, QuiesceStatus, RefusalReason, ReservationCommand, SubmitRefusal, Terminal,
+    DeviceStatus, Disk, DmaRange, EngineBudget, Fenced, IO_UNIT, LossWord, Operation,
+    PersistenceProfile, PoolKind, QuiesceStatus, RefusalReason, ReservationCommand, SpdkDisk,
+    SubmitRefusal, Terminal,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -879,6 +882,12 @@ fn an_attach_whose_line_does_not_sync_latches_ahead_of_every_write() {
     let writes = Rc::new(RefCell::new(writes));
     let mut held = HoldAt::new(disk, Rc::clone(&writes));
     assert!(writes.borrow().latched() && held.lost());
+    let (other, _control) = attached(config_for(31));
+    let later = HoldAt::new(other, Rc::clone(&writes));
+    for wrapper in [&held, &later] {
+        let word = wrapper.loss_word().expect("the wrapper's word");
+        assert!(word.is_lost(), "a record that latched ahead of the word");
+    }
     kept.unsynced.set(false);
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
@@ -888,6 +897,106 @@ fn an_attach_whose_line_does_not_sync_latches_ahead_of_every_write() {
     assert_eq!(refused, Err(GONE));
     assert_eq!(control.accepted(Operation::Write), 0);
     assert_eq!(kept.durable.get(), 0, "no line is durable");
+}
+
+/// LATCH in the loss word: a word that a holder took ahead of a line that does not sync reads the record's latch
+/// once that line has failed, with no call of the wrapper between, while the device stays healthy.
+#[test]
+fn a_loss_word_taken_ahead_reads_the_latch_of_a_line_that_did_not_sync() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        ..
+    } = wrapped(config_for(29));
+    let word = held.loss_word().expect("the wrapper's word");
+    assert!(!word.is_lost(), "ahead of the line");
+    kept.unsynced.set(true);
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls; a refusal ends the obligation at once.
+    let refused = unsafe { held.submit_write(token(1), units(9, 1), memory) };
+    assert_eq!(refused, Err(GONE));
+    assert_eq!((word.is_lost(), control.gone()), (true, false));
+}
+
+/// A line that syncs leaves a word clear. The word is read inside the sync of a write's line and of its
+/// completion's, while the record's own latch stands for the length of the line, and behind both.
+#[test]
+fn a_loss_word_stays_clear_inside_the_sync_of_a_line_that_succeeds_and_behind_it() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        ..
+    } = wrapped(config_for(29));
+    let word = held.loss_word().expect("the wrapper's word");
+    let reads: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let (inside, read) = (word.clone(), Rc::clone(&reads));
+    *kept.ahead.borrow_mut() = Some(Box::new(move |_| read.borrow_mut().push(inside.is_lost())));
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the pick of its completion.
+    unsafe { held.submit_write(token(1), units(9, 1), memory) }.unwrap();
+    control.tick(64);
+    let mut out = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(*reads.borrow(), [false, false], "inside the two syncs");
+    assert!(!word.is_lost(), "behind the two lines");
+}
+
+/// A word taken ahead of a hold stays clear while the read at the hold runs, with the record's own latch set for
+/// the length of that read, and reads lost from the hold's line on: inside the park, and also where the trip
+/// record does not publish, here over a directory at its name, and no park runs. The device stays healthy.
+#[test]
+fn a_loss_word_stays_clear_in_the_read_at_a_hold_and_reads_lost_from_the_hold_s_line_on() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for published in [true, false] {
+        let word: Rc<RefCell<Option<LossWord>>> = Rc::default();
+        let reads: Rc<RefCell<Vec<(&str, bool)>>> = Rc::default();
+        let reading = |at: &'static str| {
+            let (word, reads) = (Rc::clone(&word), Rc::clone(&reads));
+            move || {
+                let lost = word.borrow().as_ref().map(LossWord::is_lost);
+                reads
+                    .borrow_mut()
+                    .push((at, lost.expect("a word taken ahead")));
+            }
+        };
+        let scratch = Scratch::new();
+        let mut writes = Writes::begin(scratch.path(), &header()).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let hold = writes.arm(&LAYOUT, Box::new(reading("park")));
+        let (turned, device) = (reading("turn"), control.clone());
+        hold.expect("a record's hold").turn = Box::new(move || {
+            turned();
+            device.tick(64);
+        });
+        assert!(writes.regioned(), "the line of the hold's regions");
+        let mut held = HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+        *word.borrow_mut() = held.loss_word();
+        if !published {
+            std::fs::create_dir(scratch.path().join(TRIP)).unwrap();
+        }
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { held.submit_write(token(1), units(40, 1), memory) };
+        assert_eq!(kept, Err(GONE), "published: {published}");
+        let due: &[_] = match published {
+            true => &[("turn", false), ("park", true)],
+            false => &[("turn", false)],
+        };
+        assert_eq!(*reads.borrow(), due, "published: {published}");
+        let lost = word.borrow().as_ref().map(LossWord::is_lost);
+        let read = (lost, control.gone());
+        assert_eq!(read, (Some(true), false), "published: {published}");
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    }
 }
 
 /// LATCH at a line past the record's bound. The record's reader holds each whole line to one bound and refuses
@@ -905,6 +1014,7 @@ fn a_write_whose_line_would_pass_the_reader_s_bound_latches_ahead_of_the_device(
     // The bound holds the lines behind the attach's, which states the attach's facts whole and is longer.
     writes.borrow_mut().within(160);
     assert!(!writes.borrow().latched(), "the attach's line fits");
+    let word = held.loss_word().expect("the wrapper's word");
     let arena = arena();
     let buffers: Vec<_> = (0..2)
         .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
@@ -914,10 +1024,12 @@ fn a_write_whose_line_would_pass_the_reader_s_bound_latches_ahead_of_the_device(
     // the buffers outlive the case's last pick.
     let passed = unsafe { held.submit_write(token(1), units(9, 1), one) };
     assert_eq!(passed, Ok(()), "a line inside the bound");
+    assert!(!word.is_lost(), "a line inside the bound");
     let two = buffers[1].range(2 * UNIT as u32).unwrap();
     // SAFETY: as above; a refusal ends the obligation at once.
     let refused = unsafe { held.submit_write(token(2), units(10, 2), two) };
     assert_eq!(refused, Err(GONE), "a line past the bound");
+    assert!(word.is_lost(), "a word taken ahead of the refused line");
     assert!(writes.borrow().latched() && held.lost());
     assert_eq!(
         control.accepted(Operation::Write),
@@ -1049,6 +1161,7 @@ fn a_submit_that_unwinds_leaves_the_wrapper_usable_until_its_token_is_submitted_
     assert!(unwound.is_err());
     let memory = buffers[1].range(UNIT as u32).unwrap();
     let mut out = Vec::with_capacity(4);
+    let word = held.loss_word().expect("the wrapper's word");
     let full = SubmitRefusal {
         reason: RefusalReason::QueueFull,
         code: Some(7),
@@ -1070,11 +1183,13 @@ fn a_submit_that_unwinds_leaves_the_wrapper_usable_until_its_token_is_submitted_
     assert_eq!(stated(&durable, "completed"), [&json!(1), &json!(3)]);
     assert_eq!(stated(&durable, "refused"), [&json!(2)]);
     assert!(!writes.borrow().latched() && !held.lost());
+    assert!(!word.is_lost(), "ahead of the token's next submit");
     let appended = kept.bytes.borrow().len();
     let taken = control.accepted(Operation::Write);
     // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and a refused submit leaves the buffer with the caller.
     let again = unsafe { held.submit_write(token(1), units(13, 1), memory) };
     assert_eq!(again, Err(GONE), "the token of the write that unwound");
+    assert!(word.is_lost(), "a word taken ahead of that submit");
     assert!(writes.borrow().latched() && held.lost());
     assert_eq!(kept.bytes.borrow().len(), appended, "no line");
     assert_eq!(control.accepted(Operation::Write), taken, "no write");
@@ -1121,8 +1236,13 @@ fn a_line_that_unwinds_latches_the_record_and_loses_no_completion() {
     // SAFETY: as for the first write.
     unsafe { held.submit_write(token(2), units(10, 1), memory) }.unwrap();
     control.tick(64);
+    let word = held.loss_word().expect("the wrapper's word");
     *kept.ahead.borrow_mut() = Some(Box::new(|_| panic!("a sync that unwinds")));
-    assert!(unwinds(&mut held, &mut out));
+    assert!(!word.is_lost() && unwinds(&mut held, &mut out));
+    assert!(
+        word.is_lost(),
+        "a word taken ahead of the line that unwound"
+    );
     *kept.ahead.borrow_mut() = None;
     assert!(writes.borrow().latched() && held.lost());
     let appended = kept.bytes.borrow().len();
@@ -1496,8 +1616,8 @@ fn a_record_that_left_its_name_or_its_length_takes_no_further_line() {
         let word = relayed.loss_word().expect("the relay's word");
         assert_eq!(
             (relayed.lost(), word.is_lost(), control.gone()),
-            (true, false, false),
-            "cut {cut}: the relay's loss query reads the record's latch, and its word reads the inner driver's alone"
+            (true, true, false),
+            "cut {cut}: the relay's loss query and its word read the record's latch over a healthy device"
         );
         control.set_quiesce(QuiesceMode::Reset);
         assert_eq!(relayed.quiesce(), QuiesceStatus::Stopped);
@@ -1528,8 +1648,9 @@ fn the_wrapper_forwards_the_defaulted_methods_and_the_inner_driver_s_loss() {
     assert!(held.lost() && !writes.borrow().latched());
 }
 
-/// PASS-THROUGH of the loss word: the wrapper hands on the inner driver's own word, so a holder that took it
-/// ahead of a device loss reads the loss with no further call through the wrapper. The relay over the adapter's
+/// PASS-THROUGH of the loss word: the word the wrapper hands out reads the inner driver's own beside the record's
+/// flag, so a holder that took it ahead of a device loss reads the loss with no further call through the wrapper.
+/// The relay over the adapter's
 /// driver therefore holds a word under a recorded tenure, as it does over the plain adapter's driver.
 #[test]
 fn the_wrapper_hands_on_the_inner_driver_s_loss_word() {
@@ -1555,6 +1676,18 @@ fn the_wrapper_hands_on_the_inner_driver_s_loss_word() {
 }
 
 type Simulated<'a> = super::super::cell::sim::Sim<'a>;
+
+/// The wrapper's join takes the one free place of the inner driver's loss word. The driver the gated road hands it
+/// leaves that place free, since its holder is the one that owns its controller alone: a driver of another
+/// holder does not compile here.
+const _: fn() = || {
+    type Handed<'a, 'l> = <Direct as Inside<'a, Spdk<'a, 'l>>>::Inner;
+    type Alone<'l> = SpdkDisk<'l, crate::storage::device::Spdk, Sole>;
+    fn sole<'l>(handed: Handed<'_, 'l>) -> Alone<'l> {
+        handed
+    }
+    let _ = sole;
+};
 
 /// The adapter puts the wrapper inside the cap: the driver it hands out reports the cap, refuses a range past it
 /// ahead of the record, and comes back as the rig's own capped driver.
@@ -3304,11 +3437,15 @@ fn the_read_at_the_hold_that_an_unwind_left_is_never_handed_on_as_the_write_s() 
         if matches!(at, At::Pick | At::Stop) {
             case.control.unwind_after(0, Some(Unwind::Pick));
         }
+        // The driver under the wrapper hands out no word: this one is the record's flag alone.
+        let word = case.held.loss_word().expect("the wrapper's word");
+        assert!(!word.is_lost(), "{at:?}");
         let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
             unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
         }));
         assert!(submitted.is_err(), "{at:?}: the submit unwinds");
+        assert!(word.is_lost(), "{at:?}: a word taken ahead of the read");
         assert!(case.writes.borrow().latched(), "{at:?}");
         if at != At::Stop {
             // The device completes the read, and the caller picks, twice.

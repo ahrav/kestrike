@@ -17,10 +17,13 @@
 //!   An unwind that leaves the read outstanding latches the record before either line.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
-//!   write taken and no write completed that the record lacks. The latch is no part of the inner driver's loss
-//!   word, which the wrapper hands on as it is: a holder of the word meets the latch at its next submit. The
-//!   read and the inner refusal whose own line did not
-//!   sync pass on without it. A line that unwinds latches as one that fails, and so does a line due on a record
+//!   write taken and no write completed that the record lacks. Each loss word the wrapper hands out reads the
+//!   record's flag beside the inner driver's own: the flag is stored where the latch stands for good, and
+//!   never cleared, so a word taken earlier reads either loss with no call of the wrapper between. The latch
+//!   that stands only while a line is appended and synced, or while the read at a hold runs, stores no flag.
+//!   The join takes the word's one free place, so the driver under the wrapper hands out a word with no second
+//!   flag. The read and the inner refusal whose own line did not sync pass on without the latch. A line that
+//!   unwinds latches as one that fails, and so does a line due on a record
 //!   whose name no longer holds its file, alone and at the length its lines left.
 //! - PASS-THROUGH: With no latch, every call but a hold's reaches the inner driver unchanged, and each
 //!   completion is handed on at most once, with the status and in the order the inner driver gave it. What an
@@ -101,6 +104,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
@@ -132,9 +137,9 @@ use crate::storage::recovery::delta::{self, Block, BlockHole, Cause, Record};
 use crate::storage::{
     AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
     CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT,
-    IdentifyRaw, IdentifyRecord, IdentifySnapshot, LossWord, PersistenceProfile, QuiesceStatus,
-    RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
-    TransferLimits,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, LossLatch, LossWord, PersistenceProfile,
+    QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach,
+    SubmitRefusal, TransferLimits,
 };
 
 /// The name of the writes record in the state directory.
@@ -523,6 +528,9 @@ pub(crate) struct Writes {
     /// The number the next attach's line states: the count of the attaches' lines appended so far.
     attaches: u64,
     latched: bool,
+    /// The record's flag in every loss word that a wrapper of the tenure hands out: stored `true`, with
+    /// release ordering, where the latch stands for good, and never cleared.
+    lost: Arc<AtomicBool>,
     limit: usize,
     /// The directory the record was begun in and its header, which name the tenure's trip record, until the
     /// record's one arming takes them.
@@ -537,6 +545,16 @@ pub(crate) struct Writes {
     /// of its driver and where its token is submitted again.
     flying: Vec<(u64, u64, u32)>,
     pointed: bool,
+}
+
+/// Stores the record's flag where it drops. A step that latches the record for its own length holds one, so the
+/// flag stands behind a step that failed or unwound, and a step that ended well forgets it.
+struct Lasting<'f>(&'f AtomicBool);
+
+impl Drop for Lasting<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 /// Whether two device ranges, each a start and a length in bytes, share a byte.
@@ -595,6 +613,7 @@ impl Writes {
             next: 0,
             attaches: 0,
             latched: false,
+            lost: Arc::default(),
             limit: LINE_LIMIT,
             of: None,
             hold: None,
@@ -710,9 +729,16 @@ impl Writes {
         self.latched
     }
 
+    /// `latch` latches the record for good.
+    fn latch(&mut self) {
+        self.latched = true;
+        self.lost.store(true, Ordering::Release);
+    }
+
     /// `line` appends `value` as one line and syncs it. It returns `false`, and latches, where the record is
     /// latched or the append or the sync fails. The latch stands while the journal runs, so an append or a sync
-    /// that unwinds leaves the record latched. A line longer than the record's bound is not appended: the
+    /// that unwinds leaves the record latched, and the record's flag is stored where the line does not return
+    /// `true`. A line longer than the record's bound is not appended: the
     /// record's reader refuses a record from such a line on, so the record latches with its reason told, ahead
     /// of the command the line would state, and stays readable up to its last line.
     #[must_use = "a write or a write's completion passes on only behind its synced line"]
@@ -721,6 +747,7 @@ impl Writes {
             return false;
         }
         self.latched = true;
+        let lasting = Lasting(&self.lost);
         let line = format!("{value}\n");
         if line.len() - 1 > self.limit {
             let (len, limit) = (line.len() - 1, self.limit);
@@ -731,6 +758,9 @@ impl Writes {
         }
         let synced = (self.journal.append(line.as_bytes())).and_then(|()| self.journal.sync());
         self.latched = synced.is_err();
+        if !self.latched {
+            std::mem::forget(lasting);
+        }
         !self.latched
     }
 }
@@ -2061,7 +2091,12 @@ impl<D: Disk> HoldAt<D> {
         // slice ends at the copy, before the inner driver receives the range.
         let saved = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) }.to_vec();
         let new: Vec<String> = saved.chunks(PIECE).map(sha256_of).collect();
-        self.writes.borrow_mut().latched = true;
+        let flag = {
+            let mut writes = self.writes.borrow_mut();
+            writes.latched = true;
+            Arc::clone(&writes.lost)
+        };
+        let lasting = Lasting(&flag);
         // The wrapper keeps the write's bytes beside the read's token: an unwind out of the read leaves
         // both, and the bytes go back once that read has ended ([`HoldAt::restored`]).
         self.probe = Some(Probe {
@@ -2072,6 +2107,7 @@ impl<D: Disk> HoldAt<D> {
         let kept = hold.of.instant.keeps();
         // SAFETY: The caller's preconditions for `token`, `device` and `memory` are those of the read.
         let stood = unsafe { self.stood(token, device, memory, kept, &*hold.turn) };
+        std::mem::forget(lasting);
         self.writes.borrow_mut().latched = false;
         // SAFETY: The read above has ended, by its refusal or its picked completion, so no driver holds
         // the buffer, whose bytes are mapped and the caller's alone for this call. The write's bytes
@@ -2231,7 +2267,7 @@ impl<D: Disk> HoldAt<D> {
             if !writes.line(&line) {
                 return;
             }
-            writes.latched = true;
+            writes.latch();
             if !marked(&hold.dir, &trip.of) {
                 return;
             }
@@ -2392,7 +2428,7 @@ impl<D: Disk> HoldAt<D> {
                     "{WRITES}: a token is submitted again over a write whose submit unwound; the record \
                      latches"
                 ));
-                writes.latched = true;
+                writes.latch();
             }
         }
         self.forget(|passed| passed.token == token);
@@ -2661,10 +2697,15 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         self.disk.lost() || self.writes.borrow().latched()
     }
 
-    /// The inner driver's word. The record's latch is no part of it: the latch shows in [`Disk::lost`] and
-    /// refuses every later submit ahead of the inner driver.
+    /// The inner driver's word with the record's flag beside it. The flag reads lost once the record is latched for
+    /// good, also behind a word taken ahead of that, and stays clear while a line that then syncs is appended and
+    /// while the read at a hold runs. The join takes the word's one free place ([`LossWord::beside`]), so the
+    /// inner driver's word holds no second flag. An inner driver with no word leaves the record's flag
+    /// alone, beside a latch that nothing sets.
     fn loss_word(&self) -> Option<LossWord> {
-        self.disk.loss_word()
+        let inner = self.disk.loss_word();
+        let inner = inner.unwrap_or_else(|| LossLatch::default().word());
+        Some(inner.beside(Arc::clone(&self.writes.borrow().lost)))
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

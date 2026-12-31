@@ -1087,8 +1087,12 @@ So does a line due on a record whose name no longer holds its file, alone and at
 wrapper reads the name once ahead of each append, so a record moved, unlinked or resized behind a line takes no
 further line. So does an unwind out of the wait for the read at the hold, as at a lost driver, with no line of its
 own. The wrapper then refuses every later command ahead of the device, hands the cache no write's
-completion and answers the driver's loss query as lost (the driver's loss word, which other threads read, is
-the inner driver's own and does not carry the latch), and the tenure does not count as served: the owner ends 1. The read and
+completion and answers the driver's loss query as lost. Each loss word of the driver, which other threads
+read, then reads lost as well, also one taken ahead of the latch: a word reads the inner driver's loss and a
+flag of the record's, which is stored where the latch stands for good. The word stays clear while a line that
+then syncs is appended and while the read at a hold runs. The flag takes the word's one free place, which the
+gated owner's driver, alone on its controller, leaves free. The tenure does not count as served: the owner
+ends 1. The read and
 the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
 open waits on, as the activation write's, the owner's table keeps that command, and the driver ends contained
 with an unproven stop.
