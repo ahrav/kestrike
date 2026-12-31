@@ -1849,6 +1849,13 @@ pub(super) struct FakeKernel {
     /// each other device a route here names.
     pub(super) routes6: RefCell<Vec<fake_routes::Route>>,
     pub(super) rules6: RefCell<Vec<fake_routes::Rule>>,
+    /// The link of each device whose address listing a case scripted
+    /// through [`fake_links::script_addresses`], by the device's name. A
+    /// host shows a device's names alike in each listing of it, so the
+    /// link listing of a capture's program of the links and the IPv4
+    /// rules shows such a device as its address listing does
+    /// ([`links4`](Self::links4)).
+    pub(super) addressed: RefCell<HashMap<String, fake_links::Link>>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1943,6 +1950,45 @@ impl FakeKernel {
         }
     }
 
+    /// The links a capture's program of the links and the IPv4 rules
+    /// lists: the host's links as its IPv6 program lists them
+    /// ([`links6`](Self::links6)), each device whose address listing a
+    /// case scripted through [`fake_links::script_addresses`] as that
+    /// listing shows it, at its place among the others or behind them
+    /// where the host held no device of that name. No link stands for a
+    /// name an IPv4 rule selects by: a name that no device of the host
+    /// holds is held by no link, as on a host whose device lost it.
+    fn links4(&self) -> Vec<fake_links::Link> {
+        let mut links = self.links6();
+        for (name, scripted) in self.addressed.borrow().iter() {
+            match links.iter_mut().find(|link| link.name == *name) {
+                Some(link) => *link = scripted.clone(),
+                None => links.push(scripted.clone()),
+            }
+        }
+        links.sort_by_key(|link| link.index);
+        links
+    }
+
+    /// What the fixture's own tables print for `line`, one of the two
+    /// listings of a capture's program of the links and the IPv4 rules
+    /// ([`fake_routes::READ4`]): its links, and its IPv4 rules, which are
+    /// the rules of the printed listing a case scripted, or of the
+    /// fixture's own, in the tool's JSON ([`fake_routes::rules4_json`]):
+    /// the kernel holds one table of rules and the tool prints it in two
+    /// forms. `None` for another line.
+    pub(super) fn listed4(&self, line: &str) -> Option<String> {
+        match fake_routes::READ4.iter().position(|read| *read == line)? {
+            0 => Some(fake_links::json_numeric(&self.links4())),
+            _ => {
+                let outputs = self.outputs.borrow();
+                let printed = outputs.get(fake_routes::RULES4_PRINTED);
+                let printed = printed.and_then(Option::as_deref).unwrap_or_default();
+                Some(fake_routes::rules4_json(printed))
+            }
+        }
+    }
+
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
             (
@@ -2014,6 +2060,7 @@ impl FakeKernel {
             at_finish: Cell::new(false),
             routes6: RefCell::new(vec![fake_routes::Route::local("::1", "lo")]),
             rules6: RefCell::new(fake_routes::host_rules()),
+            addressed: RefCell::new(HashMap::new()),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -2255,8 +2302,13 @@ impl FakeKernel {
                     stdout.push_str(&fake_links::json(&self.links()));
                 }
                 // The three listings of a capture's IPv6 program that no case scripted show the
-                // fixture's own links, IPv6 routes and IPv6 rules.
-                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
+                // fixture's own links, IPv6 routes and IPv6 rules, and the two of its program of
+                // the links and the IPv4 rules the fixture's links and the rules of its printed
+                // IPv4 rule listing.
+                None => {
+                    let listed = self.listed6(&line).or_else(|| self.listed4(&line));
+                    stdout.push_str(&listed.unwrap_or_default());
+                }
             }
             if let Some(phase) = stopped {
                 self.restore_network(&line);

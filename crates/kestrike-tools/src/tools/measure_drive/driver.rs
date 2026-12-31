@@ -36,7 +36,9 @@
 //! gives one: the driver's own count of its calls of [`Client::poll`] where the answer states
 //! the driver's thread, and the count of the client's runtime where it states a thread of that
 //! runtime and the runtime gives a count. A line holds no such count where the answer states
-//! neither thread or the runtime gives none.
+//! neither thread or the runtime gives none. Behind the count a line states the two times of
+//! a runtime's thread that the answer gives, its CPU time and, on a closing line, its longest
+//! turn; the driver reads no clock for either.
 //! The read-back writes those two lines and no row between them. For the saturation alone the
 //! driver also asks the client for a reading of the volume's statistics page at each bound:
 //! the open ahead of the ask of the counters that stands ahead of the begin, and the close
@@ -462,7 +464,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// counters are asked directly ahead of the reading of the begin and directly behind the
     /// reading of the end, of a phase that stops as well, so neither call stands inside the
     /// span; the opening line holds the first answer and the closing line the second, each
-    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it. The
+    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it, and
+    /// with the readings of the polling thread that the answer holds: its CPU time on both
+    /// lines and its longest turn on the closing line. The
     /// saturation's two readings of the volume's page are asked outside those two calls, as
     /// [`Run::page`] asks them: the open's lines stand directly ahead of the opening line and
     /// the close's directly behind the closing line, and a phase that stopped is asked no
@@ -526,12 +530,14 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// bound of `counters`: the run's own count of its calls of [`Client::poll`] where the
     /// client states the driver's thread, the count of the client's runtime where it states a
     /// thread of that runtime, which is `None` where the runtime gives none, and `None` where
-    /// the client states neither thread.
+    /// the client states neither thread. The driver counts turns and reads no thread's clock:
+    /// the CPU time and the longest turn of a runtime's thread stand in the client's answer
+    /// and reach the line from there.
     fn poll_turns(&self, counters: &Counters) -> Option<u64> {
         match counters.poll {
             Poll::Unstated => None,
             Poll::Driver => Some(self.turns),
-            Poll::Runtime(turns) => turns,
+            Poll::Runtime(readings) => readings.turns,
         }
     }
 

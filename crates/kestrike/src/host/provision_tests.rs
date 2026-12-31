@@ -2911,12 +2911,6 @@ fn drive(volume: &str) -> NvmeBinding {
     }
 }
 
-/// Whether a provision or a reset ended at a lock that is held.
-fn held<T>(ended: &Result<T, String>) -> bool {
-    let refused = ended.as_ref().err();
-    refused.is_some_and(|line| line.contains("the state directory's lock is held"))
-}
-
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
@@ -3550,8 +3544,9 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
 }
 
 /// A reset over the root of two owners removes the local records of the root and of each `owner.<k>` and keeps every
-/// identity. One whose lock of an owner is held names that owner and removes nothing. Rejects a reset that empties the
-/// store alone, behind which each owner's record names a tenure of the ended cycle.
+/// identity. One that meets an owner's lock held names the first such owner in the owners' order and removes nothing.
+/// Rejects a reset that empties the store alone, behind which each owner's record names a tenure of the ended cycle,
+/// and one that names the last owner whichever lock is held.
 #[test]
 fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing() {
     let rig = Rig::shared(2);
@@ -3569,20 +3564,41 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
     }
     let before = rig.all();
     let holder = rig.free("owner.1");
-    let dir = rig.state.path("owner.1");
-    let refused = format!(
-        "owner 1 in {}: the state directory's lock is held; nothing is removed",
-        dir.display()
-    );
+    let refused = |owner: usize| {
+        let dir = rig.state.path(&format!("owner.{owner}"));
+        let dir = dir.display();
+        format!("owner {owner} in {dir}: the state directory's lock is held; nothing is removed")
+    };
     let reset = || rig.provision().0.reset(&mut rig.free(""));
-    // A child that another case forks can still hold a copy of owner 0's lock, which the provision above took.
-    let ended = once_free(reset, |ended| {
-        held(ended) && ended.as_ref().err() != Some(&refused)
-    });
-    assert_eq!(ended, Err(refused));
+    // Each reset of the case is asked once, where the module's takes ask again while a lock reads as held: a reset
+    // that named another owner's lock, or refused with no lock held, at one ask and gave the expected answer at the
+    // next would pass a case that asked it again. So the case itself sees to the locks a reset is to find free. The
+    // provision above took owner 0's lock and closed it, and a child that another case of this process forked
+    // meanwhile holds a copy of that open file, and the lock with it, until its exec. Ahead of a reset the case
+    // asks for such a lock on an open file of its own until the lock is free, for `once_free`'s ten seconds at the
+    // most, and ends its take by an unlock, which frees the lock in every copy of that file, where a close would
+    // leave it held by a child forked during the take. A membership of the fixture's `LIVE` would keep off only a
+    // child that starts through `spawn_quiet`; the wait holds for a child of any start.
+    let taken = |owner: usize| {
+        let lock = fs::File::open(rig.owner(owner, "bind.lock")).unwrap();
+        let asked = once_free(|| lock.try_lock().map_err(io::Error::from), would_block);
+        asked.expect("an owner's lock, once no copy of an earlier open file holds it");
+        lock
+    };
+    let first = taken(0);
+    // Both owners' locks are held, owner 0's by the case's own file: the reset names the first it asks for.
+    assert_eq!(reset(), Err(refused(0)));
+    assert_eq!(rig.all(), before);
+    first.unlock().unwrap();
+    assert_eq!(reset(), Err(refused(1)));
     assert_eq!(rig.all(), before);
     drop(holder);
-    assert_eq!(once_free(reset, held), Ok(records.len()));
+    // The reset that named owner 1 took and closed owner 0's lock, and the holder's file is closed: a copy may hold
+    // either lock.
+    for owner in 0..2 {
+        taken(owner).unlock().unwrap();
+    }
+    assert_eq!(reset(), Ok(records.len()));
     fs::remove_dir(rig.state.path("soak-store")).unwrap();
     assert_eq!(rig.all(), identities);
 }
