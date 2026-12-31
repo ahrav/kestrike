@@ -334,6 +334,30 @@ fn worded_limits(exercise: &Exercise) -> StatedLimits {
     }
 }
 
+/// The limits that the first host states for the second are those of the storage that an owner of the same words builds,
+/// also for a workload whose PUT width passes the sizing's floor.
+#[test]
+fn the_limits_stated_for_the_second_host_are_those_of_an_owner_of_the_same_words() {
+    let cycle = Cycle::new();
+    let text = std::fs::read_to_string(&cycle.exercise.workload).unwrap();
+    let mut seen = Vec::new();
+    for width in [2, 8] {
+        let workload = cycle.dir().with_file_name(format!("workload-{width}.json"));
+        let stating = format!("\"concurrency\": {width},");
+        let text = text.replace("\"concurrency\": 2,", &stating);
+        assert!(text.contains(&stating));
+        std::fs::write(&workload, text).unwrap();
+        let exercise = Exercise {
+            workload,
+            ..cycle.exercise.clone()
+        };
+        let own = worded_limits(&exercise);
+        assert_eq!(limits::stated(&exercise), Ok(own), "{width}");
+        seen.push(own);
+    }
+    assert_ne!(seen[0], seen[1], "the width counts");
+}
+
 /// P-PH-1 and P-PH-2, with the requests of both hosts' stores on their owners' threads and on lanes of their own. The
 /// former drains, withdraws and ends clean by its own transfer. `handoff` returns behind that end with the unit gone, and
 /// its boundary is the last row that the ledger held ahead of the ask: a second writer was refused the ledger meanwhile.
@@ -389,8 +413,6 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         // sizes from its words, where the case hands its owners a shape of their own.
         let sized = acts_tests::limits(&former.cycle);
         assert_eq!(enrolled(&former.cycle.setup.lock), Some(sized));
-        let stated = limits::stated(&former.cycle.exercise);
-        assert_eq!(stated, Ok(worded_limits(&former.cycle.exercise)));
         // The owner's record and the shard record stay as the landing left them: the end record alone decides. An owner
         // that is gone finishes no pending end and writes none.
         let base = former.cycle.base();
