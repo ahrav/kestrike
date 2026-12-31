@@ -166,8 +166,9 @@
   Before judging service or nonservice, identify the deciding report by writer host, boot and sequence. For its
   host verdict on a nonretired host with usable instance evidence and a stamped advance, the loop compares time
   since the last such stamp at intake with its fresh window (`report_period_us` times `fresh_periods`).
-  That window is not a census limit on time since seal or sampling: step 5 of the serving check says what bounds
-  that time, and that this tree specifies neither the age nor the read. The shared stops for an
+  That window is not a census limit on time since seal or sampling. For each entry judged a bound has to cover
+  the time from its sample to the decision, and a bound from the seal alone does not: a seal can carry an older
+  sample. This tree specifies neither that age nor a read of it: the shared stops for an
   unknown threshold and viewer apply. Record what was read. With those prerequisites supplied, if recency is
   unverified for that report or any entry judged, keep a required check pending. If still pending at the bound,
   it closes as pending without a pass or RB-blocker. A pass is a matched snapshot, not a guarantee that ownership

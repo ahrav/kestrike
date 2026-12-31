@@ -169,7 +169,7 @@
    "words": ["reading-a-host-report", "the-serving-check"]},
   {"case": "a_committed_package_whose_runbooks_use_a_blocked_read_names_the_read_tools",
    "hand": "read tools",
-   "words": "what the operator's read tools need where its runbooks' steps use them, as the runbook README names them: the file that holds a host's report, which `kestrike-reconciler report` shows, and the site's sudo rule for each command line of `kestrike-reconciler report` and of `kestrike-reconciler sealed`, which shows the sealed status"},
+   "words": "what the operator's read tools need where its runbooks' steps use them, as the runbook README names them: the file that holds a host's report, which `kestrike-reconciler report` shows, the age that the serving check admits for a report with a read that bounds it, and the site's sudo rule for each command line of `kestrike-reconciler report` and of `kestrike-reconciler sealed`, which shows the sealed status"},
   {"case": "a_committed_package_whose_runbooks_use_a_blocked_read_names_the_read_tools",
    "hand": "exempt",
    "words": ["GD-7"]},
