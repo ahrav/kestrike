@@ -487,8 +487,8 @@ uses the place again, on the ground that the table above states for its road.
 The repository records four open items on these rows. Of the
 three premises, `quint/README.md` says that "The model states these premises and establishes none of them". Of
 the tests that witness the model's outcomes it says that no
-"test with a takeover preempt establishes or relies on END", and names one exception, the deposed-commands
-history, whose script ends the one write its deposed tenure holds
+"test with a takeover preempt establishes or relies on END", and names two exceptions, the deposed-commands
+history and the cut-owner history, whose script ends the one write the deposed tenure of each holds
 ("ends it, which supplies END-foreign there and establishes nothing"). The readiness
 gate `end-contract` of `verification/readiness/failover.json` reads `lifted` false; among its conditions, it
 lifts when "retention across host loss stops resting on an unverified provider premise".
