@@ -52,9 +52,9 @@ write runs these steps in the checkout the tool is started for:
      of step 5. The six sets hold equal rows. It starts the owner's output once, with
      format-set, and requires the refusal of a default build: status 2 and an empty standard
      output.
-  8. It writes the record's text to a new file, DIRECTORY/build-record.writing, links that
-     file at DIRECTORY/build-record, a name at which no entry may stand, removes the first
-     name and prints
+  8. It writes the record's text to a new file, DIRECTORY/build-record.writing, syncs that
+     file, links it at DIRECTORY/build-record, a name at which no entry may stand, removes
+     the first name, syncs DIRECTORY and prints
        build-record-sha256=DIGEST path=DIRECTORY/build-record
 
 The record's lines, each ended by a line feed:

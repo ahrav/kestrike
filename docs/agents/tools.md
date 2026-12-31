@@ -6390,8 +6390,9 @@ is refused the run prints a line that opens with `refused:` for each cause, writ
 that Git gives for it, status 1 and no output of `git rev-parse --verify --quiet HEAD`; every other end
 of that read without a commit's name, over a `.git` that is no repository as by a signal, is Git's
 failure and ends the run at exit 2 with Git's status. The record's text is written to a new file of
-the name `build-record.writing` in the directory, which is linked at `build-record` and then removed,
-so the record's name stands only behind a whole write; the help states what a failed write can leave.
+the name `build-record.writing` in the directory, which is synced, linked at `build-record` and then
+removed, and the directory is synced behind the removal, so the record's name stands only behind a
+whole write; the help states what a failed write can leave.
 No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name and
 from the lines of the screen of a shaped build, which name the variables and the entries of Cargo's
 configuration that it refuses.
