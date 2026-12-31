@@ -662,6 +662,64 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
     });
 }
 
+/// The interrupted start's open record is lost behind a kill at a held Publish, and every other record of it stands. A
+/// check that looks for the interruption by the open records alone finds none, and would hand on the standing verdict,
+/// also where the recovery serves the key whose removal the owner's record states as persisted.
+#[test]
+fn lost_open_record_of_a_held_publish() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::lost_open_record_of_a_held_publish";
+    crate::exact_child::run(id, CHILD, || {
+        let given = Given {
+            leaves: true,
+            ..given(Stage::PublishSubmitted)
+        };
+        let cycle = Cycle::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let sent = KEYS as usize - 1;
+        let acts: Vec<Act> = cycle.acts.steps().skip(sent).take(2).collect();
+        let [last, gone] = [acts[0], acts[1]].map(|act| (act.op, act.key, act.version));
+        let armed = (1, &given, true);
+        run(&cycle, (&mut rig, &mut doubled), armed, |client| {
+            client.fill(&given);
+            client.hold();
+            let mut remote = client.remote();
+            client.sent(&mut remote, last).unwrap();
+            std::thread::scope(|threads| {
+                let ends = threads.spawn(|| client.sent(&mut remote, gone).unwrap());
+                client.asks_until("the persisted removal", |pass| {
+                    pass.removal.is_some_and(|removal| removal.persisted)
+                });
+                assert_eq!(ends.join().unwrap().replied, Replied::Error);
+            });
+            client.kill.store(true, Ordering::Release);
+        });
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let (plain, exercise) = (Given::default(), &cycle.exercise);
+        let next = (2, &plain, false);
+        let (second, ()) = run(&cycle, (&mut rig, &mut doubled), next, |client| {
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+            assert_eq!(reused, 0);
+            let dir = &exercise.base.state;
+            std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+            for served in [false, true] {
+                if served {
+                    let again = (Op::Fill, gone.1, gone.2);
+                    client.sent(&mut client.remote(), again).unwrap();
+                }
+                assert_eq!(check(exercise), (1, String::new()), "served: {served}");
+                let report = state::read(dir, &record_name("check", 2)).unwrap().unwrap();
+                let why = "the pass of start 1 left a mark, and cell-open.1 does not stand";
+                assert!(report.contains(why), "served: {served}: {report}");
+            }
+        });
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        stops_clean(&second);
+    });
+}
+
 #[test]
 fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_pass_without_its_word_is_refused()
  {
