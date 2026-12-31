@@ -605,20 +605,28 @@ fn replays(
 const PLAYS: usize = 5;
 
 /// `starved` returns the refusal of a restart whose last due gets had not begun at its end. The replay refuses it, since it
-/// measures no device then, and here it says that the host gave the peer no processor in time. The gets that began are the
-/// tape's first ones in their order, and [`replays`] fails the case where they are not: a row that the peer left out ahead
-/// of a later one is no want of a processor.
+/// measures no device then, and one cause of it here is a host that gave the peer no processor in time. It returns none where
+/// the run shows another fault beside that one: a warm life that was cut, as by a peer that panics while it stops, no get
+/// that began, or a count in the refusal that is not that of the tape's gets which were due 300 ms or more ahead of the end
+/// and did not begin. The gets that began are the tape's first ones in their order, and [`replays`] fails the case where
+/// they are not: a row that the peer left out ahead of a later one is no want of a processor.
 fn starved(read: &Played, tape: &Tape) -> Option<String> {
     let failed = read.records.last()?["failed"].as_str()?;
+    if read.records.get(1)?["cut"] != Value::Null {
+        return None;
+    }
     let end = SPAN_S * SECOND_NS;
     let words = format!(" rows that were due well ahead of its end at {end} ns had not begun");
     let late = failed.strip_prefix("restart: ")?.strip_suffix(&words)?;
-    late.parse::<u64>().ok()?;
+    let late: usize = late.parse().ok()?;
     let (opening, rows) = taken(read.samples.as_ref()?.text(), "restart");
     let planned = (RATE * SPAN_S) as usize;
     let command = opening["command_us"].as_u64().unwrap();
-    replays(tape, &rows, (command, planned, planned));
-    Some(failed.to_owned())
+    let (began, _) = replays(tape, &rows, (command, planned, planned));
+    let unsent = tape.open()[began..planned].iter();
+    let due = unsent.filter(|row| row.offset_us.unwrap() * 1_000 + end / 10 <= end);
+    let overdue = due.count();
+    (began > 0 && late > 0 && late == overdue).then(|| failed.to_owned())
 }
 
 fn plays_whole(kind: DeviceKind) {
