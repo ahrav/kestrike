@@ -2438,8 +2438,12 @@ Prepare the host once, as root unless a step says otherwise:
    clean. Then compare its patch set with the install's, and build
    `campaign` and the instrumented archive.
 
-   Before each archive build, this step's and each one that follows
-   `verified`, run the comparison below, with the commit id kept in step 2
+   When following [the verified branch](ci.md#the-verified-branch),
+   fetch the commit, check its gate record against the publication log
+   and pin the checked commit before building. A missing or mismatched
+   record stops the update. Use that commit for both builds.
+
+   Before each archive build, run the comparison below, with the commit id kept in step 2
    in place of `BUILT`. Exit status 0 means that the checked-out
    revision holds the install's patches. On exit status 1, or where the
    host holds no commit id for its install, build and install the native
@@ -2613,7 +2617,9 @@ step 3's comparison in the clean checkout of the new revision. On exit
 status 1, or where the host holds no commit id for its install, build
 and install the native SPDK again with that checkout's patches; any
 other exit status but 0 stops the build, as step 3 states.
-To follow `verified`, stop the unit, build a new archive at a new path and
+To follow [the verified branch](ci.md#the-verified-branch), first check
+and pin its commit as in step 3. Leave the running unit alone if that
+check fails. Then stop the unit, build a new archive at a new path and
 reinstall `campaign` from the same checkout, rename `/data/fuzz/archive`
 to a path named for its build digest and put the new one in its place.
 Compare the installed unit with that revision's
