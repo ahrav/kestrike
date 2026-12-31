@@ -1017,6 +1017,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(backing),
         backing / huge
     ));
+    let fullest = most_keys(64 * GIB, 1_024);
+    let [below, first, middle, last] = [327_615, 327_616, 581_568, fullest].map(|keys| {
+        let plan = new_plan(&configured(64 * GIB, keys, 1_024, ENGINE_BYTES).unwrap());
+        let arena = plan.dataplane().arena.validate();
+        arena.expect("the arena validates").backing_len() as u64 / huge
+    });
+    assert_eq!((below, last), (backing / huge, backing / huge));
+    page.states(&format!(
+        "On a volume of 64 GiB with objects of 1,024 bytes the arena takes {first} pages from 327,616 keys on, up to \
+         {middle} where the owner holds more small puts, and {last} again at the most keys.",
+    ));
     page.states(&format!(
         "The {} pages are the arena's alone.",
         backing / huge
@@ -4557,10 +4568,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         max * (example_backing / huge)
     ));
     let rated = Sizing::of(64 * GIB, example_keys, 20_000, ENGINE_BYTES, RATES);
+    let rated_config = Config {
+        volume_iops: RATES.map(|(operations, _)| operations),
+        volume_bytes_per_sec: RATES.map(|(_, bytes)| bytes),
+        ..configured(64 * GIB, example_keys, 20_000, ENGINE_BYTES).unwrap()
+    };
+    let rated_plan = new_plan(&rated_config);
+    let rated_arena = rated_plan.dataplane().arena.validate();
+    let rated_backing = rated_arena.expect("the arena validates").backing_len() as u64;
     page.states(&format!(
         "Where the owners' files state 64,000 operations and 4,000,000,000 bytes a second, the {max} roles take \
-         about {} MB of memory",
-        grouped(max * rated.expect("the rated sizing plans").budgets / 1_000_000)
+         about {} MB of memory and {} hugepages",
+        grouped(max * rated.expect("the rated sizing plans").budgets / 1_000_000),
+        max * (rated_backing / huge)
     ));
     page.states("An owner's coverage stands beside both: at most 208 bytes for each entry of its shard's pages");
     page.states(&format!(
@@ -4816,7 +4836,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let charged = |kind, earlier| on_aarch64(local(million, kind, earlier).allowance()) as u64;
     page.states(&format!(
         "The longer region adds {} bytes to the prefix, and a warm start is charged for what the records of a \
-         full region can leave standing: for an owner of {} keys of 1,024 bytes on 64 GiB a start asks {} bytes \
+         full region can leave standing: for an owner of {} keys of 1,024 bytes on 64 GiB a start's allowance is {} bytes \
          at the most on `hdd` over {} blocks where {} take {}, and on `nvme` over {} blocks {} where they take {}.",
         grouped(prefix(false) - prefix(true)),
         grouped(million),
