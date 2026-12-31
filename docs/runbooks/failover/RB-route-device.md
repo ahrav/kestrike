@@ -251,8 +251,8 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   number at which it stops, for the commands
   that the device failed; and payloads verified for named keys, which only a complete read of those keys gives, with
   bytes equal to those known for them.
-  `read-failed` and `write-failed` fire on a rise of their count, which stops at 4,294,967,294 and shows no rise there.
-  Below it a count that stands still
+  `read-failed` and `write-failed` fire on a rise of their count. The count stops at 4,294,967,294 and shows no rise
+  there. Below it a count that stands still
   across two readings of one tenure shows no newly failed command, not a healed device, and the first reading of
   a tenure follows the rule of `read-defect` above; go to step G2.
   `holds-refused` reads its count's level. It fires once for a tenure (`entries.tenure`), on the first report
