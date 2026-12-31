@@ -34,6 +34,8 @@ use crate::storage::{Crc32c, EXTENT_PAYLOAD};
 pub(super) const SEED: u64 = 5;
 /// The longest wait of the owner that a plan gives, in microseconds. The first case below holds the plan's to it.
 pub(super) const WAIT_US: u64 = 30_000_000;
+/// The cut of a list that holds a class which no flight is started under.
+const UNFIT: &str = "client: a class has no body, is under 8 bytes or passes one extent's payload";
 /// The metadata and the body of the workload's four classes.
 const SIZES: [(usize, usize); 4] = [(48, 8192), (48, 15_743), (48, 241_011), (0, 8076)];
 
@@ -312,6 +314,50 @@ fn a_request_that_no_tape_holds_starts_no_flight() {
     });
 }
 
+/// A get names a key and no version, so a class whose bytes do not name the version starts no flight. Of 257 versions of a
+/// key two share the first byte, so with one byte an object the get of the one hits on the bytes of the other. The client
+/// refuses a list that holds such a class, for a get and for a fill, up to seven bytes. It takes eight, as metadata and body
+/// together, and no two of the same 257 versions share those.
+#[test]
+fn a_class_whose_bytes_do_not_name_their_version_starts_no_flight() {
+    let bytes = |version, len| content(SEED, 0, version, len);
+    let firsts = (1..=257).map(|version| (bytes(version, 1), version));
+    let mut seen = BTreeMap::new();
+    let twice = firsts.filter_map(|(first, version)| Some((seen.insert(first, version)?, version)));
+    let (loaded, asked) = twice.last().expect("257 versions and 256 bytes");
+    let one = Class {
+        metadata: 0,
+        body: 1,
+    };
+    let named = Request {
+        version: asked,
+        class: 0,
+        ..request(Op::Get, 0)
+    };
+    let mut other = Handed::of(SEED, named, one);
+    other.take((0, 1), &bytes(loaded, 1));
+    let outcome = fetched(Fetched::Complete, &other);
+    assert_eq!(outcome, Outcome::Hit, "premise: one byte names no version");
+    let words: BTreeSet<_> = (1..=257).map(|version| bytes(version, 8)).collect();
+    assert_eq!(words.len(), 257, "premise: eight bytes do");
+    standing(&mut |client, at, objects| {
+        for (metadata, body, taken) in [(0, 1, 0), (0, 7, 0), (6, 1, 0), (0, 8, 2), (7, 1, 4)] {
+            let classes = [Class { metadata, body }];
+            let objects = Objects {
+                classes: &classes,
+                ..objects
+            };
+            for op in [Op::Get, Op::Fill] {
+                let started = client.start((at, at), Request { op, ..named }, objects);
+                let refused = Err(Cut::new(UNFIT));
+                let expected = if taken > 0 { Ok(()) } else { refused };
+                assert_eq!(started, expected, "{op:?} of {classes:?}");
+            }
+            assert_eq!(client.in_flight(), taken, "{classes:?}");
+        }
+    });
+}
+
 /// Each turn whose poll finds the link failed is a cut that names the link's error, and the flight that stands stays the
 /// client's. Once the link carries again, a turn goes on.
 #[test]
@@ -502,8 +548,7 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
             for classes in &unfit {
                 let refused = Objects { classes, ..objects };
                 let refused = client.start((now, now), request(Op::Get, 0), refused);
-                let why = "client: a class has no body or passes one extent's payload";
-                let why = Err(Cut::new(why));
+                let why = Err(Cut::new(UNFIT));
                 assert_eq!((refused, client.in_flight()), (why, 0));
             }
             for key in (0..32).filter(|key| request(Op::Fill, *key).class == 2) {

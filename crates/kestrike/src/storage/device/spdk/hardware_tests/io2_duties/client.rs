@@ -11,7 +11,9 @@
 //! - EXACT-BYTES: a get ends `Hit` only where it ended complete and the fragments that it handed out are, in order and to
 //!   the last byte, the object that the request names, under that object's split into metadata and body. A get that ended
 //!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended otherwise behind a
-//!   byte that is not the object's.
+//!   byte that is not the object's. A get's request names no version, so the bytes alone tell the named version from
+//!   another one. They do for each object of eight bytes or more: under one seed and one key the pattern's first word is a
+//!   one-to-one function of the version. A class of fewer bytes starts no flight.
 //! - DECIDED: each flight ends once, at the latest in the first turn that opens the owner's longest wait behind the
 //!   flight's own start or later and that no cut ends ahead of it. Each turn whose poll finds the link failed is a cut, and
 //!   so is each turn behind an opening of the session that failed. So is each turn up to the deadline of a request that the
@@ -47,6 +49,8 @@ use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, Po
 pub(super) const PACKET_LEN: u32 = 16_384;
 /// A fill's time to live, about 49.7 days, so no object of a tape expires while the tape plays.
 const TTL_MS: u32 = u32::MAX;
+/// The least bytes of an object: one word of the cell's pattern, which no two versions of a key share.
+const LEAST: usize = size_of::<u64>();
 
 /// The product's client over the client's end of the link.
 type Wire<'m> = Client<'m, LinkEnd<'m>>;
@@ -469,9 +473,9 @@ impl<'m> TapeClient<'m> {
     ///
     /// # Errors
     ///
-    /// The cut names a request of no class, a class among the objects that has no body or passes one extent, an
-    /// invalidation, which no tape holds, or a start whose deadline passes the clock's end. The client then holds no
-    /// flight for the request.
+    /// The cut names a request of no class, a class among the objects that has no body, holds fewer than eight bytes or
+    /// passes one extent, an invalidation, which no tape holds, or a start whose deadline passes the clock's end. The client
+    /// then holds no flight for the request.
     pub(super) fn start(
         &mut self,
         (intended_us, start_us): (u64, u64),
@@ -487,11 +491,14 @@ impl<'m> TapeClient<'m> {
         let Some(&class) = objects.classes.get(class) else {
             return Err(Cut::new(format!("client: key {key} names no class")));
         };
-        // The wire's lengths, a fill's allocation and the source buffers each rest on the bound of one extent, and a sample
-        // states its class's body, which the samples' reader refuses at 0.
-        let unfit = |class: &Class| class.body == 0 || class.staged() as u64 > EXTENT_PAYLOAD;
+        // The wire's lengths, a fill's allocation and the source buffers each rest on the bound of one extent, a sample states
+        // its class's body, which the samples' reader refuses at 0, and a hit rests on bytes that name their version.
+        let unfit = |class: &Class| {
+            class.body == 0 || class.staged() < LEAST || class.staged() as u64 > EXTENT_PAYLOAD
+        };
         if objects.classes.iter().any(unfit) {
-            let why = "client: a class has no body or passes one extent's payload";
+            let why =
+                "client: a class has no body, is under 8 bytes or passes one extent's payload";
             return Err(Cut::new(why));
         }
         let deadline_us = start_us
