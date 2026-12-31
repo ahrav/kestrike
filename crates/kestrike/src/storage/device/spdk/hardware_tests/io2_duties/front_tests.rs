@@ -854,7 +854,8 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
 
 /// Nine gets of the largest class are due at once. The frames in the link show eight of them asked and unanswered
 /// together, and never a ninth, and that the owner has sent a part of each of the eight objects ahead of the first end
-/// that it sends. The ninth starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
+/// that it sends. The eight are the first eight rows of the tape, by their keys, and the one that waits is the ninth. It
+/// starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
 /// time that it shares with them. The load's first eight fills stand at the owner together in the same way, by the owner's
 /// authority for each. The load starts its fills of one fragment last for that, since an owner that takes such a fill ahead
 /// of its READY sends no authority for it. A pressure error, where the owner sends one, fails the case, and all nine gets
@@ -873,6 +874,9 @@ fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sa
         "{samples:?}"
     );
     let (eight, ninth) = samples.split_at(8);
+    let started: BTreeSet<u64> = eight.iter().map(|sample| sample.key).collect();
+    let due = [2, 6, 10, 14, 18, 22, 26, 30];
+    assert_eq!((started, ninth[0].key), (BTreeSet::from(due), 34));
     let first_end = eight.iter().map(|sample| sample.end_us).min().unwrap();
     let last_start = eight.iter().map(|sample| sample.start_us).max().unwrap();
     assert!(last_start < first_end, "the eight did not stand together");
