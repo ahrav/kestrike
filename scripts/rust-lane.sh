@@ -3895,7 +3895,7 @@ case "${1:-}" in
   workspace) workspace ;;
   long-run)
     # The lane records its commit ahead of its first tool, and `qualified` records it again. Behind it the arm
-    # requires both records to name the same, so the Quint steps and the suite ran on one checkout.
+    # requires both records to name the same commit, or none: a run with no record gets no credit.
     commit_record
     QUINT_COMMIT=$LANE_COMMIT
     QUINT_PREFIX=$(quint_prefix)
