@@ -4658,6 +4658,15 @@ fn a_fragment_of_a_longer_body_passes_no_turn_32_us_behind_the_maintenance_stage
     }
 }
 
+/// `turns` turns, each behind the checking threads' answers to all that earlier turns handed them, so the count of turns
+/// holds however late the host runs those threads.
+fn answered_turns(scene: &mut Scene<'_, '_>, turns: u32) {
+    for _ in 0..turns {
+        checked(scene);
+        scene.turns(1);
+    }
+}
+
 /// An owner follows a largest body from its PUT READY to its end and no further, with one checking thread and with
 /// none. A form that lets go of a body only where it asks for its write commands follows it for good on the owner with
 /// none, which asks for them in no turn.
@@ -4672,7 +4681,7 @@ fn an_owner_follows_a_longer_body_no_further_than_its_end() {
                 inject(&mut scene, upload, &object, from..from + 4);
                 scene.turns(1);
             }
-            scene.turns(10);
+            answered_turns(&mut scene, 10);
             assert_eq!(scene.owner.put_report().published, 1, "{threads} threads");
             assert!(!scene.owner.follows_body(), "{threads} threads");
         });
@@ -5166,7 +5175,7 @@ fn a_get_beside_held_fragments_is_read_and_answered_in_the_turns_of_a_get_alone(
             let (small, object) = (payload(1_000, 4617), payload(253_888, 4618));
             let (seed, count) = ready(&mut scene, PEER, request(0, 1), 8, &small);
             fragments(&mut scene, seed, &small, 0..count);
-            scene.turns(8);
+            answered_turns(&mut scene, 8);
             assert!(scene.visible(8), "premise: the object of the hit");
             let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
             scene.turns(4);
