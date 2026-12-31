@@ -677,7 +677,7 @@ fn a_trial_of_sizes() {
 /// Reads of uniformly drawn keys of the last `RESIDENTS` that were laid come between the fills, so the queue's hand meets members that were read since it passed.
 #[test]
 fn a_trial_of_one_cell() {
-    for (units, bytes, hot, round) in (0..12u64).flat_map(|r| [(20_000usize, 100usize, true, r), (26_000, 12_000, false, r), (26_000, 12_000, true, r)]) {
+    for (units, bytes, hot, round) in (100..220u64).flat_map(|r| [(20_000usize, 100usize, true, r), (26_000, 12_000, false, r), (26_000, 12_000, true, r)]) {
         let multiple = 4usize;
         for (every, life) in [(1usize, 40u64)] {
             for reads in [19usize] {
