@@ -3920,7 +3920,7 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// every interrupted start of the cycle, the reuse record of
 /// every recovery of the cycle, the ledger and the standing check's report, and returns the report
 /// `cell-check.<ordinal>` as [`ruled`] returns it, with the `RESULT` object and the `CLOCK` text to
-/// print.
+/// print. Ahead of the choice between the two it asks [`pass_rules::unopened`], whose refusal is one of the history's.
 ///
 /// A hit with other bytes in the reuse record of any recovery of the cycle, as [`changed`] reads those records,
 /// fails the cycle with `check:1`: `judged` takes the standing verdict as a failure of rule 1 then, whatever
@@ -4039,7 +4039,8 @@ pub(super) fn judged(
         }
         None => Ok(all),
     };
-    let interruptions = Interrupted::all(dir, base, (last, &opening))
+    let interruptions = pass_rules::unopened(dir, base, last)
+        .and_then(|()| Interrupted::all(dir, base, (last, &opening)))
         .and_then(|all| all.iter().try_for_each(halved).map(|()| all))
         .and_then(settled);
     let held = Held {

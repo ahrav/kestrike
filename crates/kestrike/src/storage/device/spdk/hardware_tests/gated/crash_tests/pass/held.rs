@@ -229,6 +229,27 @@ fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
     std::fs::remove_file(dir.join(record_name("instant", 1))).unwrap();
     let unrecorded = "start 1 was armed with publish-submitted and its owner left no record";
     assert_eq!(judged(exercise).0, Err(unrecorded.to_owned()));
+    // The open record of start 1 is lost: the lookup of the start behind which start 2 stands then finds none.
+    let taken = |kind: &str| {
+        let name = record_name(kind, 1);
+        let text = state::read(dir, &name).unwrap().unwrap();
+        std::fs::remove_file(dir.join(name)).unwrap();
+        text
+    };
+    placed(true, held);
+    let open = taken("open");
+    let unopened = "the pass of start 1 left a mark, and cell-open.1 does not stand";
+    assert_eq!(judged(exercise).0, Err(unopened.to_owned()), "{answer}");
+    let armed = taken("armed");
+    assert_eq!(
+        judged(exercise).0,
+        Err(unopened.to_owned()),
+        "a record alone"
+    );
+    taken("instant");
+    publish("armed", 1, &armed);
+    assert_eq!(judged(exercise).0, Err(unopened.to_owned()), "a word alone");
+    publish("open", 1, &open);
     placed(true, held);
     let ahead = passing(stands).ahead.unwrap();
     let load = |checkpoint: Named| {

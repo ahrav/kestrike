@@ -4,7 +4,8 @@
 //! Invariants:
 //!
 //! - SHOWN-OR-NO-RESULT: a cycle whose owner's record does not show the pass at the armed stage is no result
-//!   ([`unshown`]). An answer to an ask shows it as the hold's own record does ([`super::pass::Passing`]).
+//!   ([`unshown`]). An answer to an ask shows it as the hold's own record does ([`super::pass::Passing`]). A cycle in
+//!   which a mark of a pass stands and its start's open record does not is none either ([`unopened`]).
 //! - CHECKPOINT-NAMED: a judged start opened warm over the checkpoint that the record names for the instant, else the
 //!   cycle fails with `check:checkpoint`. That is the published one at `publish-committed` and the one ahead of the
 //!   pass at each other instant.
@@ -14,14 +15,18 @@
 //!   miss. The standing check judges the bytes of each hit and every invalidation that has a row.
 //! - STANDING-FIRST: a verdict that fails with `check:1` or `check:2`, and one that is already no result, stay.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
+use super::super::cell::exercise::{ordinals, record_name};
+use super::super::cell::inputs::Base;
 use super::super::cell::ledger::Ledger;
 use super::super::cell::ops::Op;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
 use super::crash::{Interrupted, stood};
-use super::instants::Record;
+use super::instants::{Armed, Record};
 use super::pass::{Named, Removal, Stage};
 
 /// Why the record of start `start`, which was armed at `stage`, does not show its pass there.
@@ -40,6 +45,36 @@ pub(super) fn unanswered(record: Option<&Record>, ledger: &Ledger) -> Option<Rem
     let mut rows = ledger.lines.iter();
     let answered = rows.any(|line| (line.op, line.key, line.version) == act);
     (!answered).then_some(removal)
+}
+
+/// `unopened` refuses a cycle that lost the open record of a start below `last` whose pass left a mark: its armed record
+/// names an instant of the pass, or its owner's record states one. The lookup of the start that `last` stands behind
+/// reads the open records alone, so it passes such a start over, and no rule here would be asked for its pass. The
+/// marks are listed ahead of the open records, each of which stands ahead of the pass that it opened.
+///
+/// # Errors
+///
+/// The text of that refusal, the failure of a listing and the refusal of a mark that it reads.
+pub(super) fn unopened(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
+    let listed = |kind: &str| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    let mut marked = listed("armed")?;
+    marked.extend(listed("instant")?);
+    let opens = listed("open")?;
+    marked.retain(|start| *start < last && !opens.contains(start));
+    for start in marked {
+        let armed = Armed::read(dir, base, start)?;
+        let record = Record::read(dir, base, start)?;
+        let word = armed.is_some_and(|armed| armed.instant.pass().is_some());
+        if word || record.is_some_and(|record| record.pass.is_some()) {
+            return Err(format!(
+                "the pass of start {start} left a mark, and {} does not stand",
+                record_name("open", start)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What the judged start shows of its recovery: its open, and the checkpoint that its warm load was given.
