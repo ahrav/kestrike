@@ -408,7 +408,8 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ),
                     (runner, kept),
                 ],
-                "the job's condition admits pull requests into the default branch alone",
+                "the job's condition holds the clause that compares the base branch's name with the default \
+                 branch's",
             ),
             (
                 &[(ADD_DIR, "            --add-dir ${{ secrets['ADMIN'] }}\n")],
@@ -897,9 +898,10 @@ fn a_list_of_changed_rust_files_that_follows_the_heads_settings_or_keeps_every_m
     );
 }
 
-/// The prompt's sentence on the list and the stat, each sentence of its anchor rule and its list of
-/// the restored paths are held word for word, and the list's case holds the action's pin beside the
-/// list, since the list is a copy of the action's own at that commit.
+/// The rows change one place of the prompt's sentence on the list and the stat, four of its anchor
+/// rule, one of its list of the restored paths, and the action's pin, which the list's case holds beside
+/// the list, since the list is a copy of the action's own at that commit. The prompt's digest holds
+/// every line of the prompt.
 #[test]
 fn a_changed_sentence_on_the_list_or_the_anchors_or_a_moved_pin_of_the_action_is_refused() {
     refuses(

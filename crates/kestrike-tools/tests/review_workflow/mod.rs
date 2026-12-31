@@ -373,8 +373,9 @@ fn unlocked(workflow: &Workflow) {
     assert!(!job.contains("self-hosted"));
 }
 
-/// The trigger runs the base branch's copy of the workflow, the job runs for pull requests into the
-/// default branch, and the token is a secret of an environment that admits the default branch.
+/// A run of the trigger reads the workflow as the default branch holds it, the job runs for pull requests
+/// into the default branch, and the token is a secret of an environment that admits a job whose ref is
+/// the branch `main`.
 #[test]
 fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workflow() {
     token_reach(&Workflow::read());
@@ -395,7 +396,8 @@ fn token_reach(workflow: &Workflow) {
         workflow.condition().contains(
             "github.event.pull_request.base.ref == github.event.repository.default_branch"
         ),
-        "the job's condition admits pull requests into the default branch alone"
+        "the job's condition holds the clause that compares the base branch's name with the default \
+         branch's"
     );
     let inputs = workflow.action_inputs();
     let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
