@@ -3321,7 +3321,9 @@ pub(super) fn read_start(
 /// record of an earlier start, and the record of `last` is held to every row up to its own session. A record
 /// that those rows refuse and the whole ledger admits lists such a key: no pass behind its start read the
 /// key, and the ledger does not show that the record names nothing, so its evidence is unread and the cycle
-/// is no result, with no pass and no `check:1`. Where
+/// is no result, with no pass and no `check:1`. That holds for a record that names a hit with other bytes or
+/// a miss that a later check carries: a record that names neither is passed over ahead of its admission, as
+/// before. Where
 /// `held` finds no name, the record is held to its own list: a hit with other bytes then stands ahead of the
 /// refusal of a ledger that has left its name. Whatever the
 /// ledger, it holds each key of the list below the exercise's count of keys, which no pass reads past.
