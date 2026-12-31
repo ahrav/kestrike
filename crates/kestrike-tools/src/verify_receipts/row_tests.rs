@@ -990,6 +990,7 @@ fn a_tlc_run_with_no_receipt_and_no_report_says_how_its_first_step_ended() {
         quint: Runner::new(Starts::own(top)),
         declaration: QuintDeclaration::new(top),
         catalog: Value::Null,
+        committed: Value::Null,
         inventory: Value::Null,
         fuzz: Vec::new(),
         qualified: Vec::new(),

@@ -203,7 +203,8 @@ control's run can end with no effect with every check working, as on a
 member of one owner, so a few such runs alone show no defect. A
 `cluster-order-` control is caught only on a root whose run forms its
 premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
-generator version 5 and the default counts), so give its run count and
+generator version 5 and the default counts; about one in a hundred, 3 of
+those roots, at generator version 4), so give its run count and
 report none caught as a candidate minor bug in the harness only from
 about 1,000 finished runs at the default counts, a working value. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs

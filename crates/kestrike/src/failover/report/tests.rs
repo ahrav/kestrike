@@ -7709,3 +7709,29 @@ fn a_device_node_where_the_executable_is_read_gives_no_digest() {
         "a read that takes a device node states the digest of the bytes it read there"
     );
 }
+
+/// `executable_sha256` gives the SHA-256 of the bytes of the regular file at its path, and the error that kept
+/// a digest from being read: the three bytes `abc` give the digest that FIPS 180-4 lists for them, a path with
+/// no entry gives `NotFound`, and `/dev/null` gives an error. The device opens at once and reads as a file of
+/// no bytes, so a read that took a device node would state the digest of no bytes for it.
+#[test]
+fn a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error() {
+    const ABC: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,
+        0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00,
+        0x15, 0xad,
+    ];
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "report-exe-digest", 0o700);
+    let file = dir.join("abc");
+    std::fs::write(&file, b"abc").unwrap();
+    let read = executable_sha256(&file).map_err(|error| error.kind());
+    let absent = executable_sha256(&dir.join("absent")).map_err(|error| error.kind());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(read, Ok(ABC));
+    assert_eq!(absent, Err(std::io::ErrorKind::NotFound));
+    let device = executable_sha256(std::path::Path::new("/dev/null"));
+    assert!(
+        device.is_err(),
+        "a read that takes a device node states the digest of the bytes it read there: {device:?}"
+    );
+}
