@@ -9324,6 +9324,19 @@
       "reference": "the storage API over the simulated device, and the soak's stand-in feed, which assigns a position only to an invalidation that returned Ok"
     },
     {
+      "id": "coverage-admits-fills-by-key-and-version-between-fencing-and-withdrawal",
+      "property": "i1-fencing-refuses-a-fill-by-key-at-version-0-and-by-interval-at-the-tested-other-versions",
+      "transition": "Fencing::admits over the store double as tenure 0 fences its two pages, covers one INVALIDATE, and tries to cover another after tenure 1 fences the same pages.",
+      "invariant": "each tenure's fence of each page returns Done within eight calls on that page; the incomplete fencing refuses a FILL of key 2 at version 1 with neither page fenced and at version 0 with page 0 alone fenced; with both pages fenced and the INVALIDATE of key 1 over [3, 5] Done, it admits versions 2 and 6 of that key just outside the interval, refuses versions 3, 4 and 5 inside it and also version 0 of that key, and admits version 0 of untouched key 2; under the successor's fence on both pages, with the store scheduled to pass, the earlier tenure's coverage step for key 2 over [1, 1] returns NewerFence, and the withdrawn fencing refuses version 9 of key 2 and version 0 of untouched key 3.",
+      "job": "workspace",
+      "tests": [
+        "storage::cache::coverage::ack_tests::fill_admission_over_versions_fencing_and_withdrawal"
+      ],
+      "controls": [],
+      "no_control": "the failing form is a one-line source patch of Coverage::excludes that no commit keeps: with version 0 read by the intervals that contain it, as every other version is, the case fails at its assertion that version 0 of key 1 is refused under [3, 5]; one run of this record's case on aarch64",
+      "reference": "each expected answer is worked by hand from the interval, the key and the fences that stand; Fencing::admits, Fencing::fence and Fencing::cover_page of storage/cache/coverage.rs over the store double; LIMITS: a simulation result of one serial case on two pages and three keys, with no owner and no FILL behind the answer; the two burst cases of the takeover histories judge a FILL of version 20 that is published while intervals are held; this case asks Fencing::admits about version 0 of a held key and issues no FILL"
+    },
+    {
       "id": "coverage-fact-carries-authority-and-contract",
       "property": "P-N-36; P-N-287; P-N-358",
       "transition": "configuration validation and every root header",
@@ -34775,6 +34788,26 @@
       "reference": "quint/tail.qnt with the cases that crates/kestrike-tools/src/quint_check/tail.rs declares; a case with no recipe binds BOUND to 0, where the model counts no step, and each directed run and control with a recipe binds it to the recipe's length and ends at the recipe's last action; the section on the shared tail page of quint/README.md holds the tables of the steps, the properties and the controls, the three places of a later version's tail, the count of what a waiting page costs, the two steps of an answer ahead of the page, the moving record, and what the model leaves out"
     },
     {
+      "id": "takeover-histories-judge-a-member-by-the-interval-of-its-acknowledged-invalidate",
+      "property": "i1-a-successor-serves-no-byte-of-a-version-that-an-acknowledged-invalidate-named",
+      "transition": "one takeover history of net::takeover_history_tests::hold_order (named) with its arm as data, on the simulated device and the store double under a scripted clock: tenure A leaves objects 1 to 4 in its checkpoint and is lost; C takes the shard over, loads warm, opens its suffix and serves every object; C acknowledges one INVALIDATE, which removes the object it names, and is lost; D takes the shard over, loads warm and reads every object. In arms a, b, c and e C publishes object 9 at version 20 and runs a capture pass ahead of the INVALIDATE, which names [20, 20] in arms a and e and [21, 21] in arms b and c. In arm d there is no object 9 and the INVALIDATE names [5, 5] of object 1, which stands at version 0. Behind the INVALIDATE, C runs a capture pass and its rounds in arms c and d, and in arm e it acknowledges one more INVALIDATE, of another key on the object's page, whose page write keeps the new entry alone.",
+      "invariant": "class: a simulation result, each arm run once, with one target entry in each arm, object 9 at version 20 or object 1 at version 0. The oracle compares version 20 with the acknowledged interval, and it takes version 0 by its key, whatever interval the wire names. ARM a, the interval names the version: D's load installs four entries and omits one, D neither serves nor admits version 20, and the oracle passes. ARM b, the interval lies above the version and the removal's record never reached the media: D's load installs five and omits none, D serves version 20, and the oracle passes with five members served. ARM c, the same with the removal's record on the media: D's load installs four and omits none, D serves no version 20 though its coverage admits it, and the oracle passes. ARM d, an object at version 0 under an interval that leaves version 0 out: both tenures refuse version 0 of the key, D's load installs three and omits none, since the removal's record took the entry out ahead of the load's rule for version 0, D serves the other three, and the oracle passes. CONTROL, arm e: the later page write drops the interval [20, 20], D's load installs five, D serves version 20, and the oracle fails the history as a recorded restore of a covered version. WHAT THESE HISTORIES ADD: a takeover history can hold a publication with its version and an INVALIDATE with its interval. The two standing burst cases of the same file publish object 9 at version 20 behind four acknowledged INVALIDATEs of its key, with two more held unacknowledged, and hand the oracle none of those INVALIDATEs, so no row judges them. LIMITS: version 0 is judged by its key; no page of these histories is saturated; the clock is trusted and scripted; these arms judge the entry that stood at the acknowledgment; the record coverage-admits-fills-by-key-and-version-between-fencing-and-withdrawal holds the answer to a later FILL of version 0 and issues none; omitted in a load's report is one count and no audit of single objects.",
+      "job": "workspace",
+      "tests": [
+        "net::takeover_history_tests::hold_order::a_successor_neither_serves_nor_admits_the_version_that_an_acknowledged_invalidate_named",
+        "net::takeover_history_tests::hold_order::a_successor_serves_the_version_that_an_invalidate_above_it_removed_with_no_record_on_the_media",
+        "net::takeover_history_tests::hold_order::a_removal_record_on_the_media_keeps_the_version_that_an_invalidate_above_it_removed_out",
+        "net::takeover_history_tests::hold_order::an_invalidate_of_another_version_takes_an_object_at_version_0_out_of_both_tenures"
+      ],
+      "controls": [
+        {
+          "test": "net::takeover_history_tests::hold_order::control_a_page_write_that_drops_the_named_version_fails_as_a_restore_of_a_covered_one",
+          "violation": "a recorded restore of a covered version"
+        }
+      ],
+      "reference": "each count, each served list and each verdict is worked by hand from the interval, the version and whether the removal's record reached the media, against D's own report of its load, the bytes its client received and Fencing::admits of its coverage; the oracle's key model and retention rule, which import nothing from the cache; the control arms the test plant SHRINKS in page_coverage::merge, the rule that every coverage write runs, around the one further acknowledged INVALIDATE and clears it behind"
+    },
+    {
       "id": "takeover-history-alarm-sets-match-five-single-shard-histories",
       "property": "u58-fp-mon-05-r7-r9-r10-recorded-holder-hold; FiredAlarmsMatchTheHistory; EveryMonitorHasAControlPair",
       "transition": "the single-shard takeover history world over the production Takeover::run and Restart::run, the warm attach and an owner per served tenure: a clean warm takeover by C; C's takeover stopped at its first Report after its compare-and-swap, then the same-host restart its refusal names; C's takeover whose compare-and-swap reply is lost after it committed, then that restart; C's takeover over a fifty-object cut with one damaged row unit; and C's takeover of a shard whose record names a suffix chain at its cap; each served tenure's entry built by Owner::report_entry after an observed shard view, twice a tenure, and each refused attempt's entry built by the test as its driver; and, as a sixth history, that takeover of the shard at its cap served under the production serving duties (host::Duties) with a capture policy and a status link, whose statuses carry the entry Owner::report_entry builds over Duties::observed, each sealed under its status's phase and exit label as the host agent's seal gives them; every entry sealed by Writer::seal, accepted by Reader::accept and evaluated row by row by the reference evaluator over failover/report/alarms.json",
@@ -35036,6 +35069,24 @@
         }
       ],
       "reference": "the fixture's placement of the members, from which the test names the three it expects excused, and the injector's damage row, neither of them read from the oracle; storage/volume/warm.rs stage_warm, storage/recovery/checkpoint.rs SlotLoad::installable and storage/recovery/delta_replay.rs SuffixReport::installable for the refusal; docs/DECISIONS.md for the bound; quint/README.md, the suffix model's statement that the Rust load is not installable with a damage hole"
+    },
+    {
+      "id": "takeover-history-writes-an-invalidate-by-its-interval-and-an-entry-by-its-version",
+      "property": "i1-a-captured-entry-is-covered-by-key-at-version-0-and-by-interval-at-version-20",
+      "transition": "scripted histories of the takeover world, which run no cache code: C activates tenure A's cut and publishes object 9, whose capture joins that cut; C acknowledges one INVALIDATE of the object, recorded as the event InvalidateInterval, which carries the wire's interval and the entry's version, and is lost; D activates the cut and either restores and serves the object or misses it. The version, the interval, whether the removal's record reached the media and the restore are each case's own.",
+      "invariant": "class: a simulation result over histories of rows, bounded to one key at versions 0 and 20. VERSION 0: under [0, 0], [5, 5] and [0, 9], with the removal's record durable or not, the event writes the rows that the event Invalidate writes, row for row, and the object is no member of D's set. ANOTHER VERSION: the publication carries version 20 and the INVALIDATE's row covers the interval. CONTROL: under [20, 20], [20, 22], [18, 20] and [19, 21] a restore of version 20 fails as a recorded restore of a covered version. ABOVE THE VERSION: under [21, 21] the event also writes the object's eviction. With the removal's record durable, D's miss passes and the object is no member; with it not durable, D's restore and hit pass with the object as a member served, and a miss with no restore fails as a retained entry lost. BELOW THE VERSION: under [3, 19] the event writes no eviction, since an owner leaves such an entry in place: D's restore and hit pass, and a miss with no restore fails as a retained entry lost, whatever the case states of a removal's record. LIMITS: the case states the version and the removal's durability from its own script, and no row is read from the product; each history publishes one label of the key once.",
+      "job": "workspace",
+      "tests": [
+        "net::takeover_history_tests::interval_rows::an_invalidate_by_interval_of_an_entry_at_version_0_gives_the_rows_of_one_by_key",
+        "net::takeover_history_tests::interval_rows::an_interval_that_leaves_the_version_out_leaves_the_entry_to_its_removal"
+      ],
+      "controls": [
+        {
+          "test": "net::takeover_history_tests::interval_rows::control_a_restore_of_a_version_that_an_interval_names_fails_as_a_covered_one",
+          "violation": "a recorded restore of a covered version"
+        }
+      ],
+      "reference": "the rows of the event by key, which the standing histories write; the oracle's key model, which covers a version by the intervals that contain it, and its retention rule; each verdict is worked by hand from the interval, the version and the removal's record; Fencing::spares of storage/cache/coverage.rs, which spares an entry above the interval's high end where the fencing is complete, the tenure is not withdrawn and the coverage with that interval still admits the entry"
     },
     {
       "id": "takeover-reservation-provider-premises",

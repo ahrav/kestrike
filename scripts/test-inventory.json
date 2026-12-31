@@ -8269,6 +8269,7 @@
             "storage::cache::coverage::ack_tests::acknowledged_blocks_equals_containment_in_one_interval_of_the_known_value",
             "storage::cache::coverage::ack_tests::acknowledging_an_unknown_outcome_fails_the_ack_on_commit_checks",
             "storage::cache::coverage::ack_tests::an_entry_is_acknowledged_blocked_exactly_behind_an_acknowledged_coverage_write",
+            "storage::cache::coverage::ack_tests::fill_admission_over_versions_fencing_and_withdrawal",
             "storage::cache::coverage::ack_tests::invalidate_ack_boundary_after_removal",
             "storage::cache::coverage::ack_tests::invalidate_ack_boundary_client_retry",
             "storage::cache::coverage::ack_tests::invalidate_ack_boundary_racing_covered_fill",
