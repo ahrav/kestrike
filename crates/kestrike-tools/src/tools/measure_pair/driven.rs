@@ -526,7 +526,10 @@ struct Edge {
 /// refusal names; that states a longest turn of a phase in which no turn was counted; or
 /// that states a CPU time under its opening line's.
 fn timed(edges: &[Edge]) -> Result<(), String> {
-    let [_, cpu, longest] = [0, 1, 2].map(|at| edges.iter().any(|edge| edge.polled[at].is_some()));
+    let times = |edge: &Edge| edge.polled[1].is_some() || edge.polled[2].is_some();
+    if !edges.iter().any(times) {
+        return Ok(());
+    }
     let (mut opened_turns, mut opened_us) = (None, None);
     for edge in edges {
         let [turns, cpu_us, longest_us] = edge.polled;
@@ -538,7 +541,9 @@ fn timed(edges: &[Edge]) -> Result<(), String> {
             (Some(_), None) if edge.closes && !empty => Some(POLL_LONGEST_US),
             _ => None,
         };
-        if let (true, true, Some(name)) = (cpu || longest, edge.rows, lacks) {
+        if edge.rows
+            && let Some(name) = lacks
+        {
             return Err(format!(
                 "line {}: states no {name} in a file whose phase lines state the polling \
                  thread's times",

@@ -36,7 +36,9 @@
 //! gives one: the driver's own count of its calls of [`Client::poll`] where the answer states
 //! the driver's thread, and the count of the client's runtime where it states a thread of that
 //! runtime and the runtime gives a count. A line holds no such count where the answer states
-//! neither thread or the runtime gives none.
+//! neither thread or the runtime gives none. Behind the count a line states the two times of
+//! a runtime's thread that the answer gives, its CPU time and, on a closing line, its longest
+//! turn; the driver reads no clock for either.
 //! The read-back writes those two lines and no row between them. For the saturation alone the
 //! driver also asks the client for a reading of the volume's statistics page at each bound:
 //! the open ahead of the ask of the counters that stands ahead of the begin, and the close

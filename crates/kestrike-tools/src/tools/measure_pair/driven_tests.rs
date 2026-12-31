@@ -697,7 +697,8 @@ fn the_reader_holds_every_phase_line_to_the_form_of_the_file_s_first_one() {
             ",\"poll_turns\":7,\"spare\":0}".to_owned(),
             format!("line 5: {admits}"),
         ),
-        // A fifth member of another name: `poll_turns` alone stands behind the two.
+        // A fifth member of another name: the polling thread's three readings alone stand behind
+        // the two.
         (
             ",\"poll_turns\":7}".to_owned(),
             ",\"poll_spins\":7}".to_owned(),
