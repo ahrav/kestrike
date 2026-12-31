@@ -55,7 +55,9 @@ use std::sync::atomic::Ordering;
 
 use super::budget::{WorkBudget, WorkKind};
 use super::capture::PoisonOnUnwind;
-use super::completed::{CompleteError, Completed};
+use super::completed::CompleteError;
+#[cfg(test)]
+use super::completed::Completed;
 use super::extent::{ExtentLocator, HeldPhase};
 use super::layout::AllocationLayout;
 use super::os::Platform;
@@ -377,6 +379,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
     /// also keeps the key on the completed owner so test-only publication
     /// can route by it.
     /// `naming` holds the writer session and the cache version of the record's header.
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn complete_routed(
         self,
@@ -404,7 +407,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
     /// record is bound and the ledger says resident. Borrowed so
     /// a refusal leaves the owner in the caller's hands.
     #[inline(always)]
-    fn bind(
+    pub(super) fn bind(
         &self,
         key: Key,
         fingerprint: u64,
@@ -450,7 +453,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
         // The whole object's payload, which the slot's extents hold together.
-        tables.publish_payload(self.layout.payload());
+        tables.publish_payload(self.layout.held_payload());
         tables.record_in(slot);
         tables.state.ledger.filling -= 1;
         tables.state.ledger.resident += 1;
@@ -675,6 +678,11 @@ pub(crate) fn retire_held(
     // A slot that waits for a block stands in the order of those blocks, behind every slot retired before it.
     if held.is_some() {
         tables.order(slot);
+        // An eviction that found the anchor alone leaves nothing for a visit to do ahead of the block: the visit at
+        // the order's head drops the anchor under the certificate and judges the count that this leaves.
+        if cause == Departure::Evicted && word::refs(previous) == 1 {
+            tables.mark_waiting(slot);
+        }
     }
     if word::checked(previous) & ABANDONED != 0 {
         pool.telemetry()

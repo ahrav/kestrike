@@ -2168,6 +2168,92 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
     }
 }
 
+/// The table's poll through the driver's reaping pick keeps the ordinary poll's custody, its stale count and
+/// its unwound pick, and returns what the pick took. Two posted reads with a completion of no command between
+/// them come back as the two reads' own terminals, one stale count and a pick that took three, with the third
+/// command still the table's. A pick that then unwinds behind its push delivers the third read's terminal once,
+/// loses the table and leaves no command out, and every buffer comes back. A poll that dropped custody at the
+/// reaping pick would leave a slot or a buffer behind, and one that swallowed the unwind would leave the table
+/// open.
+#[test]
+fn the_poll_through_the_reaping_pick_keeps_custody_the_stale_count_and_the_unwound_pick() {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 48);
+    let tokens: Vec<CommandToken> = (0..3)
+        .map(|index| {
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            table.submit_read(buffer, block(index)).unwrap()
+        })
+        .collect();
+    let status = DeviceStatus::Kernel(LEN as i32);
+    let read = |out: &[Terminal<'_>]| -> Vec<(CommandToken, DeviceStatus)> {
+        (out.iter())
+            .map(|terminal| match terminal {
+                Terminal::Read { token, status, .. } => (*token, *status),
+                other => panic!("another terminal: {other:?}"),
+            })
+            .collect()
+    };
+    let done = |tokens: &[CommandToken]| -> Vec<(CommandToken, DeviceStatus)> {
+        tokens.iter().map(|token| (*token, status)).collect()
+    };
+    control.post(tokens[0]);
+    // A later generation of the first read's slot, which no command holds.
+    control.inject(
+        Completion {
+            token: CommandToken::from_raw(tokens[0].raw() + (5 << 16)),
+            status,
+        },
+        Injection::Foreign,
+    );
+    control.post(tokens[1]);
+    let mut first = Vec::with_capacity(4);
+    let (report, taken) = table.poll_arrived(&mut first);
+    assert_eq!(
+        (report.delivered, report.stale, taken, read(&first)),
+        (2, 1, 3, done(&tokens[..2])),
+        "(the terminals delivered, the completions of no command, the completions the pick took, the terminals)"
+    );
+    assert_eq!(
+        (table.report().pending, table.report().stale),
+        (1, 1),
+        "the table keeps the third command and counted the completion of no command"
+    );
+    control.post(tokens[2]);
+    control.unwind_next(Some(Unwind::Pushed));
+    let mut second = Vec::with_capacity(4);
+    let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        table.poll_arrived(&mut second);
+    }));
+    assert!(
+        picked.is_err(),
+        "the unwind of the reaping pick reaches the caller"
+    );
+    assert_eq!(
+        (
+            read(&second),
+            table.report().admission,
+            table.recorded_loss(),
+            table.report().pending,
+            table.report().free_slots
+        ),
+        (
+            done(&tokens[2..]),
+            Admission::Lost,
+            true,
+            0,
+            u32::from(DEPTH)
+        ),
+        "the poll delivers the completion the pick pushed ahead of the unwind and loses the table"
+    );
+    conserved(&table, &arena);
+    drop((first, second, table));
+    assert!(
+        arena.release().is_ok(),
+        "every buffer came back with its terminal"
+    );
+}
+
 #[test]
 fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick_and_loses_the_table()
  {
@@ -3825,4 +3911,53 @@ fn a_write_list_refused_for_the_reservation_share_keeps_the_share_s_slots() {
     let mut out = Vec::with_capacity(4);
     table.poll(&mut out);
     drop((out, holds, lead, table, packet));
+}
+
+#[test]
+fn twenty_stops_under_load_leave_the_next_host_id_wait_at_its_first_value() {
+    const FIRST_US: u64 = 50_000;
+    const STOPS: usize = 20;
+    const OPEN: u64 = 16;
+    let (arena, _log) = arena();
+    let (mut disk, mut control) = sim(config(0x6754));
+    control.set_attach_rule(super::sim::AttachRule {
+        first_us: FIRST_US,
+        open_max: 8,
+        lasts_us: 288_000_000,
+    });
+    let mut waits = Vec::new();
+    for stop in 0..STOPS {
+        let budget = &mut EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(disk, &arena, DEPTH, budget)
+            .map_err(|(error, _)| error)
+            .unwrap();
+        for index in 0..OPEN {
+            let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            let submitted = table.submit_write(buffer, block(index));
+            submitted.map_err(|rejected| rejected.refusal).unwrap();
+        }
+        control.set_quiesce(QuiesceMode::Reset);
+        let mut out = Vec::with_capacity(OPEN as usize);
+        let mut calls = 0;
+        while !matches!(
+            table.quiesce_behind(&mut out, true),
+            QuiesceProgress::Quiesced(_)
+        ) {
+            out.clear();
+            control.tick(OPEN as u32);
+            calls += 1;
+            assert!(calls < 64, "stop {stop} ends");
+        }
+        drop((out, table));
+        (disk, control) = control.reattach(config(0x6754));
+        waits.push(control.host_id_wait_us());
+    }
+    drop(disk);
+    assert!(arena.release().is_ok());
+    assert_eq!(
+        waits,
+        vec![Some(FIRST_US); STOPS],
+        "a stop that disables its controller behind the terminals of its sixteen open writes leaves the \
+         wait of the next host ID command as it stood"
+    );
 }

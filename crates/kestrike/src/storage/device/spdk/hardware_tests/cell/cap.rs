@@ -1,5 +1,8 @@
 //! [`Capped`] is a [`Disk`] that forwards each method to an inner driver and reports a byte limit as its capacity.
 
+use super::seconds::Out;
+use std::cell::Cell;
+
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
     IO_UNIT, QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits,
@@ -11,6 +14,9 @@ pub(crate) struct Capped<D> {
     disk: D,
     bytes: u64,
     stopped: bool,
+    out: Out,
+    #[cfg(test)]
+    pub(crate) unlisted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +38,9 @@ impl<D: Disk> Capped<D> {
             disk,
             bytes,
             stopped: false,
+            out: Out::default(),
+            #[cfg(test)]
+            unlisted: false,
         })
     }
 
@@ -47,9 +56,26 @@ impl<D: Disk> Capped<D> {
         Err(SubmitRefusal { reason, code: None })
     }
 
+    pub(crate) fn inner(&self) -> &D {
+        &self.disk
+    }
+
     pub(crate) fn into_inner(self) -> D {
         self.disk
     }
+}
+
+thread_local! {
+    static COMMANDS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn commanded(more: usize) {
+    COMMANDS.set(COMMANDS.get().wrapping_add(more as u64));
+}
+
+/// The reads and writes that the thread's capped drivers have taken, and the completions they have handed out.
+pub(crate) fn commands() -> u64 {
+    COMMANDS.get()
 }
 
 // SAFETY: `Capped<D>` forwards every method to the inner driver, whose contract covers each call; a forwarded read or
@@ -70,7 +96,10 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_read(token, device, memory) }
+        unsafe { self.disk.submit_read(token, device, memory) }?;
+        commanded(1);
+        (self.out).asked(token, device, || self.disk.geometry().queue_depth);
+        Ok(())
     }
 
     unsafe fn submit_write(
@@ -81,18 +110,10 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_write(token, device, memory) }
-    }
-
-    unsafe fn submit_write_list(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        pieces: &[DmaRange],
-    ) -> Result<(), SubmitRefusal> {
-        self.admit(device)?;
-        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
-        unsafe { self.disk.submit_write_list(token, device, pieces) }
+        unsafe { self.disk.submit_write(token, device, memory) }?;
+        commanded(1);
+        (self.out).sent(token, device, || self.disk.geometry().queue_depth);
+        Ok(())
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -100,6 +121,8 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     }
 
     super::binding::forward_single_reach!();
+
+    super::binding::forward_write_list!();
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
         self.disk.check_reservation_report(bytes)
@@ -116,8 +139,12 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.disk.pick_completions(sink);
+        let room = sink.remaining();
+        self.out.polled(&mut self.disk, sink);
+        commanded(room.saturating_sub(sink.remaining()));
     }
+
+    super::binding::forward_reaping_pick!();
 
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
@@ -133,15 +160,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.service();
     }
 
-    fn ring(&mut self) -> u32 {
-        self.disk.ring()
-    }
-
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
-    }
-
-    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
-        self.disk.write_lane(lane);
     }
 }

@@ -7,9 +7,9 @@ use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
-    Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US, Manifest, Out,
-    PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping,
-    take_send_visits,
+    Chunk as Retaining, DATA_BURST, Frames, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US,
+    Manifest, Out, PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport,
+    next_set_wrapping, take_send_visits,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Caps};
@@ -36,7 +36,7 @@ impl<C: Retaining> Core<C> {
     ) -> Result<Self, EngineBudgetExceeded> {
         assert_eq!(table.peers(), peers);
         let requests = Requests::new(table, config.slots, budget)?;
-        let reads = (windows, 0, requests.table().slots(), u32::MAX);
+        let reads = (windows, 0, requests.table().slots(), (u32::MAX, 0));
         let serve = ServeCore::new(config, &requests, batch, now_us, reads, budget)?;
         Ok(Self { serve, requests })
     }
@@ -51,7 +51,7 @@ impl<C: Retaining> Core<C> {
             &requests,
             128,
             0,
-            (4, ahead, 4, u32::MAX),
+            (4, ahead, 4, (u32::MAX, 0)),
             &mut budget,
         )
         .expect("the budget holds the core");
@@ -86,6 +86,11 @@ impl<C: Retaining> Core<C> {
             .supersede(&mut self.requests, session.peer, wire, now_us);
         self.serve
             .release_drained(&mut self.requests, now_us, |_| true);
+        let peer = session.peer;
+        if (self.serve).make_place(&mut self.requests, peer, wire, now_us) {
+            self.serve
+                .release_drained(&mut self.requests, now_us, |_| true);
+        }
         self.serve.get(&mut self.requests, session, header, now_us)
     }
 
@@ -205,12 +210,13 @@ impl<C: Retaining> Core<C> {
         &mut self,
         now_us: u64,
         budget: usize,
-        send: impl FnOnce(&mut dyn Iterator<Item = Out<'_, 'a>>) -> usize,
+        send: impl FnOnce(&mut dyn Frames<'_, 'a>) -> usize,
     ) -> usize
     where
         C: Retained<'a>,
     {
-        self.serve.poll(&mut self.requests, now_us, budget, send)
+        self.serve
+            .poll(&mut self.requests, now_us, budget, |frames| send(frames))
     }
 
     pub(super) fn check_indexes(&self) {
@@ -518,6 +524,29 @@ fn a_throttled_request_is_first_once_bytes_refill() {
     core.check_indexes();
 }
 
+#[test]
+fn a_request_that_staged_its_last_fragment_is_not_visited_again_in_the_round() {
+    for fragments in [1, 3] {
+        let mut core = core();
+        let len = fragments * 8192 - 100;
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len: len,
+        };
+        let id = started(&mut core, &get(0, 0, 4), 4);
+        let body = payload(len as usize).into();
+        core.chunk(id, manifest, 0..u64::from(len), body, &[], 0);
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+        take_send_visits();
+        assert_eq!(poll(&mut core, 0).len(), fragments as usize);
+        assert_eq!(take_send_visits(), 1, "one visit stages the request's run");
+        core.check_indexes();
+        assert!(poll(&mut core, 1).is_empty());
+        assert_eq!(take_send_visits(), 0, "the request is not ready");
+    }
+}
+
 /// A data round whose bucket holds fewer bytes than the fragment the shaper refused visits no request; once the bucket refills to the fragment, or the refused request's state changes, the round visits again.
 #[test]
 fn a_round_below_the_refused_fragment_visits_no_request() {
@@ -770,6 +799,75 @@ fn ready_requests_send_within_two_polls_beside_a_batch_two_reply_flood() {
     // The witness: peer 1's eight frames go out two to a requests-first poll, so peer 0's replies alone fill the other 36 polls, and the flood overran peer 0's ring.
     assert_eq!(flooded, 36, "polls that sent only peer 0's replies");
     assert!(core.report().dropped_replies > 0);
+    core.check_indexes();
+}
+
+/// Peer 0's two ERROR replies fill the send but leave two slots in the poll budget for peer 1's DATA fragments.
+///
+/// Taking only replies from a batch containing DATA gives requests priority on the next poll. Taking two DATA fragments restores reply priority. The peers alternate sends until A's final fragment, after which peer 0 gets every send.
+#[test]
+fn a_send_that_takes_replies_alone_and_leaves_a_fragment_hands_the_next_poll_to_requests() {
+    let mut core = Core::<Chunk>::new(
+        CONFIG,
+        RequestTable::new(4, 2, 2),
+        2,
+        4,
+        0,
+        4,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let flooding = session(8);
+    let served = Admitted {
+        peer: PeerId(1),
+        ..session(8)
+    };
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8 * 8192,
+    };
+    let GetOutcome::Read { id: a, .. } = core.get(served, &get(1, 0, 8), 0) else {
+        panic!("a new request");
+    };
+    core.read_started(a);
+    assert!(core.chunk(a, manifest, 0..8 * 8192, payload(8 * 8192).into(), &[], 0));
+    core.read_done(a, ReadEnd::Complete(manifest), 0);
+    let frame = |out: Out<'_, '_>| match out.header.kind {
+        Kind::Data => (out.peer.0, Kind::Data, out.header.index),
+        kind => (out.peer.0, kind, 0),
+    };
+    let (mut held, mut sent) = (0, Vec::new());
+    for poll in 1..=10 {
+        while held < 2 {
+            let refused = core.get(flooding, &get(2, 0, 9), 0);
+            assert_eq!(refused, GetOutcome::Refused(Status::InvalidRequest));
+            held += 1;
+        }
+        let offered = offer(&mut core, 4, 2, frame);
+        assert!(offered.len() >= 2, "poll {poll} offers two frames or more");
+        held -= offered[..2].iter().filter(|frame| frame.0 == 0).count();
+        sent.push([offered[0], offered[1]]);
+    }
+    let replies = [(0, Kind::Error, 0); 2];
+    let fragments = |first: u32| [(1, Kind::Data, first), (1, Kind::Data, first + 1)];
+    assert_eq!(
+        sent,
+        [
+            replies,
+            fragments(0),
+            replies,
+            fragments(2),
+            replies,
+            fragments(4),
+            replies,
+            fragments(6),
+            replies,
+            replies
+        ],
+        "the two frames each poll's send took"
+    );
+    assert_eq!(core.report().dropped_replies, 0, "the ring held each reply");
     core.check_indexes();
 }
 
@@ -2597,8 +2695,15 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     let mut budget = EngineBudget::new(1 << 20);
     let table = RequestTable::<Request<Chunk, ()>>::new(4, 2, 2);
     let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
-    let mut serve =
-        ServeCore::new(CONFIG, &requests, 128, 0, (4, 0, 4, u32::MAX), &mut budget).unwrap();
+    let mut serve = ServeCore::new(
+        CONFIG,
+        &requests,
+        128,
+        0,
+        (4, 0, 4, (u32::MAX, 0)),
+        &mut budget,
+    )
+    .unwrap();
     let (peer, wire) = (PeerId(0), RequestId::from_wire(1 << 48 | 1));
     let id = requests.admit(peer, wire, || Request::Put(())).unwrap();
     let error = PutReply {
@@ -2613,6 +2718,7 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
         status: Status::Cancelled as u16,
         index: 0,
         offset: 0,
+        flags: 0,
     };
     serve.queue_put(Some(id), peer, 4, wire.wire(), [9; 32], error);
     serve.poll(&mut requests, 0, 64, |frames| frames.count());
@@ -2648,6 +2754,7 @@ fn the_first_put_result_count_follows_a_full_ring_a_retired_peer_and_a_send() {
         status: 0,
         index: 0,
         offset: 0,
+        flags: 0,
     };
     for request in 1..=3 {
         core.serve
@@ -5515,7 +5622,7 @@ fn an_older_get_behind_a_waiting_later_generation_is_refused_and_the_later_one_k
 
 /// At a full share, a fresh GET can wait when its peer has more draining records than waiting GETs.
 #[test]
-fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
+fn a_peer_waits_behind_its_own_records_that_drain_or_read_with_one_get_for_each() {
     let mut core = core();
     let draining = share_with_a_draining_record(&mut core);
     let other = Admitted {
@@ -5528,14 +5635,52 @@ fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
     }
     assert_eq!(core.requests().census().live(), 4, "premise: a full table");
     let refused = GetOutcome::Refused(Status::RequestPressure);
-    assert_eq!(core.get(session(1), &get(2, 0, 1), 7), GetOutcome::Waiting);
-    assert_eq!(core.get(session(1), &get(3, 0, 1), 7), refused);
+    for slot in [2, 3] {
+        let outcome = core.get(session(1), &get(slot, 0, 1), 7);
+        assert_eq!(outcome, GetOutcome::Waiting, "one GET drains and one reads");
+    }
+    assert_eq!(core.get(session(1), &get(4, 0, 1), 7), refused);
     assert_eq!(core.get(other, &get(2, 0, 1), 7), refused);
-    assert_eq!(core.serve.waiting(), 1);
+    assert_eq!(core.serve.waiting(), 2);
     assert_eq!(core.release_at(9, |id| id == draining), 1);
     let woken = core.take_woken().map(|(_, peer, _, _)| peer);
     assert_eq!(woken, Some(PeerId(0)));
     assert_eq!(core.requests().census().live(), 4);
+    core.check_indexes();
+}
+
+#[test]
+fn a_release_admits_its_own_peer_s_waiting_get_past_an_earlier_one_of_another_peer() {
+    let mut core = core();
+    let other = Admitted {
+        peer: PeerId(1),
+        ..session(1)
+    };
+    let mut ids = Vec::new();
+    for by in [session(1), other] {
+        for slot in 0..2 {
+            let request = get(slot, 0, 1);
+            let GetOutcome::Read { id, .. } = core.get(by, &request, 1) else {
+                panic!("premise: a share of two");
+            };
+            let cancel = Header {
+                kind: Kind::Cancel,
+                status: Status::Cancelled as u16,
+                ..request
+            };
+            core.cancel(by, &cancel, 1);
+            ids.push(id);
+        }
+    }
+    for (by, now_us) in [(other, 6), (session(1), 7), (session(1), 8)] {
+        let slot = now_us as u16 - 4;
+        assert_eq!(core.get(by, &get(slot, 0, 1), now_us), GetOutcome::Waiting);
+    }
+    for (id, peer) in [(ids[0], 0), (ids[2], 1), (ids[1], 0)] {
+        assert_eq!(core.release_at(9, |ended| ended == id), 1);
+        let woken = core.take_woken().map(|(_, peer, _, _)| peer);
+        assert_eq!(woken, Some(PeerId(peer)));
+    }
     core.check_indexes();
 }
 

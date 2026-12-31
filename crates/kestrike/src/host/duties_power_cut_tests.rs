@@ -28,6 +28,8 @@
 //! - COLD: a restart behind the fallback's drop answers every GET missing.
 //! - KEPT: a restart behind the fallback's drop reads a shard record whose `checkpoint` is `None`.
 //! - OLDER: a restart over an earlier tenure's image serves a prefix of the cut tenure's ledger.
+//! - THIRD: if the restart reaches `Live`, a third start from its resulting image serves exactly the objects the
+//!   restart served.
 
 use std::collections::BTreeMap;
 
@@ -45,7 +47,7 @@ use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
 use crate::storage::gate_fixture::Control;
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, OneBlock, Unit};
-use crate::storage::warm_sim::ReplayPlant;
+use crate::storage::warm_sim::{ReplayPlant, on_case_threads};
 use crate::storage::{IO_UNIT, LoadRefusal, OpenReason, SECTOR};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +68,7 @@ struct Left {
     store: Shared,
     media: Media,
     acked: Vec<Mutation>,
+    passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
     certified: usize,
@@ -88,6 +91,7 @@ struct Left {
     ended: Option<Exit>,
     first_ack: Option<u64>,
     own: Option<(u64, u64)>,
+    notes: later_walk_tests::Notes,
 }
 
 /// A defect a control plants behind a cut.
@@ -344,6 +348,14 @@ struct Shape {
     periodic: bool,
     ahead: bool,
     once: bool,
+    late: Option<u64>,
+    sealing: bool,
+    blocks: bool,
+    thrice: bool,
+    /// `Some(slots)` has a pass of the tenure visit `slots` slots a turn and fills [`Left::notes`].
+    walk: Option<u32>,
+    /// A covered tenure removes under no coverage page until its Publish of this number.
+    paged_from: u64,
 }
 
 impl Shape {
@@ -366,6 +378,12 @@ const PLAIN: Shape = Shape {
     periodic: false,
     ahead: false,
     once: false,
+    late: None,
+    sealing: false,
+    blocks: false,
+    thrice: false,
+    walk: None,
+    paged_from: 0,
 };
 
 const GROWN: Shape = Shape {
@@ -447,12 +465,14 @@ fn stored_record(store: &Shared) -> ShardRecord {
     ShardRecord::decode(&item.value).expect("the shard record decodes")
 }
 
+fn object_under(key: &[u8; 32]) -> Option<u8> {
+    let mut keys = KEYS;
+    keys.find(|n| object_key(*n) == *key)
+}
+
 fn covered_by(acknowledged: &[crate::storage::page_coverage::Entry]) -> Vec<u8> {
-    let object = |(key, _): &crate::storage::page_coverage::Entry| {
-        let mut keys = KEYS;
-        keys.find(|n| object_key(*n) == *key)
-    };
-    acknowledged.iter().filter_map(object).collect()
+    let objects = acknowledged.iter().map(|(key, _)| object_under(key));
+    objects.flatten().collect()
 }
 
 /// `paged_in` returns the objects with an entry in `store`'s coverage pages and every object of a saturated page.
@@ -521,6 +541,10 @@ impl crate::storage::store::Store for Faulty {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 fn image_of(media: &Media, ranges: &[(u64, u64)]) -> Vec<u8> {
@@ -578,6 +602,62 @@ fn pooled<R>(run: impl FnOnce() -> R) -> (R, (u64, u64)) {
     POOL.set((0, 0));
     let ran = run();
     (ran, POOL.get())
+}
+
+fn slow_journal(control: &crate::storage::device::sim::SimControl, now: u64, late_us: u64) {
+    use crate::host::serve::loop_tests::journal_units;
+    use crate::storage::device::sim::Stage as Ready;
+    control.advance_to(now);
+    let journal = journal_units(&layout());
+    let ready = control.ready(Ready::Execute);
+    let candidates = control.candidates(Ready::Execute);
+    for (token, candidate) in ready.into_iter().zip(candidates) {
+        let [.., write, _, _, high, mid, low] = candidate.0;
+        let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+        if write == 1 && journal.contains(&unit) {
+            let _ = control.try_delay(token, now + late_us);
+        }
+    }
+}
+
+fn landed_by_blocks(
+    control: &crate::storage::device::sim::SimControl,
+    media: &Media,
+    waiting: &[(u64, u64)],
+    (seed, turn): (u64, u64),
+    due: u64,
+) -> Vec<u64> {
+    use crate::storage::seeded::SplitMix64;
+    let before = copied_media(media);
+    control.advance_to(due);
+    for _ in 0..8 {
+        control.tick(64);
+    }
+    let unmoved = |held: &crate::storage::device::sim::HeldCommand| {
+        held.operation == Operation::Write && !held.moved
+    };
+    assert!(
+        !control.held().iter().any(unmoved),
+        "premise: each waiting write moved its bytes ahead of the cut"
+    );
+    let mut landed = Vec::new();
+    {
+        let (old, mut new) = (before.borrow(), media.borrow_mut());
+        for &(unit, units) in waiting {
+            for at in unit..unit + units {
+                let span = at as usize * IO_UNIT..(at as usize + 1) * IO_UNIT;
+                let drawn = seed ^ turn.rotate_left(17) ^ at.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                if SplitMix64::new(drawn).below(2) == 0 {
+                    new[span.clone()].copy_from_slice(&old[span]);
+                } else if new[span.clone()] != old[span] {
+                    landed.push(at);
+                }
+            }
+        }
+    }
+    let _ = control.cut(seed);
+    landed.sort_unstable();
+    landed
 }
 
 fn rewritten(control: &crate::storage::device::sim::SimControl) -> u64 {
@@ -656,7 +736,12 @@ fn tenure_or_cut(
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
             };
-            let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+            let policy = policy_every(1_000_000);
+            let policy = match shape.walk {
+                Some(slots) => policy.walking(slots).expect("a walk of one slot or more"),
+                None => policy,
+            };
+            let mut duties = step_duties_on(&stage, faulty, Some(policy), STEP_US);
             duties.periods = crate::host::duties::tests::brisk_periods()
                 .with_step(NonZeroU64::new(STEP_US).unwrap());
             if matches!(acquire, Start::Owner) {
@@ -687,6 +772,7 @@ fn tenure_or_cut(
             let mut target = None::<(u8, Vec<u8>, bool)>;
             let (ended, dead) = (Cell::new(false), Cell::new(false));
             let acked = RefCell::new(Vec::<Mutation>::new());
+            let passes = RefCell::new(PassNotes::default());
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
             let publications = Cell::new(0);
@@ -694,6 +780,7 @@ fn tenure_or_cut(
             let last = RefCell::new(String::new());
             let histories = Cell::new(0);
             let own = Cell::new(None::<(u64, u64)>);
+            let notes = RefCell::new(later_walk_tests::Notes::default());
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = RefCell::new(Vec::<u8>::new());
             let queued = Cell::new(0);
@@ -711,6 +798,11 @@ fn tenure_or_cut(
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
+                    if let Some(late_us) = shape.late
+                        && !dead.get()
+                    {
+                        slow_journal(&rounds.control, turn * ROUND_US, late_us);
+                    }
                     let count = shape.window.map_or(0, |(count, _)| count);
                     if windowed.get().is_none() && acked.borrow().len() >= count {
                         windowed.set(Some(turn));
@@ -728,10 +820,15 @@ fn tenure_or_cut(
                                 return;
                             }
                         };
-                        let landed = rounds.control.cut(seed);
-                        let mut units: Vec<u64> = (landed.sectors.iter())
-                            .map(|sector| sector / IO_UNIT as u64)
-                            .collect();
+                        let mut units: Vec<u64> = match shape.blocks {
+                            true => {
+                                let due = turn * ROUND_US + shape.late.unwrap_or(0) + 1;
+                                landed_by_blocks(&rounds.control, &media, &waiting, (seed, turn), due)
+                            }
+                            false => (rounds.control.cut(seed).sectors.iter())
+                                .map(|sector| sector / IO_UNIT as u64)
+                                .collect(),
+                        };
                         units.dedup();
                         let (durable, certified) = floors.get();
                         let image = image_of(&media, &waiting);
@@ -748,6 +845,7 @@ fn tenure_or_cut(
                             media: copied_media(&media),
                             image,
                             acked: acked.borrow().clone(),
+                            passes: passes.borrow().clone(),
                             pending: pending.borrow().clone(),
                             durable,
                             certified,
@@ -769,6 +867,7 @@ fn tenure_or_cut(
                             ended: None,
                             first_ack: first_ack.get(),
                             own: own.get(),
+                            notes: notes.take(),
                         });
                         dead.set(true);
                     }
@@ -835,11 +934,21 @@ fn tenure_or_cut(
                     if let (Ok((_, durable)), Some(recorded)) = (position, recorded) {
                         own.set(Some((recorded.start, durable)));
                     }
+                    // `Notes::turned` states why it stands ahead of the turn's mutation.
+                    if shape.walk.is_some()
+                        && duties.open == Open::Opened
+                        && let Err(hole) = notes.borrow_mut().turned(storage, (&record, session), &media)
+                    {
+                        failure.replace(Some(hole));
+                        return exit;
+                    }
                     if let (Ok((true, durable)), Some(own)) = (position, recorded) {
                         let done = acked.borrow().len();
                         let before = floors.get().1;
                         floors.set((done, if own.certified == durable { done } else { before }));
                     }
+                    let pass = duties.capture.as_ref().map(|capture| &capture.pass);
+                    passes.borrow_mut().turned(storage, pass, session, acked.borrow().len());
                     if duties.open != Open::Opened || ended.get() {
                         return exit;
                     }
@@ -863,7 +972,8 @@ fn tenure_or_cut(
                         match *fill {
                             false => {
                                 let mut budget = WorkBudget::new(1 << 20);
-                                let removed = match shape.cover {
+                                let paged = shape.cover && published(&duties) >= shape.paged_from;
+                                let removed = match paged {
                                     false => owner.invalidate(&object_key(n), 4, &mut budget),
                                     true => {
                                         let interval = Interval::new(CacheVersion(0), CacheVersion(5))
@@ -908,6 +1018,9 @@ fn tenure_or_cut(
                             true => {
                                 let filled = fill_sized(owner, storage, &mut filling, (n, payload));
                                 pending.replace(filling.is_some().then(|| (n, payload.clone())));
+                                if matches!(filled, Some(Err(_))) {
+                                    passes.borrow_mut().refused = acked.borrow().len();
+                                }
                                 match filled {
                                     None if filling.is_none() => target = None,
                                     None => {}
@@ -919,10 +1032,10 @@ fn tenure_or_cut(
                                         target = None;
                                     }
                                     Some(Err(
-                                        refusal @ (FillPublishError::History | FillPublishError::Superseded),
+                                        refusal @ (FillPublishError::History(_) | FillPublishError::Superseded),
                                     )) => {
                                         last.replace(format!("fill of {n}: {refusal:?}"));
-                                        if refusal == FillPublishError::History {
+                                        if matches!(refusal, FillPublishError::History(_)) {
                                             histories.set(histories.get() + 1);
                                         }
                                         target = None;
@@ -940,8 +1053,19 @@ fn tenure_or_cut(
                             }
                         }
                     }
+                    if shape.walk.is_some() {
+                        notes.borrow_mut().changed(storage, &acked.borrow());
+                        passes.borrow_mut().changed(storage, &acked.borrow());
+                    }
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
+                    }
+                    if shape.sealing {
+                        let _ = storage.with_suffix(|log| {
+                            if log.queued().1 > 0 {
+                                log.seal();
+                            }
+                        });
                     }
                     queued.set(owner.held_invalidations());
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
@@ -991,6 +1115,7 @@ fn tenure_or_cut(
                 store: stage.store.clone(),
                 media: stage.media.clone(),
                 acked: acked.take(),
+                passes: passes.take(),
                 pending: None,
                 durable,
                 certified,
@@ -1013,6 +1138,7 @@ fn tenure_or_cut(
                 ended: Some(served.exit),
                 first_ack: first_ack.get(),
                 own: own.get(),
+                notes: notes.take(),
             }))
         }
         match (acquire, shape.wide()) {
@@ -1744,7 +1870,9 @@ fn prefix_and_marks(
     (prefix, marks)
 }
 
-/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart.
+/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart. `pass` is
+/// `PassNotes::at_cut` with the count of FILLs first, and `None` also at a cut in the teardown. `witnesses` counts the
+/// rows of `left_to_their_removes` in a shape that states its walk.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     round: u64,
@@ -1754,6 +1882,8 @@ struct Row {
     waiting: String,
     landed: String,
     named: bool,
+    pass: Option<(usize, [usize; 2])>,
+    witnesses: usize,
     ledger: usize,
     prefix: Option<usize>,
     covered: usize,
@@ -1894,6 +2024,25 @@ fn single_store(reach: Reach) -> Shared {
     created(record, |shared| fresh::store(shared, volume))
 }
 
+pub(crate) fn on_a_blank_single_volume<R>(
+    kind: Kind,
+    body: impl for<'w> FnOnce(Stage<'w, crate::storage::device::sim::SimDisk>) -> R,
+) -> R {
+    let _facts = facts_of(kind.1);
+    staged_single_reach(
+        (
+            single_store(kind.0),
+            crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA),
+        ),
+        plain_storage,
+        |store, media, arena, serving| single_tenure((store, media), arena, serving),
+        |staged| match staged {
+            Ok(stage) => body(stage),
+            Err(short) => panic!("{kind:?}: the bring-up ended {short:?}"),
+        },
+    )
+}
+
 fn sealed_base(
     over: Base,
     prior: usize,
@@ -1957,6 +2106,7 @@ fn sweep(
 ) -> Result<Swept, String> {
     let sealed = !matches!(over, Base::Warm | Base::Dropped);
     let _facts = over.facts();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut reached = Reached::default();
     let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
@@ -2109,6 +2259,19 @@ fn sweep(
                     if over.kind().is_some() {
                         marks.extend(cut_path_mark(named, &left.record));
                     }
+                    if shape.thrice {
+                        let third = restart_over(&left.store, &left.media, shape.wide(), &again);
+                        match third {
+                            Opened::Live { served: third, .. } if third == served => {}
+                            Opened::Live { .. } => marks.push(
+                                "THIRD: the third start serves another set than the second"
+                                    .to_owned(),
+                            ),
+                            Opened::Short { .. } | Opened::Panicked(_) => {
+                                marks.push("THIRD: the third start ended short of Live".to_owned())
+                            }
+                        }
+                    }
                     served_prefix = prefix;
                     shown = hits(&served);
                 }
@@ -2130,6 +2293,7 @@ fn sweep(
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
+            let witnesses = (shape.walk).map_or(0, |_| left_to_their_removes(&left).len());
             rows.push(Row {
                 round,
                 draw: cut_seed,
@@ -2138,6 +2302,8 @@ fn sweep(
                 waits: left.waiting,
                 changed: left.landed,
                 named: left.record.checkpoint.is_some(),
+                pass: (left.passes.at_cut(&left.acked)).filter(|_| left.ended.is_none()),
+                witnesses,
                 ledger: left.acked.len(),
                 prefix: served_prefix,
                 covered: left.covers_acked.len(),
@@ -2450,6 +2616,7 @@ fn swept_open(name: &str, base: &(Shared, Media), expected: &Held) -> Swept {
 }
 
 fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut draws = Choices::of(seed ^ 0x5eed_c0de);
     let mut fills = 0;
@@ -2612,6 +2779,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
 }
 
 fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String> {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut held = warm_objects();
     let mut reached = Reached::default();
@@ -2734,6 +2902,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
 }
 
 fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut fills = 0;
     let mut held = warm_objects();
@@ -2975,7 +3144,7 @@ fn a_cut_at_every_round_taken_over_by_the_standby_serves_a_durable_prefix_of_the
         takeover: true,
         ..PLAIN
     };
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("takeover", &swept(seed, prior, 4, shape, Base::Warm));
     }
 }
@@ -2986,7 +3155,7 @@ fn a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_l
         faults: Some(7),
         ..PLAIN
     };
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("store faults", &swept(seed, prior, 4, shape, Base::Warm));
     }
 }
@@ -3472,7 +3641,7 @@ fn displaced(seed: u64, prior: usize) -> Swept {
 
 #[test]
 fn a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_and_writes_nothing() {
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("returned", &displaced(seed, prior));
     }
 }
@@ -3636,7 +3805,7 @@ fn older_image(seed: u64, prior: usize) -> Swept {
 fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold()
  {
     let mut floors = 0;
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         let swept = older_image(seed, prior);
         unmarked("older image", &swept);
         let (dropped, opened): (Vec<&Row>, Vec<&Row>) =
@@ -3654,7 +3823,9 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
     }
     assert!(
         floors > 0,
-        "no warm open over a certified prefix above zero"
+        "no warm open over a certified prefix above zero: behind three prior tenures the record's certified end \
+         stands above zero at six cuts that open warm; behind none and behind one a publication comes ahead \
+         of the step that certifies"
     );
 }
 
@@ -3950,7 +4121,9 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
             .map(|(counts, _)| counts.to_owned());
         (counts.expect("the line ends in its identity"), pool)
     };
-    for kind in [INSTANCE, ATTACHED] {
+    let kinds = [INSTANCE, ATTACHED];
+    on_case_threads(kinds.len(), |at| {
+        let kind = kinds[at];
         let name = named(kind);
         let (maintained, (returned, again)) = swept(kind);
         let (unmaintained, idle) = {
@@ -3972,7 +4145,7 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
             (0, 0),
             "{name}unmaintained: slots returned, units written again"
         );
-    }
+    });
 }
 
 #[test]
@@ -3987,15 +4160,15 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 28 short of the ledger and 42 over a durable floor;",
+        " 32 short of the ledger and 55 over a durable floor;",
         " 12 that changed payload bytes under a waiting two-unit write;",
-        " 73 behind an acknowledged cover;",
+        " 76 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 9adb7088af5c56e8",
+        " chain 8 cuts, 4 over a ledger; identity 7cee8b740057d7c9",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 32 cuts short of the ledger and 55 over a durable floor, where 28 and 42 stood, and 76 behind an acknowledged cover, where 73 stood; the identity folds each line's round"
         );
     }
 }
@@ -4012,15 +4185,15 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger and 31 over a durable floor;",
+        " 15 short of the ledger and 38 over a durable floor;",
         " 3 that changed payload bytes under a waiting two-unit write;",
-        " 47 behind an acknowledged cover;",
+        " 48 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity df5fd925a4631f67",
+        " chain 8 cuts, 4 over a ledger; identity cd1e5827e7c09ccd",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 15 cuts short of the ledger and 38 over a durable floor, where 14 and 31 stood, and 48 behind an acknowledged cover, where 47 stood; the identity folds each line's round"
         );
     }
 }
@@ -4028,7 +4201,7 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
 #[test]
 fn control_a_replay_that_excludes_nothing_fails_the_prefix_of_the_attached_reach_sweep() {
     let plant = Planted::Replay(ReplayPlant::NoExclusion);
-    let unexcluded = planted(plant, || swept(1, 1, 4, PLAIN, Base::Single(ATTACHED)));
+    let unexcluded = planted(plant, || swept(1, 2, 4, PLAIN, Base::Single(ATTACHED)));
     let failure = failure_of("plain", &unexcluded);
     assert!(
         failure.contains("PREFIX: the served set equals no prefix"),
@@ -4362,19 +4535,19 @@ fn tight_sweep(shape: Shape) -> Swept {
 fn a_restart_under_the_same_limits_and_another_index_key_pair_opens_warm_at_every_cut() {
     let same = made((tight, tight), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("one pair", &same);
-    assert_eq!((warm_cuts(&same), same.cuts), (35, 35), "one pair");
+    assert_eq!((warm_cuts(&same), same.cuts), (37, 37), "one pair");
     let rekeyed = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("another pair", &rekeyed);
     assert_eq!(
         (warm_cuts(&rekeyed), rekeyed.cuts),
-        (35, 35),
+        (37, 37),
         "another pair"
     );
     let writing = |row: &&Row| row.waiting.contains("slot1.unit");
     let writing: Vec<u64> = (rekeyed.rows.iter().filter(writing))
         .map(|row| row.round)
         .collect();
-    assert_eq!(writing, [30, 36], "premise: cuts inside a checkpoint write");
+    assert_eq!(writing, [30, 38], "premise: cuts inside a checkpoint write");
 }
 
 #[test]
@@ -4395,7 +4568,7 @@ fn a_tenure_that_opened_from_a_stated_pair_states_it_again_and_a_restart_under_a
     ] {
         let returned = made((tight_third, tight_rekeyed), wrote, || tight_sweep(shape));
         unmarked(what, &returned);
-        assert_eq!((warm_cuts(&returned), returned.cuts), (35, 35), "{what}");
+        assert_eq!((warm_cuts(&returned), returned.cuts), (37, 37), "{what}");
         let publications = "publications 1";
         assert!(
             returned.lines[0].contains(publications),
@@ -4413,10 +4586,10 @@ fn a_tenure_of_this_build_over_a_slot_that_states_no_pair_holds_only_ahead_of_th
     });
     let failure = failure_of("an earlier build's slot", &adopted);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&adopted), Vec::from_iter(34..=41), "{failure}");
+    assert_eq!(held_rounds(&adopted), Vec::from_iter(36..=42), "{failure}");
     assert_eq!(
         (marked_cuts(&adopted), warm_cuts(&adopted), adopted.cuts),
-        (8, 27, 35),
+        (7, 30, 37),
         "{failure}"
     );
 }
@@ -4429,7 +4602,7 @@ fn a_takeover_under_the_same_limits_and_another_index_key_pair_opens_warm_at_eve
     };
     let taken = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(shape));
     unmarked("the standby's pair", &taken);
-    assert_eq!((warm_cuts(&taken), taken.cuts), (35, 35));
+    assert_eq!((warm_cuts(&taken), taken.cuts), (37, 37));
 }
 
 #[test]
@@ -4441,7 +4614,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
     let failure = failure_of("no stated pair", &unstated);
     let holds = held_cuts(&unstated);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&unstated), Vec::from_iter(34..=42), "{failure}");
+    assert_eq!(held_rounds(&unstated), Vec::from_iter(36..=42), "{failure}");
     assert_eq!(
         (
             holds,
@@ -4449,7 +4622,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
             warm_cuts(&unstated),
             unstated.cuts
         ),
-        (9, 9, 26, 35),
+        (7, 7, 30, 37),
         "{failure}"
     );
 }
@@ -4483,7 +4656,7 @@ fn control_a_load_routed_under_the_restarting_process_s_pair_holds_where_a_shard
             warm_cuts(&own),
             own.cuts
         ),
-        (9, 9, 26, 35),
+        (7, 7, 30, 37),
         "{failure}"
     );
 }
@@ -4694,8 +4867,54 @@ fn a_takeover_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
     });
 }
 
+#[test]
+fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_drops_one_of_this_version()
+ {
+    use crate::storage::warm_sim::SuffixRecord;
+    crate::storage::warm_sim::STATES_PAIR.set(true);
+    for ahead in [false, true] {
+        crate::host::serve::tests::inline(|| {
+            let malformed = |replace, _: &[_]| {
+                let SuffixRecord::Replace {
+                    old,
+                    cause,
+                    mut new,
+                } = replace
+                else {
+                    panic!("{replace:?}");
+                };
+                (new.deadline_ns, new.lifetime_ms) = (1, 0);
+                vec![SuffixRecord::Replace { old, cause, new }]
+            };
+            let (store, media, _) =
+                crate::host::serve::tests::warm_volume_holding((1, 1), false, malformed);
+            if ahead {
+                later(&store, &media);
+            }
+            let before = media.borrow().clone();
+            let again = reopened(&store, &media, (false, &Start::Owner));
+            let cause = if ahead { "Later" } else { "Saved" };
+            let named = format!("LoadRefusal::StaleWrite cause={cause};");
+            assert!(
+                again.refused && again.text.contains(&named),
+                "{}",
+                again.text
+            );
+            assert_eq!(again.dropped, !ahead, "{}", again.text);
+            if ahead {
+                assert!(stored_record(&store).checkpoint.is_some());
+                assert!(*media.borrow() == before, "a held start wrote the volume");
+            }
+        });
+    }
+}
+
 #[path = "duties_replacement_tests.rs"]
 mod replacement_tests;
+
+#[path = "duties_later_walk_tests.rs"]
+mod later_walk_tests;
+use later_walk_tests::walk_removal_tests::{PassNotes, left_to_their_removes};
 
 pub(crate) use replacement_tests::single_reach_replacements;
 
@@ -4707,11 +4926,13 @@ pub(crate) use replacement_tests::single_reach_replacements;
 #[test]
 fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume_are_refused_behind_a_takeover()
  {
-    older_images_planted(35, true);
-    older_images_planted(30, false);
+    let _memory = crate::host::plan::tests::holding_mib(660);
+    // The draws of this seed end with the later block certified, which about one seed in twelve gives.
+    older_images_planted(35, true, 31);
+    older_images_planted(30, false, 3);
 }
 
-fn older_images_planted(least: usize, journal: bool) {
+fn older_images_planted(least: usize, journal: bool, seed: u64) {
     use crate::failover::records::FIRST_SLOT_UNIT;
     use crate::storage::warm_sim::block_unit;
     let shape = Shape {
@@ -4725,7 +4946,7 @@ fn older_images_planted(least: usize, journal: bool) {
         crate::host::serve::tests::inline(|| {
             let base = warm_volume_certified(0);
             let volume = (copied_store(&base.0), copied_media(&base.1));
-            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (mut choices, mut fills) = (Choices::of(seed), 0);
             let (held, start) = (warm_objects(), Start::Owner);
             tenure(volume, &held, &mut choices, &mut fills, shape, &start, cut)
         })
@@ -4762,9 +4983,11 @@ fn older_images_planted(least: usize, journal: bool) {
         .map(|cut| unit_of(&cut.media, block_at))
         .expect("premise: a cut behind the tenure's first certified block");
     assert!(
-        !journal || (suffix.start <= again && block != unit_of(&whole.media, block_at)),
-        "premise: the tenure wrote the unit of its block {first} again as block {again}, above its cut: \
-         {suffix:?}"
+        !journal
+            || ((suffix.start..suffix.certified).contains(&again)
+                && block != unit_of(&whole.media, block_at)),
+        "premise: the tenure wrote the unit of its block {first} again as block {again}, above its cut and under \
+         its certified end, so that the block is no tail: {suffix:?}"
     );
     let slot_at = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout.slot_units);
     let older = (earlier.iter()).find(|cut| {
@@ -5113,4 +5336,192 @@ fn control_flipped_payload_bytes_fail_the_third_start_behind_a_cut_restart() {
         "{failure}"
     );
     assert!(failure.contains("PREFIX:"), "{failure}");
+}
+
+const RUNS: Shape = Shape {
+    least: 40,
+    closing: true,
+    sealing: true,
+    thrice: true,
+    ..PLAIN
+};
+
+/// `Commands` groups journal writes pending at each power cut by which blocks reached the device.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Commands {
+    cuts: usize,
+    several: usize,
+    longest: u64,
+    unlanded: usize,
+    whole: usize,
+    front: usize,
+    holed: usize,
+    at_wrap: usize,
+    lost: usize,
+}
+
+fn commands_of(swept: &Swept) -> Commands {
+    let journal = crate::host::serve::loop_tests::journal_units(&layout());
+    let mut commands = Commands {
+        cuts: swept.cuts,
+        ..Commands::default()
+    };
+    for row in &swept.rows {
+        let waits = (row.waits.iter()).filter(|(unit, _)| journal.contains(unit));
+        for &(unit, units) in waits {
+            assert!(
+                unit + units <= journal.end,
+                "a journal command passes the region's last unit: {row:?}"
+            );
+            commands.longest = commands.longest.max(units);
+            commands.at_wrap += usize::from(unit + units == journal.end);
+            if units == 1 {
+                continue;
+            }
+            let landed: Vec<bool> = (unit..unit + units)
+                .map(|at| row.changed.contains(&at))
+                .collect();
+            let count = landed.iter().filter(|landed| **landed).count();
+            let ahead = landed.iter().take_while(|landed| **landed).count();
+            commands.several += 1;
+            match (count, ahead) {
+                (0, _) => commands.unlanded += 1,
+                (count, _) if count == landed.len() => commands.whole += 1,
+                (count, ahead) if count == ahead => commands.front += 1,
+                _ => commands.holed += 1,
+            }
+        }
+        if let Some(prefix) = row.prefix {
+            commands.lost = commands.lost.max(row.ledger.saturating_sub(prefix));
+        }
+    }
+    commands
+}
+
+struct Maintained(u32);
+
+impl Drop for Maintained {
+    fn drop(&mut self) {
+        MAINTENANCE_LEN.set(self.0);
+    }
+}
+
+fn runs_swept(shape: Shape, (prior, draws): (usize, u64), plant: Option<Planted>) -> Swept {
+    use crate::bind::DeviceKind;
+    use crate::storage::volume_fixture::OfKind;
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let _maintained = Maintained(MAINTENANCE_LEN.replace(ATOMIC_UNIT));
+    let run = || swept(1, prior, draws, shape, Base::Single(INSTANCE));
+    match plant {
+        Some(plant) => planted(plant, run),
+        None => run(),
+    }
+}
+
+fn run_of_nvme() -> u64 {
+    let fixture = u64::from(ATOMIC_UNIT) / IO_UNIT as u64;
+    crate::storage::AttachShape::suffix_run(crate::bind::DeviceKind::Nvme).min(fixture)
+}
+
+fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
+    let run = run_of_nvme();
+    on_case_threads(arms.len(), |at| {
+        let (blocks, prior) = arms[at];
+        let shape = Shape {
+            late: Some(late),
+            blocks,
+            ..RUNS
+        };
+        let name = format!("a write of {late} us, block landings {blocks}, prior {prior}");
+        let swept = runs_swept(shape, (prior, draws), None);
+        unmarked(&name, &swept);
+        let commands = commands_of(&swept);
+        println!("timed cuts: {name}: {commands:?}");
+        assert!(commands.cuts >= 40, "{name}: {commands:?}");
+        assert_eq!(commands.longest, run, "{name}: {commands:?}");
+        assert_eq!(commands.several > 0, run > 1, "{name}: {commands:?}");
+        assert!(commands.at_wrap > 0, "{name}: {commands:?}");
+        if blocks && run > 1 {
+            let shapes = [
+                commands.unlanded,
+                commands.whole,
+                commands.front,
+                commands.holed,
+            ];
+            assert!(
+                shapes.iter().all(|cuts| *cuts > 0),
+                "{name}: each shape of a torn command is reached: {commands:?}"
+            );
+        }
+    });
+}
+
+const OWNERS: [(bool, usize); 3] = [(false, 1), (true, 1), (true, 0)];
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_400_us_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(400, &OWNERS, 4);
+}
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_1_ms_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(1_000, &OWNERS, 4);
+}
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_2_1_ms_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(2_100, &[(true, 1)], 2);
+}
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_4_1_ms_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(4_100, &[(true, 1)], 2);
+}
+
+#[test]
+fn an_acknowledged_cover_keeps_its_object_missing_behind_a_cut_of_an_nvme_tenure_whose_journal_write_is_slow()
+ {
+    let run = run_of_nvme();
+    let shape = Shape {
+        late: Some(1_000),
+        blocks: true,
+        cover: true,
+        closing: false,
+        least: 0,
+        ..RUNS
+    };
+    let covered = runs_swept(shape, (0, 4), None);
+    unmarked("covered", &covered);
+    let commands = commands_of(&covered);
+    println!("timed cuts: covered: {commands:?}");
+    let behind = (covered.rows.iter()).filter(|row| row.covered > 0).count();
+    assert!(behind > 0, "no cut fell behind an acknowledged cover");
+    assert_eq!(commands.longest, run, "{commands:?}");
+    let paged = runs_swept(shape, (0, 4), Some(Planted::Pages));
+    let failure = failure_of("covered", &paged);
+    assert!(failure.contains("COVERED: object"), "{failure}");
+}
+
+#[test]
+fn control_a_replay_that_reads_on_behind_a_hole_fails_the_cuts_that_tear_a_journal_command_of_several_blocks()
+ {
+    let shape = Shape {
+        late: Some(1_000),
+        blocks: true,
+        ..RUNS
+    };
+    let plant = Planted::Replay(ReplayPlant::SkipHoles);
+    let skipping = runs_swept(shape, (1, 4), Some(plant));
+    match run_of_nvme() {
+        1 => unmarked("one block a command", &skipping),
+        _ => {
+            let failure = failure_of("several blocks a command", &skipping);
+            assert!(failure.contains("PREFIX:"), "{failure}");
+            assert!(skipping.marked("PREFIX") > 0);
+        }
+    }
 }

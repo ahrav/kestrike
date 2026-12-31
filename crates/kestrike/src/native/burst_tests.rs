@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
+use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS, port_offset};
 use super::env::Environment;
 use super::mempool::{OpsState, PacketMempool, Role};
 use super::mock::{self, COUNT, Forged, MockPort, arrive_on, iova, segment_bytes as bytes};
@@ -20,8 +20,8 @@ use super::watchdog_tests::Hold;
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::link::rx_drawn_stands;
 use crate::net::{
-    DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
-    Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
+    DatagramError, Datagrams, FLAGS_AT, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT,
+    KIND_AT, Kind, Outgoing, PUT_AHEAD, PacketLease, PacketPool, Payload, PeerId, Received, encode,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Buffer, BufferArena, BufferPoolReport, Crc32c, EngineBudget, PoolKind};
@@ -1642,6 +1642,27 @@ fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
+#[test]
+fn a_buffer_returned_twice_in_one_burst_is_leased_once() {
+    let mut f = fixture();
+    let (frame, meta) = mock::inbound(&LOCAL, &PEER, b"once");
+    let head = arrive(&f, &frame, meta, std::ptr::null_mut());
+    f.burst.port_mut().arriving = vec![head, head];
+    let mut leases: [Option<PacketLease<'_>>; 2] = std::array::from_fn(|_| None);
+    let mut meta_out = [Received::default(); 2];
+    assert_eq!(
+        f.burst.receive(f.receive, &mut leases, &mut meta_out),
+        Ok(1)
+    );
+    assert_eq!(f.burst.report().dropped[Refused::Foreign as usize], 1);
+    let [Some(lease), None] = &leases else {
+        panic!("one buffer gives one lease");
+    };
+    assert_eq!(lease.bytes(), b"once");
+    drop(leases);
+    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+}
+
 /// A frame refused on its bytes leaves the caller's slots past the count as they were: after a
 /// receive fills two slots, a frame from an unknown source port then a valid frame replace only
 /// the first slot, the second keeps its lease, and a lone byte-level refusal changes no slot.
@@ -2351,6 +2372,250 @@ fn extracting_the_port_settles_the_quarantined_chain_at_a_proven_stop() {
     }
 }
 
+/// The port's loan with its recovery held back, as the hosted loop holds it back once a stop has closed admission. An uncertain post sets a frame aside, the poll's ask makes the service call and no cleanup on the poisoned burst, and the recovery half behind the turn, handed the word that admission is closed, begins no recovery: the port ran no stop and no start, and the frame stays set aside. Handing the port back then stops it once, which settles the frame, and starts it never. With admission open the same history recovers in place, one stop and one start, and the hand-back stops nothing more. A reset that the poll's service read is held back by the same word: the port ran no stop and no start, the burst counts no recovery begun, the link stays up, and the hand-back, which finds no frame set aside, stops nothing.
+///
+/// The case rejects a loan or a recovery half that drops the word and recovers, which counts a stop and a start behind a closed admission, and a recovery half that takes the word for a frame set aside alone and recovers behind a reset its poll read.
+#[test]
+fn the_port_s_loan_with_admission_closed_leaves_a_frame_set_aside_to_the_one_stop_of_its_hand_back()
+{
+    use crate::native::hosted::runtime::OnLoan;
+    for closed in [true, false] {
+        let mut f = fixture();
+        send_uncertain(&mut f, false, 1);
+        let calls = f.burst.port().calls;
+        {
+            let loan = OnLoan::port(&mut f.burst);
+            let mut polled = &loan;
+            Datagrams::reclaim(&mut polled);
+            loan.reclaim_owed(|| closed);
+        }
+        let recovered = u32::from(!closed);
+        let port = f.burst.port();
+        assert_eq!(
+            (port.stops, port.restarts),
+            (recovered, recovered),
+            "the stops and the starts behind the recovery half, admission closed: {closed}"
+        );
+        if closed {
+            assert_eq!(
+                port.calls,
+                calls + 1,
+                "only the service call that found the frame set aside ran"
+            );
+        }
+        assert_eq!(f.burst.poisoned(), closed);
+        assert_eq!(settled(&f), (1, 0, u64::from(recovered)));
+        let Fixture {
+            arena,
+            burst,
+            header,
+            payload,
+            ..
+        } = f;
+        let port = burst.into_port();
+        assert_eq!(
+            (port.stops, port.restarts),
+            (1, recovered),
+            "the stops and the starts behind the hand-back, admission closed: {closed}"
+        );
+        assert_eq!(held(arena, PoolKind::PacketHeader), 0, "closed: {closed}");
+        assert_eq!(arena.report(PoolKind::ReadResponse).nic_held, 0);
+        assert_eq!(descriptors_of(&payload), 8);
+        assert_eq!(
+            (header.state.report().stray, payload.state.report().stray),
+            (0, 0),
+            "no segment returned twice"
+        );
+    }
+    // The other cause of a recovery, with admission closed: a reset that the poll's service read.
+    let mut f = fixture();
+    f.burst.port_mut().reset = true;
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+        loan.reclaim_owed(|| true);
+    }
+    let port = f.burst.port();
+    assert_eq!(
+        (
+            port.stops,
+            port.restarts,
+            f.burst.report().resets,
+            f.burst.link()
+        ),
+        (0, 0, 0, Link::Up),
+        "the stops, the starts, the recoveries begun and the link behind the recovery half, a reset read and admission closed"
+    );
+    let Fixture { burst, .. } = f;
+    assert_eq!(
+        burst.into_port().stops,
+        0,
+        "the stops behind the hand-back of a burst that holds no frame set aside"
+    );
+}
+
+/// Nothing is sent into a port whose reset the service has read and no recovery has answered, behind the recovery half as between the two halves. The port announces a reset, the poll's ask through the port's loan reads it, and the recovery half behind the turn, handed the word that admission is closed, holds the recovery back. A send behind it, as the close of the loan's driver makes, is answered `RecoveryDue` and makes no call of the port, and a receive hands in no frame and makes none either: the port ran no stop and no start, the burst counts no recovery begun, and the link stays up. With admission open the same history recovers in place and the next send leaves.
+///
+/// The case rejects a recovery half that takes the reading of a reset where it holds the recovery back: the send behind it then reaches the port, which takes the frame.
+#[test]
+fn a_send_behind_a_reset_whose_recovery_was_held_back_is_answered_recovery_due_and_reaches_no_port()
+{
+    use crate::native::hosted::runtime::OnLoan;
+    let header = [0x59; 192];
+    let inline = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::Inline(b"c"), Payload::EMPTY],
+    };
+    for closed in [true, false] {
+        let mut f = fixture();
+        f.burst.port_mut().reset = true;
+        {
+            let loan = OnLoan::port(&mut f.burst);
+            let mut polled = &loan;
+            Datagrams::reclaim(&mut polled);
+            loan.reclaim_owed(|| closed);
+        }
+        let calls = f.burst.port().calls;
+        let sent = f.burst.send(&[inline]);
+        let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+        let mut meta = [Received::default(); 1];
+        let received = f.burst.receive(f.receive, &mut leases, &mut meta);
+        let port = f.burst.port();
+        let stands = (port.stops, port.restarts, f.burst.report().resets);
+        if closed {
+            assert_eq!(
+                (sent, received, port.calls - calls),
+                (Err(DatagramError::RecoveryDue), Ok(0), 0),
+                "the send and the receive behind the held-back recovery, and the port's calls behind them"
+            );
+            assert_eq!((stands, f.burst.link()), ((0, 0, 0), Link::Up));
+        } else {
+            assert_eq!(
+                (sent, stands),
+                (Ok(1), (1, 1, 1)),
+                "the control: the send behind the recovery that answered the reset"
+            );
+        }
+    }
+}
+
+/// The port's loan over a healthy port, on the real burst: the pair the loan is built with is the burst's own. Two chains are out with the device. A poll's ask makes two calls of the port, the service and then the cleanup. A second ask ahead of the call behind the turn, as a second client's poll makes it, makes one cleanup more and no second service, and the call behind the turn makes no call of the port and asks nothing of admission: its word panics when asked. The next turn's ask services the device again.
+///
+/// The case rejects a port's loan built without the burst's pair, whose ask makes no call of the port and leaves the whole reclaim to the call behind the turn, and a recovery half that asks whether admission is closed on a turn that owes no recovery.
+#[test]
+fn the_port_s_loan_makes_one_service_a_turn_and_a_cleanup_at_each_ask_and_no_call_behind_a_healthy_turn()
+ {
+    use crate::native::hosted::runtime::OnLoan;
+    let mut f = fixture();
+    let header = [0x56; 192];
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::Inline(b"x"), Payload::EMPTY],
+    };
+    assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
+    let (calls, cleanups) = (f.burst.port().calls, f.burst.port().cleanups);
+    let made = |f: &Fixture| {
+        let port = f.burst.port();
+        (port.calls - calls, port.cleanups - cleanups)
+    };
+    // A turn that owes no recovery asks nothing of admission.
+    let unasked = || -> bool { unreachable!("a healthy turn asked whether admission is closed") };
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+    }
+    assert_eq!(
+        made(&f),
+        (2, 1),
+        "the port's calls and the cleanups among them behind one ask of a poll"
+    );
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+        loan.reclaim_owed(unasked);
+    }
+    assert_eq!(
+        made(&f),
+        (3, 2),
+        "the port's calls and the cleanups among them behind a second ask and the call behind the turn"
+    );
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+        loan.reclaim_owed(unasked);
+    }
+    assert_eq!(
+        made(&f),
+        (5, 3),
+        "the port's calls and the cleanups among them behind the next turn's ask and its call behind the turn"
+    );
+    let report = f.burst.report();
+    assert_eq!((report.resets, f.burst.link()), (0, Link::Up));
+}
+
+/// The cleanup half's tests of a frame set aside and of the link, through the port's loan. On a burst that holds a frame set aside, with two chains out with the device, a poll's ask makes the service call and no cleanup. On a burst whose link is lost, with two chains still out, the ask and the call behind the turn make no call of the port.
+///
+/// The case rejects a cleanup half without its test of the frame set aside, which asks a poisoned port for its returns, and one without its test of the link, which calls a port whose link is lost.
+#[test]
+fn the_cleanup_half_makes_no_cleanup_behind_a_frame_set_aside_and_no_call_on_a_link_that_is_not_up()
+{
+    use crate::native::hosted::runtime::OnLoan;
+    let header = [0x58; 192];
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::Inline(b"y"), Payload::EMPTY],
+    };
+    let mut f = fixture();
+    assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
+    let port = f.burst.port_mut();
+    (port.accept, port.uncertain) = (0, true);
+    assert_eq!(f.burst.send(&[datagram]), Ok(1));
+    assert!(f.burst.poisoned(), "the premise: a frame stands set aside");
+    let (calls, cleanups) = (f.burst.port().calls, f.burst.port().cleanups);
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+    }
+    let port = f.burst.port();
+    assert_eq!(
+        (port.calls - calls, port.cleanups - cleanups),
+        (1, 0),
+        "the port's calls and the cleanups among them behind an ask on a burst that holds a frame set aside"
+    );
+
+    let (mut f, _containment, _rechecks) = unarmed();
+    assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
+    f.burst.port_mut().reset = true;
+    f.burst.reclaim();
+    assert_eq!(
+        f.burst.link(),
+        Link::Lost,
+        "the premise: the link is not up"
+    );
+    assert_eq!(held(f.arena, PoolKind::PacketHeader), 2);
+    let (calls, cleanups) = (f.burst.port().calls, f.burst.port().cleanups);
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+        loan.reclaim_owed(|| false);
+    }
+    let port = f.burst.port();
+    assert_eq!(
+        (port.calls - calls, port.cleanups - cleanups),
+        (0, 0),
+        "the port's calls and the cleanups among them behind an ask and the call behind the turn on a lost link"
+    );
+}
+
 /// A restart that fails after a proven stop, whether the device's start fails or the registration fails its
 /// recheck, leaves the quarantined chain reconciled once, the poison cleared and the link down, with no later
 /// recovery reviving it. A failed recheck ends the restart with `ESTALE` before the device's start, whether that
@@ -2700,7 +2965,7 @@ fn a_composed_endpoint_charges_each_allocation_once() {
     let payload = mock::payload_pool(arena, 8);
     let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
     let pools = [header.state, payload.state, receive.state];
-    let valid = config.validate::<u64>(arena.config()).unwrap();
+    let valid = config.validate::<u64>(arena.config(), 0).unwrap();
     let mut budget = EngineBudget::unlimited();
     use crate::instrument::charged;
     let (memory, _, endpoint) = charged(&mut budget, |b| valid.initialize(arena, b).unwrap());
@@ -2799,7 +3064,7 @@ impl StallClock {
         *self.0.pending.lock().unwrap() = Some((std::thread::current().id(), first, reading));
     }
 
-    fn timing(&self, deadline: Duration) {
+    pub(super) fn timing(&self, deadline: Duration) {
         let waits = self.0.hold.waits.lock().unwrap();
         let (waits, timeout) = self
             .0
@@ -3242,35 +3507,117 @@ fn a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call() {
 
 /// A pending reset under a watchdog that cannot arm is refused before any device call: the reclaim makes only
 /// the service call that reported the reset, the two chains the device holds stay held, and the link is lost,
-/// so a later send is closed before it reaches a device whose reset was never handled.
+/// so a later send is closed before it reaches a device whose reset was never handled. The same holds in the
+/// hosted order, through the port's loan: the poll's ask makes the service call, which reports the reset, and
+/// no cleanup though the device holds two chains, and the call behind the turn runs the refused recovery.
+///
+/// In the hosted order the case rejects a cleanup half that makes its cleanup ahead of the turn's health
+/// decision: the port then counts a cleanup beside the service call.
 #[test]
 fn a_pending_reset_whose_watchdog_cannot_arm_leaves_the_link_lost_with_everything_held() {
-    let (mut f, containment, rechecks) = unarmed();
-    let retained = source(f.arena, 4);
-    let header = [0x51; 192];
-    {
-        let datagram = Outgoing {
-            peer: PeerId(0),
-            header: &header,
-            payload: [
-                Payload::Retained(retained.source(0..64).unwrap()),
-                Payload::EMPTY,
-            ],
-        };
-        assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
+    use crate::native::hosted::runtime::OnLoan;
+    for hosted in [false, true] {
+        let (mut f, containment, rechecks) = unarmed();
+        let retained = source(f.arena, 4);
+        let header = [0x51; 192];
+        {
+            let datagram = Outgoing {
+                peer: PeerId(0),
+                header: &header,
+                payload: [
+                    Payload::Retained(retained.source(0..64).unwrap()),
+                    Payload::EMPTY,
+                ],
+            };
+            assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
+        }
+        drop(retained);
+        f.burst.port_mut().reset = true;
+        let (before, calls) = (census(f.arena), f.burst.port().calls);
+        assert_eq!(before[2], 1, "both chains reference the one source buffer");
+        if hosted {
+            let loan = OnLoan::port(&mut f.burst);
+            let mut polled = &loan;
+            Datagrams::reclaim(&mut polled);
+            loan.reclaim_owed(|| false);
+        } else {
+            f.burst.reclaim();
+        }
+        assert_eq!(
+            f.burst.port().calls,
+            calls + 1,
+            "only the service call that reported the reset ran, in the hosted order: {hosted}"
+        );
+        assert_eq!(census(f.arena), before, "in the hosted order: {hosted}");
+        a_refused_arm_stays_closed(&mut f, &containment, &rechecks, false);
     }
-    drop(retained);
+}
+
+/// Between a reset that the poll's service read and the recovery behind the turn, the transport sends nothing
+/// and receives nothing. The device holds two chains and a reset is pending. The poll's ask, through the port's
+/// loan, makes the service call alone: no cleanup, and no recovery inside the poll. A send behind it, as a
+/// turn's offers make, is answered `RecoveryDue` before it reaches the port, and a receive behind it hands in no
+/// frame and makes no call of the port. A second ask of that turn makes no cleanup. The call behind
+/// the turn then recovers the port in place, and the next send leaves.
+///
+/// The case rejects a cleanup half that keeps no reading of the device's health: its cleanup runs on the
+/// turn that reads the reset, and the send behind it reaches a port that is about to be reset. It rejects a
+/// receive that reaches the port between the two halves, where it could repost a buffer the device holds.
+#[test]
+fn a_reset_the_poll_s_service_read_refuses_each_send_until_the_recovery_behind_the_turn() {
+    use crate::native::hosted::runtime::OnLoan;
+    let mut f = fixture();
+    let header = [0x57; 192];
+    let inline = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::Inline(b"l"), Payload::EMPTY],
+    };
+    assert_eq!(f.burst.send(&[inline; 2]), Ok(2));
     f.burst.port_mut().reset = true;
-    let (before, calls) = (census(f.arena), f.burst.port().calls);
-    assert_eq!(before[2], 1, "both chains reference the one source buffer");
-    f.burst.reclaim();
+    let (calls, cleanups) = (f.burst.port().calls, f.burst.port().cleanups);
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+    }
+    let port = f.burst.port();
     assert_eq!(
-        f.burst.port().calls,
-        calls + 1,
-        "only the service call that reported the reset ran"
+        (port.calls - calls, port.cleanups - cleanups),
+        (1, 0),
+        "the port's calls and the cleanups among them behind the ask of the poll that reads the reset"
     );
-    assert_eq!(census(f.arena), before);
-    a_refused_arm_stays_closed(&mut f, &containment, &rechecks, false);
+    assert_eq!(f.burst.send(&[inline]), Err(DatagramError::RecoveryDue));
+    assert_eq!(
+        (f.burst.port().calls - calls, f.burst.report().resets),
+        (1, 0),
+        "the refused send made no port call, and no recovery began inside the poll"
+    );
+    let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+    let mut meta = [Received::default(); 1];
+    assert_eq!(
+        (
+            f.burst.receive(f.receive, &mut leases, &mut meta),
+            f.burst.port().calls - calls
+        ),
+        (Ok(0), 1),
+        "what a receive behind the reading hands in, and the port's calls behind it"
+    );
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+        loan.reclaim_owed(|| false);
+    }
+    let report = f.burst.report();
+    assert_eq!((report.resets, report.recoveries), (1, 1));
+    assert_eq!(f.burst.link(), Link::Up);
+    assert_eq!(
+        f.burst.port().cleanups,
+        cleanups,
+        "neither ask of the turn that read the reset made a cleanup"
+    );
+    assert_eq!(f.burst.send(&[inline]), Ok(1));
 }
 
 /// A fault-free recovery runs every stage under its watchdog and disarms it: one recovery, the link up, no restart
@@ -3526,13 +3873,33 @@ fn data_header(fill: u8, slot: u16, index: u32) -> Vec<u8> {
     header
 }
 
-/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is a DATA frame's index divided by [`STRIPE_FRAGMENTS`], or zero for another kind.
+#[test]
+fn a_fragment_ahead_of_its_ready_leaves_from_its_begin_s_port_at_each_send() {
+    for slot in [0, 6, 13] {
+        let begin = port_offset(&frame_header(0, slot), 0, 8);
+        for (index, resend) in (0..32).flat_map(|index| (0..4).map(move |resend| (index, resend))) {
+            let mut header = data_header(0, slot, index);
+            header[KIND_AT] = Kind::PutData as u8;
+            let granted = port_offset(&header, resend, 8);
+            let behind = u32::from(slot) + index + u32::from(resend);
+            assert_eq!(u32::from(granted), behind % 8, "{slot} {index} {resend}");
+            header[FLAGS_AT] = PUT_AHEAD;
+            assert_eq!(
+                port_offset(&header, resend, 8),
+                begin,
+                "{slot} {index} {resend}"
+            );
+        }
+    }
+}
+
+/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is the index of a DATA or a PUT DATA frame divided by [`STRIPE_FRAGMENTS`], and zero for a PUT DATA frame under [`PUT_AHEAD`] and for another kind.
 fn spread_offset(header: &[u8]) -> u16 {
     let slot = header
         .get(56..58)
         .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
     let stripe = match header.get(INDEX_AT..INDEX_AT + 4) {
-        Some(index) if header[KIND_AT] == Kind::Data as u8 => {
+        Some(index) if [Kind::Data as u8, Kind::PutData as u8].contains(&header[KIND_AT]) => {
             u32::from_be_bytes([index[0], index[1], index[2], index[3]]) / STRIPE_FRAGMENTS
         }
         _ => 0,

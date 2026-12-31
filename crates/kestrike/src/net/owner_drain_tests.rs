@@ -18,13 +18,17 @@ use super::put_tests::{
     Scene, error, fenced_coverage, pin_holes, prepare, ready_upload, ready_upload_from, request,
     run_wait_scene, scene, scene_over, send_all, upload_within, versions,
 };
+use crate::bind::DeviceKind;
 use crate::failover::report::{ExitOperation, ExitStatus, Observed, Resume};
 use crate::failover::serving::{Cause, Event};
 use crate::net::PeerId;
+use crate::storage::device::CommandToken;
+use crate::storage::owner_fixture::{storage_sharing_tails, write_tokens};
 use crate::storage::page_coverage::{Cover, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
+use crate::storage::volume_fixture::OfKind;
 use crate::storage::{FillPublishError, InvalidateError, ReceiveError, WorkBudget};
 
 /// A planted defect that a control runs a stage test, or a case of the kept INVALIDATED answers, against.
@@ -47,7 +51,8 @@ pub(crate) enum Plant {
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
-    pub(crate) static COVER_SORTS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static COVER_SCANS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static ROWS_ENDED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the running test planted `plant`.
@@ -1041,6 +1046,60 @@ fn the_local_paths_follow_the_drain_stages() {
     }
 }
 
+fn member_upload(scene: &mut Scene<'_, '_>) -> Vec<CommandToken> {
+    let body = payload(4096, 6);
+    let (at, serial) = ready_upload(scene, &body);
+    let before = write_tokens(&scene.control).len();
+    let (header, bytes) = scene.fragment(at, serial, &body, 0);
+    scene.inject_edited(1, &header, &bytes, |_| {});
+    scene.polls(1);
+    write_tokens(&scene.control).split_off(before)
+}
+
+fn results(scene: &mut Scene<'_, '_>) -> usize {
+    let replies = scene.replies(1);
+    let result = |reply: &&Header| reply.kind == Kind::PutResult;
+    replies.iter().filter(result).count()
+}
+
+#[test]
+fn an_upload_on_a_local_drive_is_answered_while_its_shared_page_is_open() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+        let sent = member_upload(&mut scene);
+        assert_eq!(sent.len(), 1, "premise: the page waits");
+        assert_eq!(results(&mut scene), 0);
+        scene.control.execute(sent[0]);
+        scene.control.post(sent[0]);
+        scene.polls(1);
+        assert!(scene.owner.fills_unrecorded(), "premise: the page is open");
+        assert_eq!(results(&mut scene), 1);
+        assert!(scene.visible(5));
+    });
+}
+
+#[test]
+fn a_stop_of_mutations_sends_the_open_page_of_an_answered_upload() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+        let sent = member_upload(&mut scene);
+        scene.control.execute(sent[0]);
+        scene.control.post(sent[0]);
+        scene.polls(1);
+        assert_eq!(results(&mut scene), 1, "premise: the upload is answered");
+        let members = scene.storage.members();
+        let writes = write_tokens(&scene.control).len();
+        scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+        assert!(scene.owner.fills_unrecorded());
+        scene.polls(1);
+        assert_eq!(write_tokens(&scene.control).len(), writes + 1, "the page");
+        scene.turns(4);
+        assert!(!scene.owner.fills_unrecorded());
+        assert_eq!(scene.storage.members(), members + 1);
+        assert!(scene.visible(5));
+    });
+}
+
 #[test]
 fn a_local_fill_refused_behind_the_mutation_stop_takes_its_bytes_after_the_resume_and_a_staged_run_is_given_up()
  {
@@ -1575,5 +1634,16 @@ fn transfer_committed_settles_only_the_receipt_of_this_tenure_s_transfer_to_its_
         assert!(scene.owner.transfer_committed(&named, volume, now));
         assert_eq!(scene.owner.transfer(), Some(Handoff::Committed));
         assert_eq!(crate::host::serve::ended(&scene.owner), Some(Exit::Stopped));
+    });
+}
+
+#[test]
+fn a_page_waits_for_later_rows_again_after_a_resume() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.drain(DrainStage::Fills, scene.turn * 100);
+        assert!(scene.owner.resume(Resume::Cut));
+        assert_eq!(member_upload(&mut scene).len(), 1, "the page waits");
+        assert!(scene.owner.fills_unrecorded());
     });
 }

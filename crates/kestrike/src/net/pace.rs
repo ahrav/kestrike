@@ -52,6 +52,21 @@ impl Pacer {
         self.tokens -= SCALE;
     }
 
+    /// The datagrams whose tokens are available at `now_us`, as many as the caller may [`spend_all`](Self::spend_all) at the same instant.
+    #[inline]
+    pub(super) fn credit(&mut self, now_us: u64) -> u64 {
+        self.refill(now_us);
+        self.tokens / SCALE
+    }
+
+    /// Spends the tokens of `datagrams`, at most the [`credit`](Self::credit) reported at the same instant.
+    #[inline]
+    pub(super) fn spend_all(&mut self, datagrams: u32) {
+        let spent = u64::from(datagrams) * SCALE;
+        debug_assert!(self.tokens >= spent, "spend_all follows a credit check");
+        self.tokens -= spent;
+    }
+
     /// Takes one datagram's token at `now_us`, or returns false and takes nothing.
     #[inline]
     pub fn take(&mut self, now_us: u64) -> bool {
@@ -115,8 +130,8 @@ pub struct Shaper {
     /// Bytes charged since the control interval began, and when it began.
     window_start_us: u64,
     window_bytes: u64,
-    /// The exceeded count at the last control step, once a step recorded one.
-    exceeded: Option<u64>,
+    /// The exceeded count of the last control step that recorded one, and that step's time.
+    exceeded: Option<(u64, u64)>,
 }
 
 impl Shaper {
@@ -130,6 +145,8 @@ impl Shaper {
     pub const BURST: u64 = 128 << 10;
     /// Microseconds between control steps.
     pub const CONTROL_US: u64 = 20_000;
+    /// The age in microseconds from which a recorded count is compared with no later one. Only steps that recorded no count let it grow so old.
+    const STALE_US: u64 = 1_000_000;
     /// The rate until the allowance was first exceeded: everything leaves.
     pub const UNSHAPED: u64 = u64::MAX;
 
@@ -197,9 +214,11 @@ impl Shaper {
         self.window_bytes = self.window_bytes.saturating_sub(bytes);
     }
 
-    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, and an unchanged count raises it. The first recorded count leaves the rate unshaped. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
+    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, and an unchanged count raises it. The first recorded count keeps the rate, and so does a count that comes a second or more behind the last recorded one, which does not say when in that time the allowance was exceeded. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
     pub fn control(&mut self, now_us: u64, exceeded: Option<u64>) {
-        if let (Some(last), Some(count)) = (self.exceeded, exceeded) {
+        let compared =
+            (self.exceeded).filter(|(_, at_us)| now_us.saturating_sub(*at_us) < Self::STALE_US);
+        if let (Some((last, _)), Some(count)) = (compared, exceeded) {
             if count > last {
                 let from = if self.rate == Self::UNSHAPED {
                     let elapsed = now_us.saturating_sub(self.window_start_us).max(1);
@@ -214,8 +233,13 @@ impl Shaper {
                 self.rate = self.rate.saturating_add(Self::STEP).min(Self::CEILING);
             }
         }
-        self.exceeded = exceeded.or(self.exceeded);
+        self.exceeded = exceeded.map(|count| (count, now_us)).or(self.exceeded);
         self.window_start_us = now_us;
         self.window_bytes = 0;
+    }
+
+    /// Drops the comparison baseline and keeps the rate: a count the device reports behind its restart is compared with none from before it, so the next recorded count is a first one.
+    pub fn forget_exceeded(&mut self) {
+        self.exceeded = None;
     }
 }

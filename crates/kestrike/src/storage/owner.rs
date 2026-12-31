@@ -33,6 +33,7 @@
 //! handoff; engine initialization accounts for other components' storage
 //! separately.
 
+use super::area_listing::{HugeShare, huge_shares, listing};
 use super::closing::CloseCursor;
 use super::finalize::{FinalizeCursor, Phase};
 use super::free::{WINDOW, WINDOW_LINES, window_of};
@@ -43,7 +44,7 @@ use super::image::{
 };
 use super::init::{InitFailure, initialize};
 use super::ledger::{EngineBudget, PoolLedger};
-use super::mapping::{Mapping, RetainedMapping};
+use super::mapping::{Mapping, Region, RetainedMapping};
 use super::os::Platform;
 use super::placement::{NodeMask, PlacementConfig};
 use super::policy::PendingMark;
@@ -79,7 +80,7 @@ pub struct PlacementReport {
 
 #[derive(Debug, Default)]
 pub(super) struct LeftOut {
-    pub(super) runs: Vec<(u64, u64)>,
+    pub(super) runs: Vec<Vec<(u64, u64)>>,
     pub(super) units: u64,
 }
 
@@ -104,6 +105,7 @@ pub struct PoolReport {
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
     pub holds_refused: u64,
+    pub kept_units: u64,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
     /// The escrow `U`: units promised to builders and not yet placed, a
@@ -168,10 +170,36 @@ pub(super) struct Pool {
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
     pub(super) holds_refused: AtomicU64,
+    /// A nonzero count stops fills in the pool.
+    pub(super) kept_units: AtomicU64,
+    pub(super) unreadable_units: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
+    /// The first refused hold of a failed write's extent stops fills in the pool.
+    pub(super) fn stop_fills(&self, units: u32) {
+        let kept = self.kept_units.load(Ordering::Relaxed);
+        let kept = kept.saturating_add(u64::from(units.max(1)));
+        self.kept_units.store(kept, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub(super) fn fills_stopped(&self) -> bool {
+        self.kept_units.load(Ordering::Relaxed) != 0
+    }
+
+    pub(super) fn keep_unreadable(&self, units: u32) {
+        let kept = self.unreadable_units.load(Ordering::Relaxed);
+        let kept = kept.saturating_add(u64::from(units));
+        self.unreadable_units.store(kept, Ordering::Relaxed);
+        let payload_units = self.descriptor().geometry.payload_units();
+        if kept > super::extent::hold_unit_limit(payload_units) {
+            let refused = self.holds_refused.load(Ordering::Relaxed);
+            (self.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+        }
+    }
+
     /// Publishes the gate-held deadline bound for the expiry step's check
     /// outside the gate. Called by the holder that changed it.
     #[inline(always)]
@@ -275,6 +303,8 @@ pub struct Storage<P: Platform> {
     pub(super) metadata_commands: u32,
     /// `write_join` limits bytes per joined write command; 0 disables joining.
     pub(super) write_join: u32,
+    pub(super) pages_out: u32,
+    pub(super) tails_short: Option<u64>,
     pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
@@ -299,8 +329,12 @@ pub struct Storage<P: Platform> {
     pub(super) maintain: super::maintain::MaintainCursor,
     /// The units and the slots of the storage's rest, stored and loaded under the pool gate, outside every mapping.
     pub(super) rest: [AtomicU64; 2],
+    /// The fills with a write set that ended without their volume, counted behind each one's departure, outside every mapping. [`Volume::return_ended_lent`](super::volume::Volume::return_ended_lent) looks over the lent pairs when the count moved.
+    pub(super) unlent: AtomicU64,
     /// The words of the return rule, read without the gate, outside every mapping.
     pub(super) returns: super::recovery::ReturnWords,
+    /// The slots that service returned last. Read and written under the pool gate.
+    pub(super) returned: super::reserve::ReturnedSlots,
     pub(super) left: std::sync::Mutex<LeftOut>,
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
@@ -589,6 +623,7 @@ impl<P: Platform> Storage<P> {
             failed_tries: pool.failed_tries(),
             capture_lost: pool.capture_lost.load(Ordering::Relaxed),
             holds_refused: pool.holds_refused.load(Ordering::Relaxed),
+            kept_units: pool.kept_units.load(Ordering::Relaxed),
             pending_marks: pool
                 .telemetry()
                 .pending_marks
@@ -686,6 +721,18 @@ impl<P: Platform> Storage<P> {
     /// for a drained owner.
     pub fn index_extent(&self) -> Option<usize> {
         Some(self.index()?.mapping.len())
+    }
+
+    pub fn huge_shares(&self) -> Vec<HugeShare> {
+        let Some(pool) = self.live_pool() else {
+            return Vec::new();
+        };
+        let mut tables = vec![(Region::Control, &pool.control)];
+        tables.extend(self.index().map(|index| (Region::Index, &index.mapping)));
+        let range = |(region, table): (Region, &Mapping)| {
+            (region, table.base().as_ptr() as usize, table.len())
+        };
+        huge_shares(listing(), &Vec::from_iter(tables.into_iter().map(range)))
     }
 
     /// The validated index geometry, or `None` without an index or for a
@@ -971,7 +1018,20 @@ impl Pool {
     #[inline(always)]
     pub(super) fn kept(&self) -> super::kept::Kept<'_> {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        unsafe { self.image.tables.kept(&self.control) }
+        let table = unsafe { self.image.tables.kept(&self.control) };
+        super::kept::Kept(table, self.image.kept_bytes)
+    }
+
+    #[inline(always)]
+    pub(super) fn tail_units(&self) -> super::tail_page::TailUnits<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.tail_units(&self.control) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn tail_places(&self) -> super::tail_page::TailPlaces<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.tail_places(&self.control) }
     }
 
     /// Every slot's membership step word, in slot order.
@@ -1033,7 +1093,7 @@ impl Pool {
     /// incarnation.
     #[inline(always)]
     pub(super) fn held_charge(&self, tables: &mut Tables<'_>, slot: usize) -> (usize, u32) {
-        let tail = tables.tails[slot];
+        let tail = tables.tail(slot);
         match tables.held(slot) {
             Held::Direct(locator) => (
                 self.extent_payload(locator, Some(tail)),
@@ -1090,9 +1150,10 @@ impl Pool {
         let Some(tail) = last_tail else {
             return EXTENT_PAYLOAD as usize;
         };
-        let record_len = super::layout::record_len(locator.len_units(), tail);
-        match self.image.record.payload_of(record_len) {
-            Some(payload) => payload as usize,
+        match self.record_payload(locator.len_units(), tail) {
+            Some(payload) => {
+                (payload as usize).min(locator.len_units() as usize * super::layout::IO_UNIT)
+            }
             None => panic!("a held record's length names no payload"),
         }
     }
@@ -1110,7 +1171,24 @@ impl Pool {
             Some(Held::Sequence { count, .. }) => {
                 count as usize * (1 + bound) + BlockArena::FREE_STEPS
             }
-            Some(Held::Direct(_)) | None => bound,
+            Some(Held::Direct(_)) | None => bound + self.tail_work(),
+        }
+    }
+
+    #[inline(always)]
+    fn record_payload(&self, units: u32, tail: u16) -> Option<u64> {
+        let (record, len) = (&self.image.record, super::layout::record_len(units, tail));
+        match super::tail_page::tail_len(tail) {
+            Some(_) => record.compact_payload_of(len),
+            None => record.payload_of(len),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn tail_work(&self) -> usize {
+        match self.image.tables.shares_tails() {
+            true => self.image.extent_bound,
+            false => 0,
         }
     }
 
@@ -1162,7 +1240,7 @@ impl Pool {
         let mut access = self.try_lock_quiet().ok()?;
         let mut tables = access.tables();
         let slot = id.slot().0;
-        let tail = tables.tails[slot];
+        let tail = tables.tail(slot);
         let last = match Held::decode(tables.held_locator(slot)) {
             Some(Held::Direct(extent)) => Some(extent),
             Some(Held::Sequence { block, count }) => {
@@ -1177,7 +1255,7 @@ impl Pool {
         let units = last
             .map(ExtentLocator::len_units)
             .filter(|&units| units != 0)?;
-        (self.image.record).payload_of(super::layout::record_len(units, tail))
+        self.record_payload(units, tail)
     }
 
     /// The headroom watermarks, or `None` for a storage configured without
@@ -1259,6 +1337,7 @@ impl Pool {
     pub(super) fn prefetch_columns_read(&self, slot: usize) {
         hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
         hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.steps().as_ptr().wrapping_add(slot).cast());
     }
 
     /// Write hints for the record lines of the placement window
@@ -1303,6 +1382,14 @@ impl Pool {
                     .prefetch_claim_tables(&self.control, start)
             }
         }
+    }
+
+    /// The hints target the record and table entries that claim and bind will write for `slot`.
+    #[inline(always)]
+    pub(super) fn prefetch_slot_claim(&self, slot: usize) {
+        self.prefetch_record(slot);
+        // SAFETY: `self.control` is the control mapping `self.image` was laid out for, and the pool's construction initialized its tables.
+        unsafe { self.image.tables.prefetch_claim_tables(&self.control, slot) }
     }
 
     #[inline(always)]
@@ -1409,19 +1496,19 @@ impl Pool {
             tables.free_slots().contains(slot),
             "slot {slot} is not free"
         );
-        tables.state.cursor_claim = slot;
+        tables.state.cursor_claim = slot as u32;
     }
 
     /// The first `count` free slots a claim placed by `fingerprint`, or by
     /// the claim cursor for `None`, would take in turn if each one it took
     /// were exhausted and quarantined: the claim's search order over the
-    /// current free set.
+    /// current free set, where service returned no slot yet.
     pub(super) fn claim_order(&self, fingerprint: Option<u64>, count: usize) -> Vec<usize> {
         use super::free::{FreeSlots, window_of, words};
         let slot_count = self.descriptor().slot_count;
         let mut access = self.lock().unwrap();
         let mut tables = access.tables();
-        let cursor = tables.state.cursor_claim;
+        let cursor = tables.state.cursor_claim as usize;
         let mut copy = vec![0u64; words(slot_count)];
         let mut set = FreeSlots::attach(&mut copy, slot_count);
         for slot in 0..slot_count {

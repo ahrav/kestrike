@@ -85,6 +85,7 @@ pub(crate) fn planned(large: usize) -> Plan {
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
         fills: None,
+        full: false,
     }
 }
 
@@ -2245,6 +2246,13 @@ fn together(phase: &Phase) -> usize {
 
 #[test]
 fn a_workload_of_72_in_flight_under_the_plan_s_shape_of_nvme_starts_and_loads_at_the_plan_s_puts() {
+    // The start form plans no start: it states no PUT limit and selects no record for `nvme`, and the case ends there. The branch is on the form the case is built in, so a head form that lost its plan fails at the `expect` below.
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        assert_eq!(super::binding::puts("nvme", None), Ok(None));
+        let selected = super::shape::Record::selected("nvme", None);
+        assert_eq!(selected.map(|record| record.is_none()), Ok(true));
+        return;
+    }
     let puts = super::binding::puts("nvme", None)
         .unwrap()
         .expect("the host's plan of nvme");
@@ -4981,7 +4989,7 @@ fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
     let sealed = Cell::new("77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f");
     super::binding::head_form! {
-        sealed.set("17e2c454f22ebcdea9fced962c8a586a6484c5b1ce0fdf5c59ebced83e8da18f");
+        sealed.set("642921774054f5ae535bcadfb15e04d3368cad7419cae40a3fa4c888f41ce5f7");
     }
     assert_eq!(digest, sealed.get());
 }
@@ -5030,7 +5038,7 @@ fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     assert_eq!(ahead.matches('\n').count(), UNGATED_AHEAD.0);
     let sealed = Cell::new(UNGATED_AHEAD.1);
     super::binding::head_form! {
-        sealed.set("9fd01b22cc77b6a23ffe690f081f5787eb2f662f75579d4292b1fcb820aa1ed8");
+        sealed.set("e2e3ed6cbdbe96d9a6658c30b6dd4cd7fafd623d7185b8d839253d5e81abfec9");
     }
     assert_eq!(super::tools::sha256_of(ahead.as_bytes()), sealed.get());
     let opening: Value = serde_json::from_str(ahead.lines().last().unwrap()).unwrap();
@@ -5482,4 +5490,142 @@ fn a_gated_run_that_ends_behind_its_saturation_asks_three_words_and_ends_its_gat
 
 pub(crate) fn short() -> Ran {
     run_taking(&plan(), None, End::Saturation, STEP_US)
+}
+
+#[test]
+fn a_paced_phase_of_fills_holds_32_fills_in_flight_above_8_gets_and_a_hit_starts_beside_them() {
+    use super::measure::{Asked, apart};
+    use super::timed::{FILLS, GETS};
+    const MISSES: u64 = 48;
+    const ROWS: u64 = 1_000;
+    let record = r#"{"read_ops":16,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let mut plan = plan();
+    plan.shape.bytes = 128 * 1024 * 1024;
+    (plan.rate, plan.steady_s, plan.restart_span_s) = (ROWS, 1, 1);
+    (plan.shape.keys, plan.shape.concurrency) = (8 + MISSES + 1, 8);
+    plan.shape.record = Some(super::shape::Record::parse(record.as_bytes()).unwrap());
+    let asked = (Some(Asked::Count(8)), Some(Asked::Count(32)));
+    apart(&mut plan, asked, "characterization", (None, None)).unwrap();
+    assert_eq!((plan.shape.values().gets, plan.fills), (Some(8), Some(32)));
+    let (_, storage, index) = plan.storing().plan(false).unwrap();
+    assert_eq!(
+        index.fills().iter().sum::<usize>(),
+        32,
+        "a fill record a fill"
+    );
+    assert_eq!(
+        (storage.lease_limit(), 8 + 2 * 32),
+        (80, 72),
+        "8 gets hold a lease credit each and 32 fills two each, within twice the larger count and 16"
+    );
+
+    let (head, _) = TAPE.split_once("{\"section\":\"load\"").unwrap();
+    let load: String = (0..8)
+        .map(|key| format!("[null,\"fill\",{key},0,1]\n"))
+        .collect();
+    let open: String = (0..ROWS)
+        .map(|at| {
+            let (key, class) = match at < MISSES {
+                true => (8 + at, 1),
+                false => (at % 8, 0),
+            };
+            format!("[{},\"get\",{key},{class},1]\n", at * 1_000_000 / ROWS)
+        })
+        .collect();
+    let gets: String = (0..8)
+        .map(|key| format!("[null,\"get\",{key},0,1]\n"))
+        .collect();
+    let tape = format!(
+        "{head}{{\"section\":\"load\",\"rows\":8}}\n{load}{{\"section\":\"open\",\"rows\":{ROWS},\"rate\":{ROWS}}}\n{open}{{\"section\":\"saturation\",\"rows\":8}}\n{gets}"
+    );
+    let run = |plan: &Plan| {
+        let (scratch, tape) = (Scratch::new(), Tape::parse(&tape).unwrap());
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &plan.shape);
+        let now = Cell::new(FIRST_US);
+        let clock = || {
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        };
+        let taken = (None, End::Saturation, None);
+        gated_pooled(&mut rig, scratch.path(), plan, &tape, clock, None, taken)
+    };
+    let flying = |rows: &[&Row]| {
+        let beside = |row: &&Row| {
+            let live =
+                |other: &&&Row| other.start_us <= row.start_us && row.start_us < other.end_us;
+            rows.iter().filter(live).count()
+        };
+        rows.iter().map(beside).max().unwrap_or(0)
+    };
+
+    let ran = run(&plan);
+    assert_eq!(ran.cut, None);
+    let (_, _, phases) = form(ran.samples.text());
+    let steady = &phases[1];
+    let fills = steady.of("fill", "acked");
+    assert_eq!(fills.len() as u64, MISSES, "each miss is filled");
+    assert_eq!(
+        flying(&fills),
+        32,
+        "the fills reach their bound and pass it at no instant"
+    );
+    let hits = steady.of("get", "hit");
+    assert_eq!(hits.len() as u64, ROWS - MISSES);
+    let late = |row: &&Row| row.start_us - row.intended_us;
+    let (first, last) = (fills[0].end_us, fills[fills.len() - 1].start_us);
+    let beside: Vec<&Row> = (hits.iter().copied())
+        .filter(|hit| first < hit.intended_us && hit.intended_us < last)
+        .collect();
+    assert!(
+        beside.len() >= 100,
+        "{} hits fall due while fills wait",
+        beside.len()
+    );
+    let latest = beside.iter().map(late).max().unwrap();
+    assert!(
+        latest <= 8 * STEP_US,
+        "a hit starts at its instant beside a full set of fills: {latest}"
+    );
+    let places = ran.busy_in("steady").unwrap().turns.apart.unwrap();
+    assert_eq!(
+        (places[FILLS].most, places[GETS].waited),
+        (32, 0),
+        "{places:?}"
+    );
+    assert!(
+        places[GETS].most <= 8 && places[FILLS].waited >= MISSES - 32,
+        "{places:?}"
+    );
+    let longest = fills.iter().map(late).max().unwrap();
+    let stated = places[FILLS].wait_p99_us.unwrap();
+    assert!(
+        40 * STEP_US < stated && stated <= longest + longest / 8,
+        "a fill's latency holds its wait for a place: {stated} beside {longest}"
+    );
+    for phase in ["load", "saturation"] {
+        let places = ran.busy_in(phase).unwrap().turns.apart.unwrap();
+        let most = (places[GETS].most, places[FILLS].most);
+        let bounded = match phase {
+            "load" => most.0 == 0 && (1..=32).contains(&most.1),
+            _ => (1..=8).contains(&most.0) && most.1 == 0,
+        };
+        assert!(bounded, "{phase}: {most:?}");
+    }
+
+    let mut one = Plan {
+        fills: None,
+        ..plan.clone()
+    };
+    one.shape.record = Some(super::shape::Record::parse(record.as_bytes()).unwrap());
+    let ran = run(&one);
+    assert_eq!(ran.cut, None);
+    let (_, _, phases) = form(ran.samples.text());
+    let fills = phases[1].of("fill", "acked");
+    assert_eq!(fills.len() as u64, MISSES);
+    assert!(
+        flying(&fills) <= 8,
+        "under one count the fills share the 8 places"
+    );
+    assert_eq!(ran.busy_in("steady").unwrap().turns.apart, None);
 }

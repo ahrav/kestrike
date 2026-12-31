@@ -20,8 +20,8 @@
 //! beyond the count adds its own part and capacity.
 //!
 //! SHARE-BEFORE-ISSUE: the share charges a named slot's window and suffix-run reads, and checkpoint-unit writes and
-//! read-backs, each its byte length as the volume submits it to the device, and suffix-block writes as the suffix log
-//! hands one out for writing. A command the bucket cannot hold stays staged with
+//! read-backs as the volume submits them to the device, and suffix-block writes as the suffix log hands one out for
+//! writing. Each is charged its byte length, and beside a pressed pass the part of it that JOURNAL-PRICE states. A command the bucket cannot hold stays staged with
 //! its buffer and is offered again at a later tick. The attach's two root probes
 //! and its RESET roots, with each failed root write retried up to `metadata_retries` times, run outside the share.
 //! Guarded first-format signature reads bypass the share. The bucket charges metadata commands at issue and drains
@@ -43,6 +43,9 @@
 //! A suffix block may also take bulk room, so sustained suffix demand defers bulk charges and the checkpoints they
 //! carry; the delta region then fills and the log refuses appends before acknowledgment. Attach refuses an owner part
 //! that holds less than its largest bulk charge plus the reserve, so every charge fits an empty bucket.
+//!
+//! JOURNAL-PRICE: a pressed pass's unit commands are charged the part `fast / paced` of their bytes, so the drain carries
+//! them at the pressed share. While the pass stands pressed a journal block is charged the same part.
 //!
 //! SHARE-REPORT: beside the bucket the share counts its charges in windows, for the recovery report and the pressure
 //! gauge. The first window opens at the first charge offered, and each later one at the first charge offered at least
@@ -114,6 +117,8 @@ pub(crate) struct IoShare {
     /// block, the capacity.
     bulk: u128,
     suffix: u128,
+    /// `(fast, paced)`: a journal block is charged `fast / paced` of its bytes (JOURNAL-PRICE).
+    journal: Option<(u64, u64)>,
     /// The tick `held` was last drained at.
     drained: u64,
     /// When the current window opened, `None` until the first charge is offered, the bytes charged in it, and whether
@@ -142,6 +147,7 @@ impl IoShare {
             held: 0,
             bulk: u128::from(capacity - RESERVE) * ticks,
             suffix: u128::from(capacity) * ticks,
+            journal: None,
             drained: 0,
             opened: None,
             used: 0,
@@ -154,6 +160,16 @@ impl IoShare {
     /// Load I/O charges the host share when `host.owners > 1`.
     pub(crate) fn charges_load(&self) -> bool {
         self.divided
+    }
+
+    /// Sets the price of the journal's blocks from the next charge on; `None` charges them their bytes.
+    pub(crate) fn price_journal(&mut self, price: Option<(u64, u64)>) {
+        self.journal = price;
+    }
+
+    /// The charge of `bytes` of journal blocks at the price that stands.
+    pub(crate) fn journal_charge(&self, bytes: u64) -> u64 {
+        priced(self.journal, bytes)
     }
 
     /// Charges `bytes` of `class` at `now` and returns whether the bucket holds them; a refusal charges nothing and
@@ -260,6 +276,17 @@ impl IoShare {
     pub(crate) fn full(&self, now: u64) -> bool {
         self.refused
             && (self.opened).is_some_and(|opened| now.saturating_sub(opened) < self.interval)
+    }
+}
+
+/// The part `fast / paced` of `bytes`, rounded up, or all of them where the price is `None` or lowers no charge.
+pub(in crate::storage) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
+    match price {
+        Some((fast, paced)) if fast < paced => {
+            let charged = (u128::from(bytes) * u128::from(fast)).div_ceil(u128::from(paced));
+            u64::try_from(charged).unwrap_or(bytes)
+        }
+        _ => bytes,
     }
 }
 

@@ -205,6 +205,9 @@ fn promise_locked(
 ) -> Result<(AllocationId, Block), PromiseError> {
     let refused = PromiseError::Reserve;
     budget.debit(WorkKind::Update)?;
+    if live.fills_stopped() {
+        return Err(refused(ReserveError::WritesFailed));
+    }
     if super::reserve::retired_pressure(tables, live) {
         return Err(refused(ReserveError::RetiredPressure));
     }
@@ -239,6 +242,7 @@ fn promise_locked(
         }
     };
     let locator = Held::Sequence { block, count }.locator();
+    let tail = (tail % super::layout::IO_UNIT as u64) as u16;
     install_filling(tables, live, slot, incarnation, locator, tail);
     live.telemetry().promise(tables, charge);
     Ok((id, block))
@@ -355,6 +359,9 @@ impl<'s, P: Platform> Builder<'s, P> {
             if let Some(refusal) = self.storage.readiness.fill_refusal() {
                 return Err(refused(refusal));
             }
+            if live.fills_stopped() {
+                return Err(refused(ReserveError::WritesFailed));
+            }
             let mut tables = access.tables();
             // No free run that a reservation can take exceeds the allocator's run
             // bound, so a first pass whose extent exceeds it refuses before the
@@ -422,6 +429,8 @@ impl<'s, P: Platform> Builder<'s, P> {
                 }
                 let mut charge = extent.units * u64::from(run.taken);
                 self.placed += run.taken;
+                let kept = live.telemetry().kept_run();
+                (self.storage.maintain).take_runs(kept, extent.units, u64::from(run.taken));
                 if let Some(located) = run.tail {
                     if let Err(error) = sequence.push(located.ending_at(last.record_len())) {
                         panic!("a builder's block refuses its own identity: {error:?}");

@@ -8,6 +8,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::ops::{Class, Op, Outcome, Request, content};
+use super::super::super::cell::tools::sha256_of;
 use super::super::ops::{Deadlines, Limits, Retire, Stage, Step, limits};
 use super::ring::{Named, now_ns};
 use super::wire::Udp;
@@ -22,6 +23,11 @@ const WAIT_US: u64 = 5_000_000;
 const WINDOW: u32 = 4;
 const BATCH: u32 = 16;
 const SILENCE_US: u64 = 1_500_000;
+pub(crate) const FORM: u64 = 2;
+
+fn first_form() -> u64 {
+    1
+}
 
 /// One line of a client's log. `at_ns` is the client host's monotonic time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +50,8 @@ pub(crate) enum Line {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
+    #[serde(default = "first_form")]
+    pub(crate) form: u64,
     pub(crate) run: String,
     pub(crate) cycle: u64,
     pub(crate) seed: u64,
@@ -70,6 +78,8 @@ pub(crate) struct Ended {
     pub(crate) out: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) refused_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) took: Option<(u64, String)>,
     pub(crate) at_ns: u64,
 }
 
@@ -130,19 +140,20 @@ pub(super) fn read_as(
     key: u64,
     doing: &Stage,
     (outcome, step): (Outcome, &Step),
-) -> (Outcome, u64) {
+) -> (Outcome, u64, (u64, String)) {
     let (ordered, part) = doing.taken().unwrap_or((true, &[]));
     let whole = step.verified.as_ref();
     let seen = whole.map_or(part, |verified| &verified.bytes);
     let of = |version: &u64| content(seed, key, *version, staged).starts_with(seen);
     let found = (1..=sent).rev().find(of);
     let torn = !ordered || (found.is_none() && !seen.is_empty());
-    match (outcome, found) {
+    let (outcome, version) = match (outcome, found) {
         (Outcome::Hit, Some(found)) if seen.len() == staged => (outcome, found),
         (Outcome::Hit, _) => (Outcome::Mismatched, 0),
         (Outcome::Error | Outcome::Miss, _) if torn || whole.is_some() => (Outcome::Mismatched, 0),
-        _ => (outcome, 0),
-    }
+        _ => (outcome, found.filter(|_| !seen.is_empty()).unwrap_or(0)),
+    };
+    (outcome, version, (seen.len() as u64, sha256_of(seen)))
 }
 
 impl Load<'_> {
@@ -170,7 +181,8 @@ impl Load<'_> {
             class: 0,
         };
         let shape = (std::slice::from_ref(&self.given.class), self.limits);
-        let Some(doing) = Stage::of(request, shape, self.given.seed, now_us) else {
+        let late = super::super::instants::given_late();
+        let Some(doing) = Stage::of(request, shape, self.given.seed, now_us, late) else {
             (self.failed).get_or_insert(format!("the class admits no {}", op.word()));
             return;
         };
@@ -200,9 +212,12 @@ impl Load<'_> {
         } = flight.request;
         let state = &mut self.keys[key as usize];
         let read = (self.given.seed, self.given.class.staged(), state.sent);
-        let (outcome, version) = match op {
-            Op::Get => read_as(read, key, &flight.doing, (outcome, step)),
-            Op::Fill | Op::Invalidate => (outcome, version),
+        let (outcome, version, took) = match op {
+            Op::Get => {
+                let (outcome, version, took) = read_as(read, key, &flight.doing, (outcome, step));
+                (outcome, version, Some(took))
+            }
+            Op::Fill | Op::Invalidate => (outcome, version, None),
         };
         state.busy &= op == Op::Get;
         match (op, outcome, self.given.verify.is_some()) {
@@ -230,6 +245,7 @@ impl Load<'_> {
                 version,
                 out,
                 refused_as,
+                took,
                 at_ns,
             }));
         }
@@ -346,7 +362,7 @@ pub(crate) fn run(given: &Given) -> Result<(), String> {
         receive_reserve: BATCH,
         batch: BATCH,
     };
-    let valid = (endpoint.validate::<ClientRequest>(packets.config()))
+    let valid = (endpoint.validate::<ClientRequest>(packets.config(), 0))
         .map_err(|error| format!("endpoint: {error:?}"))?;
     let EndpointMemory {
         receive: pool,
@@ -429,6 +445,12 @@ pub(crate) fn run(given: &Given) -> Result<(), String> {
                 serde_json::from_str(line).map_err(|error| format!("the load's log: {error}"))?;
             closed = matches!(line, Line::Boundary { .. });
             let (key, version, fence) = match line {
+                Line::Profile(profile) if profile.form != FORM => {
+                    let form = profile.form;
+                    return Err(format!(
+                        "the load's log is of form {form} and the readback reads form {FORM}"
+                    ));
+                }
                 Line::Sent(sent) if sent.op == "fill" => (sent.key, sent.version, false),
                 Line::Ended(end) if end.op == "invalidate" && end.out == "acked" => {
                     (end.key, end.version, true)
@@ -452,6 +474,7 @@ pub(crate) fn run(given: &Given) -> Result<(), String> {
         (given.class.metadata, given.class.body),
     );
     load.line(&Line::Profile(Profile {
+        form: FORM,
         run,
         cycle,
         seed,

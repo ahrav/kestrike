@@ -1,12 +1,12 @@
 //! These tests cover owner admission of PUT DATA frames between header-tag and frame-tag verification.
 
-use super::datagram::HEADER_LEN;
-use super::frame::{Kind, Status};
+use super::datagram::{HEADER_LEN, PeerId};
+use super::frame::{AUTHENTICATED_LEN, BODY_CRC_AT, Direction, Kind, Status};
 use super::frame_tests::reseal;
 use super::geometry::FRAGMENT_LEN;
-use super::owner::{DropReason, HELD_PLACES};
-use super::owner_tests::{PRINCIPALS, key, payload};
-use super::put_tests::{Scene, error, ready_upload, request, scene};
+use super::owner::{DropReason, HELD_PLACES, HOLD_VERDICTS};
+use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::put_tests::{Scene, cancel, error, ready_upload, ready_upload_from, request, scene};
 use crate::storage::WorkBudget;
 
 const BODY_AT: usize = HEADER_LEN + 16;
@@ -296,4 +296,204 @@ fn a_rekey_between_the_claim_and_the_check_is_refused_while_the_upload_lives() {
         assert!(kinds.contains(&Kind::PutResult), "{kinds:?}");
         assert_eq!(scene.fetch(5), object);
     });
+}
+
+struct VerdictsHeld;
+
+fn hold_verdicts() -> VerdictsHeld {
+    HOLD_VERDICTS.set(true);
+    VerdictsHeld
+}
+
+impl Drop for VerdictsHeld {
+    fn drop(&mut self) {
+        HOLD_VERDICTS.set(false);
+    }
+}
+
+/// `restated` returns `datagram` with another body checksum in its header, under a header checksum, a frame tag and a header tag made over the changed header.
+fn restated(scene: &Scene<'_, '_>, datagram: &[u8]) -> Vec<u8> {
+    let mut bytes = datagram.to_vec();
+    bytes[BODY_CRC_AT] ^= 0x40;
+    reseal(&mut bytes);
+    let ring = &scene.rings[1];
+    let to_owner = (OWNER.endpoint, Direction::ClientToOwner);
+    let mut head: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().unwrap();
+    let body = &bytes[BODY_AT..];
+    let mut digest = [0; 16];
+    let input = ring
+        .mac_input(PeerId(0), &head, [body, &[]], to_owner, &mut digest)
+        .unwrap();
+    let tag = ring.tag(PeerId(0), &input).unwrap();
+    head[AUTHENTICATED_LEN..].copy_from_slice(&tag);
+    ring.datagram(PeerId(0), to_owner, &head, body)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Whole,
+    Changed,
+    Restated,
+}
+
+/// The owner's checker has eight places, the window's four for each of two uploads. Each ended upload here leaves four checks out: its four fragments are claimed with every verdict held, and a PUT CANCEL ends it. Behind two ended uploads no place is free, and the checker refuses the first fragment of the next upload, which the owner then checks in the hand-over. A whole frame is acknowledged while the eight verdicts are out, and the upload publishes its object. A frame with a changed body is counted `Unauthenticated` and refused alone: the genuine frame takes its place. A frame that states another body checksum under its own tags ends the upload `IntegrityError`. Behind one ended upload four places are free: the checker takes the frame, and no ACK comes ahead of its verdict. An owner that dropped a frame its checker refused would acknowledge none while a verdict is out.
+#[test]
+fn a_fragment_the_full_checker_refuses_is_checked_in_its_hand_over() {
+    let rows = [
+        (1, Sent::Whole),
+        (2, Sent::Whole),
+        (2, Sent::Changed),
+        (2, Sent::Restated),
+    ];
+    for (ended, sent) in rows {
+        scene(&PRINCIPALS, |mut scene| {
+            let case = format!("{ended} uploads ended, {sent:?}");
+            let held = hold_verdicts();
+            for generation in 1..=ended {
+                let object = payload(4 * FRAGMENT_LEN as usize, 70 + generation);
+                let at = request(1, generation);
+                let serial = ready_upload_from(&mut scene, 1, at, 5, &object);
+                for index in 0..4 {
+                    let (header, body) = scene.fragment_from(1, at, serial, 5, &object, index);
+                    scene.inject_edited(1, &header, &body, |_| {});
+                    scene.turns(2);
+                }
+                let ends = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
+                scene.inject(1, &ends);
+                scene.turns(4);
+                let replies = scene.replies(1);
+                let answers: Vec<_> = replies.iter().map(|reply| reply.kind).collect();
+                assert_eq!(
+                    (answers, replies.iter().find_map(error)),
+                    (vec![Kind::PutError], Some(Status::Cancelled)),
+                    "{case}: premise: no verdict came, and the cancel ends the upload"
+                );
+            }
+            let object = payload(2 * FRAGMENT_LEN as usize, 75);
+            let at = request(1, ended + 1);
+            let serial = ready_upload_from(&mut scene, 1, at, 5, &object);
+            let (header, body) = scene.fragment_from(1, at, serial, 5, &object, 0);
+            let whole = scene.sealed(1, &header, &body, |_| {});
+            let frame = match sent {
+                Sent::Whole => whole.clone(),
+                Sent::Changed => {
+                    let mut changed = whole.clone();
+                    changed[BODY_AT + 77] ^= 1;
+                    changed
+                }
+                Sent::Restated => restated(&scene, &whole),
+            };
+            let unauthenticated = dropped(&scene, DropReason::Unauthenticated);
+            scene.nets[1].borrow_mut().inject(1, &frame);
+            scene.turns(4);
+            let replies = scene.replies(1);
+            let acks: Vec<_> = (replies.iter())
+                .filter(|reply| reply.kind == Kind::PutAck)
+                .map(|reply| reply.index)
+                .collect();
+            let errors: Vec<_> = replies.iter().filter_map(error).collect();
+            let refused = dropped(&scene, DropReason::Unauthenticated) - unauthenticated;
+            let expected = match (ended, sent) {
+                (1, _) => (vec![], vec![], 0, 1),
+                (_, Sent::Whole) => (vec![1], vec![], 0, 1),
+                (_, Sent::Changed) => (vec![], vec![], 1, 1),
+                (_, Sent::Restated) => (vec![], vec![Status::IntegrityError], 0, 0),
+            };
+            assert_eq!((acks, errors, refused, scene.live()), expected, "{case}");
+            drop(held);
+            if sent == Sent::Restated {
+                assert!(!scene.visible(5), "{case}: nothing is published");
+                return;
+            }
+            if sent == Sent::Changed {
+                scene.nets[1].borrow_mut().inject(1, &whole);
+            }
+            let (header, body) = scene.fragment_from(1, at, serial, 5, &object, 1);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.turns(20);
+            let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
+            assert!(kinds.contains(&Kind::PutResult), "{case}: {kinds:?}");
+            assert_eq!(scene.fetch(5), object, "{case}");
+        });
+    }
+}
+
+/// Four fragments' verdicts come back in one turn, and the one at `place` is of a frame that fails its whole check. A run's first fragment is settled whole and those behind it against its header, so each place gives the counts of a lone verdict: a changed body and a sequence sent twice are refused alone, once each, and the genuine frame then publishes the upload; a body checksum restated under true tags ends the upload.
+#[test]
+fn a_frame_refused_inside_a_run_of_verdicts_counts_as_a_lone_one_does() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fails {
+        Changed,
+        Repeated,
+        Restated,
+    }
+    for fails in [Fails::Changed, Fails::Repeated, Fails::Restated] {
+        for place in 0..4 {
+            scene(&PRINCIPALS, |mut scene| {
+                let case = format!("{fails:?} at place {place}");
+                let object = payload(4 * FRAGMENT_LEN as usize, 90 + place as u64);
+                let (at, serial) = ready_upload(&mut scene, &object);
+                let mut frames: Vec<_> = (0..4)
+                    .map(|index| scene.fragment(at, serial, &object, index))
+                    .collect();
+                let whole = scene.sealed(1, &frames[place].0, &frames[place].1, |_| {});
+                let twin = (place + 3) % 4;
+                if fails == Fails::Repeated {
+                    // The fragment settled first holds the sequence, so the later of the two is the repeated one.
+                    frames[place].0.sequence = frames[twin].0.sequence;
+                }
+                let held = hold_verdicts();
+                for (index, (header, body)) in frames.iter().enumerate() {
+                    let mut datagram = scene.sealed(1, header, body, |_| {});
+                    match fails {
+                        Fails::Changed if index == place => datagram[BODY_AT + 77] ^= 1,
+                        Fails::Restated if index == place => datagram = restated(&scene, &datagram),
+                        _ => {}
+                    }
+                    scene.nets[1].borrow_mut().inject(1, &datagram);
+                    scene.turns(2);
+                }
+                let counted = |scene: &Scene<'_, '_>| {
+                    [
+                        DropReason::Unauthenticated,
+                        DropReason::Session,
+                        DropReason::Body,
+                    ]
+                    .map(|reason| dropped(scene, reason))
+                };
+                let before = counted(&scene);
+                assert_eq!(scene.live(), 1, "{case}: premise: every verdict is out");
+                drop(held);
+                scene.turns(6);
+                let after = counted(&scene);
+                let counts: [u64; 3] = std::array::from_fn(|at| after[at] - before[at]);
+                let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
+                let expected = match fails {
+                    Fails::Changed => ([1, 0, 0], vec![]),
+                    Fails::Repeated => ([0, 1, 0], vec![]),
+                    Fails::Restated => ([0, 0, 1], vec![Status::IntegrityError]),
+                };
+                assert_eq!((counts, errors), expected, "{case}");
+                if fails == Fails::Restated {
+                    scene.turns(20);
+                    assert!(!scene.visible(5), "{case}: nothing is published");
+                    return;
+                }
+                assert!(!scene.visible(5), "{case}: a fragment is missing");
+                let missing = match (fails, place) {
+                    // Fragment 3 comes back behind fragment 0, which then holds the sequence.
+                    (Fails::Repeated, 0) => scene.sealed(1, &frames[3].0, &frames[3].1, |bytes| {
+                        bytes[64..72].copy_from_slice(&whole[64..72]);
+                        reseal(bytes);
+                    }),
+                    _ => whole,
+                };
+                scene.nets[1].borrow_mut().inject(1, &missing);
+                scene.turns(20);
+                let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
+                assert!(kinds.contains(&Kind::PutResult), "{case}: {kinds:?}");
+                assert_eq!(scene.fetch(5), object, "{case}");
+            });
+        }
+    }
 }

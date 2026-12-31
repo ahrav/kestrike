@@ -19,7 +19,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::binder::{
-    BindError, BindRequest, Binder, EarlierBoot, Left, OtherRecord, Released, mappings_path,
+    BindError, BindRequest, Binder, EarlierBoot, Left, OtherRecord, RELEASE_SCOPE, Released,
+    mappings_path,
 };
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed, stale_gateway};
 use super::fixture::{
@@ -828,6 +829,15 @@ fn a_stale_release_writes_nothing_where_the_function_at_the_recorded_address_sho
         assert_eq!(world.record(Owner::A), None);
         assert_eq!((world.record(Owner::B), world.driver(X)), before);
     }
+    assert!(
+        RELEASE_SCOPE
+            .contains("with none there or with a function of another mark, is passed over"),
+        "the printed scope names the address that this release passed over: {RELEASE_SCOPE}"
+    );
+    assert!(
+        RELEASE_SCOPE.contains("leaves a device whose function has left its address"),
+        "the printed scope names what this release left: {RELEASE_SCOPE}"
+    );
 }
 
 #[test]
@@ -1735,6 +1745,12 @@ fn a_release_passes_another_owner_s_earlier_record_that_names_its_volume_at_anot
     assert!(world.bytes(Owner::B) == old, "the other owner's record");
     let outcome = world.release(Owner::B, true);
     assert_eq!(outcome.end, cleared(), "behind that release: {outcome:?}");
+    assert!(
+        RELEASE_SCOPE.contains(
+            "unless that record is of an earlier boot and either names the release's own device"
+        ),
+        "the printed scope says what this release passed: {RELEASE_SCOPE}"
+    );
 }
 
 #[test]
@@ -1744,6 +1760,10 @@ fn a_clear_passes_a_record_of_the_running_boot_that_names_its_volume_at_another_
     let outcome = world.release(Owner::B, true);
     assert_eq!(outcome.end, cleared(), "{outcome:?}");
     assert!(outcome.writes.is_empty() && outcome.commands.is_empty());
+    assert!(
+        RELEASE_SCOPE.contains("over a record of an earlier boot it restores no device"),
+        "the printed scope names what this clear left: {RELEASE_SCOPE}"
+    );
     assert!(world.gone(Owner::B), "the cleared record");
     assert!(world.bytes(Owner::A) == serving, "the other owner's record");
     assert_eq!(world.driver(Z), on_vfio());
@@ -2080,7 +2100,7 @@ fn a_release_keeps_the_record_where_another_mark_stands_and_the_host_admits_no_r
 }
 
 fn inspected(world: &World) -> Vec<String> {
-    let asked = Asked::new(world.dir(Owner::A), V1, X, None).unwrap();
+    let asked = Asked::new(world.dir(Owner::A), Some(V1), X, None).unwrap();
     let read = |read: Sysfs<'_>| match read {
         Sysfs::Link(path) => fs::read_link(path).map(|to| to.to_str().unwrap().to_owned()),
         Sysfs::Text(path) => fs::read_to_string(path),

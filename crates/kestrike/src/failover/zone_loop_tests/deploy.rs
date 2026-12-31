@@ -75,6 +75,7 @@ use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, in_use, volume};
 use super::replace::{receipt, warning};
 use super::survey::{designate_all, roomy_fixture, state_of, warm};
+use super::takeover_fence::{FRESH_US, nominating};
 
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
 
@@ -142,6 +143,9 @@ struct Zone {
     /// An entry of another shard the owner's host reports after its entry of the record's shard.
     sibling: Option<VolumeEntry>,
     serving: Serving,
+    /// The attempt of the owner's tenure that the standby's entry nominates for the takeover fence, and the age of its
+    /// refusal.
+    nominates: Option<(u32, Option<u64>)>,
 }
 
 fn deadline() -> NonZeroU32 {
@@ -181,6 +185,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -236,6 +241,9 @@ impl Zone {
 
     fn standby_entry(&self) -> VolumeEntry {
         let record = self.record();
+        if let Some((attempts, age_us)) = self.nominates {
+            return nominating(&ShardRecord { attempts, ..record }, age_us);
+        }
         VolumeEntry {
             shard: record.shard,
             named: Some(true),
@@ -1711,8 +1719,6 @@ impl Zone {
 /// falls due 20 s after each copy. A host that is neither the shard's owner nor its standby suspects itself for three
 /// ticks after the first copy, which holds the gate and fails no admission check of the transfer: the resend due on
 /// the second of them leaves on the tick the hold clears. The first zone sends its final copy 600 s after its first.
-/// The next tick halts the transfer. Counting the halt as tick one, a resend on ticks two and three
-/// is due. The second zone's first copy reads `Delivered` and no second copy follows it.
 #[test]
 fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     let mut zone = Zone::new();
@@ -1889,6 +1895,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -3286,6 +3293,74 @@ fn an_admitted_restart_sends_one_restart_request_to_the_owner_and_its_slot_ends_
     assert_eq!(states[2], Some((State::Verifying, None)), "{states:?}");
 }
 
+/// The standby nominates the owner behind the admission, once at the record's tenure and once at the attempt below it.
+#[test]
+fn an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_owner() {
+    for (restart, below) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let mut zone = Zone::new();
+        for number in 1..=zone.fixture.hosts {
+            zone.fixture.digests.insert(number, OLD);
+        }
+        let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+        let active = Key::Volume(zone.record().active);
+        let held = client.read::<VolumeRecord>(active).unwrap();
+        let pair = super::survey::standby_pair(held.value(), host(OWNER));
+        let bounds = zone.fixture.zone.bounds.bounds();
+        let paired = held.value().enroll(host(OWNER), pair, bounds);
+        client.replace(&held, paired.unwrap().unwrap()).unwrap();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let command = match restart {
+            true => zone.start(),
+            false => zone.handoff(7),
+        };
+        zone.fixture.zone.phased(command).unwrap();
+        zone.step();
+        assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+        zone.nominates = Some((zone.record().attempts - below, FRESH_US));
+        zone.step();
+        let ended = client.read::<VolumeRecord>(active).unwrap();
+        let ended = ended.value().ended(host(OWNER));
+        assert_eq!(
+            (ended, zone.requests().len()),
+            (below == 0, below as usize),
+            "restart {restart}, {below} below"
+        );
+        if ended {
+            zone.nominates = None;
+            zone.publish();
+            let survey = zone.survey();
+            let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
+            assert_eq!(every.1, [Err(Reason::OwnerNotServing)], "restart {restart}");
+            zone.actuated(survey);
+            assert_eq!(zone.requests().len(), 0, "restart {restart}");
+        }
+    }
+}
+
+/// A nomination older than the silent window fences no owner, so the gate admits the handoff beside it.
+#[test]
+fn a_handoff_of_an_owner_that_its_standby_nominates_is_refused_owner_not_serving() {
+    for stands in [true, false] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let outlived = zone.fixture.zone.bounds.silent_us() + 1;
+        let age_us = if stands { FRESH_US } else { Some(outlived) };
+        zone.nominates = Some((zone.record().attempts, age_us));
+        zone.fixture.zone.phased(zone.handoff(7)).unwrap();
+        zone.step();
+        let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
+        let decided = match stands {
+            true => *decisions == [Decision::Refused(Reason::OwnerNotServing)],
+            false => matches!(decisions[..], [Decision::Admitted(_)]),
+        };
+        assert!(decided, "stands {stands}: {decisions:?}");
+    }
+}
+
 #[test]
 fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enrolls() {
     let mut zone = Zone::built(false, |_| {});
@@ -3381,6 +3456,15 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
 }
 
 fn surveyed_keeping(cell: &mut Actuated, keep: impl Fn(&mut VolumeEntry) -> bool) -> Survey {
+    surveyed_waiting(cell, keep, |_, _| true)
+}
+
+/// A host publishes its standby entry only if `waits(host_number, shard)` returns true.
+fn surveyed_waiting(
+    cell: &mut Actuated,
+    keep: impl Fn(&mut VolumeEntry) -> bool,
+    waits: impl Fn(u64, u32) -> bool,
+) -> Survey {
     let records: Vec<ShardRecord> = (1..=cell.fixture.shards)
         .map(|number| cell.shard(number))
         .collect();
@@ -3408,7 +3492,7 @@ fn surveyed_keeping(cell: &mut Actuated, keep: impl Fn(&mut VolumeEntry) -> bool
                 if keep(&mut owned) {
                     entries.push(owned);
                 }
-            } else if record.standby == Some(host(number)) {
+            } else if record.standby == Some(host(number)) && waits(number, shard) {
                 entries.push(VolumeEntry {
                     shard: record.shard,
                     named: Some(true),
@@ -5049,6 +5133,7 @@ fn name_checkpoint(cell: &mut Actuated, number: u32) {
     let session = crate::net::ownership::session_of(generation, record.attempts * 2);
     let checkpoint = Some(crate::failover::records::NamedCheckpoint {
         session,
+        units: 1,
         ..Default::default()
     });
     let named = ShardRecord {
@@ -6105,6 +6190,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -6558,6 +6644,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -7966,6 +8053,7 @@ fn view_with_a_held_row(rows: u8, held: Option<u32>) -> (Vec<(u32, Option<Blocke
     view.shards = (1..=12)
         .map(|number| ShardView {
             shard: shard(number),
+            owner: Some(records.record.owner),
             records: Ok(Some(records.clone())),
         })
         .collect();
@@ -10331,6 +10419,232 @@ fn a_first_rebuild_that_takes_no_record_holds_the_number_of_the_loop_s_first_ope
     );
     assert_eq!(resume_decided(&mut cell, 199, u32::MAX), overtaken);
     assert_eq!(resume_decided(&mut cell, 300, 1), accepted);
+}
+
+fn rewritten(zone: &Zone, edit: impl FnOnce(ShardRecord) -> ShardRecord) {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Write};
+    let key = Key::Shard(record_shard());
+    let item = zone.fixture.store.0.borrow().current(&key).cloned();
+    let item = item.expect("the shard record");
+    let value = edit(ShardRecord::decode(&item.value).unwrap()).encode();
+    let write = Write::Exact {
+        expect: item.version,
+        value,
+    };
+    let mut raw = zone.fixture.store.clone();
+    let outcome = Store::write(&mut raw, &key, &write);
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
+fn slots_of(zone: &Zone) -> (u32, u32) {
+    let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+    let read = client.read::<VolumeRecord>(Key::Volume(zone.record().active));
+    let layout = read.unwrap().value().layout;
+    (layout.slots, layout.slot_units)
+}
+
+fn naming(record: ShardRecord, slot: u32, units: u32) -> ShardRecord {
+    use crate::failover::records::NamedCheckpoint;
+    let generation = u32::try_from(record.generation.get()).unwrap();
+    let session = crate::net::ownership::session_of(generation, record.attempts * 2);
+    let capture = record.checkpoint.map_or(1, |named| named.capture + 1);
+    ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot,
+            session,
+            capture,
+            units,
+        }),
+        ..record
+    }
+}
+
+#[test]
+fn a_handoff_is_refused_no_standby_until_a_host_can_complete_on_the_shard_record() {
+    use crate::failover::restart::tests::{at_the_empty_page, below_the_empty_page};
+    type Edit = fn(ShardRecord, (u32, u32)) -> ShardRecord;
+    let sound: [(&str, Edit); 3] = [
+        ("the record as the fixture wrote it", |record, _| record),
+        (
+            "a checkpoint in the last slot at a slot's unit count",
+            |record, (slots, units)| naming(record, slots - 1, units),
+        ),
+        ("a page cap at the empty coverage page", |record, _| {
+            ShardRecord {
+                page_cap: at_the_empty_page(),
+                ..record
+            }
+        }),
+    ];
+    for (name, edit) in sound {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        let layout = slots_of(&zone);
+        rewritten(&zone, |record| edit(record, layout));
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        let decisions = zone.fixture.zone.deployed().unwrap().decisions.clone();
+        assert!(
+            matches!(decisions[..], [Decision::Admitted(_)]),
+            "{name}: {decisions:?}"
+        );
+    }
+    let refused: [(&str, Edit, Edit); 3] = [
+        (
+            "a checkpoint at the layout's slot count",
+            |record, (slots, _)| naming(record, slots, 1),
+            |record, (slots, _)| naming(record, slots - 1, 1),
+        ),
+        (
+            "a checkpoint one unit past a slot's unit count",
+            |record, (_, units)| naming(record, 0, units + 1),
+            |record, (_, units)| naming(record, 0, units),
+        ),
+        (
+            "a page cap one byte below the empty coverage page",
+            |record, _| ShardRecord {
+                page_cap: below_the_empty_page(),
+                ..record
+            },
+            |record, _| ShardRecord {
+                page_cap: at_the_empty_page(),
+                ..record
+            },
+        ),
+    ];
+    for (name, edit, repair) in refused {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        let layout = slots_of(&zone);
+        rewritten(&zone, |record| edit(record, layout));
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        let decisions = zone.fixture.zone.deployed().unwrap().decisions.clone();
+        assert_eq!(decisions, [Decision::Refused(Reason::NoStandby)], "{name}");
+        zone.step();
+        assert_eq!((zone.unreleased(), zone.requests().len()), (0, 0), "{name}");
+        rewritten(&zone, |record| repair(record, layout));
+        zone.fixture.zone.command(zone.handoff(8)).unwrap();
+        zone.step();
+        let decisions = zone.fixture.zone.deployed().unwrap().decisions.clone();
+        assert!(
+            matches!(decisions[..], [Decision::Admitted(_)]),
+            "{name}, rewritten: {decisions:?}"
+        );
+    }
+}
+
+#[test]
+fn an_admitted_transfer_s_copy_waits_while_no_host_can_complete_on_the_shard_record() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let (slots, _) = slots_of(&zone);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let decisions = zone.fixture.zone.deployed().unwrap().decisions.clone();
+    assert!(
+        matches!(decisions[..], [Decision::Admitted(_)]),
+        "{decisions:?}"
+    );
+    rewritten(&zone, |record| naming(record, slots, 1));
+    for _ in 0..3 {
+        let survey = zone.step();
+        let read = gate_pair(&survey);
+        assert_ne!(
+            read.map(|(state, _)| state),
+            Some(State::Halted),
+            "{read:?}"
+        );
+        assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    }
+    rewritten(&zone, |record| naming(record, slots - 1, 1));
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+}
+
+#[test]
+fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_lsn() {
+    use super::wide_record::{NARROW_END, chain_ending_at};
+    use crate::failover::restart::{self, Check};
+    use crate::failover::rollout::{Authorization, Release, Wave};
+    let _narrow = crate::storage::store_tests::narrow_writer();
+    let writing = |writes: (u32, u32)| {
+        let current = FormatSet::current();
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = Versions {
+            reads: (2, 7),
+            writes,
+        };
+        FormatSet::new(rows).unwrap()
+    };
+    let held = (State::Held, Some(Reason::Incompatible), 0);
+    let admitted = (State::Admitting, None, 1);
+    for (standby_build, answer) in [(OLD, held), (NEW, admitted)] {
+        let mut cell = Actuated::new(6, 1);
+        cell.run_until(240, Actuated::designated);
+        chain_ending_at(&cell, NARROW_END + 1);
+        let record = cell.shard(1);
+        let layout = cell.volume(1).layout;
+        assert!(matches!(
+            restart::completable(&record, &layout),
+            Err(Check::PastLimit(_))
+        ));
+        assert_eq!(restart::record_fits(&record, &layout), Ok(()));
+        let standby = record.standby.expect("a designated standby").get();
+        for number in 1..=cell.fixture.hosts {
+            cell.fixture.digests.insert(number, OLD);
+        }
+        cell.fixture.digests.insert(standby, standby_build);
+        let gate = StandbyGate::qualified();
+        let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
+        assert_eq!(opened, Ok(()));
+        assert_eq!(
+            cell.zone
+                .rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us),
+            Some(Ok(()))
+        );
+        let color = (cell.fixture.directory().hosts().iter())
+            .find(|entry| entry.host == record.owner)
+            .unwrap()
+            .placement
+            .color;
+        let start = Command::Start {
+            order: mint(),
+            authorization: Authorization {
+                wave: Wave { zone: ZONE, color },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release: Release {
+                id: 1,
+                target: NEW,
+                configuration: [0x22; 32],
+                policy: 1,
+                colors: vec![color],
+                formats: vec![(OLD, writing((2, 4))), (NEW, writing((2, 7)))],
+            },
+        };
+        cell.zone.phased(start).unwrap();
+        let waits = |number: u64| match number == standby {
+            true => vec![VolumeEntry {
+                shard: record.shard,
+                named: Some(true),
+                phase: Some(Phase::Standby),
+                ..bare(record.active.as_str(), RecordedRole::Standby)
+            }],
+            false => Vec::new(),
+        };
+        let survey = cell.survey_of(waits);
+        cell.actuate(&survey);
+        let outcome = cell.zone.deployed().unwrap();
+        assert_eq!(outcome.decisions, [Decision::Accepted]);
+        let read = (outcome.state, outcome.reason, outcome.admitted.len());
+        assert_eq!(read, answer, "the standby's build writes {standby_build:?}");
+    }
 }
 
 #[path = "deploy_pair.rs"]

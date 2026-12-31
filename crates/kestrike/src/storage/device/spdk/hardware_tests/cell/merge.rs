@@ -75,7 +75,7 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's twenty-three keys, and of volume_rates beside them where its units state the rates of their volumes,
+merge's twenty-four keys, and of volume_rates beside them where its units state the rates of their volumes,
 in at most 1048576 bytes, of the merge's form, whose compared keys other than form and volume_rates
 are null
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
@@ -85,14 +85,20 @@ workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scrip
 segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
 above 0 beside edges, a concurrency and a fills_in_flight above 0, a volume_rates, where the record holds one,
-of an operations and a bytes_per_s above 0, a journal of closed or open, and a shape that is
+of an operations and a bytes_per_s above 0, a journal of closed or open, beside open a
+store of memory, a journal_opening and journal_phases for the phases that ran, beside closed none of the three,
+bodies of the word whole alone or of the word fragments beside the edges compare with the members the rules
+below admit, bounds of the words one count or of a gets above 0 and the fills of fills_in_flight beside the
+class characterization, a recovery_share of null, which reads as not stated, or of bytes, an interval and
+owners above 0 with at most 128 owners, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
-units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
+units are at most 64 objects of the thirteen members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
-samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
-count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
+samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner, a recovery
+count and, where the record states them, a node, an arena_node and a storage_node that the rules below admit,
+a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm and, in unit 1 and where phases stand in every unit,
 under the record's compare, and hugepages of null or of an arena, a share and a
 free count that the rules below admit beside no shape and, beside a shape, in unit 1 and where phases stand in
@@ -115,7 +121,8 @@ entries' earliest end_us and for load, steady and saturation a command_us of nul
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or a text the merge
 writes at the step its units and phases name: beside phases, failure notes alone, each cell-samples: or
 cell-record: with a kind, standard output: with a kind, or cell-samples: or cell-record: its removal failed:
-with a kind, or cell-record: its rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
+with a kind, or cell-samples: or cell-record: another writer's entry stays: with the kind Other, or cell-record: its
+rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
 and digits that opens with a capital, as an io::ErrorKind is named; beside units and no phase, the refusal of
 the one-device and owner CPU rule over the listed units read under the record's kind or read as volumes, since
 the merge reads every unit as a volume where any listed unit is of a volume kind; where that rule under the
@@ -171,14 +178,31 @@ share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
 pool_bytes beside the whole compare or none beside edges, a concurrency or a fills_in_flight of 0, a
+recovery_share of null, of bytes, an interval or owners of 0, or of more than 128 owners, a
 volume_rates with a rate of 0 or of null, a volume_rates beside no shape_scope or a shape_scope beside no
 volume_rates, which a run writes together where it states the rates of its volume and not at all where it
 states none, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
+opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
+clock, which the measure command refuses beside it; a journal_opening whose region_blocks are none of the
+plan's 259, 263 and each fourth count up to 65539, whose share reads 0, whose pass states a pace or a run of 0,
+or whose share's bytes and interval are not those of the unit's
+recovery_share; a phase whose drain reads other than whole, whose staged fill bytes
+stand below its acknowledged ones, whose records are not the acknowledged fills of its samples or whose
+acknowledged bytes stand below those fills' body bytes; and, in a class other than characterization, a restart
+that opened other than warm;
+bodies that are neither the word whole alone nor, beside the edges compare, the word fragments with a
+buffer_bytes of 8384 or more, an arena_bytes of a buffer or more, a turn_fragments of 1 or more, a
+turn_copy_bytes of 8192 or more, and either a pace_us and a gap_ns of 0 with a begins of at the offer, every
+fragment ready and an arrival of in the turn, or a pace_us of 1 to 1000000 and a gap_ns of 1 or more within it
+with a begins of when the last fragment landed and an arrival of paced, a diagnostic; a fragments member beside
+whole bodies or none beside fragments,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
 gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
-lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
+lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; an arena_node or a
+storage_node other than the memory node its cpus state, which reads 0 where they state none; hugepages with an
+arena of 0,
 above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
 above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
@@ -194,7 +218,10 @@ run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
 in volume_rates, the two rates a run states of its volume, a unit that states them beside one that states
-none among them, in clock, compare, pool_bytes, concurrency, fills_in_flight or journal,
+none among them, in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening, bodies, bounds or
+recovery_share, where a unit that states no bounds, having run its serving phases under the workload's one
+count, differs from one that states them, and where a unit's record that holds no recovery_share reads as not
+stated and a recovery_share of null is refused,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -209,8 +236,11 @@ The merged cell-samples holds the units' common header, each phase once with the
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
 The run's cell-record holds the compared keys, shape as unit 1 read it and volume_rates where the units
 state one; each unit's state, serial, namespace,
-cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
-shape_product; for each phase and
+cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run, shape_product
+and, under opens, the word cold or warm of its load's, its restart's and its refill's open, so a restart that
+came back cold reads restart cold there (a unit's store, journal_opening and journal_phases stay in the unit's
+cell-record); for each
+phase and
 unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
@@ -225,17 +255,48 @@ merge compares their readings as they stand. No
 judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
-its refusal and a samples_sha256 of null, and no cell-samples stands, but for two cases stated below: a record
-that can be neither written again nor removed, which may read exit 0 or be absent, and a samples file whose
-removal fails. Behind a
+its refusal and a samples_sha256 of null, and no cell-samples stands, but for three cases stated below: a
+record that can be neither written again nor removed, which may read exit 0 or be absent, a samples file
+whose removal fails, and an entry of another writer at either name. Behind a
 record's write that failed, or
 a print of RECORD that failed, the merge writes the record again
 with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
-and its file may stand. A failed print skips that retraction in one case: the record to print reads exit 1
-and the stored cell-record holds, byte for byte, the line the merge last sent to publish. In every other
+and its file may stand. A removal renames the entry to its name with .PID.aside behind it, PID being the merge's
+process number, and unlinks it there: where that unlink fails, or the merge is killed ahead of it, the file
+stands at that name, which a later merge of the same process number clears and no other does.
+The merge removes a record and a samples file only as the files it wrote, by device and
+inode: an entry of another writer that it finds at either name stays there, whatever its bytes, and is named
+in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
+An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
+rename, can be the merge's or another writer's: the merge leaves it and names it as a removal that failed with
+AlreadyExists. Behind its removal of the samples file the merge lets that file go where its count of links
+reads zero, and keeps it where the count does not read. An entry that it finds at the name once that file is
+gone is another writer's, stays, and is named in the same way.
+Where an earlier write of the record handed it a file and a later one none, an entry that is
+none of its files is named as another writer's, and it can be the merge's own record of exit 1.
+Ahead of each write of the record behind the first the merge looks at the name in the same way, where an
+earlier write handed it a file; where none did, it has nothing to compare an entry with, takes no look and
+writes over a regular file at the name. Where a write
+of the record, that look or the record's removal finds such an entry, the merge writes no record again and
+removes its samples file, and the entry stands in the place of the merge's record; where that look fails, the
+merge writes no record again either, and names the look's failure on standard error as a rewrite that failed.
+An entry of another writer at cell-record.tmp refuses a write of the record as well, with AlreadyExists. At the
+first write the merge removes its samples file, and the printed refusal alone names that entry, as cell-record:
+AlreadyExists. At the write that follows a failed print or a failed first write it writes no record again, removes
+its record and its samples file, and names the refusal on standard error as a rewrite that failed. At the one
+write more that follows where cell-samples could not be cleared, the merge names it there as well, and the record
+of exit 1 and the entry at cell-samples stay.
+Where its write of
+the samples file found one, the record reads exit 1 with cell-samples and the error's kind in its refusal.
+The merge removes and writes over no file that it has seen to be another writer's. That is no guard against a
+writer that moves between the look and the act: an entry that takes the name between the comparison and the
+removal, or between the look and the write, is not seen. The merge holds the run's owner lock until it ends,
+and the cell's own commands take that lock, so such a writer is a process that does not.
+A failed print skips that retraction in one case: the record to print reads exit 1
+and the stored cell-record holds, byte for byte, the line the merge prepared last. In every other
 case, a record to print of exit 0, a stored file of another line and a failed read among them, the merge
 tries the retraction above. The lines of an exit 1
 on standard error are written behind the release of the run's lock, with the record and the samples file as they
@@ -246,8 +307,10 @@ refusal. Where the failed record can be neither written again nor removed, it st
 the failed print left it, a record of exit 0 among the cases, or is absent, where no write of it landed or
 its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
-stands is the exit 1 line the merge last sent, whose write failed behind its rename, the merge tries the
-samples file's removal as well. Exit 2: this text, for a
+stands is the exit 1 line the merge prepared last, whose write failed behind its rename, the merge tries the
+samples file's removal as well. A record whose write failed at the unlock behind its rename is one of these:
+where the rewrite fails as well, it stands as that write left it, one of exit 0 among the cases, with its
+samples file beside it. Exit 2: this text, for a
 standard output that is not open for writing, which the merge checks ahead of its variables and every directory, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
@@ -256,7 +319,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 18] = [
+pub(crate) const COMPARED: [&str; 21] = [
     "form",
     "run",
     "cycle",
@@ -275,6 +338,9 @@ pub(crate) const COMPARED: [&str; 18] = [
     "concurrency",
     "fills_in_flight",
     "journal",
+    "bodies",
+    "bounds",
+    "recovery_share",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
@@ -370,6 +436,7 @@ pub(crate) struct Part {
     pub(crate) fill_bytes: u64,
     hits: u64,
     read_gets: u64,
+    pub(crate) fills: u64,
     lines: Range<usize>,
 }
 
@@ -453,7 +520,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
         let (_, line) = lines.next().ok_or_else(unread)?;
         let (begin_us, command_us) = opening(line, phase).ok_or_else(unread)?;
         let (from, mut rows, mut hit_bytes, mut fill_bytes) = (lines.at, 0u64, 0u64, 0u64);
-        let (mut hits, mut read_gets) = (0u64, 0u64);
+        let (mut hits, mut read_gets, mut fills) = (0u64, 0u64, 0u64);
         let (until, end_us) = loop {
             let (at, line) = lines.next().ok_or_else(unread)?;
             let Some((op, outcome, bytes)) = row(line) else {
@@ -483,7 +550,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
                     read_gets += 1;
                 }
                 ("get", "error" | "mismatched") => read_gets += 1,
-                ("fill", "acked") => fill_bytes = summed(fill_bytes)?,
+                ("fill", "acked") => (fill_bytes, fills) = (summed(fill_bytes)?, fills + 1),
                 _ => {}
             }
             rows += 1;
@@ -501,6 +568,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
             fill_bytes,
             hits,
             read_gets,
+            fills,
             lines: from..until,
         });
     }
@@ -552,6 +620,9 @@ fn unitless(mut record: Value) -> Value {
     fields.entry("pool_bytes").or_insert(Value::Null);
     fields.entry("concurrency").or_insert(Value::Null);
     fields.entry("fills_in_flight").or_insert(Value::Null);
+    fields.entry("bodies").or_insert(Value::Null);
+    fields.entry("bounds").or_insert(Value::Null);
+    fields.entry("recovery_share").or_insert(Value::Null);
     record
 }
 
@@ -604,6 +675,7 @@ struct Figures {
     span_us: u64,
     hit_bytes: u64,
     edges_read: Option<u64>,
+    journal: Vec<(u64, u64)>,
 }
 
 struct Head {
@@ -623,8 +695,12 @@ where
 }
 
 /// With `default` and `deserialize_with = "marked"`, the derive decodes a missing key to `None`; `marked` rejects an explicit `null`.
-fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(source).map(Some)
+fn marked<'de, D, T>(source: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(source).map(Some)
 }
 
 /// With `default` and `deserialize_with = "served"`, the derive decodes a missing key to `None`; `served` rejects an explicit `null`.
@@ -635,6 +711,27 @@ fn served<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Se
 /// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
 fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
     u32::deserialize(source).map(Some)
+}
+
+fn present<'de, D, T>(source: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(source).map(Some)
+}
+
+fn keyed<'de, D, T>(source: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Keyed::deserialize(source).map(|Keyed(value)| Some(value))
+}
+
+/// With `default` and `deserialize_with = "paced"`, the derive decodes a missing key to `None`; `paced` rejects an explicit `null`.
+fn paced<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Shared>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 /// With `default` and `deserialize_with = "rates"`, the derive decodes a missing key to `None`; `rates` rejects an explicit `null`.
@@ -713,6 +810,34 @@ struct Written {
     refill: Option<Keyed<Carried>>,
 }
 
+type Second = (
+    Option<u32>,
+    Option<u64>,
+    Option<u64>,
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Seconds {
+    load: Vec<Second>,
+    steady: Vec<Second>,
+    saturation: Vec<Second>,
+    #[serde(default)]
+    restart: Option<Vec<Second>>,
+    #[serde(default)]
+    refill: Option<Vec<Second>>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Shaped {
@@ -729,6 +854,167 @@ pub(crate) struct Shaped {
     #[serde(default)]
     hold_full: bool,
     sha256: String,
+}
+
+/// A record's `bodies` member: the word `whole` alone, or the word `fragments` with where a fill's latency begins, how its fragments arrive, their pace, their buffers and the turn's bounds.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Bodied {
+    Whole(Keyed<Worded>),
+    Fragments(Keyed<Readied>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Worded {
+    word: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Readied {
+    word: String,
+    begins: String,
+    arrival: String,
+    pace_us: u64,
+    gap_ns: u64,
+    buffer_bytes: u64,
+    arena_bytes: u64,
+    lies: String,
+    fragment_at: u64,
+    check: String,
+    edged: Vec<bool>,
+    #[serde(deserialize_with = "stated")]
+    checker_cpu: Option<u64>,
+    turn_fragments: u32,
+    turn_copy_bytes: u64,
+}
+
+/// One phase of a record's `fragments` member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Checked {
+    bodies: u64,
+    checked: u64,
+    mismatched: u64,
+    ahead: u64,
+    checks_us: u64,
+    checks_us_max: u64,
+    lists: u64,
+    copied: u64,
+    unlisted: u64,
+    by_checker: u64,
+    by_owner: u64,
+    waited: u64,
+    first_lent: u64,
+    first_copied: u64,
+    last_lent: u64,
+    last_copied: u64,
+    turns: u64,
+    checker_turns: u64,
+}
+
+pub(crate) const ONE_COUNT: &str = "one count";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bounded {
+    gets: u32,
+    fills: u32,
+}
+
+impl Bounded {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        self.gets > 0 && Some(self.fills) == fills.filter(|&fills| fills > 0) && unsealed(class)
+    }
+}
+
+fn unsealed(class: &str) -> bool {
+    class == "characterization"
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Counts {
+    One(String),
+    Apart(Keyed<Bounded>),
+}
+
+impl Counts {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        match self {
+            Self::One(word) => word == ONE_COUNT,
+            Self::Apart(Keyed(bounds)) => bounds.held(class, fills),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Kinds {
+    gets: Keyed<Places>,
+    fills: Keyed<Places>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Places {
+    most: u64,
+    waited: u64,
+    #[serde(deserialize_with = "stated")]
+    wait_p99_us: Option<u64>,
+}
+
+impl Bodied {
+    fn fragments(&self) -> bool {
+        matches!(self, Self::Fragments(_))
+    }
+
+    /// Whether the member is one the measure command writes beside `compare`. `fragments` stands beside the edges compare alone, with a buffer that holds a header and a fragment, an arena of a buffer or more and a turn of one fragment or more. With no pace and no gap it begins at the offer and arrives in the turn; with a pace of 1 to 1000000 us and a gap of 1 ns or more within it, it begins at the last landing and is a diagnostic.
+    fn held(&self, compare: &str) -> bool {
+        use super::arrival::{
+            AT, AT_LANDING, AT_OFFER, FRAGMENT, IN_TURN, LIES, PACED, TAGGED, Word,
+        };
+        let (fragment, at) = (FRAGMENT as u64, AT as u64);
+        match self {
+            Self::Whole(Keyed(whole)) => whole.word == Word::Whole.word(),
+            Self::Fragments(Keyed(readied)) => {
+                let said = (readied.begins.as_str(), readied.arrival.as_str());
+                let paced = match (readied.pace_us, readied.gap_ns) {
+                    (0, 0) => said == (AT_OFFER, IN_TURN),
+                    (1..=1_000_000, gap_ns) => {
+                        (1..=readied.pace_us * 1000).contains(&gap_ns)
+                            && said == (AT_LANDING, PACED)
+                    }
+                    _ => false,
+                };
+                readied.word == Word::Fragments.word()
+                    && compare == "edges"
+                    && paced
+                    && readied.buffer_bytes >= fragment + at
+                    && readied.arena_bytes >= readied.buffer_bytes
+                    && readied.lies == LIES
+                    && readied.fragment_at == at
+                    && readied.check == TAGGED
+                    && readied.edged.len() == 2
+                    && readied.checker_cpu.is_none_or(|cpu| cpu < 1 << 16)
+                    && readied.turn_fragments > 0
+                    && readied.turn_copy_bytes >= fragment
+            }
+        }
+    }
 }
 
 fn clocked(clock: &str) -> bool {
@@ -798,6 +1084,21 @@ pub(crate) struct Generated {
     compared_bytes: u64,
     span_us: u64,
     share_ppm: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shared {
+    bytes: u64,
+    interval: u64,
+    owners: u32,
+}
+
+fn shared(share: Option<&Keyed<Shared>>) -> bool {
+    let most = crate::storage::recovery::io_share::MAX_OWNERS;
+    share.is_none_or(|Keyed(share)| {
+        share.bytes > 0 && share.interval > 0 && (1..=most).contains(&share.owners)
+    })
 }
 
 #[derive(Deserialize)]
@@ -926,8 +1227,17 @@ struct Record {
     concurrency: Option<u32>,
     #[serde(deserialize_with = "stated")]
     fills_in_flight: Option<u32>,
+    #[serde(default, deserialize_with = "paced")]
+    recovery_share: Option<Keyed<Shared>>,
     phases: Vec<String>,
     journal: String,
+    bodies: Bodied,
+    #[serde(default, deserialize_with = "marked")]
+    fragments: Option<Keyed<std::collections::BTreeMap<String, Keyed<Checked>>>>,
+    #[serde(default, deserialize_with = "marked")]
+    bounds: Option<Keyed<Bounded>>,
+    #[serde(default, deserialize_with = "marked")]
+    in_flight: Option<Keyed<std::collections::BTreeMap<String, Keyed<Kinds>>>>,
     cpus: Keyed<Owned>,
     warm: Keyed<Warmed>,
     #[serde(deserialize_with = "stated")]
@@ -937,6 +1247,7 @@ struct Record {
     opens: Vec<Value>,
     gets_reported_from_draining: Keyed<Drained>,
     payload_writes: Keyed<Written>,
+    drive_seconds: Keyed<Seconds>,
     #[serde(deserialize_with = "stated")]
     restart_wait_us: Option<u64>,
     #[serde(deserialize_with = "stated")]
@@ -963,6 +1274,131 @@ struct Record {
     unsynced: Option<String>,
     #[serde(default, deserialize_with = "served")]
     serving: Option<Keyed<Served>>,
+    #[serde(default, deserialize_with = "marked")]
+    store: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    journal_opening: Option<Option<Keyed<Opening>>>,
+    #[serde(default, deserialize_with = "keyed")]
+    journal_phases: Option<HashMap<String, Keyed<JournalPhase>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Opening {
+    region_blocks: u64,
+    share_bytes: u64,
+    share_interval_us: u64,
+    pass_unit_ns: u64,
+    pass_run_units: u32,
+}
+
+impl Opening {
+    /// `region_blocks` must match a journal size the measure command can lay out; `share_bytes`, `share_interval_us`, `pass_unit_ns`, and `pass_run_units` must be positive.
+    fn planned(&self) -> bool {
+        let regions = super::binding::Journal::regions();
+        let unit = crate::failover::records::MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64;
+        regions.contains(&self.region_blocks)
+            && (self.region_blocks - regions.start()).is_multiple_of(unit)
+            && self.share_bytes > 0
+            && self.share_interval_us > 0
+            && self.pass_unit_ns > 0
+            && self.pass_run_units > 0
+    }
+
+    /// A unit's opening must match its `recovery_share` in byte count and interval.
+    fn shares(&self, unit: Option<&Keyed<Shared>>) -> bool {
+        let opening = (self.share_bytes, self.share_interval_us);
+        unit.is_some_and(|Keyed(share)| (share.bytes, share.interval) == opening)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Opens {
+    load: String,
+    restart: String,
+    refill: String,
+}
+
+impl Opens {
+    fn worded(&self) -> bool {
+        let words = [&self.load, &self.restart, &self.refill];
+        words
+            .into_iter()
+            .all(|word| word == "cold" || word == "warm")
+    }
+}
+
+fn opens_of(record: &Value) -> Option<Value> {
+    let opens = record["opens"].as_array()?;
+    let [load, restart, refill] = opens.as_slice() else {
+        return None;
+    };
+    let read = json!({"load": load["open"], "restart": restart["open"], "refill": refill["open"]});
+    let worded = Opens::deserialize(&read).is_ok_and(|opens| opens.worded());
+    worded.then_some(read)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct JournalPhase {
+    #[serde(deserialize_with = "stated")]
+    blocks: Option<u64>,
+    records: u64,
+    fill_bytes_staged: u64,
+    fill_bytes_acknowledged: u64,
+    publications: u64,
+    passes: u64,
+    quarantined: u64,
+    store_steps: u64,
+    page_commits: u64,
+    pass_ns: u64,
+    pass_bytes_written: u64,
+    pass_bytes_read: u64,
+    #[serde(deserialize_with = "stated")]
+    store_step_ns: Option<u64>,
+    refusals: Keyed<Refusals>,
+    drain: String,
+    #[serde(deserialize_with = "stated")]
+    drain_us: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    drain_blocks: Option<u64>,
+    drain_store_steps: u64,
+    #[serde(deserialize_with = "stated")]
+    drain_store_step_ns: Option<u64>,
+    drain_publications: u64,
+    drain_passes: u64,
+    drain_quarantined: u64,
+    drain_pass_ns: u64,
+    drain_pass_bytes_written: u64,
+    drain_pass_bytes_read: u64,
+}
+
+impl JournalPhase {
+    fn whole(&self) -> bool {
+        self.fill_bytes_staged >= self.fill_bytes_acknowledged
+            && self.drain == super::journal::DRAINS[0]
+            && self.drain_us.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Refusals {
+    queue: u64,
+    certificate: u64,
+    capacity: u64,
+    full: u64,
+    closed: u64,
+    unread: u64,
 }
 
 #[derive(Deserialize)]
@@ -1001,6 +1437,7 @@ struct MergedUnit {
     _shape_run: Option<Map<String, Value>>,
     #[serde(rename = "shape_product", deserialize_with = "stated")]
     _shape_product: Option<Map<String, Value>>,
+    opens: Keyed<Opens>,
 }
 
 #[derive(Deserialize)]
@@ -1069,6 +1506,12 @@ struct Merged {
     fills_in_flight: Option<u32>,
     #[serde(deserialize_with = "stated")]
     journal: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    bodies: Option<Bodied>,
+    #[serde(deserialize_with = "stated")]
+    bounds: Option<Counts>,
+    #[serde(deserialize_with = "stated")]
+    recovery_share: Option<Keyed<Shared>>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
@@ -1100,7 +1543,12 @@ impl Merged {
             unit.copied(self.bound_ppm, shared && whole) && (!shared || caused(untrusted, cause))
         };
         let mut paths = HashSet::new();
+        let warm = |Keyed(unit): &Keyed<MergedUnit>| unit.opens.0.restart == "warm";
+        let restarted = self.journal.as_deref() != Some("open")
+            || self.class.as_deref() == Some("characterization")
+            || self.units.iter().all(warm);
         let units = self.units.len() <= UNITS_MAX
+            && restarted
             && self.units.iter().enumerate().all(copied)
             && (self.units.iter()).all(|Keyed(unit)| paths.insert(Path::new(&unit.state)));
         let phased = match self.phases.len() {
@@ -1132,6 +1580,9 @@ impl Merged {
                 self.volume_rates.is_none(),
                 self.fills_in_flight.is_none(),
                 self.journal.is_none(),
+                self.bodies.is_none(),
+                self.bounds.is_none(),
+                self.recovery_share.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
@@ -1145,7 +1596,12 @@ impl Merged {
             && self.concurrency.is_some_and(|slots| slots > 0)
             && rated(self.volume_rates.as_ref())
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
-            && self.journal.as_deref().is_some_and(journaled);
+            && self.journal.as_deref().is_some_and(journaled)
+            && (self.bodies.as_ref().zip(self.compare.as_deref()))
+                .is_some_and(|(bodies, compare)| bodies.held(compare))
+            && (self.bounds.as_ref().zip(self.class.as_deref()))
+                .is_some_and(|(bounds, class)| bounds.held(class, self.fills_in_flight))
+            && shared(self.recovery_share.as_ref());
         if !owned {
             return false;
         }
@@ -1305,7 +1761,9 @@ impl MergedUnit {
         let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
         let device = device_named(&self.serial, &self.namespace);
         let generated = generator.admitted(bound_ppm, whole).is_ok();
+        let Keyed(opens) = &self.opens;
         listable(&self.state)
+            && opens.worded()
             && hex(&self.samples_sha256, 64)
             && shaped
             && cpus.admitted()
@@ -1367,13 +1825,22 @@ impl Pages {
     }
 }
 
+pub(crate) const OFF_NODE: &str = "states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none";
+
 impl Owned {
-    fn admitted(&self) -> bool {
+    fn counted(&self) -> bool {
         let owner = self.owner < u64::from(spdk_sys::RTE_MAX_LCORE);
+        owner && (1..MAX_CPUS as u64).contains(&self.recovery)
+    }
+
+    fn placed(&self) -> bool {
         let node = self.node.unwrap_or(0);
         let placed = [self.arena_node, self.storage_node];
-        let placed = placed.iter().flatten().all(|stated| *stated == node);
-        owner && placed && (1..MAX_CPUS as u64).contains(&self.recovery)
+        placed.iter().flatten().all(|stated| *stated == node)
+    }
+
+    fn admitted(&self) -> bool {
+        self.counted() && self.placed()
     }
 }
 
@@ -1434,8 +1901,13 @@ impl Shaped {
             hold_full: self.hold_full,
             read_buffers: None,
             write_buffers: None,
+            read_buffer_bytes: None,
             fills: None,
+            gets: None,
+            packets: None,
             kept_tails: false,
+            shared_tails: false,
+            kept_bytes: crate::storage::KeptBytes::NONE,
         }
     }
 
@@ -1553,12 +2025,43 @@ impl Record {
             && rated(self.volume_rates.as_ref())
             && self.shape_scope.is_some() == self.volume_rates.is_some()
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
+            && shared(self.recovery_share.as_ref())
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),
             )
-            && journaled(&self.journal);
+            && journaled(&self.journal)
+            && self.stored()
+            && self.bodies.held(&self.compare)
+            && self.bodies.fragments() == self.fragments.is_some()
+            && (self.bounds.as_ref())
+                .is_none_or(|Keyed(bounds)| bounds.held(&self.class, self.fills_in_flight))
+            && self.bounds.is_some() == self.in_flight.is_some();
         held.then(|| header_line(&header, &self.run))
+    }
+
+    fn stored(&self) -> bool {
+        let open = (&self.store, &self.journal_opening, &self.journal_phases);
+        match (self.journal.as_str(), open) {
+            ("open", (Some(store), Some(opening), Some(phases))) => {
+                let ran = phases.len();
+                let planned = |Keyed(opening): &Keyed<Opening>| opening.planned();
+                let shares =
+                    |Keyed(opening): &Keyed<Opening>| opening.shares(self.recovery_share.as_ref());
+                store == "memory"
+                    && self.clock != "scripted"
+                    && (opening.is_some() || ran == 0)
+                    && opening.as_ref().is_none_or(planned)
+                    && opening.as_ref().is_none_or(shares)
+                    && phases.values().all(|Keyed(phase)| phase.whole())
+                    && (self.phases.len()..=PHASES.len()).contains(&ran)
+                    && (PHASES.iter().take(ran)).all(|phase| phases.contains_key(*phase))
+            }
+            ("open", _) => false,
+            (_, (store, opening, phases)) => {
+                store.is_none() && opening.is_none() && phases.is_none()
+            }
+        }
     }
 }
 
@@ -1601,6 +2104,24 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         return Err(other(RECORD));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
+    let opens = opens_of(&record).ok_or_else(|| other(RECORD))?;
+    if read.journal == "open" && opens["restart"] != "warm" && read.class != "characterization" {
+        return Err(format!(
+            "{RECORD} reads a restart that opened {} under an open journal, which the class characterization alone takes",
+            opens["restart"].as_str().unwrap_or_default()
+        ));
+    }
+    let tallied =
+        |Keyed(phase): &Keyed<JournalPhase>| (phase.records, phase.fill_bytes_acknowledged);
+    let journal: Vec<(u64, u64)> = (read.journal_phases.as_ref())
+        .map(|phases| {
+            PHASES
+                .iter()
+                .filter_map(|name| phases.get(*name))
+                .map(tallied)
+                .collect()
+        })
+        .unwrap_or_default();
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
     let arena = match &read.shape {
@@ -1636,10 +2157,13 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     }
     let Keyed(cpus) = read.cpus;
     let device = device_named(&identity.serial, &identity.namespace);
-    if !(device && cpus.admitted()) {
+    if !(device && cpus.counted()) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
+    }
+    if !cpus.placed() {
+        return Err(format!("{RECORD} {OFF_NODE}"));
     }
     let listed = Listed {
         dir: given.to_owned(),
@@ -1655,6 +2179,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         span_us: generator.span_us,
         hit_bytes: generator.hit_bytes,
         edges_read: (read.compare == "edges").then_some(generator.compared_bytes),
+        journal,
     };
     let (file, len) = opened(dir)?;
     Ok(Head {
@@ -1706,6 +2231,14 @@ fn unit(head: Head) -> Result<Unit, String> {
         return Err(format!(
             "{RECORD} holds a generator of compared_bytes that the gets of its samples' saturation cannot have read"
         ));
+    }
+    for ((phase, part), &(records, bytes)) in PHASES.iter().zip(&parts).zip(&figures.journal) {
+        if records != part.fills || bytes < part.fill_bytes {
+            return Err(format!(
+                "{RECORD} holds a journal of {records} records and {bytes} acknowledged bytes under {phase}, and its samples' {phase} holds {} acknowledged fills of {} body bytes",
+                part.fills, part.fill_bytes
+            ));
+        }
     }
     Ok(Unit {
         listed,
@@ -1911,6 +2444,10 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
         if unit.bytes != first.bytes {
             return Err(named(k, &unit.listed.dir)(unlike("bytes")));
         }
+        let opening = "journal_opening";
+        if unit.listed.record[opening] != first.listed.record[opening] {
+            return Err(named(k, &unit.listed.dir)(unlike("journal_opening")));
+        }
         let load = |unit: &Unit| (unit.parts[LOAD].rows, unit.parts[LOAD].fill_bytes);
         let ((rows, bytes), (first_rows, first_bytes)) = (load(unit), load(first));
         if (rows, bytes) != (first_rows, first_bytes) {
@@ -2050,7 +2587,10 @@ pub(crate) fn record(
     for key in COMPARED {
         let value = units
             .first()
-            .map_or(Value::Null, |unit| unit.record[key].clone());
+            .map_or(Value::Null, |unit| match (key, &unit.record[key]) {
+                ("bounds", Value::Null) => ONE_COUNT.into(),
+                (_, value) => value.clone(),
+            });
         // Units that state no rate of their volumes leave the member out, and so does their merge.
         if key != "volume_rates" || !value.is_null() {
             record.insert(key.to_owned(), value);
@@ -2071,6 +2611,7 @@ pub(crate) fn record(
             "shape_selected": unit.record["shape_selected"],
             "shape_run": unit.record["shape_run"],
             "shape_product": unit.record["shape_product"],
+            "opens": opens_of(&unit.record),
         })
     });
     record.insert("units".to_owned(), Value::Array(each.collect()));
@@ -2210,22 +2751,26 @@ pub(crate) fn prepared(
 }
 
 type Remove<'r> = dyn FnMut(&Path, &str) -> io::Result<()> + 'r;
-type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> io::Result<()> + 'p;
+type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> (Option<File>, io::Result<()>) + 'p;
+type Retire<'r> = dyn FnMut(&Path, &str, &[File]) -> Vec<io::Error> + 'r;
 
 #[derive(Clone, Copy)]
 enum Note<'n> {
     Put(&'n str),
     Print,
     Removal(&'n str),
+    Another(&'n str),
     Rewrite,
 }
 
-const NOTES: [Note<'static>; 6] = [
+const NOTES: [Note<'static>; 8] = [
     Note::Put(SAMPLES),
     Note::Put(RECORD),
     Note::Print,
     Note::Removal(SAMPLES),
     Note::Removal(RECORD),
+    Note::Another(SAMPLES),
+    Note::Another(RECORD),
     Note::Rewrite,
 ];
 
@@ -2243,27 +2788,39 @@ impl Note<'_> {
             Note::Put(name) => format!("{name}: {kind:?}"),
             Note::Print => format!("standard output: {kind:?}"),
             Note::Removal(name) => format!("{name}: its removal failed: {kind:?}"),
+            Note::Another(name) => format!("{name}: another writer's entry stays: {kind:?}"),
             Note::Rewrite => format!("{RECORD}: its rewrite failed: {kind:?}"),
         }
     }
 }
 
-/// `noted` accepts a prefix from `NOTES` followed by an ASCII alphanumeric suffix starting with an uppercase letter.
+/// `noted` accepts a prefix from `NOTES` followed by an ASCII alphanumeric suffix starting with an uppercase letter. The
+/// merge writes the note on another writer's entry with one kind, which [`state::replaced`]'s error has, so `noted` takes no
+/// other one there.
 fn noted(text: &str) -> bool {
     let kind = |name: &str| {
         let alphanumeric = name.bytes().all(|byte| byte.is_ascii_alphanumeric());
         name.starts_with(|first: char| first.is_ascii_uppercase()) && alphanumeric
     };
-    let of = |note: &Note<'_>| {
-        text.strip_prefix(note.text(&Unnamed).as_str())
-            .is_some_and(kind)
+    let of = |note: &Note<'_>| match note {
+        Note::Another(_) => text == note.text(&io::ErrorKind::Other),
+        _ => (text.strip_prefix(note.text(&Unnamed).as_str())).is_some_and(kind),
     };
     NOTES.iter().any(of)
 }
 
 fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
-    let names = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
-    for name in names.as_flattened() {
+    // An entry at a name aside of this process would refuse the merge's own removals. An absent name alone is left
+    // out: any other error of this look comes back at the check below, ahead of every removal.
+    let absent = |name: &String| match std::fs::symlink_metadata(state.join(name)) {
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        Ok(_) => false,
+    };
+    let asides = [RECORD, SAMPLES].map(state::aside_name);
+    let staged = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
+    let names = asides.into_iter().filter(|name| !absent(name));
+    let names: Vec<String> = names.chain(staged.into_iter().flatten()).collect();
+    for name in &names {
         match std::fs::symlink_metadata(state.join(name)) {
             Ok(meta) if meta.is_file() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -2271,10 +2828,49 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
             Err(error) => return Err(format!("{name}: {:?}", error.kind())),
         }
     }
-    for name in names.as_flattened() {
+    for name in &names {
         remove(state, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
     }
     Ok(())
+}
+
+/// `retired` removes from `name` in `dir` each file of `held` that it finds there, the newest first, and no other
+/// entry. `held` are the files that this merge's publications under `name` handed back. Each removal goes
+/// through [`state::unlinked`], by device and inode and under the limit that its doc states. Where `retired`
+/// removed no file of `held`, it makes one further sync of `dir`, since the publication's rename may have no sync
+/// behind it. Where `held` is empty no publication handed a file back, or the samples file that one handed back has no
+/// link left, and `retired` removes nothing. An entry that then stands at the name can be a record whose publication
+/// failed at the unlock behind its rename or a file of another writer, and `retired` returns an error of kind
+/// `AlreadyExists` for it.
+///
+/// Returns the errors it met. Where another writer's entry stands at the name, which stays there, the first is
+/// the error that [`state::replaced`] reads true for. The error of the further sync follows it, or that of the sync
+/// behind the return of an entry that a removal took aside, in the further sync's place. A removal that fails
+/// otherwise ends the retirement, with its error alone.
+pub(crate) fn retired(dir: &Path, name: &str, held: &[File]) -> Vec<io::Error> {
+    if held.is_empty() {
+        return match std::fs::symlink_metadata(dir.join(name)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => vec![error],
+            Ok(_) => vec![io::Error::from(io::ErrorKind::AlreadyExists)],
+        };
+    }
+    let (mut another, mut unsynced, mut removed) = (None, None, false);
+    for file in held.iter().rev() {
+        match state::unlinked(dir, name, file) {
+            Ok(true) => (another, unsynced, removed) = (None, None, true),
+            Ok(false) => {}
+            Err(error) if state::replaced(&error) => another = Some(error),
+            Err(error) if state::restored_unsynced(&error) => {
+                (another, unsynced) = (Some(state::another(dir, name)), Some(error));
+            }
+            Err(error) => return vec![error],
+        }
+    }
+    if !removed && unsynced.is_none() {
+        unsynced = state::sync_directory(dir).err();
+    }
+    another.into_iter().chain(unsynced).collect()
 }
 
 pub(crate) struct Effects<'e> {
@@ -2283,17 +2879,34 @@ pub(crate) struct Effects<'e> {
     pub(crate) placed: &'e dyn Fn(&Path) -> io::Result<(u64, u64)>,
     pub(crate) lock: &'e mut dyn FnMut(&Path) -> io::Result<OwnerLock>,
     pub(crate) publish: &'e mut Publish<'e>,
+    /// `remove` removes an earlier merge's files by their names, ahead of the first publication.
     pub(crate) remove: &'e mut Remove<'e>,
+    /// `retire` removes a file that this merge published, as [`retired`] does.
+    pub(crate) retire: &'e mut Retire<'e>,
     pub(crate) told: &'e mut dyn FnMut(&str),
+}
+
+/// What a retirement leaves at the name it was asked for: no file of the merge, another writer's entry, or an
+/// unknown entry, behind a removal that failed or where the merge holds no file to compare the entry with.
+#[derive(PartialEq, Eq)]
+enum Left {
+    Gone,
+    Another,
+    Unknown,
 }
 
 struct Closing<'c, 'e> {
     given: &'c Given,
     state: &'c Path,
     publish: &'c mut Publish<'e>,
-    remove: &'c mut Remove<'e>,
+    retire: &'c mut Retire<'e>,
+    /// The files that the publications of the record and of the samples handed back, the oldest first. Behind a removal
+    /// of its own `samples` keeps the files that still have a link.
+    records: Vec<File>,
+    samples: Vec<File>,
     /// The record prepared for standard output. Behind the last publication it gains the notes of the removals
-    /// that failed, unless its refusal states the record limit in the place of its causes.
+    /// that failed or that left another writer's entry, unless its refusal states the record limit in the place
+    /// of its causes.
     written: Value,
     /// The line `put` last prepared: handed to `publish`, or held back while `foreign` is set. `stands`
     /// compares the stored file with it.
@@ -2301,18 +2914,40 @@ struct Closing<'c, 'e> {
     why: Vec<String>,
     left: Vec<String>,
     unstated: bool,
+    /// Set once a write of the record, the look ahead of a further one or its removal finds an entry that the
+    /// merge did not write, or that look fails. It is never cleared, and `put` publishes nothing while it is set.
     foreign: bool,
 }
 
 impl Closing<'_, '_> {
-    fn discard(&mut self, name: &str) -> bool {
-        match (self.remove)(self.state, name) {
-            Ok(()) => true,
-            Err(error) => {
-                let kind = error.kind();
-                self.left.push(Note::Removal(name).text(&kind));
-                false
+    fn discard(&mut self, name: &str) -> Left {
+        let held = match name == RECORD {
+            true => &self.records,
+            false => &self.samples,
+        };
+        let errors = (self.retire)(self.state, name, held);
+        // The volume gets the blocks of an unlinked file back at its last close, and the next record can need them, so the
+        // samples' go where their count of links reads zero, and an unread count keeps them. A file that another writer's
+        // entry replaced stays for the next look at the name. The files of the record are small, and the look ahead of its
+        // next write compares with them.
+        if name == SAMPLES && !errors.first().is_some_and(state::replaced) {
+            let unlinked = |file: &File| file.metadata().is_ok_and(|meta| meta.nlink() == 0);
+            self.samples.retain(|file| !unlinked(file));
+        }
+        for error in &errors {
+            let note = match state::replaced(error) {
+                true => Note::Another(name),
+                false => Note::Removal(name),
+            };
+            self.left.push(note.text(&error.kind()));
+        }
+        match errors.first() {
+            None => Left::Gone,
+            Some(error) if state::replaced(error) => {
+                self.foreign |= name == RECORD;
+                Left::Another
             }
+            Some(_) => Left::Unknown,
         }
     }
 
@@ -2355,10 +2990,30 @@ impl Closing<'_, '_> {
         if self.foreign {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let put = (self.publish)(self.state, RECORD, self.sent.as_bytes());
+        if let Err(another) = self.vacant_or_held() {
+            self.foreign = true;
+            return Err(another);
+        }
+        let (wrote, put) = (self.publish)(self.state, RECORD, self.sent.as_bytes());
+        self.records.extend(wrote);
         let foreign = |error: &io::Error| state::foreign_staging(error) || state::replaced(error);
         self.foreign = put.as_ref().is_err_and(foreign);
         put
+    }
+
+    /// `vacant_or_held` returns `Ok` where the record's name is vacant or holds a file that a write of the record
+    /// handed back, and where none handed one back, since the merge then has nothing to compare the entry with.
+    fn vacant_or_held(&self) -> io::Result<()> {
+        let path = self.state.join(RECORD);
+        let mut looked = Ok(());
+        for file in &self.records {
+            looked = state::installed(&path, file);
+            let kind = looked.as_ref().err().map(io::Error::kind);
+            if matches!(kind, None | Some(io::ErrorKind::NotFound)) {
+                return Ok(());
+            }
+        }
+        looked
     }
 
     fn stands(&self) -> bool {
@@ -2371,16 +3026,29 @@ impl Closing<'_, '_> {
         self.written["samples_sha256"] = Value::Null;
         self.written["exit"] = 1.into();
         self.written["refusal"] = self.refusal().into();
-        let rewritten = self.put().is_ok();
-        let retracted = rewritten || self.discard(RECORD) || self.stands();
-        let kept = retracted && !self.discard(SAMPLES);
+        // The removal behind a rewrite that found another writer's entry at the record's name names that entry. A look that
+        // failed and an entry at the staging name are named by nothing else.
+        let known = self.foreign;
+        let rewrite = self.put();
+        if let Err(error) = &rewrite
+            && (self.foreign && !known && !state::replaced(error))
+        {
+            self.left.push(Note::Rewrite.text(&error.kind()));
+        }
+        let rewritten = rewrite.is_ok();
+        let retracted = rewritten || self.discard(RECORD) != Left::Unknown || self.stands();
+        let kept = retracted && self.discard(SAMPLES) != Left::Gone;
         self.written["refusal"] = self.refusal().into();
         if rewritten
             && kept
             && let Err(error) = self.put()
         {
             let kind = error.kind();
-            self.left.push(Note::Rewrite.text(&kind));
+            let note = match state::replaced(&error) {
+                true => Note::Another(RECORD),
+                false => Note::Rewrite,
+            };
+            self.left.push(note.text(&kind));
             self.written["refusal"] = self.refusal().into();
         }
     }
@@ -2397,6 +3065,7 @@ pub(crate) fn command(
         lock,
         publish,
         remove,
+        retire,
         told,
     } = effects;
     let given = match given(var) {
@@ -2450,7 +3119,9 @@ pub(crate) fn command(
         given: &given,
         state: &held,
         publish,
-        remove,
+        retire,
+        records: Vec::new(),
+        samples: Vec::new(),
         written: Value::Null,
         sent: String::new(),
         why: Vec::new(),
@@ -2459,16 +3130,18 @@ pub(crate) fn command(
         foreign: false,
     };
     let (phases, samples_sha256) = match outcome {
-        Ok((text, phases)) => match (closing.publish)(&held, SAMPLES, text.as_bytes()) {
-            Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
-            Err(error) => {
-                if !state::replaced(&error) {
+        Ok((text, phases)) => {
+            let (wrote, published) = (closing.publish)(&held, SAMPLES, text.as_bytes());
+            closing.samples.extend(wrote);
+            match published {
+                Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
+                Err(error) => {
                     closing.discard(SAMPLES);
+                    closing.why.push(Note::Put(SAMPLES).text(&error.kind()));
+                    (phases, None)
                 }
-                closing.why.push(Note::Put(SAMPLES).text(&error.kind()));
-                (phases, None)
             }
-        },
+        }
         Err(why) => {
             closing.why.push(why);
             (Value::Array(Vec::new()), None)
@@ -2529,8 +3202,9 @@ pub(crate) fn run() -> ! {
             built: &built,
             placed: &identity,
             lock: &mut OwnerLock::acquire,
-            publish: &mut state::publish,
+            publish: &mut state::published,
             remove: &mut state::remove,
+            retire: &mut retired,
             told: &mut told,
         },
     ));

@@ -1,15 +1,10 @@
 #![cfg(target_os = "linux")]
 
-use std::fs;
-
-use kestrike_tools::json::{self, Value};
-
-use crate::quint_check::tree;
-use crate::quint_family_cli::member;
-use crate::quint_starting_cli::{SILENT, declared, listing, run};
+use crate::quint_endbind_cli::listed_as_registered;
+use crate::quint_starting_cli::{SILENT, run};
 
 #[rustfmt::skip]
-const CASES: [(&str, &str); 94] = [
+const CASES: [(&str, &str); 104] = [
     ("displaced-typecheck", "ok"),
     ("displaced-slot-across", "ok safety"),
     ("displaced-slot-across-no-end", "ok checksHold"),
@@ -32,10 +27,17 @@ const CASES: [(&str, &str); 94] = [
     ("displaced-takeover-by-detach", "ok safety"),
     ("displaced-attached-by-end-foreign", "ok safety"),
     ("displaced-reach-turned", "violation unreached"),
+    ("displaced-reach-room-at-the-late-success", "violation unreached"),
+    ("displaced-reach-resend-beside-its-first-attempt", "violation unreached"),
+    ("displaced-reach-no-resend-behind-a-made-up-end", "violation unreached"),
     ("displaced-reach-slot-across", "violation unreached"),
     ("displaced-reach-slot-across-late-unit", "violation unreached"),
     ("displaced-reach-slot-within", "violation unreached"),
     ("displaced-reach-slot-behind-a-bad-end", "violation unreached"),
+    ("displaced-reach-slot-behind-an-unanswered-publication", "violation unreached"),
+    ("displaced-reach-slot-behind-the-write-that-settles", "violation unreached"),
+    ("displaced-reach-slot-of-a-publication-that-can-land-no-more", "violation unreached"),
+    ("displaced-reach-writes-with-no-answer-settle-nothing", "violation unreached"),
     ("displaced-reach-block-again-beside-an-unseen-attempt", "violation unreached"),
     ("displaced-reach-payload-again-behind-a-durable-remove", "violation unreached"),
     ("displaced-reach-invalidation-beside-a-second-use", "violation unreached"),
@@ -76,6 +78,8 @@ const CASES: [(&str, &str); 94] = [
     ("displaced-mutant-slot-published-behind-a-bad-end", "violation SecondUseIsGated"),
     ("displaced-mutant-slot-with-a-child-open", "violation SecondUseIsGated"),
     ("displaced-mutant-slot-of-an-unanswered-publication", "violation SecondUseIsGated"),
+    ("displaced-mutant-settled-by-a-write-with-no-answer", "violation NamedSlotIsNotWritten"),
+    ("displaced-mutant-settled-to-the-other-slot", "violation NamedSlotIsNotWritten"),
     ("displaced-mutant-room-behind-the-bad-end-of-another-block", "violation SecondUseIsGated"),
     ("displaced-mutant-room-over-a-block-that-ended-badly", "violation SecondUseIsGated"),
     ("displaced-mutant-resend-clears-the-bad-end", "violation SecondUseIsGated"),
@@ -104,66 +108,12 @@ const CASES: [(&str, &str); 94] = [
     ("displaced-mutant-journal-unread-beside-a-bad-unit", "violation LossIsTold"),
     ("displaced-mutant-earlier-suffix-read-past-its-end", "violation BarredStaysOut"),
     ("displaced-mutant-publication-below-an-inherited-end", "violation PublicationDropsEarlier"),
+    ("displaced-replay", "ok"),
 ];
 
-fn named() -> Vec<&'static str> {
-    CASES.iter().map(|(name, _)| *name).collect()
-}
-
-fn array(text: &str) -> Vec<Value> {
-    match json::parse_unique(text) {
-        Ok(Value::Array(rows)) => rows,
-        other => panic!("the text is an array: {other:?}"),
-    }
-}
-
 #[test]
-fn the_tool_lists_the_family_s_cases_behind_the_other_families_with_the_outcomes_the_registry_pins()
-{
-    let pairs: Vec<&str> = named()
-        .into_iter()
-        .flat_map(|name| ["--case", name])
-        .collect();
-    let (code, out, err) = listing(&pairs);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
-        .expect("the registry reads");
-    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
-        panic!("the registry is an object");
-    };
-    let Value::Object(pins) = member(&registry, "cases") else {
-        panic!("the registry holds its cases");
-    };
-    let listed = array(&out);
-    assert_eq!(listed.len(), CASES.len());
-    for (case, (name, outcome)) in listed.iter().zip(CASES) {
-        let Value::Object(case) = case else {
-            panic!("a listed case is an object");
-        };
-        assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
-        assert_eq!(declared(case), outcome, "{name}");
-        let Value::Object(pin) = member(pins, name) else {
-            panic!("the registry pins {name}");
-        };
-        let pinned = json::text(member(pin, "outcome"));
-        assert_eq!(pinned, format!("\"{outcome}\""), "{name}");
-        let counted = outcome.starts_with("ok ");
-        assert_eq!(pin.get("distinct").is_some(), counted, "{name}");
-    }
-
-    let (code, out, err) = listing(&["--fields"]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let family = array(&out);
-    let last = family[family.len() - CASES.len()..].iter();
-    let last: Vec<String> = last
-        .map(|case| match case {
-            Value::Object(case) => json::text(member(case, "name"))
-                .trim_matches('"')
-                .to_owned(),
-            other => panic!("a listed case is an object: {other:?}"),
-        })
-        .collect();
-    assert_eq!(last, named());
+fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
+    listed_as_registered("displaced", &CASES, "tail-", Some("shell-typecheck"));
 }
 
 #[test]

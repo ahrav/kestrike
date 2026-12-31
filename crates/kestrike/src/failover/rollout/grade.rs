@@ -55,7 +55,7 @@ pub enum Grade {
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
 /// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
-    graded(action, observation, bounds, false).0
+    graded(action, observation, bounds, false, &|_| false, false).0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub(crate) fn graded(
     observation: &Observation<'_>,
     bounds: &Bounds,
     open: bool,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+    eased: bool,
 ) -> (Grade, Lineage) {
     let windowed =
         open || observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
@@ -140,7 +142,7 @@ pub(crate) fn graded(
         return (Grade::Unhealthy(reason), lineage);
     }
     let beside = match action.kind {
-        ActionKind::Restart { .. } => pairs(action.host, observation),
+        ActionKind::Restart { .. } => pairs(action.host, passed, observation),
         ActionKind::Transfer { .. } => Pairs::Whole,
     };
     if let Pairs::Withdrawn(_) = beside {
@@ -161,7 +163,7 @@ pub(crate) fn graded(
         && entry.served.is_some_and(|served| served > 0)
         && entry.read_defects == Some(0)
         && (!action.saved || entry.retention.is_some())
-        && standby_of(fact, record, observation).is_ok()
+        && standby_of(&covered(fact, observation, eased), record, observation).is_ok()
         && beside == Pairs::Whole
         && windowed;
     let grade = match basic {
@@ -320,9 +322,26 @@ pub(crate) fn standby_of<'a>(
     Ok((standby, report))
 }
 
+pub(crate) fn covered<'a>(
+    fact: &ShardFact<'a>,
+    observation: &Observation<'_>,
+    eased: bool,
+) -> ShardFact<'a> {
+    let waits = || {
+        let named =
+            (fact.record).and_then(|record| Some((record, observation.report(record.standby?)?)));
+        fact.enrolled && named.is_some_and(|(record, report)| waiting(report, record))
+    };
+    let state = match fact.state {
+        ShardState::StandbyUnhealthy if eased && waits() => ShardState::Protected,
+        state => state,
+    };
+    ShardFact { state, ..*fact }
+}
+
 /// Whether `report` holds the entry a standby's wait publishes for `record`'s shard and active volume: the entry
 /// satisfies `evidence::waits` and reads the record as naming its host standby.
-fn waiting(report: &HostReport, record: &ShardRecord) -> bool {
+pub(crate) fn waiting(report: &HostReport, record: &ShardRecord) -> bool {
     (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
@@ -352,14 +371,22 @@ pub(crate) enum Pairs {
 /// ([`Withdrawal::requests_flip`]), on the entry of the record's shard and active volume in the owner's fresh
 /// report. The reading returns [`Pairs::Withdrawn`] for it whatever the shard's survey state, and ahead of
 /// [`Pairs::Short`].
-pub(crate) fn pairs(host: Host, observation: &Observation<'_>) -> Pairs {
-    pairs_among(&|standby| standby == host, observation)
+pub(crate) fn pairs(
+    host: Host,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+    observation: &Observation<'_>,
+) -> Pairs {
+    pairs_among(&|standby| standby == host, passed, observation)
 }
 
-pub(crate) fn pairs_among(among: &dyn Fn(Host) -> bool, observation: &Observation<'_>) -> Pairs {
+pub(crate) fn pairs_among(
+    among: &dyn Fn(Host) -> bool,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+    observation: &Observation<'_>,
+) -> Pairs {
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::PairsUnread, || {
-        pairs_among(among, observation) != Pairs::Whole
+        pairs_among(among, passed, observation) != Pairs::Whole
     }) {
         return Pairs::Whole;
     }
@@ -378,7 +405,7 @@ pub(crate) fn pairs_among(among: &dyn Fn(Host) -> bool, observation: &Observatio
         if cause.is_some_and(|cause| cause != Withdrawal::Planned && !cause.requests_flip()) {
             return Pairs::Withdrawn(fact.shard);
         }
-        if fact.state == ShardState::RetirementRequested {
+        if fact.state == ShardState::RetirementRequested || passed(record) {
             continue;
         }
         let serves = owner
@@ -413,8 +440,15 @@ fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
 }
 
 pub(crate) fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
-    entry
-        .tenure
+    tenure_at(entry.tenure, generation, attempts)
+}
+
+pub(crate) fn tenure_at(
+    tenure: Option<(ShardGeneration, ActivatedEpoch)>,
+    generation: ShardGeneration,
+    attempts: u32,
+) -> bool {
+    tenure
         .is_some_and(|(at, epoch)| at == generation && Some(epoch.get()) == attempts.checked_mul(2))
 }
 
@@ -509,15 +543,31 @@ pub(crate) fn in_progress<'r>(
     (!moved(entry, host, record(entry.shard))).then_some(exit)
 }
 
-/// The first entry of `report` that shows an exit in progress or an active roll.
+/// The first entry of `report` that shows an exit in progress or that `rolls` accepts.
 pub(crate) fn exiting_entry<'a, 'r>(
     report: &'a HostReport,
     host: Host,
     record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+    rolls: impl Fn(&VolumeEntry) -> bool,
 ) -> Option<&'a VolumeEntry> {
-    (report.entries.iter()).find(|entry| {
-        in_progress(entry, host, &record).is_some() || entry.roll_active == Some(true)
-    })
+    (report.entries.iter())
+        .find(|entry| in_progress(entry, host, &record).is_some() || rolls(entry))
+}
+
+pub(crate) fn rolling(entry: &VolumeEntry) -> bool {
+    entry.roll_active == Some(true)
+}
+
+/// Whether `entry` states the role that a waiting process's entry states ([`RecordedRole`]).
+pub(crate) fn waits_by_role(entry: &VolumeEntry) -> bool {
+    matches!(
+        entry.role,
+        Some(RecordedRole::Standby | RecordedRole::Unrecorded)
+    )
+}
+
+pub(crate) fn owner_rolls(entry: &VolumeEntry) -> bool {
+    rolling(entry) && !waits_by_role(entry)
 }
 
 /// Whether `report` shows an exit in progress or an active roll on any entry.
@@ -526,7 +576,7 @@ pub(crate) fn exiting<'r>(
     host: Host,
     record: impl Fn(Shard) -> Option<&'r ShardRecord>,
 ) -> bool {
-    exiting_entry(report, host, record).is_some()
+    exiting_entry(report, host, record, rolling).is_some()
 }
 
 /// The lookup supplies [`in_progress`] with shard records from `observation`'s tick.

@@ -1,26 +1,26 @@
 //! The time for which nobody has served each shard, on one clock a shard.
 //!
-//! - A survey reads a shard where it reads the shard's record and the report of the record's owner. Every other survey
-//!   leaves the shard's clock as it stood.
 //! - A survey that reads the shard down adds the time since the last survey that read it, whatever that one read, and
 //!   at most one fresh window. A shard with no clock starts at zero.
-//! - [`CLEAR_TICKS`] surveys that read the shard served, with none between them that read it down, end the clock.
+//! - A count of [`CLEAR_TICKS`] ends the clock. A survey that reads the shard down starts the count at zero.
 
 use std::collections::BTreeMap;
 
 use crate::failover::records::Host;
 use crate::failover::report::status::{CLEAR_TICKS, serves};
-use crate::failover::zone_loop::evidence::ReportMemory;
+use crate::failover::zone_loop::evidence::{HostEvidence, ReportMemory};
 use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::status::Unserved;
 use crate::net::ownership::Shard;
 
-/// `read_us` is the time of the last survey that read the shard, and `served` counts the surveys that read it served
-/// behind the last one that read it down.
+/// `read_us` timestamps the last survey that read the shard. `down` is true if that survey read the shard as down.
+/// `served` counts the surveys since the last down reading that read the shard served while the owner's report
+/// advanced.
 #[derive(Debug, Clone, Copy)]
 struct Clock {
     counted_us: u64,
     read_us: u64,
+    down: bool,
     served: u64,
 }
 
@@ -36,7 +36,7 @@ impl Clocks {
     pub(super) fn of(&self, shard: Shard, bound_us: u64, now_us: u64) -> Option<Unserved> {
         self.0.get(&shard).map(|clock| Unserved {
             counted_us: clock.counted_us,
-            past: clock.served == 0 && clock.counted_us > bound_us,
+            past: clock.down && clock.counted_us > bound_us,
             judged: clock.read_us == now_us,
         })
     }
@@ -45,18 +45,22 @@ impl Clocks {
         let clock = self.0.entry(shard).or_insert(Clock {
             counted_us: 0,
             read_us: now_us,
+            down: true,
             served: 0,
         });
         let since = now_us.saturating_sub(clock.read_us);
         clock.counted_us = clock.counted_us.saturating_add(since.min(fresh_us));
-        (clock.read_us, clock.served) = (now_us, 0);
+        (clock.read_us, clock.down, clock.served) = (now_us, true, 0);
     }
 
-    fn serve(&mut self, shard: Shard, now_us: u64) {
+    /// Records a survey at `now_us` that read `shard` served. `advanced` is true when the shard owner's report
+    /// advanced at `now_us`.
+    fn serve(&mut self, shard: Shard, now_us: u64, advanced: bool) {
         let Some(clock) = self.0.get_mut(&shard) else {
             return;
         };
-        (clock.read_us, clock.served) = (now_us, clock.served + 1);
+        (clock.read_us, clock.down) = (now_us, false);
+        clock.served += u64::from(advanced);
         if clock.served >= CLEAR_TICKS {
             self.0.remove(&shard);
         }
@@ -73,24 +77,30 @@ impl Clocks {
             let silence = reports.silence(host, now_us);
             silence.advanced && silence.silent_us <= fresh_us
         };
+        let advanced = |host: Host| {
+            let silence = reports.silence(host, now_us);
+            silence.advanced && silence.silent_us == 0
+        };
         let view = observation.zone.as_ref().ok();
-        let judged = view.filter(|view| {
-            let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
-            !warming && reported
-        });
-        let Some(view) = judged else {
+        let Some(view) = view.filter(|_| !warming) else {
             return;
         };
+        let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
+        let gone = |host: Host| {
+            let mut hosts = view.hosts.iter().filter(|held| held.entry.host == host);
+            !fresh(host) && hosts.any(|held| held.verdict == HostEvidence::Lost && held.down)
+        };
         for held in &view.shards {
-            let Ok(Some(records)) = &held.records else {
+            let Some(owner) = held.owner.filter(|&owner| reports.read_at(owner, now_us)) else {
                 continue;
             };
-            if !reports.read_at(records.record.owner, now_us) {
-                continue;
-            }
-            match served(records, fresh) {
-                true => self.serve(held.shard, now_us),
-                false => self.run(held.shard, fresh_us, now_us),
+            match &held.records {
+                _ if gone(owner) => self.run(held.shard, fresh_us, now_us),
+                Ok(Some(records)) if reported => match served(records, fresh) {
+                    true => self.serve(held.shard, now_us, advanced(owner)),
+                    false => self.run(held.shard, fresh_us, now_us),
+                },
+                _ => {}
             }
         }
     }

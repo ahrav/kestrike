@@ -3422,7 +3422,7 @@ fn host_id_confirmed_before_reservation_command() {
         let config = SpdkConfig {
             queue_depth: 8,
             queue_pairs: 1,
-            timeout_io_us: 1_000_000,
+            timeout_io_us: Some(1_000_000),
             timeout_admin_us: case.timeout_us,
             slice: None,
         };

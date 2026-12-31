@@ -50,7 +50,7 @@ use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started, run_once_finished};
+use super::host::{Census, Kernel, Started, one_command_a_process, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 #[cfg(test)]
@@ -95,6 +95,11 @@ const ENI_IF: &str = "if6";
 /// A `proc/net/rt6_stats` the fixture's tables hold still under, in the kernel's format.
 #[cfg(test)]
 pub(super) const RT6_STATS: &str = "0001 0001 0000 0001 0000 0000 0000\n";
+/// The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`, as one line of
+/// `proc/net/ipv6_route`.
+#[cfg(test)]
+pub(super) const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+                                00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
 /// The two header lines of `proc/net/dev`, in the kernel's format.
 #[cfg(test)]
 pub(super) const NET_DEV_HEADER: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
@@ -457,7 +462,7 @@ pub(super) fn written_by_a_child(
 ///
 /// As [`written_by_a_child`] does.
 #[cfg(test)]
-pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+pub(crate) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
     written_by_a_child(path, text, |writer| {
         beside();
         output_quiet(writer)
@@ -930,10 +935,26 @@ impl Fixture {
         symlink(&group, self.host.pci(bdf).join("iommu_group")).unwrap();
     }
 
+    /// Writes `text` as the file `relative` of the fixture's tree, behind
+    /// [`routed6`](Self::routed6) for that path.
     pub(super) fn file(&self, relative: &str, text: &str) {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        self.routed6(&path);
         fs::write(path, text).unwrap();
+    }
+
+    /// A kernel that holds an IPv6 address table holds an IPv6 route table
+    /// beside it. Where `path` is an `if_inet6` a case is about to write
+    /// and no `ipv6_route` stands beside it, the fixture writes the route
+    /// table of a namespace with no IPv6 route there, the root entries of
+    /// its main and its local table ([`ROOT6`]). A case that needs a host
+    /// whose route table cannot be read removes it behind its write.
+    pub(super) fn routed6(&self, path: &Path) {
+        let routes = path.with_file_name("ipv6_route");
+        if path.ends_with("net/if_inet6") && !routes.exists() {
+            fs::write(routes, ROOT6.repeat(2)).unwrap();
+        }
     }
 
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
@@ -1176,7 +1197,7 @@ impl Fixture {
 /// The fixture host whose tree lies under `root`, as [`Fixture::new`] lays
 /// it out.
 #[cfg(test)]
-pub(super) fn host_at(root: &Path) -> Host {
+pub(crate) fn host_at(root: &Path) -> Host {
     Host {
         root: root.to_owned(),
         sys: root.join("sys"),
@@ -1707,7 +1728,9 @@ pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static s
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
 /// ENI's routes by its interface index and every IPv4 route of the host,
-/// from one process, and the host's links, from a second. The last two
+/// which the fake kernel answers as one read, one entry of its count of
+/// processes, where the system kernel starts a process for each, and the
+/// host's links, from a further process. The last two
 /// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
@@ -1765,6 +1788,19 @@ pub(super) struct FakeKernel {
     /// Each run asked for with a standard-output bound of its own, in
     /// order: the place of its process in `processes` and the bound.
     pub(super) wide: RefCell<Vec<(usize, usize)>>,
+    /// The commands of each run of keyed proxy lookups a neighbor read
+    /// started, one a line, in order. Such a run stands here and, by its
+    /// start, in `lookup_starts`, in none of `starts`, `processes` and
+    /// `runs`, and takes no `run_cost`: those tell of a read's two listings.
+    pub(super) lookups: RefCell<Vec<String>>,
+    /// Each run of keyed proxy lookups the binder started, as its program
+    /// and arguments, in order. A run that was started and never fed stands
+    /// here and not in `lookups`.
+    pub(super) lookup_starts: RefCell<Vec<String>>,
+    /// What the next runs of keyed proxy lookups end with, one per run in
+    /// order, before the fixture's proxy entries answer one again
+    /// ([`looked_up`](Self::looked_up)).
+    pub(super) lookup_ends: RefCell<VecDeque<io::Result<String>>>,
     /// Each solicitation, as `<hop> dev <netdev>`.
     pub(super) solicits: RefCell<Vec<String>>,
     /// The MAC each hop answers a solicitation with.
@@ -1797,6 +1833,7 @@ pub(super) struct FakeKernel {
     pub(super) after_write: RefCell<Option<(&'static str, Action)>>,
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
+    /// A run of keyed proxy lookups is named by its first command.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
     /// Whether a program [`Kernel::start`] starts runs at its finish, through
     /// [`run_once_finished`], where it otherwise runs whole at its feed. A
@@ -1812,6 +1849,13 @@ pub(super) struct FakeKernel {
     /// each other device a route here names.
     pub(super) routes6: RefCell<Vec<fake_routes::Route>>,
     pub(super) rules6: RefCell<Vec<fake_routes::Rule>>,
+    /// The link of each device whose address listing a case scripted
+    /// through [`fake_links::script_addresses`], by the device's name. A
+    /// host shows a device's names alike in each listing of it, so the
+    /// link listing of a capture's program of the links and the IPv4
+    /// rules shows such a device as its address listing does
+    /// ([`links4`](Self::links4)).
+    pub(super) addressed: RefCell<HashMap<String, fake_links::Link>>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1877,16 +1921,19 @@ impl FakeKernel {
 
     /// The links a capture's IPv6 program lists: the fixture's devices
     /// and, behind them, one link for each other device an IPv6 route of
-    /// the fixture names, in the routes' order, at the interface indexes
-    /// from 1001 on.
+    /// the fixture names, in the routes' order, and then for each other
+    /// device an IPv6 rule of the fixture selects by and is attached to
+    /// ([`fake_routes::Rule::devices`]), in the rules' order, at the
+    /// interface indexes from 1001 on.
     fn links6(&self) -> Vec<fake_links::Link> {
         let mut links = self.links();
-        for route in self.routes6.borrow().iter() {
-            for name in route.devices() {
-                if links.iter().all(|link| link.name != name) {
-                    let index = 1001 + u32::try_from(links.len()).unwrap();
-                    links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
-                }
+        let (routes, rules) = (self.routes6.borrow(), self.rules6.borrow());
+        let named = (routes.iter().flat_map(|route| route.devices()))
+            .chain(rules.iter().flat_map(|rule| rule.devices()));
+        for name in named {
+            if links.iter().all(|link| link.name != name) {
+                let index = 1001 + u32::try_from(links.len()).unwrap();
+                links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
             }
         }
         links
@@ -1900,6 +1947,45 @@ impl FakeKernel {
             0 => Some(fake_links::json_numeric(&self.links6())),
             1 => Some(fake_routes::json(&self.routes6.borrow())),
             _ => Some(fake_routes::rules_json(&self.rules6.borrow())),
+        }
+    }
+
+    /// The links a capture's program of the links and the IPv4 rules
+    /// lists: the host's links as its IPv6 program lists them
+    /// ([`links6`](Self::links6)), each device whose address listing a
+    /// case scripted through [`fake_links::script_addresses`] as that
+    /// listing shows it, at its place among the others or behind them
+    /// where the host held no device of that name. No link stands for a
+    /// name an IPv4 rule selects by: a name that no device of the host
+    /// holds is held by no link, as on a host whose device lost it.
+    fn links4(&self) -> Vec<fake_links::Link> {
+        let mut links = self.links6();
+        for (name, scripted) in self.addressed.borrow().iter() {
+            match links.iter_mut().find(|link| link.name == *name) {
+                Some(link) => *link = scripted.clone(),
+                None => links.push(scripted.clone()),
+            }
+        }
+        links.sort_by_key(|link| link.index);
+        links
+    }
+
+    /// What the fixture's own tables print for `line`, one of the two
+    /// listings of a capture's program of the links and the IPv4 rules
+    /// ([`fake_routes::READ4`]): its links, and its IPv4 rules, which are
+    /// the rules of the printed listing a case scripted, or of the
+    /// fixture's own, in the tool's JSON ([`fake_routes::rules4_json`]):
+    /// the kernel holds one table of rules and the tool prints it in two
+    /// forms. `None` for another line.
+    pub(super) fn listed4(&self, line: &str) -> Option<String> {
+        match fake_routes::READ4.iter().position(|read| *read == line)? {
+            0 => Some(fake_links::json_numeric(&self.links4())),
+            _ => {
+                let outputs = self.outputs.borrow();
+                let printed = outputs.get(fake_routes::RULES4_PRINTED);
+                let printed = printed.and_then(Option::as_deref).unwrap_or_default();
+                Some(fake_routes::rules4_json(printed))
+            }
         }
     }
 
@@ -1952,6 +2038,9 @@ impl FakeKernel {
             starts: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
             wide: RefCell::new(Vec::new()),
+            lookups: RefCell::new(Vec::new()),
+            lookup_starts: RefCell::new(Vec::new()),
+            lookup_ends: RefCell::new(VecDeque::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
             on_settle: RefCell::new(Vec::new()),
@@ -1971,6 +2060,7 @@ impl FakeKernel {
             at_finish: Cell::new(false),
             routes6: RefCell::new(vec![fake_routes::Route::local("::1", "lo")]),
             rules6: RefCell::new(fake_routes::host_rules()),
+            addressed: RefCell::new(HashMap::new()),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -1992,8 +2082,8 @@ impl FakeKernel {
     /// which is asked by no device and prints
     /// the entries of every `proxy/<netdev>` file, each with its device's
     /// name as the member `dev`, and then those of the file
-    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
-    /// for on every device, with no such member.
+    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which a lookup for any
+    /// device matches, with no such member.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let queued = |line: &str| {
@@ -2042,6 +2132,203 @@ impl FakeKernel {
             }
             _ => None,
         }
+    }
+
+    /// The end of a run of `ip` with `-force -batch -` that is fed `input`,
+    /// one keyed proxy lookup a line, as the runner hands it to the binder:
+    /// what a case scripted in `lookup_ends` for the run, or the answer of
+    /// the fixture's proxy entries, which a listing that a case scripted
+    /// need not show. As the kernel does, a lookup finds the entry of its
+    /// address in `proxy/<netdev>` or among those of no device, and passes
+    /// over the entry of another device. `ip` prints one array for each
+    /// entry found and [`fake_neighbors::not_found`] for each lookup with
+    /// none, runs every line, and ends with a failure where one line failed:
+    /// the runner then answers with the standard error alone. A change that
+    /// [`during_run`](Self::during_run) holds for the run's first command
+    /// falls ahead of either answer.
+    fn looked_up(&self, input: &str) -> io::Result<String> {
+        let commands = input.lines().map(|line| format!("{}\n", line.trim_end()));
+        self.lookups.borrow_mut().push(commands.collect());
+        let first = input.lines().next().map(str::trim_end);
+        let due = (self.during_run.borrow().as_ref())
+            .is_some_and(|(during, _)| Some(during.as_str()) == first);
+        if due && let Some((_, action)) = self.during_run.take() {
+            action();
+        }
+        if let Some(end) = self.lookup_ends.borrow_mut().pop_front() {
+            return end;
+        }
+        let root = &self.host.root;
+        let (mut printed, mut said) = (String::new(), String::new());
+        for (at, command) in input.lines().enumerate() {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            let ["neigh", "get", "proxy", hop, "dev", netdev] = words[..] else {
+                panic!("{command:?} is no keyed proxy lookup");
+            };
+            let own = format!("{{\"dst\":\"{hop}\"");
+            let held = |table: &str| -> io::Result<Option<String>> {
+                let table = neighbor_table(&root.join(table))?;
+                Ok((table.lines().find(|entry| entry.starts_with(&own))).map(str::to_owned))
+            };
+            let of_device = held(&format!("proxy/{netdev}"))?
+                .map(|entry| fake_neighbors::of_device(&entry, netdev));
+            let found = match of_device {
+                Some(entry) => Some(entry),
+                None => held(fake_neighbors::PROXIES_OF_NO_DEVICE)?,
+            };
+            match found {
+                Some(entry) => printed += &fake_neighbors::json(&entry),
+                None => said += &fake_neighbors::not_found(at + 1),
+            }
+        }
+        if said.is_empty() {
+            return Ok(printed);
+        }
+        Err(io::Error::other(said))
+    }
+
+    /// One read of `program` with `args` that is fed `input`, with
+    /// `bound` bytes as the most a process of it prints. `-batch -` runs each input
+    /// line as its own command line, after the other options, and stops at
+    /// the first that fails. A batch that is
+    /// fed no line prints what a case scripted in `outputs` for the
+    /// program and its options alone, with no command behind them, and
+    /// nothing where no case did: a real tool fed no command prints
+    /// nothing. A program that takes one command a process
+    /// ([`one_command_a_process`]) and is fed lines runs each line as its
+    /// own command line behind its arguments as well, as a settled
+    /// listing run of the system kernel starts it once for each line: the
+    /// fake answers such a read as the one read of a batch, with one
+    /// entry in `processes`. Fed nothing, such a program runs the one
+    /// command its arguments hold. `-force -batch -`, which runs every line, is a neighbor
+    /// read's run of keyed proxy lookups
+    /// ([`looked_up`](FakeKernel::looked_up)), which is answered ahead of
+    /// the bound. Every other batch is one process and has the bound for
+    /// all its commands: where their outputs together pass `bound` bytes
+    /// it fails as `FileTooLarge`, behind its
+    /// commands, as the tool runner stops a tool that prints past the
+    /// bound of its run. A program that takes one command a process has
+    /// the bound for each command by itself where the read came in by the
+    /// settled entry (`settled`, from
+    /// [`start_settled_listing`](Kernel::start_settled_listing)), as each
+    /// command is then a process of the system kernel's: the first command
+    /// whose output passes `bound` bytes ends the read as `FileTooLarge`,
+    /// ahead of every later command. A plain run or listing of such a
+    /// program is one process of the system kernel's, and has the one
+    /// bound for all it prints.
+    fn run_bounded(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        bound: usize,
+        settled: bool,
+    ) -> io::Result<String> {
+        if args.contains(&"-force") {
+            return self.looked_up(input);
+        }
+        let (options, commands): (&[&str], Vec<&str>) =
+            match (one_command_a_process(args), input.is_empty()) {
+                (false, _) => (&args[..args.len() - 2], input.lines().collect()),
+                (true, false) => (args, input.lines().collect()),
+                (true, true) => (args, vec![""]),
+            };
+        let mut stdout = String::new();
+        // Where the output of the process in hand starts: a batch and a plain run are one process,
+        // and a settled read of a program that takes one command a process starts one for each
+        // command.
+        let (each, mut from) = (settled && one_command_a_process(args), 0);
+        let past = || {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "the process printed past the standard-output bound of its run",
+            )
+        };
+        self.processes.borrow_mut().push(self.runs.borrow().len());
+        if commands.is_empty() {
+            let unfed = std::iter::once(program)
+                .chain(options.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(Some(text)) = self.outputs.borrow().get(&unfed) {
+                stdout.push_str(text);
+            }
+        }
+        for command in commands {
+            if each {
+                if stdout.len() - from > bound {
+                    return Err(past());
+                }
+                from = stdout.len();
+            }
+            let line = std::iter::once(program)
+                .chain(options.iter().copied())
+                .chain(command.split_whitespace())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let stopped = replay_control::network_phase(&replay_control::mode(), &line);
+            if let Some(phase) = stopped {
+                replay_control::before(phase, &line);
+            }
+            self.runs.borrow_mut().push(line.clone());
+            if let Some(journal) = self.journal.borrow_mut().as_mut() {
+                journal.append(&format!("run {line}"));
+            }
+            self.clock.set(self.clock.get() + self.run_cost.get());
+            let due = self
+                .during_run
+                .borrow()
+                .as_ref()
+                .is_some_and(|(during, _)| *during == line);
+            if due && let Some((_, action)) = self.during_run.take() {
+                action();
+            }
+            if let Some(answer) = self.neighbors(&line) {
+                stdout.push_str(&answer?);
+                continue;
+            }
+            let next = self
+                .queued
+                .borrow_mut()
+                .get_mut(&line)
+                .and_then(VecDeque::pop_front);
+            let answer = next.or_else(|| self.outputs.borrow().get(&line).cloned());
+            match answer.as_ref() {
+                Some(Some(text)) => stdout.push_str(text),
+                Some(None) => return Err(io::Error::other("refused")),
+                // A link listing no case scripted shows the fixture's devices, in each of the two
+                // listings a restore reads.
+                None if line == fake_links::LINKS => {
+                    stdout.push_str(&fake_links::json(&self.links()));
+                }
+                // The three listings of a capture's IPv6 program that no case scripted show the
+                // fixture's own links, IPv6 routes and IPv6 rules, and the two of its program of
+                // the links and the IPv4 rules the fixture's links and the rules of its printed
+                // IPv4 rule listing.
+                None => {
+                    let listed = self.listed6(&line).or_else(|| self.listed4(&line));
+                    stdout.push_str(&listed.unwrap_or_default());
+                }
+            }
+            if let Some(phase) = stopped {
+                self.restore_network(&line);
+                replay_control::after(phase, &line, true);
+            }
+        }
+        if stdout.len() - from > bound {
+            return Err(past());
+        }
+        Ok(stdout)
+    }
+
+    /// Has each of the next `runs` runs of keyed lookups, of `hops` hops
+    /// each, show every hop absent, whatever entries the host holds: a proxy
+    /// entry that a read lists is then one that left ahead of its lookup, and
+    /// the listing alone can refuse its hop.
+    pub(super) fn show_absent(&self, hops: usize, runs: usize) {
+        let said: String = (1..=hops).map(fake_neighbors::not_found).collect();
+        let ends = std::iter::repeat_n(said, runs).map(|said| Err(io::Error::other(said)));
+        self.lookup_ends.borrow_mut().extend(ends);
     }
 
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
@@ -2112,12 +2399,16 @@ impl FakeKernel {
 }
 
 /// A run `FakeKernel::start` defers to `feed`, so the scripted output and
-/// the recorded run belong to the moment the input arrives.
+/// the recorded run belong to the moment the input arrives. `settled`
+/// says that the run came in by the settled entry, which has the bound of
+/// a tool's output for each command
+/// ([`run_bounded`](FakeKernel::run_bounded)).
 #[cfg(test)]
 struct Deferred<'k> {
     kernel: &'k FakeKernel,
     program: String,
     args: Vec<String>,
+    settled: bool,
 }
 
 #[cfg(test)]
@@ -2127,7 +2418,9 @@ impl Started for Deferred<'_> {
         Self: 's,
     {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        Box::new(Ran(self.kernel.run(&self.program, &args, input)))
+        let bound = super::tool::LIMITS.stdout;
+        let ran = (self.kernel).run_bounded(&self.program, &args, input, bound, self.settled);
+        Box::new(Ran(ran))
     }
 }
 
@@ -2142,24 +2435,120 @@ impl Fed for Ran {
     }
 }
 
+/// The settled listing run of a kernel that answers a listing itself, in
+/// one answer: `listed`, that kernel's listing run, held to `census` as
+/// [`Kernel::start_settled_listing`] holds a run. The reading is taken
+/// ahead of the feed of an input that is not empty and behind the
+/// answer, and the answer counts only where the two are equal. An answer
+/// the census moved across fails the read, and so does a reading that
+/// fails: the kernel has no second answer to give in its place. With no
+/// census, and for an input of zero bytes, the run is `listed` as it
+/// stands.
 #[cfg(test)]
-impl Kernel for FakeKernel {
-    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
-        let started = std::iter::once(program).chain(args.iter().copied());
-        (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
-        if self.at_finish.get() {
-            return Ok(run_once_finished(self, program, args, None));
+pub(crate) fn one_answer<'k>(
+    listed: Box<dyn Started + 'k>,
+    census: Option<Box<Census<'k>>>,
+) -> Box<dyn Started + 'k> {
+    match census {
+        Some(census) => Box::new(Counted { listed, census }),
+        None => listed,
+    }
+}
+
+/// A listing run [`one_answer`] holds to a census.
+#[cfg(test)]
+struct Counted<'k> {
+    listed: Box<dyn Started + 'k>,
+    census: Box<Census<'k>>,
+}
+
+#[cfg(test)]
+impl Started for Counted<'_> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        let Self { listed, census } = *self;
+        if input.is_empty() {
+            return listed.feed(input);
         }
-        Ok(Box::new(Deferred {
+        let ahead = census();
+        Box::new(CountedAnswer {
+            answer: listed.feed(input),
+            census,
+            ahead,
+        })
+    }
+}
+
+/// The one answer of a [`Counted`] run, with the census's reading ahead
+/// of it.
+#[cfg(test)]
+struct CountedAnswer<'k> {
+    answer: Box<dyn Fed + 'k>,
+    census: Box<Census<'k>>,
+    ahead: io::Result<[u32; 7]>,
+}
+
+#[cfg(test)]
+impl Fed for CountedAnswer<'_> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let Self {
+            answer,
+            census,
+            ahead,
+        } = *self;
+        let ahead = ahead?;
+        let output = answer.finish()?;
+        if census()? != ahead {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the census moved across the listing's one answer",
+            ));
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+impl FakeKernel {
+    /// The start of `program` with `args`, noted in `starts`: a run
+    /// deferred to its feed, or to its finish where `at_finish` is set.
+    /// `settled` says that the start is a settled listing run's, whose
+    /// deferred run has the bound of a tool's output for each command
+    /// ([`run_bounded`](FakeKernel::run_bounded)); a run at its finish goes
+    /// through [`run`](Kernel::run) and has one bound from either entry.
+    fn started<'k>(&'k self, program: &str, args: &[&str], settled: bool) -> Box<dyn Started + 'k> {
+        let started = std::iter::once(program).chain(args.iter().copied());
+        let trace = match args.contains(&"-force") {
+            true => &self.lookup_starts,
+            false => &self.starts,
+        };
+        (trace.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        if self.at_finish.get() {
+            return run_once_finished(self, program, args, None);
+        }
+        Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        }))
+            settled,
+        })
+    }
+}
+
+#[cfg(test)]
+impl Kernel for FakeKernel {
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(self.started(program, args, false))
     }
 
     /// The fake answers each listing from its one scripted table, which no
     /// other program writes between two answers, so one answer is whole: a
-    /// settled listing run is its plain listing run. It stands in `starts`
+    /// settled listing run is its plain listing run, held to `census`
+    /// ([`one_answer`]), with the bound of a tool's output for each
+    /// command of a program that takes one command a process, as each is
+    /// a process of the system kernel's settled read. It stands in `starts`
     /// and in `processes` as one entry, which is one read and not one
     /// process: the system kernel starts the program of a settled listing
     /// run at least twice.
@@ -2167,8 +2556,9 @@ impl Kernel for FakeKernel {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_listing(program, args, None)
+        Ok(one_answer(self.started(program, args, true), census))
     }
 
     /// A directory at `path` stands for a group file another process holds.
@@ -2251,8 +2641,11 @@ impl Kernel for FakeKernel {
         }
     }
 
-    /// The fake bounds no output: it notes the bound the run was asked
-    /// with and runs the program as [`run`](Kernel::run) does.
+    /// The fake notes the bound the run was asked with and runs the
+    /// program as [`run`](Kernel::run) does, with `stdout` in the place of
+    /// `run`'s bound on a process's output: the process fails as
+    /// `FileTooLarge` where it prints more than `stdout` bytes
+    /// ([`run_bounded`](FakeKernel::run_bounded)).
     fn run_within(
         &self,
         program: &str,
@@ -2262,7 +2655,7 @@ impl Kernel for FakeKernel {
     ) -> io::Result<String> {
         let process = self.processes.borrow().len();
         self.wide.borrow_mut().push((process, stdout));
-        self.run(program, args, input)
+        self.run_bounded(program, args, input, stdout, false)
     }
 
     /// The fake starts no process: it notes the run's input with the inode
@@ -2280,79 +2673,11 @@ impl Kernel for FakeKernel {
         self.run(program, args, input)
     }
 
-    /// `-batch -` runs each input line as its own command line, after the
-    /// other options, and stops at the first that fails. A batch that is
-    /// fed no line prints what a case scripted in `outputs` for the
-    /// program and its options alone, with no command behind them, and
-    /// nothing where no case did: a real tool fed no command prints
-    /// nothing.
+    /// The fake's read ([`run_bounded`](FakeKernel::run_bounded))
+    /// under the bound the tool runner captures of a tool's standard
+    /// output (`LIMITS` in `tool.rs`), one bound for all the run prints.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        let (options, commands): (&[&str], Vec<&str>) = match args {
-            [options @ .., "-batch", "-"] => (options, input.lines().collect()),
-            _ => (args, vec![""]),
-        };
-        let mut stdout = String::new();
-        self.processes.borrow_mut().push(self.runs.borrow().len());
-        if commands.is_empty() {
-            let unfed = std::iter::once(program)
-                .chain(options.iter().copied())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if let Some(Some(text)) = self.outputs.borrow().get(&unfed) {
-                stdout.push_str(text);
-            }
-        }
-        for command in commands {
-            let line = std::iter::once(program)
-                .chain(options.iter().copied())
-                .chain(command.split_whitespace())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let stopped = replay_control::network_phase(&replay_control::mode(), &line);
-            if let Some(phase) = stopped {
-                replay_control::before(phase, &line);
-            }
-            self.runs.borrow_mut().push(line.clone());
-            if let Some(journal) = self.journal.borrow_mut().as_mut() {
-                journal.append(&format!("run {line}"));
-            }
-            self.clock.set(self.clock.get() + self.run_cost.get());
-            let due = self
-                .during_run
-                .borrow()
-                .as_ref()
-                .is_some_and(|(during, _)| *during == line);
-            if due && let Some((_, action)) = self.during_run.take() {
-                action();
-            }
-            if let Some(answer) = self.neighbors(&line) {
-                stdout.push_str(&answer?);
-                continue;
-            }
-            let next = self
-                .queued
-                .borrow_mut()
-                .get_mut(&line)
-                .and_then(VecDeque::pop_front);
-            let answer = next.or_else(|| self.outputs.borrow().get(&line).cloned());
-            match answer.as_ref() {
-                Some(Some(text)) => stdout.push_str(text),
-                Some(None) => return Err(io::Error::other("refused")),
-                // A link listing no case scripted shows the fixture's devices, in each of the two
-                // listings a restore reads.
-                None if line == fake_links::LINKS => {
-                    stdout.push_str(&fake_links::json(&self.links()));
-                }
-                // The three listings of a capture's IPv6 program that no case scripted show the
-                // fixture's own links, IPv6 routes and IPv6 rules.
-                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
-            }
-            if let Some(phase) = stopped {
-                self.restore_network(&line);
-                replay_control::after(phase, &line, true);
-            }
-        }
-        Ok(stdout)
+        self.run_bounded(program, args, input, super::tool::LIMITS.stdout, false)
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {

@@ -308,7 +308,7 @@ fn every_setting_invariant_and_specification_name_is_a_plain_identifier() {
             with_invariant,
             specs.len()
         ),
-        (56, 62, 110, 4)
+        (58, 67, 120, 4)
     );
 }
 

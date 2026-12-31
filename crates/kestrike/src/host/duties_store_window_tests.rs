@@ -21,7 +21,7 @@ use crate::storage::store::dynamo::{Dynamo, Fault};
 use crate::storage::store::sim::{Faulting, Shared};
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::warm_sim::object_key;
-use crate::storage::{FillPublishError, InvalidateError, WorkBudget};
+use crate::storage::{FillPublishError, InvalidateError, SuffixShort, WorkBudget};
 
 /// `Answers` selects the store behavior for a tenure's requests during the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,10 @@ impl Store for Switched {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -251,7 +255,8 @@ fn refuses_mutations(ran: &Through) -> usize {
     let inside = &ran.inside;
     assert!(
         !inside.fills_refused.is_empty()
-            && (inside.fills_refused.iter()).all(|refused| *refused == FillPublishError::History),
+            && (inside.fills_refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
         "{inside:?}"
     );
     assert!(
@@ -365,6 +370,47 @@ fn a_row_fires_while_an_owner_s_store_reads_fail_and_its_writes_commit() {
         rows_fired(&ran.entries),
         [("store-unavailable-rate".to_owned(), 1)],
         "{unavailable} failed reads"
+    );
+}
+
+#[test]
+fn an_owner_whose_store_reads_fail_past_its_journal_s_room_refuses_changes_and_serves_its_hits() {
+    const PAST_THE_JOURNAL: usize = 4 * WINDOW;
+    let serves = |answers| {
+        let ran = through(answers, PAST_THE_JOURNAL);
+        assert_eq!(ran.exit, Exit::Stopped, "the fixture stops the tenure");
+        assert!(
+            (ran.entries[ran.opened_at..].iter())
+                .all(|entry| entry.serving == Some(State::Serving) && !entry.withheld),
+            "the tenure serves, and no peer withholds its hits"
+        );
+        let gets = (ran.inside.gets_whole, ran.inside.gets_other);
+        assert!(gets.0 >= PAST_THE_JOURNAL as u64 && gets.1 == 0, "{gets:?}");
+        ran
+    };
+    let sound = serves(Answers::Sound).inside;
+    assert_eq!(
+        (
+            sound.fills_refused.as_slice(),
+            sound.invalidates_refused.as_slice()
+        ),
+        (&[][..], &[][..]),
+        "premise: over readable records the publications keep the journal's room"
+    );
+    let ran = serves(Answers::Unread);
+    refuses_mutations(&ran);
+    assert!(
+        ran.inside.fills_acknowledged < sound.fills_acknowledged,
+        "{:?}",
+        ran.inside
+    );
+    assert_eq!(
+        rows_fired(&ran.entries),
+        [
+            ("publication-stuck".to_owned(), 1),
+            ("store-unavailable-rate".to_owned(), 1)
+        ],
+        "no pass publishes over a record that no view read"
     );
 }
 

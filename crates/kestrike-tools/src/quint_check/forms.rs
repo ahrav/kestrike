@@ -225,6 +225,21 @@ pub fn verify_argv(
     argv
 }
 
+pub(super) fn temporal_argv(
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    main: &str,
+    property: &str,
+    step: Option<&str>,
+) -> Vec<OsString> {
+    let mut argv = verify_argv(quint, directory, port, main, property, step);
+    if let Some(flag) = argv.iter_mut().skip(1).find(|arg| *arg == "--invariant") {
+        *flag = "--temporal".into();
+    }
+    argv
+}
+
 pub fn replay_argv(test: &str) -> Vec<OsString> {
     target_replay_argv(&["--lib"], test)
 }
@@ -427,6 +442,16 @@ pub(super) fn instance_as(
     let extra = f.extra.clone() + &frame(Some(&recipe));
     let instance = fixtures::case::module(main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// `text` without the lines that open with `///`. Quint repeats each doc comment of a case's copy in the string
+/// it hands the checker, twice in its table and once in its modules, and the checker's server reads at most
+/// 20,000,000 characters of that string.
+pub(super) fn undocumented(text: &str) -> String {
+    let kept = text
+        .split('\n')
+        .filter(|line| !line.trim_start().starts_with("///"));
+    kept.collect::<Vec<_>>().join("\n")
 }
 
 /// `pure_joined` strips `.` components before the model reader receives the path.

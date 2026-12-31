@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-an-admission-in-the-place-of-an-outrun-restart-is-no-step",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json changes one clause, and the record gains one test. The clause names the steps from which the hold alarm counts. It counted each admission of a restart. It now leaves out the admission that takes the place of a restart that its owner outran. An owner that moved on ahead of each copy had its shard admitted anew on every tick, and each admission started the count again, so the wave stood for good with no alarm. The case fails on the earlier code at the bound's own tick.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states what a step of a wave is for the hold alarm. An admission that only replaces an ended one brings the wave no further."
+  }
+}

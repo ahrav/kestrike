@@ -2,25 +2,57 @@
 //!
 //! Part `b >= 1` starts at `b * stride - shift`, where `shift` is the device address of the payload's first unit modulo one step, so the device address of each such start is a whole number of steps. Part 0 starts at payload unit 0 and is `shift` units shorter. The last part holds the remaining units: more than one period, and fewer than `count + shift` units more than a stride.
 //!
-//! `count` is [`PARTS`], eight, where the configuration asks for it and an eighth of the payload holds three periods. A smaller payload takes one part.
+//! `count` is the most parts of eight, four and two, up to what the configuration asks for, whose share holds three periods: eight from 48 GiB, four from 24 GiB and two from 12 GiB. A smaller payload takes one part. A stride passes its share by less than two steps, so the parts ahead of the last take less than `2 * (count - 1) / count` periods of the last one's share, and a share of three periods leaves it more than one, in which its front meets both halves of the drive.
 //!
 //! The entry on the payload's parts under "Payload extents" in `docs/DECISIONS.md` gives the reason for the period and its measurements.
 
 use super::super::device::IO_UNIT;
 
-/// A payload takes one part or `PARTS` parts.
+/// The most parts a payload takes, and the count that a configuration asks for.
 pub(crate) const PARTS: u64 = 8;
 
 /// Units of one period of device addresses, 2 GiB.
 pub(crate) const PERIOD_UNITS: u64 = (2 << 30) / IO_UNIT as u64;
 
-/// The part count of a payload of `payload_units` units whose configuration asks for `asked` parts: [`PARTS`] where `asked` is at least that and an eighth of the payload holds three periods, else 1.
-pub(crate) fn part_count(payload_units: u64, asked: u64) -> u64 {
-    if asked >= PARTS && payload_units / PARTS >= 3 * PERIOD_UNITS {
-        PARTS
-    } else {
-        1
+/// The least share of the payload that a part takes, three periods.
+pub(crate) const SHARE_UNITS: u64 = 3 * PERIOD_UNITS;
+
+pub(crate) const GROUP_UNITS: u64 = 32;
+
+pub(super) const GROUP_RUN: usize = 8;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub(super) struct Group(u64);
+
+impl Group {
+    const LEFT_BITS: u32 = 6;
+
+    pub(super) fn open(start: u64, part_end: u64) -> Self {
+        Self::of(start + 1, GROUP_UNITS.min(part_end - start) - 1)
     }
+
+    fn of(next: u64, left: u64) -> Self {
+        const _: () = assert!(GROUP_UNITS <= 1 << Group::LEFT_BITS);
+        Self(next << Self::LEFT_BITS | left)
+    }
+
+    pub(super) fn next(self) -> Option<u64> {
+        let left = self.0 & ((1 << Self::LEFT_BITS) - 1);
+        (left > 0).then_some(self.0 >> Self::LEFT_BITS)
+    }
+
+    pub(super) fn taken(self) -> Self {
+        Self(self.0 + (1 << Self::LEFT_BITS) - 1)
+    }
+}
+
+/// The part count of a payload of `payload_units` units whose configuration asks for `asked` parts: the most of eight, four and two, at most `asked`, whose share of the payload holds three periods, else 1.
+pub(crate) fn part_count(payload_units: u64, asked: u64) -> u64 {
+    [PARTS, 4, 2]
+        .into_iter()
+        .find(|&count| count <= asked && payload_units / count >= SHARE_UNITS)
+        .unwrap_or(1)
 }
 
 /// The stride of a payload of `payload_units` units in `count` parts, a count from [`part_count`] above 1.

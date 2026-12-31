@@ -427,6 +427,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     accounted.second_reads = 1;
     accounted.installed = (cut.len() - lost.len()) as u64;
     accounted.cold_root = report.cold_root;
+    accounted.slot_version = Some(0);
     assert_eq!(
         report, accounted,
         "{arm:?}: C's loss record holds the one failed unit, as its damage the header mismatch at the magic word \
@@ -884,6 +885,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         (unlost.suffix_tails, unlost.installed) = (tails, installed as u64);
         unlost.slot_superseded = superseded.len() as u64;
         unlost.cold_root = report.cold_root;
+        unlost.suffix_ends = report.suffix_ends;
         let slot_from = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
         let loaded: Vec<&(u64, u64)> = (ranges.iter())
             .filter(|range| range.0 >= slot_from)
@@ -901,6 +903,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
             );
         }
         unlost.second_reads = (suffix.end - written.end) as u32;
+        unlost.slot_version = Some(0);
         assert_eq!(
             loaded.len() - distinct.len(),
             unlost.second_reads as usize,

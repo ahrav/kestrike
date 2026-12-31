@@ -11,7 +11,12 @@ use super::put_claim_wait_tests::open_log;
 use super::put_tests::{Scene, error, prepare, request, scene_with};
 use crate::storage::{ROOM_UNASKED, SuffixShort, WorkBudget};
 
-fn granted(scene: &mut Scene<'_, '_>, peer: usize, name: u8, wait_ms: u32) -> (u64, u64) {
+pub(super) fn granted(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    name: u8,
+    wait_ms: u32,
+) -> (u64, u64) {
     let at = request(1, 1);
     let begin = scene.frame(peer, Kind::PutBegin, at, name, |header| {
         header.remaining_ms = wait_ms;
@@ -28,7 +33,7 @@ fn granted(scene: &mut Scene<'_, '_>, peer: usize, name: u8, wait_ms: u32) -> (u
     (at, serial)
 }
 
-fn supplied(scene: &mut Scene<'_, '_>, peer: usize, name: u8, (at, serial): (u64, u64)) {
+pub(super) fn supplied(scene: &mut Scene<'_, '_>, peer: usize, name: u8, (at, serial): (u64, u64)) {
     let object = payload(100, 23);
     let (data, body) = scene.fragment_from(peer, at, serial, name, &object, 0);
     scene.inject_edited(peer, &data, &body, |_| {});
@@ -50,10 +55,22 @@ fn held(scene: &Scene<'_, '_>) -> (u64, usize) {
 }
 
 fn waiting(wait_ms: u32, body: impl FnOnce(&mut Scene<'_, '_>, (u64, usize))) {
+    waiting_under(|scene| open_log(scene, 0), wait_ms, body);
+}
+
+fn required(scene: &Scene<'_, '_>) {
+    (scene.storage.with_suffix(|log| log.hold(true))).expect("the capture mutex is free");
+}
+
+fn waiting_under(
+    log: impl FnOnce(&Scene<'_, '_>),
+    wait_ms: u32,
+    body: impl FnOnce(&mut Scene<'_, '_>, (u64, usize)),
+) {
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         let rest = held(&scene);
         let put = granted(&mut scene, 1, 10, wait_ms);
-        open_log(&scene, 0);
+        log(&scene);
         supplied(&mut scene, 1, 10, put);
         let report = scene.owner.put_report();
         assert_eq!(
@@ -67,6 +84,7 @@ fn waiting(wait_ms: u32, body: impl FnOnce(&mut Scene<'_, '_>, (u64, usize))) {
             (vec![], 1, 1, 0, 1),
             "the fill waits with its body written; the wrong form ends it ObjectPressure: {report:?}"
         );
+        assert_eq!(super::owner_entry_tests::uploads(&mut scene).1, Some(1));
         body(&mut scene, rest);
     });
 }
@@ -82,9 +100,13 @@ fn a_publication_that_asks_no_room_ends_object_pressure_behind_its_body() {
         ROOM_UNASKED.set(false);
         let report = scene.owner.put_report();
         assert_eq!(
-            (ended(&mut scene, 1), report.failed_publish),
-            (vec![(Kind::PutError, Some(Status::ObjectPressure))], 1),
-            "{report:?}"
+            (
+                ended(&mut scene, 1),
+                report.failed_publish,
+                report.record_refused
+            ),
+            (vec![(Kind::PutError, Some(Status::ObjectPressure))], 1, 0),
+            "a refusal with no wait counts as a failed publication alone: {report:?}"
         );
         assert!(scene.owner.volume_report().writes_submitted > written);
     });
@@ -185,67 +207,134 @@ fn a_moved_word_with_no_room_is_one_visit_of_two_waiting_fills_and_the_room_publ
 }
 
 #[test]
-fn the_wait_ends_at_the_put_s_own_deadline_with_object_pressure_and_its_slot_and_units_come_back() {
+fn the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure_and_its_slot_and_units_come_back()
+ {
     const WAIT_MS: u32 = 300;
-    waiting(WAIT_MS, |scene, rest| {
-        let began = scene.turn * 100;
-        let before = scene.owner.put_report();
-        while scene.turn * 100 < began + u64::from(WAIT_MS) * 1_000 - 20_000 {
-            scene.turns(1);
-        }
-        assert_eq!(
-            (ended(scene, 1), scene.owner.put_report().record_waiters),
-            (vec![], 1),
-            "the fill waits to within 20 ms of its deadline"
-        );
-        scene.turns(300);
-        let report = scene.owner.put_report();
-        assert_eq!(
-            (
-                ended(scene, 1),
-                report.failed_publish - before.failed_publish,
-                report.record_waiters,
-                report.published
-            ),
-            (
-                vec![(Kind::PutError, Some(Status::ObjectPressure))],
-                1,
-                0,
-                0
-            ),
-            "the deadline ends the wait with the status of a refused record: {report:?}"
-        );
-        scene.turns(20);
-        assert_eq!(
-            (scene.live(), held(scene), scene.visible(10)),
-            (0, rest, false),
-            "the ended fill gave its place, its slot and its units back"
-        );
-    });
+    for opened in [true, false] {
+        let refused = if opened {
+            Status::ObjectPressure
+        } else {
+            Status::Contended
+        };
+        let begun = std::cell::Cell::new(0);
+        let log = |scene: &Scene<'_, '_>| {
+            begun.set(scene.turn * 100);
+            if opened {
+                open_log(scene, 0);
+            } else {
+                required(scene);
+            }
+        };
+        waiting_under(log, WAIT_MS, |scene, rest| {
+            let deadline = begun.get() + u64::from(WAIT_MS) * 1_000;
+            let before = scene.owner.put_report();
+            while scene.turn * 100 < deadline - 20_000 {
+                scene.turns(1);
+            }
+            assert_eq!(
+                (ended(scene, 1), scene.owner.put_report().record_waiters),
+                (vec![], 1),
+                "opened {opened}: the fill waits to within 20 ms of its deadline"
+            );
+            while scene.turn * 100 < deadline - 2_000 {
+                scene.polls(1);
+            }
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    ended(scene, 1),
+                    report.failed_publish - before.failed_publish,
+                    report.record_refused - before.record_refused,
+                    report.record_waiters,
+                    report.published
+                ),
+                (vec![(Kind::PutError, Some(refused))], 1, 1, 0, 0),
+                "opened {opened}: the wait ends with the status of a refused record, ahead of the deadline at which \
+                 the client gives up and reads the outcome as unknown: {report:?}"
+            );
+            scene.turns(20);
+            assert_eq!(
+                (scene.live(), held(scene), scene.visible(10)),
+                (0, rest, false),
+                "opened {opened}: the ended fill gave its place, its slot and its units back"
+            );
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Ending {
     LogClosed,
+    LogOpenedAndClosed,
     StorageClosed,
     Drained,
     OwnerClosed,
 }
 
 #[test]
+fn a_fill_written_ahead_of_the_journal_s_open_waits_unvisited_and_publishes_at_the_open_or_at_the_end_of_the_pass_s_hold()
+ {
+    for opens in [true, false] {
+        waiting_under(required, 2_000, |scene, _| {
+            take_progress_visits();
+            scene.turns(5);
+            assert_eq!(
+                (take_progress_visits(), ended(scene, 1)),
+                (0, vec![]),
+                "opens {opens}: while the log stands unopened, a turn visits the waiting fill zero times"
+            );
+            if opens {
+                open_log(scene, 16);
+            } else {
+                (scene.storage.with_suffix(|log| log.hold(false)))
+                    .expect("the capture mutex is free");
+            }
+            scene.turns(3);
+            let recorded = scene.storage.with_suffix(|log| !log.idle());
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    ended(scene, 1),
+                    report.published,
+                    report.failed_publish,
+                    report.record_waiters,
+                    recorded
+                ),
+                (vec![(Kind::PutResult, None)], 1, 0, 0, Ok(opens)),
+                "opens {opens}: the fill publishes, recorded in the log that opened alone: {report:?}"
+            );
+            assert!(scene.visible(10));
+        });
+    }
+}
+
+#[test]
 fn a_closed_log_a_closed_storage_a_drain_and_a_close_each_end_a_waiting_fill_ahead_of_its_deadline()
 {
+    let short: fn(&Scene<'_, '_>) = |scene| open_log(scene, 0);
+    let unopened: fn(&Scene<'_, '_>) = required;
     let endings = [
-        (Ending::LogClosed, Some(Status::ObjectPressure)),
-        (Ending::StorageClosed, Some(Status::Closed)),
-        (Ending::Drained, Some(Status::OwnerUnavailable)),
-        (Ending::OwnerClosed, None),
+        (short, Ending::LogClosed, Some(Status::ObjectPressure)),
+        (
+            unopened,
+            Ending::LogOpenedAndClosed,
+            Some(Status::ObjectPressure),
+        ),
+        (short, Ending::StorageClosed, Some(Status::Closed)),
+        (unopened, Ending::StorageClosed, Some(Status::Closed)),
+        (short, Ending::Drained, Some(Status::OwnerUnavailable)),
+        (unopened, Ending::Drained, Some(Status::OwnerUnavailable)),
+        (short, Ending::OwnerClosed, None),
+        (unopened, Ending::OwnerClosed, None),
     ];
-    for (ending, status) in endings {
-        waiting(30_000, |scene, _| {
+    for (log, ending, status) in endings {
+        waiting_under(log, 30_000, |scene, _| {
             let now = scene.turn * 100;
             match ending {
-                Ending::LogClosed => {
+                Ending::LogClosed | Ending::LogOpenedAndClosed => {
+                    if matches!(ending, Ending::LogOpenedAndClosed) {
+                        open_log(scene, 16);
+                    }
                     (scene.storage.with_suffix(|log| log.close()))
                         .expect("the capture mutex is free");
                 }
@@ -309,31 +398,70 @@ fn an_invalidate_beside_a_waiting_fill_is_recorded_and_one_of_the_fill_s_own_key
                 "own {own}: the resident's REMOVE is recorded in the room the waiting fill leaves"
             );
             scene.turns(3);
+            let waits = u32::from(!own);
             assert_eq!(
                 (
                     ended(&mut scene, 1),
                     scene.owner.put_report().record_waiters,
                     scene.visible(12)
                 ),
-                (vec![], 1, own),
-                "own {own}: the fill waits on"
+                (
+                    Vec::from_iter(own.then_some((Kind::PutError, Some(Status::Contended)))),
+                    waits,
+                    own
+                ),
+                "own {own}: the INVALIDATE of the fill's own key ends its wait, and another key's leaves it"
             );
             (scene.storage.with_suffix(|log| log.extend(16))).expect("the capture mutex is free");
             scene.turns(3);
             let report = scene.owner.put_report();
-            let expected = match own {
-                true => (Kind::PutError, Some(Status::Contended)),
-                false => (Kind::PutResult, None),
-            };
             assert_eq!(
                 (
                     ended(&mut scene, 1),
                     report.record_waiters,
+                    report.failed_publish,
                     scene.visible(10)
                 ),
-                (vec![expected], 0, !own),
+                (
+                    Vec::from_iter((!own).then_some((Kind::PutResult, None))),
+                    0,
+                    u64::from(own),
+                    !own
+                ),
                 "own {own}: {report:?}"
             );
         });
     }
+}
+
+#[test]
+fn an_invalidate_of_a_fill_that_waits_for_the_journal_s_open_ends_it_ahead_of_the_open() {
+    waiting_under(required, 2_000, |scene, _| {
+        let done = scene
+            .owner
+            .invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12));
+        assert!(
+            done.is_ok_and(|done| done.revoked.is_some() && done.removed.is_none()),
+            "premise: the key has an attempt and no resident, so the INVALIDATE records nothing"
+        );
+        scene.turns(3);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                ended(scene, 1),
+                report.record_waiters,
+                report.failed_publish,
+                scene.live()
+            ),
+            (vec![(Kind::PutError, Some(Status::Contended))], 0, 1, 0),
+            "the fill ends with the log unopened, and gives its place back once: {report:?}"
+        );
+        open_log(scene, 16);
+        scene.turns(3);
+        assert_eq!(
+            (ended(scene, 1), scene.visible(10)),
+            (vec![], false),
+            "the open publishes no version that the INVALIDATE named"
+        );
+    });
 }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 62 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -65,7 +65,7 @@ the gone mark that follow have the instance they are judged against. Where the d
 the host, the instance is bound, or the volume's listing refuses the directory's rows, the plan holds no end
 for the entry and names its host instead
 (`Zone::ends` and `Plan::refused` in `failover/zone_loop/plan.rs`): on every tick outside warm-up
-whose survey read the zone and the census, the outcomes read `Alarm(Binding)` on an `End` of that host
+whose survey read the zone, the census and the shard's records, the outcomes read `Alarm(Binding)` on an `End` of that host
 (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`). While a planned transfer of the shard to another host is in flight, the
 plan keeps that end back and names it in neither `Plan::refused` nor `Plan::mismatched`, so those ticks read
 no alarm on it. No step runs for that line, so it takes no store write, and the shard's
@@ -301,8 +301,8 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     entry on the instance of a host that owes a mark or holds one counts, listed or not, and any other gone entry also
     stays while an attach or ended entry of a host that owes no mark binds its instance. Where one of the marks finds
     no place, the plan refuses each End of the fence while the standby's nomination stands (`Plan::capped` in
-    `failover/zone_loop/plan.rs`): on every tick outside warm-up whose survey read the zone and the
-    census, the outcomes read `Alarm(EntryCap)` on an `End` of the owner, the owner's attach stays live, and the named standby's takeover refuses `Unfenced` and
+    `failover/zone_loop/plan.rs`): on every tick outside warm-up whose survey read the zone, the
+    census and the shard's records, the outcomes read `Alarm(EntryCap)` on an `End` of the owner, the owner's attach stays live, and the named standby's takeover refuses `Unfenced` and
     waits. Where another host holds the owner's instance as well, that `End` reads `Alarm(Binding)` in place of
     `Alarm(EntryCap)`; with no nomination the plan holds no `End` of the owner, and the outcomes read neither.
     The status counts no `Alarm(EntryCap)` (`ZoneLoop::count` in
@@ -353,11 +353,12 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       directory lists for its host bound to it. Until then no step of the shard is planned for that attach,
       and the shard shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
       is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up
-      whose survey read the zone and the census.
+      whose survey read the zone, the census and the shard's records. Under the operator's hold, and while the
+      slot waits for a unit, the step is not planned and no alarm reads.
       Where the directory lists no entry for that host, another attach or ended entry of the record binds
       the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the two
       cases above), the end is refused: the plan holds no step for it
-      (`Zone::ends`), on every tick outside warm-up whose survey read the zone and the census the
+      (`Zone::ends`), on every tick outside warm-up whose survey read the zone, the census and the shard's records the
       outcomes read `Alarm(Binding)` on an `End` of the host (`Plan::refused`), and the attach stays live. Under warm-up the plan withholds every line, this one included, and `status.json`
       shows `holds.warm_up`. While a planned transfer of the shard to another host is in flight, the plan
       names no line for that end, for a `Detach` that a report holds or for a parked first record of a
@@ -422,7 +423,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       slot to another host. A
       `RecordAttach` of a slot's host
       that reads `Alarm(Binding)` or `Alarm(RowMismatch)` on every tick outside warm-up whose survey
-      read the zone and the census is a first
+      read the zone, the census and the shard's records is a first
       standby record that the plan parks (`Plan::parked`, `Plan::mismatched` in
       `failover/zone_loop/plan.rs`): the shard row reads `Enrolling` in phase `Reserved` with no
       blocker, and the shard gets no standby while the alarm stands. The row carries `closed` `EntryCap`
@@ -555,8 +556,10 @@ named standby's live entry and that standby's host does not read lost, the entry
 
 A registrant under the key of an ended attach keeps the key present in the owner's Reports, so the pair is never
 dropped and stalls 1 and 2 follow for that entry. The owner reads such a registrant as `ended-registrant`. One
-reading is expected while a detached host's registration lapses; the row `registrant-ended` tickets the repeat: a
-serving owner whose `entries.registrants` reads `ended-registrant` over 6 reports (an assumed window).
+reading is expected behind a host's detach; whether the detach ends that host's registration is the device's
+behavior, unread for a host that holds no reservation beside another attached host
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The row `registrant-ended` tickets the
+repeat: a serving owner whose `entries.registrants` reads `ended-registrant` over 6 reports (an assumed window).
 
 ### Step K1: Find the registering host
 

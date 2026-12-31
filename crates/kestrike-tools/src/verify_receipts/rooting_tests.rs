@@ -4,9 +4,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+use toml::de::{DeTable, DeValue};
+
 use super::{
-    COMPARED, Kind, Listed, Named, Rooting, candidates, components, declared, names_library,
-    rooting, rooting_and_harness,
+    COMPARED, Kind, Listed, Named, Rooting, candidates, components, declared, member,
+    names_library, rooting, rooting_and_harness,
 };
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
@@ -1444,6 +1446,87 @@ fn a_command_of_one_kind_is_rooted_among_the_targets_of_that_kind_alone() {
     assert_eq!(found, Ok(Rooting::Binary));
 }
 
+/// A command that names no kind builds a test executable for an example or a bench whose
+/// table sets `test = true`, under the table's key. Beside the integration target of that
+/// key it is a second test executable of the key, so a test cited under the key has no one
+/// target: the rooting names both. A `--test` command builds the integration target alone
+/// and is rooted there. An example or a bench whose tests are off, as Cargo has them where
+/// the table writes no `test` member, and one of another key build no test executable of
+/// the key. A `test` member that is no boolean is refused with its table.
+#[test]
+fn an_example_or_a_bench_whose_tests_are_on_is_a_second_test_executable_of_its_key() {
+    for (kind, directory) in [("example", "examples"), ("bench", "benches")] {
+        let file = format!("{directory}/probe.rs");
+        let files = ["tests/probe.rs", file.as_str()];
+        let tabled =
+            |name: &str, setting: &str| format!("{OPEN}\n[[{kind}]]\nname = \"{name}\"\n{setting}");
+        let on = tabled("probe", "test = true\n");
+        let clause = format!(
+            "declares the target probe more than once: the [[{kind}]] table probe and the \
+             inferred test tests/probe.rs"
+        );
+        let found = selected(&on, &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(unread(&clause)), "{kind}");
+        let found = selected(&on, &files, "probe", Kind::Test);
+        assert_eq!(found, Ok(Rooting::Tests), "{kind}");
+        for setting in ["", "test = false\n"] {
+            let found = selected(&tabled("probe", setting), &files, "probe", Kind::Every);
+            assert_eq!(found, Ok(Rooting::Tests), "{kind} {setting:?}");
+        }
+        let hyphened = format!("{directory}/pro-be.rs");
+        let keyed = ["tests/pro_be.rs", hyphened.as_str()];
+        let found = selected(
+            &tabled("pro-be", "test = true\n"),
+            &keyed,
+            "pro_be",
+            Kind::Every,
+        );
+        let head = "declares the target pro_be more than once";
+        assert!(
+            matches!(&found, Ok(Rooting::Unread(clause)) if clause.starts_with(head)),
+            "{kind}: {found:?}"
+        );
+        let other = format!("{directory}/other.rs");
+        let apart = ["tests/probe.rs", other.as_str()];
+        let found = selected(
+            &tabled("other", "test = true\n"),
+            &apart,
+            "probe",
+            Kind::Every,
+        );
+        assert_eq!(found, Ok(Rooting::Tests), "{kind}");
+        let untyped = tabled("probe", "test = \"yes\"\n");
+        let clause = format!("gives the {kind} target probe a test member that is no boolean");
+        let found = selected(&untyped, &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(unread(&clause)), "{kind}");
+    }
+}
+
+/// An example or a bench whose table sets `test = true` is the one test executable of its
+/// key where no library, test or binary stands under that key. A command that names no kind
+/// builds it, and no reader takes a root from an example or a bench, so the rooting refuses
+/// the key with the table's name. With the table's tests off the key builds no test
+/// executable, and a `--test` command counts no example and no bench.
+#[test]
+fn an_example_or_a_bench_whose_tests_are_on_is_refused_as_the_one_test_executable_of_its_key() {
+    for (kind, directory) in [("example", "examples"), ("bench", "benches")] {
+        let file = format!("{directory}/probe.rs");
+        let files = [file.as_str()];
+        let tabled = |setting: &str| format!("{OPEN}\n[[{kind}]]\nname = \"probe\"\n{setting}");
+        let clause = format!(
+            "builds the {kind} target probe with its tests on as the test executable of \
+             probe, and no reader takes a root from an example or a bench"
+        );
+        let on = tabled("test = true\n");
+        let found = selected(&on, &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(unread(&clause)), "{kind}");
+        let found = selected(&on, &files, "probe", Kind::Test);
+        assert_eq!(found, Ok(Rooting::Unbuilt), "{kind}");
+        let found = selected(&tabled(""), &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(Rooting::Unbuilt), "{kind}");
+    }
+}
+
 /// A binary runs its own harness by the `[[bin]]` table that roots it: with `harness = false`
 /// Cargo builds its test executable without libtest, and with the harness on, or with no
 /// `harness` member, libtest runs its `#[test]` functions. The setting is that table's
@@ -1968,4 +2051,130 @@ fn a_place_the_system_cannot_look_up_holds_no_regular_file_and_is_shown_within_a
         &[("tests/loop.rs", "loop.rs")],
     );
     assert_eq!(looped, Ok(unrooted("tests/loop.rs")));
+}
+
+/// The packages below `crates` of `top`, where the rooting takes each crate it is asked for, that
+/// stand outside the premise of the strict read of a control's text: a package of the edition 2021
+/// or a later one, in each target that states an edition of its own as well, whose library is not
+/// named `core` and which no dependency's name gives that name. An edition that a manifest
+/// inherits is the workspace's, and a manifest that states none is of 2015. A dependency's name is
+/// its key in one of the three tables, of the package or of a target of it.
+fn outside_the_premise(top: &Path) -> Vec<String> {
+    fn within<'a, 'i>(value: Option<&'a DeValue<'i>>, key: &str) -> Option<&'a DeValue<'i>> {
+        match value {
+            Some(DeValue::Table(table)) => member(table, key),
+            _ => None,
+        }
+    }
+    let read = |path: &Path| fs::read_to_string(path).unwrap();
+    let whole = read(&top.join("Cargo.toml"));
+    let whole = DeTable::parse(&whole).unwrap();
+    let shared = within(member(whole.get_ref(), "workspace"), "package");
+    let mut held = Vec::new();
+    for entry in fs::read_dir(top.join("crates")).unwrap() {
+        let package = entry.unwrap().path();
+        let name = package.file_name().unwrap().to_str().unwrap().to_owned();
+        let text = read(&package.join("Cargo.toml"));
+        let manifest = DeTable::parse(&text).unwrap();
+        let manifest = manifest.get_ref();
+        let edition = match within(member(manifest, "package"), "edition") {
+            Some(DeValue::Table(_)) => within(shared, "edition"),
+            stated => stated,
+        };
+        let late = |edition: Option<&DeValue<'_>>| matches!(edition, Some(DeValue::String(year)) if ["2021", "2024"].contains(&&**year));
+        if !late(edition) {
+            held.push(format!("{name}: the edition {edition:?}"));
+        }
+        let library = within(member(manifest, "lib"), "name");
+        let library = library.or_else(|| within(member(manifest, "package"), "name"));
+        if matches!(library, Some(DeValue::String(library)) if &**library == "core") {
+            held.push(format!("{name}: a library `core`"));
+        }
+        for kind in ["lib", "bin", "test", "example", "bench"] {
+            let targets = match member(manifest, kind) {
+                Some(DeValue::Array(targets)) => targets.iter().map(|one| one.get_ref()).collect(),
+                target => Vec::from_iter(target),
+            };
+            let own = targets
+                .into_iter()
+                .map(|target| within(Some(target), "edition"));
+            if own.into_iter().any(|own| own.is_some() && !late(own)) {
+                held.push(format!("{name}: an earlier edition of a [{kind}]"));
+            }
+        }
+        let mut parts = vec![manifest];
+        if let Some(DeValue::Table(targets)) = member(manifest, "target") {
+            parts.extend(
+                targets
+                    .values()
+                    .filter_map(|target| match target.get_ref() {
+                        DeValue::Table(target) => Some(target),
+                        _ => None,
+                    }),
+            );
+        }
+        for part in parts {
+            for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if within(member(part, kind), "core").is_some() {
+                    held.push(format!("{name}: a dependency `core` of [{kind}]"));
+                }
+            }
+        }
+    }
+    held.sort();
+    held
+}
+
+/// The strict read of a control's text checks no manifest: an earlier edition reads `cr"` as a
+/// name and a plain string and `::core` as a module of the root, and a dependency or the package's
+/// own library with the name `core` takes `::core`. This case holds that no package of the checkout
+/// that the tools were built from is such a one. It holds nothing for another checkout that an
+/// admission judges.
+#[test]
+fn each_package_of_the_checkout_is_one_that_the_strict_read_of_a_control_s_text_reads() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(outside_the_premise(&checkout), [""; 0]);
+    let scratch = Scratch::new("rooting-premise");
+    let named = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\n{rest}");
+    let manifests = [
+        ("absent", ""),
+        ("early", "edition = \"2018\"\n"),
+        ("inherits", "edition.workspace = true\n"),
+        (
+            "late",
+            "edition = \"2021\"\n[dependencies]\ncore-foundation = \"1\"\n",
+        ),
+        (
+            "renamed",
+            "edition = \"2024\"\n[dev-dependencies]\ncore = { package = \"far\", path = \"../far\" }\n",
+        ),
+        (
+            "target",
+            "edition = \"2024\"\n[target.'cfg(unix)'.dependencies.core]\npath = \"../far\"\n",
+        ),
+        ("titled", "edition = \"2024\"\n[lib]\nname = \"core\"\n"),
+        (
+            "within",
+            "edition = \"2024\"\n[[test]]\nname = \"a\"\n[[test]]\nname = \"b\"\nedition = \"2018\"\n",
+        ),
+    ];
+    let workspace =
+        "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2018\"\n";
+    written(&scratch.0, &[("Cargo.toml", workspace.as_bytes())]);
+    for (name, rest) in manifests {
+        let path = format!("crates/{name}/Cargo.toml");
+        written(&scratch.0, &[(path.as_str(), named(name, rest).as_bytes())]);
+    }
+    let held = outside_the_premise(&scratch.0);
+    let shown: Vec<&str> = held
+        .iter()
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "absent", "early", "inherits", "renamed", "target", "titled", "within"
+        ],
+        "{held:?}"
+    );
 }

@@ -59,6 +59,7 @@ pub(super) struct Tally {
     pub(super) controller: Option<u16>,
     /// The calls of each kind the run may hand the library.
     allowed: Counts,
+    plant: u64,
 }
 
 thread_local! {
@@ -71,6 +72,39 @@ pub(super) fn open(allowed: Counts) {
         allowed,
         ..Tally::default()
     });
+}
+
+pub(in crate::storage::device::spdk) const PLANTED: &str =
+    "the seam ends its thread behind an accepted command";
+
+pub(in crate::storage::device::spdk) fn open_wide() {
+    let all = u32::MAX;
+    open(Counts {
+        register: all,
+        report: all,
+        acquire: all,
+        read: all,
+        write: all,
+        set_features: all,
+        get_features: all,
+        log_page: all,
+    });
+}
+
+pub(in crate::storage::device::spdk) fn plant(behind: u64) -> u64 {
+    TALLY.with_borrow_mut(|tally| std::mem::replace(&mut tally.plant, behind))
+}
+
+fn planted(rc: i32) -> i32 {
+    let due = TALLY.with_borrow_mut(|tally| {
+        if rc != 0 || tally.plant == 0 {
+            return false;
+        }
+        tally.plant -= 1;
+        tally.plant == 0
+    });
+    assert!(!due, "{PLANTED}");
+    rc
 }
 
 /// This thread's tally as it stands.
@@ -101,7 +135,7 @@ fn admitted(of: fn(&mut Counts) -> &mut u32) -> bool {
 const BARRED: i32 = -libc::EPERM;
 
 /// `N` behind the counting seam.
-pub(super) struct Seam<N>(PhantomData<N>);
+pub(in crate::storage::device::spdk) struct Seam<N>(PhantomData<N>);
 
 // SAFETY: each method either answers a nonzero result with no call of `N`, so that no command reached the library
 // and it holds no pointer of the call, or calls the method of the same name on `N` with the arguments it was
@@ -251,6 +285,24 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::alloc_io_qpair(ctrlr, opts) }
     }
 
+    unsafe fn completion_ring(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl {
+        // SAFETY: The caller must satisfy `N::completion_ring`'s preconditions for `ctrlr`.
+        unsafe { N::completion_ring(ctrlr, entries) }
+    }
+
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>) {
+        // SAFETY: The caller must satisfy `N::free_completion_ring`'s preconditions for `ring`.
+        unsafe { N::free_completion_ring(ring) }
+    }
+
+    unsafe fn posted(status: *const u16, phase: u16) -> bool {
+        // SAFETY: The caller must satisfy `N::posted`'s preconditions for `status`.
+        unsafe { N::posted(status, phase) }
+    }
+
     unsafe fn register_timeout(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         io_us: u64,
@@ -276,7 +328,7 @@ unsafe impl<N: Native> Native for Seam<N> {
             return BARRED;
         }
         // SAFETY: the caller's contract.
-        unsafe { N::read(ns, qpair, payload, lba, count, callback, arg) }
+        planted(unsafe { N::read(ns, qpair, payload, lba, count, callback, arg) })
     }
 
     unsafe fn write(
@@ -292,7 +344,7 @@ unsafe impl<N: Native> Native for Seam<N> {
             return BARRED;
         }
         // SAFETY: the caller's contract.
-        unsafe { N::write(ns, qpair, payload, lba, count, callback, arg) }
+        planted(unsafe { N::write(ns, qpair, payload, lba, count, callback, arg) })
     }
 
     unsafe fn writev(
@@ -310,7 +362,7 @@ unsafe impl<N: Native> Native for Seam<N> {
         if !admitted(|counts| &mut counts.write) {
             return BARRED;
         }
-        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
         unsafe { N::writev(ns, qpair, lba, count, callback, arg, list) }
     }
 
@@ -323,6 +375,12 @@ unsafe impl<N: Native> Native for Seam<N> {
         passed();
         // SAFETY: the caller's contract.
         unsafe { N::process_completions(qpair, limit) }
+    }
+
+    unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
+        passed();
+        // SAFETY: the caller's contract.
+        unsafe { N::reap_completions(qpair, limit) }
     }
 
     unsafe fn is_failed(ctrlr: *mut sys::spdk_nvme_ctrlr) -> bool {

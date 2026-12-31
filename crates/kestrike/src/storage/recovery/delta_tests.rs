@@ -56,6 +56,21 @@ pub(crate) fn push(packer: &mut Packer, seq: u64, (kind, body): (u8, &[u8])) {
     packer.push(seq, (kind, body.len()), |out| out.extend_from_slice(body));
 }
 
+/// The block `block` of `bodies`, in the form of the calling thread's device.
+pub(crate) fn sealed_bodies(block: Block, bodies: &[(u8, Vec<u8>)]) -> Box<[u8; UNIT_LEN]> {
+    let write = crate::storage::volume_fixture::block_write();
+    let mut packer = Packer::under(write);
+    for (seq, (kind, body)) in (0..).zip(bodies) {
+        push(&mut packer, seq, (*kind, body));
+    }
+    packer.seal();
+    assert_eq!(packer.sealed.len(), 1, "the bodies fit one block");
+    let mut unit = Box::new([0; UNIT_LEN]);
+    let payload = &packer.sealed[0];
+    super::delta::seal_under(Crc32c::detect(), write, block, payload, &mut unit);
+    unit
+}
+
 pub(crate) fn packed(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {
     packed_as(block(first), records)
 }
@@ -71,17 +86,31 @@ pub(crate) fn packed_at<'a>(
     first: Block,
     records: impl IntoIterator<Item = (u64, &'a Record)>,
 ) -> Vec<Box<[u8; UNIT_LEN]>> {
-    let crc = Crc32c::detect();
-    let mut packer = Packer::default();
-    for (seq, record) in records {
-        let (kind, body) = record.body().unwrap();
+    let records = records.into_iter();
+    packed_bodies(
+        ATOMIC,
+        first,
+        records.map(|(seq, record)| (seq, record.body().unwrap())),
+    )
+}
+
+pub(crate) fn packed_bodies(
+    write: crate::storage::device::BlockWrite,
+    first: Block,
+    bodies: impl IntoIterator<Item = (u64, (u8, Vec<u8>))>,
+) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let mut packer = Packer::under(write);
+    for (seq, (kind, body)) in bodies {
         push(&mut packer, seq, (kind, &body));
     }
     packer.seal();
     let mut units = Vec::new();
     while let Some(payload) = packer.sealed.pop_front() {
         let lsn = first.lsn + units.len() as u64;
-        units.push(seal(crc, Block { lsn, ..first }, &payload));
+        let mut unit = Box::new([0; UNIT_LEN]);
+        let block = Block { lsn, ..first };
+        seal_under(Crc32c::detect(), write, block, &payload, &mut unit);
+        units.push(unit);
     }
     units
 }
@@ -435,7 +464,7 @@ fn a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole() {
     };
     for (unit, case) in [
         (patch(&one, 11, &[1]), "a nonzero pad byte"),
-        (patch(&one, 10, &[4]), "a kind past REPLACE"),
+        (patch(&one, 10, &[9]), "a kind past 8"),
         (
             patch(&one, 22, &1u16.to_le_bytes()),
             "an index at its count",
@@ -620,7 +649,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
  {
     use crate::storage::device::BlockWrite::{Atomic, Sealed};
     let crc = Crc32c::detect();
-    let block = block(70);
+    let block = block(300);
     let earlier_damage = |below: bool, passed: bool, behind: Option<u64>, run: u64| {
         below || passed || behind.is_some_and(|apart| apart >= run)
     };
@@ -664,7 +693,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
                 0 => assert_eq!(earlier, Ok(3), "{write:?}: a block of today's form"),
                 _ => {
                     assert_eq!(earlier, Err(BlockHole::Content), "{write:?}, {distance}");
-                    for (kind, run) in [("ebs", 1), ("nvme", 1), ("hdd", 64)] {
+                    for (kind, run) in [("ebs", 1), ("nvme", 1), ("hdd", 256)] {
                         assert!(
                             earlier_damage(false, true, None, run),
                             "{kind}: a hole in a block that passed its identity and crc checks is damage"
@@ -692,7 +721,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
 
 #[test]
 #[should_panic(expected = "a command holds its blocks")]
-fn a_distance_of_64_blocks_is_named_by_no_writer() {
+fn a_distance_of_256_blocks_is_named_by_no_writer() {
     let mut payload = vec![0; room()];
     name(&mut payload, COMMAND_BLOCKS);
 }
@@ -710,8 +739,8 @@ fn a_reader_takes_each_distance_up_to_255_at_an_lsn_that_reaches_it_and_refuses_
     use crate::storage::device::BlockWrite::{Atomic, Sealed};
     assert_eq!(
         (COMMAND_BLOCKS, COMMAND_BLOCKS_READ),
-        (64, 256),
-        "a writer states 0 to 63 and a reader takes 0 to 255, each value of the distance byte"
+        (256, 256),
+        "a writer states 0 to 255 and a reader takes 0 to 255, each value of the distance byte"
     );
     let crc = Crc32c::detect();
     for write in [Atomic, Sealed] {
@@ -756,5 +785,369 @@ fn a_reader_takes_each_distance_up_to_255_at_an_lsn_that_reaches_it_and_refuses_
                 }
             }
         }
+    }
+}
+
+/// A pad of `block` under `write` at `distance` from its command's first LSN, with `edit` applied to its payload
+/// ahead of the seal.
+pub(crate) fn pad_unit(
+    write: crate::storage::device::BlockWrite,
+    block: Block,
+    distance: u64,
+    edit: impl FnOnce(&mut [u8]),
+) -> Box<[u8; UNIT_LEN]> {
+    let mut payload = vec![0; room_under(write)];
+    payload[..8].copy_from_slice(&PAD_MARK);
+    restate(&mut payload, distance);
+    edit(&mut payload);
+    let mut unit = Box::new([0xa5; UNIT_LEN]);
+    seal_under(Crc32c::detect(), write, block, &payload, &mut unit);
+    unit
+}
+
+#[test]
+fn a_block_of_no_part_decodes_as_a_pad_under_its_mark_alone_at_each_distance_and_in_both_encodings()
+{
+    use crate::storage::device::BlockWrite::{Atomic, Sealed};
+    let crc = Crc32c::detect();
+    let block = block(70);
+    assert_eq!(PAD_MARK, *b"IMGCKPAD");
+    for write in [Atomic, Sealed] {
+        let read = |unit: &[u8; UNIT_LEN]| {
+            let mut opened = *unit;
+            open(crc, write, block, SESSION, &mut opened, Vec::new()).map(|parts| parts.len())
+        };
+        for distance in [0, 1, 15, 63, 70] {
+            let pad = pad_unit(write, block, distance, |_| {});
+            assert!(verifies(crc, write, block, SESSION, &pad[..]), "{write:?}");
+            assert_eq!(command(block.lsn, &pad[..]), block.lsn - distance);
+            assert_eq!(read(&pad), Ok(0), "{write:?}, distance {distance}");
+        }
+        let content = Err(BlockHole::Content);
+        let unmarked = pad_unit(write, block, 0, |payload| payload[..8].fill(0));
+        assert!(verifies(crc, write, block, SESSION, &unmarked[..]));
+        assert_eq!(read(&unmarked), content, "{write:?}: an empty block");
+        for at in 0..8 {
+            let near = pad_unit(write, block, 0, |payload| payload[at] ^= 1);
+            assert_eq!(read(&near), content, "{write:?}: mark byte {at}");
+        }
+        let last = room_under(write) - 1;
+        for at in [10, 11, 26, last] {
+            let filled = pad_unit(write, block, 0, |payload| payload[at] = 1);
+            assert_eq!(read(&filled), content, "{write:?}: payload byte {at}");
+        }
+        let counted = pad_unit(write, block, 0, |payload| payload[8] = 1);
+        assert_eq!(read(&counted), content, "{write:?}: a count of one");
+        let past = pad_unit(write, block, 71, |_| {});
+        assert_eq!(read(&past), content, "{write:?}: a distance above the LSN");
+    }
+}
+
+pub(crate) const TAIL_UNIT: u64 = 900;
+
+pub(crate) fn placed(slot: usize, start: u64) -> CaptureEntry {
+    let mut entry = wide(slot, start, 1);
+    entry.tail = 4096 + 88;
+    entry
+}
+
+pub(crate) fn placed_body(entry: &CaptureEntry, place: u64) -> Vec<u8> {
+    let mut body = entry.key.to_vec();
+    let words = [
+        entry.allocation,
+        entry.session,
+        entry.version,
+        entry.deadline_ns,
+    ];
+    body.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    body.extend(entry.lifetime_ms.to_le_bytes());
+    body.extend(entry.tail.to_le_bytes());
+    body.extend((entry.extents.len() as u16).to_le_bytes());
+    body.extend(entry.extents.iter().flat_map(|word| word.to_le_bytes()));
+    body.extend(place.to_le_bytes());
+    body
+}
+
+const PLACED_BODY: &str = "0300000000000000000000000000000000000000000000000000000000000000\
+    0200000003000000040000000300000001000000000000000000000000000000\
+    00000000581001001800000000010000\
+    8403000000000000";
+
+fn written(
+    removed: Option<(&Identity, Cause)>,
+    entry: &CaptureEntry,
+    place: Option<u64>,
+) -> Option<(u8, String)> {
+    let change = Change {
+        removed,
+        inserted: Some(entry),
+        place,
+    };
+    let (kind, len) = change.frame(&mut Vec::new())?.parts();
+    let mut body = Vec::new();
+    change.write(&mut body);
+    assert_eq!(body.len(), len, "the frame's length is the body's");
+    Some((
+        kind,
+        body.iter().map(|byte| format!("{byte:02x}")).collect(),
+    ))
+}
+
+#[test]
+fn a_change_with_a_place_writes_the_body_laid_out_by_hand_and_needs_its_place() {
+    let entry = placed(3, 24);
+    let insert = written(None, &entry, Some(TAIL_UNIT));
+    assert_eq!(insert, Some((4, PLACED_BODY.to_owned())));
+    let old = identity_of(&wide(0, 0, 1));
+    let replace = written(Some((&old, Cause::Evict)), &entry, Some(TAIL_UNIT));
+    let (kind, removal) = Record::Remove {
+        identity: old,
+        cause: Cause::Evict,
+    }
+    .body()
+    .unwrap();
+    assert_eq!((kind, removal.len()), (2, 57), "premise: a REMOVE's body");
+    let removal: String = removal.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(replace, Some((5, removal + PLACED_BODY)));
+    for place in [None, Some(0), Some(24), Some(1 << 37)] {
+        assert_eq!(written(None, &entry, place), None, "{place:?}");
+    }
+    assert_eq!(written(None, &wide(3, 24, 1), Some(TAIL_UNIT)), None);
+}
+
+#[test]
+fn an_insert_and_a_replace_with_a_place_decode_from_bodies_laid_out_by_hand() {
+    let entry = placed(3, 24);
+    let body = placed_body(&entry, TAIL_UNIT);
+    let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!((hex.as_str(), body.len()), (PLACED_BODY, 88));
+    assert_eq!(
+        Record::decode(4, &body),
+        Some(Record::Insert(entry.clone()))
+    );
+    assert_eq!(place_of(4, &body), Some(TAIL_UNIT));
+    let old = wide(5, 40, 1);
+    let (_, mut replace) = remove(&old, Cause::Invalidate).body().unwrap();
+    replace.extend_from_slice(&body);
+    assert_eq!(replace.len(), 145);
+    assert_eq!(place_of(5, &replace), Some(TAIL_UNIT));
+    assert_eq!(
+        (place_of(1, &body[..80]), place_of(3, &replace[..137])),
+        (None, None)
+    );
+    assert_eq!(
+        Record::decode(5, &replace),
+        Some(Record::Replace {
+            old: identity_of(&old),
+            cause: Cause::Invalidate,
+            new: entry,
+        })
+    );
+}
+
+#[test]
+fn a_body_with_a_place_that_names_no_row_of_a_tail_page_decodes_as_no_record() {
+    let entry = placed(3, 24);
+    assert!(Record::decode(4, &placed_body(&entry, TAIL_UNIT)).is_some());
+    let refused = |change: fn(&mut CaptureEntry), place: u64| {
+        let mut entry = placed(3, 24);
+        change(&mut entry);
+        Record::decode(4, &placed_body(&entry, place))
+    };
+    assert_eq!(refused(|entry| entry.tail = 4096, TAIL_UNIT), None);
+    assert_eq!(refused(|entry| entry.tail = 88, TAIL_UNIT), None);
+    assert_eq!(refused(|entry| entry.tail = 4096 + 129, TAIL_UNIT), None);
+    assert_eq!(refused(|_| {}, 0), None);
+    assert_eq!(refused(|_| {}, 1 << 37), None);
+    assert_eq!(refused(|_| {}, 24), None);
+    let second = |entry: &mut CaptureEntry| {
+        entry
+            .extents
+            .push(ExtentLocator::new(32, 1).unwrap().bits())
+    };
+    assert_eq!(refused(second, TAIL_UNIT), None);
+    assert_eq!(refused(|entry| entry.extents.clear(), TAIL_UNIT), None);
+    let body = placed_body(&entry, TAIL_UNIT);
+    assert_eq!(Record::decode(4, &body[..80]), None);
+    assert_eq!(Record::decode(4, &[&body[..], &[0; 8]].concat()), None);
+    assert_eq!(Record::decode(1, &body), None);
+    assert_eq!(Record::decode(1, &body[..80]), None);
+    assert_eq!(Record::decode(3, &body), None);
+    assert_eq!(Record::decode(9, &body), None);
+}
+
+#[test]
+fn a_block_that_holds_a_record_with_a_place_gives_its_other_records_too() {
+    let (entry, other) = (placed(3, 24), wide(5, 40, 1));
+    let mut packer = Packer::default();
+    push(&mut packer, 0, (4, &placed_body(&entry, TAIL_UNIT)));
+    let (kind, body) = remove(&other, Cause::Invalidate).body().unwrap();
+    push(&mut packer, 1, (kind, &body));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    let units = vec![seal(Crc32c::detect(), block(0), &payload)];
+    assert_eq!(
+        unpacked(0, &units),
+        vec![
+            (0, Record::Insert(entry)),
+            (1, remove(&other, Cause::Invalidate))
+        ]
+    );
+}
+
+pub(crate) fn move_body(entry: &CaptureEntry, from: u64, to: u64) -> Vec<u8> {
+    let mut body = entry.key.to_vec();
+    let words = [entry.allocation, entry.session, entry.version, from, to];
+    body.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    body
+}
+
+const MOVE_BODY: &str = "0300000000000000000000000000000000000000000000000000000000000000\
+     020000000300000004000000030000000100000000000000\
+     8403000000000000ffffffff1f000000";
+
+#[test]
+fn a_move_decodes_from_a_body_laid_out_by_hand_and_from_no_other_length_or_unit() {
+    let entry = placed(3, 24);
+    let last = (1 << 37) - 1;
+    let body = move_body(&entry, TAIL_UNIT, last);
+    let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!((hex.as_str(), body.len()), (MOVE_BODY, 72));
+    let expected = super::delta::Move {
+        identity: identity_of(&entry),
+        from: TAIL_UNIT,
+        to: last,
+    };
+    assert_eq!(Record::decode(6, &body), Some(Record::Move(expected)));
+    assert_eq!(place_of(6, &body), None, "a MOVE brings no entry");
+    let refused = [(0, 1), (1, 0), (1 << 37, 1), (1, 1 << 37)];
+    for (from, to) in refused {
+        let body = move_body(&entry, from, to);
+        assert_eq!(Record::decode(6, &body), None, "{from} to {to}");
+    }
+    assert_eq!(Record::decode(6, &body[..71]), None);
+    assert_eq!(Record::decode(6, &[&body[..], &[0]].concat()), None);
+}
+
+pub(crate) type Joins<'a> = (&'a CaptureEntry, Option<u64>);
+
+pub(crate) fn short_body(
+    old: &CaptureEntry,
+    cause: Cause,
+    own: u64,
+    new: Option<Joins<'_>>,
+) -> (u8, Vec<u8>) {
+    let (earlier, placed) = (
+        old.session != own,
+        new.is_some_and(|(_, place)| place.is_some()),
+    );
+    let mut body = old.allocation.to_le_bytes().to_vec();
+    body.push(cause as u8 | u8::from(earlier) << 7 | u8::from(placed) << 6);
+    if earlier {
+        body.extend(old.session.to_le_bytes());
+    }
+    let Some((new, place)) = new else {
+        return (7, body);
+    };
+    body.extend(match place {
+        Some(unit) => placed_body(new, unit),
+        None => Record::Insert(new.clone()).body().unwrap().1,
+    });
+    (8, body)
+}
+
+#[test]
+fn a_short_removal_decodes_from_bodies_laid_out_by_hand_and_from_no_other_length_cause_or_bit() {
+    let short = |session, cause, new| {
+        let allocation = 5 << 32 | 9;
+        let old = Short {
+            allocation,
+            session,
+        };
+        Some(Record::Short { old, cause, new })
+    };
+    let own = [9, 0, 0, 0, 5, 0, 0, 0, 1];
+    let earlier = [9, 0, 0, 0, 5, 0, 0, 0, 0x82, 7, 0, 0, 0, 3, 0, 0, 0];
+    let session = Some(3 << 32 | 7);
+    assert_eq!(
+        Record::decode(7, &own),
+        short(None, Cause::Invalidate, None)
+    );
+    assert_eq!(
+        Record::decode(7, &earlier),
+        short(session, Cause::Expire, None)
+    );
+    let (joined, alone) = (placed(3, 24), wide(3, 24, 1));
+    let (_, plain) = Record::Insert(alone.clone()).body().unwrap();
+    let place = placed_body(&joined, TAIL_UNIT);
+    let marked = |body: &[u8], bit: u8| {
+        let mut body = body.to_vec();
+        body[8] |= bit;
+        body
+    };
+    let brings = |session, cause, new: &CaptureEntry| short(session, cause, Some(new.clone()));
+    let with = |head: &[u8], new: &[u8]| [head, new].concat();
+    for (body, expected, unit) in [
+        (
+            with(&own, &plain),
+            brings(None, Cause::Invalidate, &alone),
+            None,
+        ),
+        (
+            with(&earlier, &plain),
+            brings(session, Cause::Expire, &alone),
+            None,
+        ),
+        (
+            with(&marked(&own, 0x40), &place),
+            brings(None, Cause::Invalidate, &joined),
+            Some(TAIL_UNIT),
+        ),
+        (
+            with(&marked(&earlier, 0x40), &place),
+            brings(session, Cause::Expire, &joined),
+            Some(TAIL_UNIT),
+        ),
+    ] {
+        assert_eq!(Record::decode(8, &body), expected);
+        assert_eq!(place_of(8, &body), unit);
+        assert_eq!(
+            Record::decode(7, &body),
+            None,
+            "a removal that brings an entry"
+        );
+        assert_eq!(Record::decode(8, &marked(&body, 0x20)), None);
+        assert_eq!(Record::decode(8, &body[..body.len() - 1]), None);
+        assert_eq!(Record::decode(8, &[&body[..], &[0]].concat()), None);
+        let mut other = body.clone();
+        other[8] ^= 0x40;
+        assert_eq!(Record::decode(8, &other), None, "a place and its bit apart");
+    }
+    for bits in [0, 0x40, 0x80, 0xC0] {
+        for cause in 0..0x40 {
+            let head = with(&own[..8], &[bits | cause]);
+            let session = if bits & 0x80 == 0 { &[][..] } else { &[7; 8] };
+            let new = if bits & 0x40 == 0 { &plain } else { &place };
+            let body = [&head, session].concat();
+            let known = cause <= 2;
+            let removes = Record::decode(7, &body).is_some();
+            assert_eq!(removes, known && bits & 0x40 == 0, "{bits:#x} {cause}");
+            let brings = Record::decode(8, &with(&body, new)).is_some();
+            assert_eq!(brings, known, "{bits:#x} {cause}");
+        }
+    }
+    for (body, why) in [
+        (marked(&own, 0x40), "a place with no entry"),
+        (marked(&own, 0x02), "cause 3"),
+        (marked(&own, 0x04), "cause 5"),
+        (marked(&own, 0x80), "a session that is missing"),
+        (own[..8].to_vec(), "no cause"),
+        (earlier[..16].to_vec(), "a session cut short"),
+        ([&own[..], &[0]].concat(), "a byte behind the cause"),
+        ([&earlier[..], &[0]].concat(), "a byte behind the session"),
+        (Vec::new(), "nothing"),
+    ] {
+        assert_eq!(Record::decode(7, &body), None, "{why}");
+        assert_eq!(Record::decode(8, &body), None, "{why}");
     }
 }

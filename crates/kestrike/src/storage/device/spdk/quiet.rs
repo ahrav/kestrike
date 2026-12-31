@@ -38,7 +38,7 @@ use spdk_sys as sys;
 
 use super::certify::disable_proven;
 use crate::bind::{Host, Kernel};
-use crate::native::{BUS_MASTER, Command, DeviceFile, MEMORY, Unopened};
+use crate::native::{Command, DeviceFile, Unopened, nothing_pending, quiet_command};
 
 /// Controller Capabilities, whose low word holds the timeout field, at [`TIMEOUT_SHIFT`].
 const CAPABILITIES: u64 = 0x00;
@@ -213,7 +213,7 @@ fn certified(
     pause: &mut impl FnMut(Duration),
 ) -> Result<Certificate, Refusal> {
     let (enable, ready) = masks();
-    quiet_command(config).map_err(|why| Refusal::at(Step::Command, why))?;
+    quiet_command(config.command()).map_err(|why| Refusal::at(Step::Command, why))?;
     let read = |step, what, value: io::Result<u32>| match value {
         Ok(u32::MAX) => Err(Refusal::at(step, format!("the {what} reads all ones"))),
         Ok(value) => Ok(value),
@@ -267,42 +267,15 @@ fn certified(
         );
         return Err(Refusal::at(Step::Certificate, why));
     }
-    let command = quiet_command(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
-    config.no_request_pending().map_err(|error| {
-        let why = match error.kind() {
-            io::ErrorKind::TimedOut => {
-                "Transactions Pending stayed set through its wait".to_owned()
-            }
-            _ => format!("Transactions Pending: {error}"),
-        };
-        Refusal::at(Step::Certificate, why)
-    })?;
+    let command =
+        quiet_command(config.command()).map_err(|why| Refusal::at(Step::Certificate, why))?;
+    nothing_pending(config.no_request_pending())
+        .map_err(|why| Refusal::at(Step::Certificate, why))?;
     Ok(Certificate {
         configuration,
         status,
         command,
     })
-}
-
-/// The command register of a function that decodes its registers and cannot write memory: a valid read with memory decoding set and bus mastering clear.
-fn quiet_command(config: &impl Config) -> Result<u16, String> {
-    let command = match config.command() {
-        Ok(command) => command,
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            return Err("the command register reads all zeroes".to_owned());
-        }
-        Err(error) => return Err(format!("the command register: {error}")),
-    };
-    let why = if command == u16::MAX {
-        "the command register reads all ones"
-    } else if command & MEMORY == 0 {
-        "memory decoding reads clear"
-    } else if command & BUS_MASTER != 0 {
-        "bus mastering reads set"
-    } else {
-        return Ok(command);
-    };
-    Err(why.to_owned())
 }
 
 /// The reads one wait takes: [`READS`], or as many as fit the controller's own timeout where that is shorter.

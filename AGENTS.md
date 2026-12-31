@@ -12,7 +12,7 @@ your own judgment.
 
 ### Decide and act
 - Make decisions yourself. When a choice is ambiguous, pick the most reasonable
-  option, record it and the reason in docs/DECISIONS.md, and keep going.
+  option, record it and the reason as docs/DECISIONS.md directs, and keep going.
 - Fix problems you find, including ones nobody asked about: duplicated code,
   flaky or missing tests, stale docs, slow paths. Consolidate instead of adding
   alongside.
@@ -56,8 +56,8 @@ End each run with a short report for a reader who saw none of your work: what
 changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
-**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason.
-A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here.
+**In this repository.** Record decisions that change what this repository holds, each with its reason, as `docs/DECISIONS.md` directs.
+A merge follows the decision under "Landing" in `docs/DECISIONS.md`, and that decision is what "CI is green" means here.
 This repository is public, so no spend figure, account number, host name or credential is written into it.
 The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it.
 An agent provisions only inside a campaign, through the role of that campaign that provisions.
@@ -77,6 +77,7 @@ Beside the section, three rules hold:
 ## Rules for a change
 
 - Never stash or discard working changes. Preserve concurrent user edits.
+- Before updating, pushing or landing a PR, follow [Source pushes](docs/agents/ci.md#source-pushes).
 - Before changing Rust code, read `docs/agents/code-style.md` and
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
@@ -139,7 +140,9 @@ Beside the section, three rules hold:
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover`, `host` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
-  file between the `mod.rs` of one of those four and such a module, or to
+  file between the `mod.rs` of one of those four and such a module, or to a
+  [`test_module!`](docs/agents/ci.md#test-wraps) call or definition (run
+  `weaken-orderings check` too), or to
   a line of `scripts/rust-lane.sh` or a string of
   `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
   `storage` or a path of `host`.
@@ -157,7 +160,8 @@ Beside the section, three rules hold:
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
-  state. After a change to an `invariant` of the catalog, name the base:
+  state. After a change to an `invariant` of the catalog or to a contract
+  under `failover/report/`, name the base:
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
@@ -202,11 +206,8 @@ Beside the section, three rules hold:
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  A pass prints nothing and exits 0. Before you read a finding of a run by hand as the change's,
-  compare it with the same command's output at the ref's base, as the hook does
-  ([The pre-push rows](docs/agents/chaos.md#the-pre-push-rows)): a finding that the base's output
-  lacks is the change's, you still report a finding that both print, and an incomplete comparison
-  is no pass. At a tip with a contract, shared inputs are the
+  A pass prints nothing and exits 0. How you read a finding of a run by hand stands under
+  [The pre-push rows](docs/agents/chaos.md#the-pre-push-rows). At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
   run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
@@ -215,14 +216,10 @@ Beside the section, three rules hold:
   any shared input, run the validator where the tip holds the ledger and
   `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
   For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
-  which runs each run receipt's judge again on its evidence, compares the
-  receipt it writes with the stored one and must exit 0. It runs on Linux
-  alone; from another host, run it on a Linux host on the same tree.
+  as [the chaos guide](docs/agents/chaos.md#validate-the-contract) states.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
-  [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
-  new file that `mktemp` makes in `chaos/`, which `chmod 644` and
-  `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
+  [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows.
   After a change under `crates/kestrike-tools/src/chaos_contract/`,
   `crates/kestrike-tools/src/chaos_harness/`,
   `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to
@@ -297,6 +294,8 @@ Beside the section, three rules hold:
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
+- Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
+  `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
 - Before pushing a change to the step-record checker under
   `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
   fixtures under `crates/kestrike-tools/tests/activation_records/`, or to
@@ -375,7 +374,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, or in a string literal's text or the code of a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a `.sh` file, a script with a `#!` line, a YAML file under `.github/`, a Makefile or an entry of `scripts/`, or in a string literal's text or the code of a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
 
 ## Documentation
 

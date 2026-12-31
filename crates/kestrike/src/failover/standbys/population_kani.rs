@@ -204,8 +204,10 @@ mod verification {
                 entries_refused: None,
                 other_version_frames: None,
                 other_version_statuses: None,
+                unstarted_owners: None,
             },
             entries: Vec::new(),
+            second_owners: Vec::new(),
         }
     }
 
@@ -788,6 +790,14 @@ mod verification {
             write_failed: None,
             holds_refused: None,
             holdings: crate::failover::report::Holdings::UNAVAILABLE,
+            connect_us: None,
+            put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
+            fills_waiting: None,
+            store_silent: None,
+            exceeded: None,
+            grown_bytes: None,
+            unanswered: None,
+            get_refusals: crate::failover::report::GetRefusals::UNAVAILABLE,
         }
     }
 

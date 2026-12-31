@@ -1,4 +1,4 @@
-//! Batches over the cell's simulated rig: the work line by seed, row, counts and concurrency, the two lines around the counted requests, the one draw behind the zeroing, the ways a run is cut, and the device acts of a run beside the first tenure of the cell's five-phase run.
+//! Batches over the cell's simulated rig: the work line by seed, row, counts and concurrency, the two lines around the counted requests, the commands of one workload at two shapes, the one draw behind the zeroing, the ways a run is cut, and the device acts of a run beside the first tenure of the cell's five-phase run.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -23,7 +23,10 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 pub(super) use super::super::io2::tenure_tests::{Entry, entries};
 use super::super::io2::tenure_tests::{furnished, names};
-use super::requests::{Batch, REFUSED, Row, fills, hits};
+use super::given::given;
+use super::given_tests::{EBS, EBS_SHA256, Inputs, pair};
+use super::record;
+use super::requests::{Batch, Hits, REFUSED, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
@@ -131,7 +134,7 @@ pub(super) fn batch(row: Row, seed: u64, (fills, hits): (u64, u64), concurrency:
     Batch {
         row,
         pattern,
-        hits,
+        hits: Hits::Drawn(hits),
         shape,
         limit_us: u64::MAX,
     }
@@ -165,18 +168,9 @@ fn work_of(row: Row, seed: u64, counts: (u64, u64), concurrency: u32) -> String 
     work.strip_prefix("WORK ").unwrap().to_owned()
 }
 
-/// The digest of `batch` from the pattern alone: each counted row adds its key and the length of its record, and a hit the CRC-32C of the pattern's bytes behind them.
-fn expected(batch: &Batch) -> String {
+/// The digest of the counted rows of `batch` over `keys`, in their order, from the pattern alone: each row adds its key and the length of its record, and a hit the CRC-32C of the pattern's bytes behind them.
+fn folded(batch: &Batch, keys: impl IntoIterator<Item = u64>) -> String {
     let crc = Crc32c::detect();
-    let keys: Vec<u64> = match batch.row {
-        Row::Fill => (0..batch.pattern.keys).collect(),
-        Row::Hit => {
-            let mut draws = crate::storage::seeded::SplitMix64::new(batch.pattern.seed);
-            (0..batch.hits)
-                .map(|_| draws.below(batch.pattern.keys))
-                .collect()
-        }
-    };
     let mut digest = crc.start();
     for key in keys {
         let class = batch.shape.classes[batch.pattern.class(key)];
@@ -188,6 +182,20 @@ fn expected(batch: &Batch) -> String {
         }
     }
     format!("{:08x}", digest.finish())
+}
+
+/// The digest of `batch` from the pattern alone, by [`folded`]. The hits of a count are the generator's draws on the seed, and the hits of the word `each` the keys below the count of fills in their order.
+fn expected(batch: &Batch) -> String {
+    let keys: Vec<u64> = match (batch.row, batch.hits) {
+        (Row::Fill, _) | (Row::Hit, Hits::Each) => (0..batch.pattern.keys).collect(),
+        (Row::Hit, Hits::Drawn(count)) => {
+            let mut draws = crate::storage::seeded::SplitMix64::new(batch.pattern.seed);
+            (0..count)
+                .map(|_| draws.below(batch.pattern.keys))
+                .collect()
+        }
+    };
+    folded(batch, keys)
 }
 
 /// Over the fixture's three classes of other record lengths, the digest is the pattern's for the seed, the row and the counts, so it is equal across two runs and across concurrency 1 and 8, and it differs for a second seed, for another count and for the other row.
@@ -251,6 +259,76 @@ fn the_fills_are_the_keys_in_order_and_the_hits_are_the_seed_s_draws_of_filled_k
         let made = rows.iter().map(|row| (row.offset_us, row.request));
         assert!(made.eq(asked.map(|request| (None, request))), "{op:?}");
     }
+}
+
+/// The first 24 draws of seed 0 below 24 fills, worked out apart from this crate's generator: the outputs of the reference `splitmix64.c` from the state 0 (Steele, Lea and Flood, *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014), each reduced modulo 24. The state advances by 0x9E3779B97F4A7C15 a draw, and an output is the advanced state `z` through `z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9`, `z = (z ^ (z >> 27)) * 0x94D049BB133111EB` and `z ^ (z >> 31)`, in 64-bit arithmetic. The first three outputs are 0xE220A8397B1DCDAF, 0x6E789E6AA1B965F4 and 0x06C45D188009454F, whose remainders by 24 are 7, 12 and 7. The 24 draws name 14 keys and leave ten read by none: 0, 2, 5, 6, 8, 9, 10, 13, 16 and 23.
+const DRAWS: [u64; 24] = [
+    7, 12, 7, 4, 19, 18, 17, 20, 11, 14, 1, 22, 3, 15, 17, 19, 21, 14, 12, 4, 15, 21, 18, 4,
+];
+
+/// With a count the hits are the seed's draws, in their order: the gets of 24 hits of 24 fills at seed 0 are the keys of [`DRAWS`], and those of 5 hits their first five. A run of the 24 hits over the simulated rig prints the count as given and the digest of those keys in that order from the pattern alone. So a count that draws other keys, the same keys in another order, or another count of them fails here, whatever this crate's generator gives.
+#[test]
+fn the_hits_of_a_count_at_seed_0_are_the_reference_generator_s_draws_in_their_order() {
+    let batch = batch(Row::Hit, 0, (24, 24), 8);
+    let keys = |count: u64| -> Vec<u64> {
+        let rows = hits(&batch.pattern, batch.pattern.keys, Hits::Drawn(count)).unwrap();
+        rows.iter().map(|row| row.request.key).collect()
+    };
+    assert_eq!(keys(24), DRAWS);
+    assert_eq!(keys(5), DRAWS[..5]);
+    let (ran, out) = ran(&batch);
+    assert_eq!(ran.cut, None, "{out}");
+    let stated = "BATCH {\"row\": \"hit\", \"seed\": 0, \"count\": 24, \"concurrency\": 8}";
+    let work = format!("WORK {}", folded(&batch, DRAWS));
+    assert_eq!(ran.lines, [stated.to_owned(), work], "{out}");
+}
+
+/// A batch of row `hit` over `fills` fills whose hits are the word `each`.
+fn each(seed: u64, fills: u64, concurrency: u32) -> Batch {
+    Batch {
+        hits: Hits::Each,
+        ..batch(Row::Hit, seed, (fills, 0), concurrency)
+    }
+}
+
+/// With the word `each` a row `hit` sends one get of each filled key, in key order from 0 up, and no other. At two seeds, the case takes 24 and 45 fills, which are no powers of two, one fill, and the two counts at the boundary of the pattern's largest class: the count that ends directly below the first key above 0 that the seed's pattern gives that class, and the count that ends on that key. For each, the batch counts its fills as its hits, and its rows are the gets of the keys below the count of fills in their order, each once, at version 1 in the pattern's class of its key. A run over the simulated rig is whole, its `BATCH` line states the count of the fills as its count, and its `WORK` line holds the digest of those keys in that order from the pattern alone, at concurrency 8 and, for one of them, at 1. So a run that still draws fails at its rows and at its digest, a run that reads one key fewer at its count, and a run that reads one key more sends a get of a key that was not filled.
+#[test]
+fn a_row_hit_with_the_word_each_reads_each_filled_key_once_in_key_order() {
+    for seed in [7, 11] {
+        let pattern = each(seed, KEYS, 8).pattern;
+        let large = (1..KEYS).find(|&key| pattern.class(key) == 1);
+        let large = large.expect("premise: a key above 0 of the largest class");
+        for fills in [24, 45, 1, large, large + 1] {
+            let batch = each(seed, fills, 8);
+            let counted = (batch.hits(), batch.count());
+            assert_eq!(counted, (fills, fills), "seed {seed}: {fills} fills");
+            let rows = hits(&batch.pattern, batch.pattern.keys, batch.hits).unwrap();
+            let asked = (0..fills).map(|key| Request {
+                op: Op::Get,
+                key,
+                version: 1,
+                class: batch.pattern.class(key),
+            });
+            let made = rows.iter().map(|row| (row.offset_us, row.request));
+            assert!(
+                made.eq(asked.map(|request| (None, request))),
+                "seed {seed}: {fills} fills"
+            );
+            let (ran, out) = ran(&batch);
+            assert_eq!(ran.cut, None, "seed {seed}: {fills} fills: {out}");
+            let stated = format!(
+                "BATCH {{\"row\": \"hit\", \"seed\": {seed}, \"count\": {fills}, \"concurrency\": 8}}"
+            );
+            let work = format!("WORK {}", folded(&batch, 0..fills));
+            assert_eq!(ran.lines, [stated, work], "seed {seed}: {fills} fills");
+        }
+    }
+    let alone = each(7, 24, 1);
+    let (ran, out) = ran(&alone);
+    assert_eq!(ran.cut, None, "{out}");
+    let stated = "BATCH {\"row\": \"hit\", \"seed\": 7, \"count\": 24, \"concurrency\": 1}";
+    let work = format!("WORK {}", folded(&alone, 0..24));
+    assert_eq!(ran.lines, [stated.to_owned(), work], "{out}");
 }
 
 /// One driver of a watched rig: the commands it accepted, in order, each by its operation and device range.
@@ -475,6 +553,74 @@ fn batch_stands_ahead_of_the_first_counted_request_and_work_behind_the_last() {
     }
 }
 
+/// One workload at two shapes. The fixture workload goes through `given` once with no shape record and once with the record of the `ebs` members, and each batch runs whole over the simulated rig, for row `fill` and for row `hit`. Ahead of a run the case clears the shape's CPUs, which keeps the fixture's CPUs 3 and 7 out of it: a plan with no pair reads the thread's permitted CPUs. It lifts the limit as well, so the reading of the clock that `given` took enters no run. The seed draws the class of 200,000 bytes for at least one key. With no record, the longest command on the payload between the two lines holds at most the default's buffer of 16,384 bytes; with the `ebs` record it holds more than that and at most that record's buffer of 262,144 bytes. The record's line of each run then states the shape the run was given: the six values of the harness's default at the workload's concurrency of 2, with no digest, and the members of the `ebs` file with the SHA-256 of its bytes. A batch that records a requested shape and runs the default fails at the second run's commands, and one that runs it and records nothing fails at its line.
+#[test]
+fn one_workload_at_two_shapes_sends_two_command_geometries_and_states_each_in_its_record() {
+    let default = serde_json::json!({
+        "read_ops": 2,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "buffer_bytes": 16384,
+        "table_depth": 8,
+        "metadata_commands": 1,
+    });
+    let ebs = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 8,
+        "read_ahead": 0,
+        "buffer_bytes": 262144,
+        "table_depth": 16,
+        "metadata_commands": 1,
+        "sha256": EBS_SHA256,
+    });
+    for row in [Row::Fill, Row::Hit] {
+        let inputs = || Inputs::new("ebs").with("ROW", row.word());
+        let mut stated = Vec::new();
+        for (inputs, longest) in [
+            (inputs(), 1..=16_384u32),
+            (inputs().shaped(EBS), 16_385..=262_144),
+        ] {
+            let mut read = given(&inputs.var(), pair()).unwrap_or_else(|why| panic!("{why}"));
+            (read.batch.shape.cpus, read.batch.limit_us) = (None, u64::MAX);
+            let pattern = &read.batch.pattern;
+            let large = (0..pattern.keys).any(|key| pattern.class(key) == 1);
+            assert!(large, "premise: a key of the class of 200,000 bytes");
+            let prefix = read.batch.shape.prefix().unwrap();
+            let scratch = Scratch::new();
+            let Watched {
+                ran,
+                places,
+                sessions,
+                ..
+            } = acted(&read.batch, scratch.path(), Acts::default());
+            assert_eq!(ran.cut, None, "{row:?}: {longest:?}");
+            let [(_, ahead), (_, behind)] = places[..] else {
+                panic!("{row:?}: two printed lines: {places:?}");
+            };
+            let session = sessions.last().expect("the tenure of the counted work");
+            let payload = session[ahead..behind]
+                .iter()
+                .filter(|(_, range)| range.end() > prefix);
+            let most = payload.map(|(_, range)| range.byte_len()).max();
+            assert!(
+                most.is_some_and(|most| longest.contains(&most)),
+                "{row:?}: the longest command on the payload holds {most:?} bytes, outside {longest:?}"
+            );
+            let [batch, work] = &ran.lines[..] else {
+                panic!("{row:?}: two lines: {:?}", ran.lines);
+            };
+            let open = ran
+                .opens
+                .last()
+                .expect("the open ahead of the counted work");
+            let line = record::line(&read, open, (batch, work), false);
+            let record: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+            stated.push(record["shape"].clone());
+        }
+        assert_eq!(stated, [default.clone(), ebs.clone()], "{row:?}");
+    }
+}
+
 /// The tape of a standing run whose load is `batch`'s fills: each key in the pattern's class under the batch's seed, with one open row and the saturation's rows of filled keys.
 fn tape_of(batch: &Batch) -> Tape {
     let class = |key: u64| batch.pattern.class(key);
@@ -526,6 +672,7 @@ fn standing(batch: &Batch, dir: &Path) -> FirstTenure {
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
         fills: None,
+        full: false,
     };
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &batch.shape);
@@ -876,6 +1023,66 @@ fn a_hit_that_ends_with_no_sum_cuts_the_run_in_words_that_name_its_cause() {
     let Watched { ran, text, .. } = watched(&batch, scratch.path(), &mut |_| {});
     assert_eq!(ran.cut, None, "{text}");
     assert_eq!(ran.lines.len(), 2, "{text}");
+}
+
+/// A filled key that the warm tenure does not serve cuts a run with the word `each` at that key, and a run with a count can pass it by. Behind the fill stretch's clean stop the case removes the owner file, and a cold tenure of its own fills every one of the 24 keys but key 5 and ends with a clean stop, so the hit stretch's tenure opens warm and serves every filled key but that one. With the word `each` the run is cut in words that name the key, `hit: get of key 5 miss`, with its tenure stopped, `BATCH` printed with the count of the fills and no `WORK`. With a count of 24 hits at seed 0 the same run is whole and prints both lines: no draw of [`DRAWS`] names key 5.
+#[test]
+fn a_filled_key_that_the_warm_tenure_does_not_serve_cuts_a_run_with_the_word_each_at_that_key() {
+    const GONE: u64 = 5;
+    assert!(!DRAWS.contains(&GONE), "premise: no draw names the key");
+    let drawn = batch(Row::Hit, 0, (24, 24), 8);
+    let each = each(0, 24, 8);
+    let without = |batch: &Batch| {
+        let classes = batch.shape.classes.as_slice();
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let mut away = |sim: &mut Sim<'_>| {
+            std::fs::remove_file(dir.join(state::OWNER)).unwrap();
+            let storages = Storages::default();
+            let mut admit = || Ok(());
+            let (record, tenure) = open(sim, dir, &batch.shape, &storages, &mut admit);
+            assert_eq!(record.open, Opened::Cold, "premise: no owner file");
+            let mut tenure = tenure.expect("premise: a tenure");
+            let mut rows = fills(&batch.pattern, batch.pattern.keys).unwrap();
+            rows.retain(|row| row.request.key != GONE);
+            let bounds = Bounds {
+                concurrency: NonZeroUsize::MIN,
+                cut_us: u64::MAX,
+                cut: "limit",
+                phase: "others",
+                filling: true,
+                ends: Ends::AtPoll,
+            };
+            let mut ops = Local::new(sim, &mut tenure, batch.pattern.seed, classes).unwrap();
+            let mut take = |sample: Sample| served("others", &sample);
+            let rows = (rows.as_slice(), classes);
+            let filled = timed::run(
+                &mut ops,
+                &mut ticking(),
+                rows,
+                Mode::Closed,
+                bounds,
+                &mut take,
+            );
+            assert!(filled.is_ok(), "premise: the other keys' fills: {filled:?}");
+            drop(ops);
+            let mut admit = || Ok(());
+            clean_stop(sim, tenure, &mut admit).expect("premise: a clean stop");
+        };
+        let Watched { ran, text, .. } = watched(batch, dir, &mut away);
+        let words: Vec<Opened> = ran.opens.iter().map(|open| open.open).collect();
+        assert_eq!(words, [Opened::Cold, Opened::Warm], "{text}");
+        (ran, text)
+    };
+    let (ran, text) = without(&each);
+    assert_eq!(ran.cut, Some(Cut::new("hit: get of key 5 miss")), "{text}");
+    let stated = "BATCH {\"row\": \"hit\", \"seed\": 0, \"count\": 24, \"concurrency\": 8}";
+    assert_eq!(ran.lines, [stated], "{text}");
+    assert_eq!(text, format!("\n{stated}\n"), "no line behind BATCH");
+    let (ran, text) = without(&drawn);
+    assert_eq!(ran.cut, None, "{text}");
+    let work = format!("WORK {}", folded(&drawn, DRAWS));
+    assert_eq!(ran.lines, [stated.to_owned(), work], "{text}");
 }
 
 /// Each sample of a batch ends acknowledged, for a fill, or hit, for a get; every other end is a cut that names the phase, the operation, the key and the outcome.
@@ -1543,10 +1750,13 @@ fn a_count_whose_room_passes_the_address_space_is_the_cut_memory() {
     let batch = batch(Row::Hit, 7, (24, 8), 8);
     let memory = Some(Cut::new("memory"));
     assert_eq!(fills(&batch.pattern, u64::MAX).err(), memory);
-    assert_eq!(hits(&batch.pattern, 24, u64::MAX).err(), memory);
+    assert_eq!(
+        hits(&batch.pattern, 24, Hits::Drawn(u64::MAX)).err(),
+        memory
+    );
     assert_eq!(Room::reserved(usize::MAX, 8).err(), memory, "the slots");
     assert_eq!(Room::reserved(8, usize::MAX).err(), memory, "the sums");
-    let rows = hits(&batch.pattern, 24, 500).unwrap();
+    let rows = hits(&batch.pattern, 24, Hits::Drawn(500)).unwrap();
     assert_eq!(rows.len(), 500);
     let Ok(room) = Room::reserved(500, 8) else {
         panic!("room for 500 starts");

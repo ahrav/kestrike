@@ -11,7 +11,8 @@
 //! host's device double, and the production bring-up, one `host::serve::turn_up` per owner turn of the round loop;
 //! a bring-up whose turn ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and
 //! its release, and one whose setup is refused ahead of its first turn is the cell's blocker and reaches no
-//! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
+//! `settle`, a limit `Fleet::rise` states with what it leaves unshown. Each host holds one supervisor core a
+//! volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
 //! one view period of the standby branch of `begin` (`owners::stand_by`, `host::incarnation::standby`), whose
@@ -30,8 +31,9 @@
 //! `reconcile::REPAIR_SETTLE_ROUNDS` in a reconciler scenario, `within_share` HOST-SHARE over each host's seeded
 //! roles, or in a reconciler scenario over the shape's static roles bound and each host's round-sampled peak of roles,
 //! `untouched` the shards that serve through another shard's recovery, whose only store requests are their own
-//! duties' record views and, in a host scenario, their standby's wait, at most two record reads and no write a view
-//! period, and `census` fleet oracle F4 in a reconciler scenario.
+//! duties' record views, one record view of each deposed tenure of the shard and, in a host scenario, their
+//! standby's wait, at most two record reads and no write a view period, and `census` fleet oracle F4 in a reconciler
+//! scenario.
 //! A run on the `az` or the `large` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's
 //! fence commits precede its first admitted operation.
 //!
@@ -1620,7 +1622,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart-and-each-get-no-watch-judges-counts";
+    b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2427,7 +2429,8 @@ pub(crate) struct Recording {
     pub(crate) tape: Vec<u8>,
 }
 
-/// A wait or a pre-loss sweep that spent its budget with its condition still false.
+/// A wait or a pre-loss sweep that spent its budget with its condition still false, or a volume loss that
+/// [`Fleet::record_loss`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stall {
     pub(crate) identity: String,
@@ -4047,6 +4050,10 @@ struct Sampled {
     /// The round of the sample, and the requests the shard's serving duties made on its records by then.
     round: u64,
     duty: oracles::Views,
+    /// At the sample, `holder` names the host that holds the shard and `deposed` counts the shard's deposed tenures
+    /// with running duties.
+    holder: Option<Host>,
+    deposed: u64,
     /// The view periods of the shard's standby wait by then.
     waits: usize,
 }
@@ -4107,6 +4114,16 @@ struct Short {
 /// release drains the device behind the cell's close, so the capture's overflow is sampled once more behind it,
 /// with a deposed tenure's last `Commands` step, as `Serving::tear_down` samples them behind its drain. Returns
 /// what the fallback came to.
+///
+/// `serve::ended_short` dates the recovery part of a held final status at the reading it is given. The product
+/// gives the last reading the rise's turns took of their clock (`host::serve::bring_up`): an earlier turn's, or
+/// zero on a first turn, where the short turn ended ahead of its read, as a turn that ends on a label with no
+/// enrolled record or on a held-back first format does. The fleet gives the reading of the tenure's clock at
+/// this call, which is the time of the last round that stepped the tenure or that its paused host's clock ran
+/// through (`Serving::pause`), so an entry's recovery age can read
+/// greater by the rounds between those two readings. A round that steps the tenure between its short turn and
+/// this call polls the owner as well (`Serving::turn_owner`), so the final status and the fallback's verdict
+/// are built from the owner as the last such round left it.
 ///
 /// Where the clock-clear script selects the bring-up's shard and the bring-up's verdict holds on its load's cause,
 /// the planted clear ([`clear_behind_hold`]) runs ahead of the fallback, while the custody holds the owner whose
@@ -4414,6 +4431,7 @@ struct Fleet<'c> {
     degraded: degraded::DegradedLog,
     /// The reads and the writes of every tenure's serving duties, by key.
     duty_counts: DutyCounts,
+    duty_hosts: DutyHosts,
     /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
     duty_drops: DutyDrops,
     duty_moves: DutyMoves,
@@ -4619,6 +4637,9 @@ struct Fleet<'c> {
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
+    /// With `hands_last_read` set, a host hands its agent the last records it read even when `unread` is true and
+    /// `reread_period()` is set.
+    hands_last_read: bool,
     /// Each running host rereads its zone's shard records at this interval, measured in host rounds.
     reread: Option<u64>,
     /// The deploy wave's links, controller and log, in a scenario whose duties take planned requests.
@@ -4820,6 +4841,7 @@ impl<'c> Fleet<'c> {
             admissions: Vec::new(),
             degraded: Default::default(),
             duty_counts: DutyCounts::default(),
+            duty_hosts: DutyHosts::default(),
             duty_drops: DutyDrops::default(),
             duty_moves: DutyMoves::default(),
             stale_read: StaleRead::default(),
@@ -4875,6 +4897,7 @@ impl<'c> Fleet<'c> {
             unparked: Vec::new(),
             waves: waves::Waves::start(),
             grace_us: None,
+            hands_last_read: false,
             reread: None,
             cycles: cycles::CycleLog::default(),
             zone_requests: Vec::new(),
@@ -6166,7 +6189,7 @@ impl<'c> Fleet<'c> {
         // A tenure whose serving duties ended at an exit serves through no crash episode.
         let before: Vec<Sampled> = (live.iter().enumerate())
             .filter(|(_, serving)| (serving.as_ref()).is_some_and(|s| s.duty_exit.is_none()))
-            .map(|(other, _)| self.sample(other))
+            .map(|(other, _)| self.sample(live, other))
             .collect();
         let due = self.draw_gets(&before, draws)?;
         Ok(Episode {
@@ -6674,17 +6697,32 @@ impl<'c> Fleet<'c> {
     /// cell's bounds. The duties' storage samples one fixed clock reading, so a suffix step certifies no block.
     ///
     /// The duties are built as a deployed owner's are, through `Duties::capturing` and `Duties::rolling` under
-    /// [`roll_cap`]. The capture policy follows the tenure's source. A tenure that attached cold, over a record that
+    /// [`roll_cap`]. Three choices come ahead of the tenure's source, in this order. A cell of [`Fleet::plain`]
+    /// gets the duties with neither builder. A cell of [`Fleet::capturing`] takes [`open_policy`] for every
+    /// tenure, in the drawn cycles as well. In a scenario whose duties take planned requests,
+    /// [`Fleet::planned_duties`] chooses the policy by whether the zone's wave has started. In every other case
+    /// the capture policy follows the tenure's source. A tenure that attached cold, over a record that
     /// named no checkpoint, owes its first publication from its open under any capture policy (`Duties::settle`),
     /// so the record names a checkpoint of that tenure and a later restart or takeover of the shard loads warm; it
-    /// takes [`open_policy`], whose time ceiling places its later passes. A tenure that loaded a named checkpoint
-    /// takes [`standing_policy`], whose time ceiling exceeds every run's duration. A cell of [`Fleet::capturing`] takes
-    /// [`open_policy`] for every tenure. With
-    /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
-    /// `Rerun(Planned)` and its process's next incarnation restarts the shard in place. A cell of [`Fleet::plain`]
-    /// gets the duties with neither builder. In a scenario whose duties take planned requests,
-    /// [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and the roll cap, and the
-    /// storage clock follows the round ([`Fleet::advance_clocks`]).
+    /// takes [`open_policy`], whose time ceiling places its later passes, in each such scenario but the drawn
+    /// cycles. In [`Scenario::Cycles`] such a cold tenure takes [`standing_policy`], so its first pass is due at
+    /// its open and no later pass is due by time: the ceiling of [`open_policy`] is the time the run had run at
+    /// the open, and a pass it places inside another zone's outage commits the tenure's shard record there,
+    /// which the zone check reads as a change of a healthy zone.
+    /// Where such a tenure's first pass wrote a unit and its Publish then did not commit, the retry waits for the
+    /// ceiling (`Duties::finish`), which no run reaches under the standing policy, so the record would name no
+    /// checkpoint of the tenure; the drawn cycles restart no host of a volume loss's zone behind the loss, so no
+    /// drawn run loads from that record. A tenure that loaded a named checkpoint takes [`standing_policy`], whose
+    /// time ceiling exceeds every run's duration. With the roll cap, a capture start that finds
+    /// no free checkpoint slot makes the tenure's roll due (`Duties::bound_refused`): a roll that starts and
+    /// runs to its end ends the duties `Rerun(Planned)`, and the process's next incarnation restarts the shard
+    /// in place. A tenure that owes a replacement checkpoint, one whose warm load holds every fill past the open
+    /// of its suffix log, or one whose record names no checkpoint, with no `Publish` unsettled, when no slot is
+    /// left, ends `Rerun(Withdrawn)` at that refusal instead (`Duties::unreplaced`), where the refused start is no
+    /// planned one and `closed_to_writes` does not hold of the owner: its authority is neither withdrawn nor
+    /// closed, its readiness is `Live`, and it is neither lost nor poisoned. In a scenario whose duties
+    /// take planned requests, [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and
+    /// the roll cap, and the storage clock follows the round ([`Fleet::advance_clocks`]).
     fn duties_of<'w>(
         &self,
         at: usize,
@@ -6742,7 +6780,8 @@ impl<'c> Fleet<'c> {
             return self.planned_duties(at, serving, duties);
         }
         let now_us = serving.turn * ROUND_US;
-        let policy = match at_open || serving.restores.is_none() {
+        let cold = serving.restores.is_none() && self.config.scenario != Scenario::Cycles;
+        let policy = match at_open || cold {
             true => open_policy(now_us),
             false => standing_policy(now_us),
         };
@@ -6809,6 +6848,7 @@ impl<'c> Fleet<'c> {
             .map(|key| cell.waited.get(&key).copied().unwrap_or(0))
             .sum();
         let duty = self.duty_views(at);
+        let deposed = duty.deposed;
         cell.requests(&self.store)
             - reconciled
             - viewed
@@ -6818,6 +6858,10 @@ impl<'c> Fleet<'c> {
             - duty.other
             - duty.writes
             - duty.drops
+            - deposed.volume
+            - deposed.shard
+            - deposed.other
+            - deposed.writes
     }
 
     fn standby_client(
@@ -6832,6 +6876,7 @@ impl<'c> Fleet<'c> {
             // A standby's wait takes no part in a handoff's scripted end or fault: its store holds neither hook.
             inner: DutyCounted {
                 counts: counts.keys.clone(),
+                hosts: DutyHosts::default(),
                 drops: DutyDrops::default(),
                 moves: DutyMoves::default(),
                 unknowns: DutyUnknowns::default(),
@@ -6856,6 +6901,7 @@ impl<'c> Fleet<'c> {
         DutyCounted {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
+            hosts: self.duty_hosts.clone(),
             drops: self.duty_drops.clone(),
             moves: self.duty_moves.clone(),
             unknowns: self.duty_unknowns.clone(),
@@ -6869,7 +6915,18 @@ impl<'c> Fleet<'c> {
 
     /// The serving duties' requests on cell `at`'s records as the untouched-shard check reads them, with zero rounds.
     fn duty_views(&self, at: usize) -> oracles::Views {
+        self.duty_views_beside(at, self.holder_host(at))
+    }
+
+    fn holder_host(&self, at: usize) -> Option<Host> {
+        (self.topology.members.get(self.cells[at].holder)).map(|member| member.host)
+    }
+
+    /// `duty_views_beside` computes [`Fleet::duty_views`] with `holder` as the serving host: a request of a duty
+    /// store that names another host counts in `deposed`.
+    fn duty_views_beside(&self, at: usize, holder: Option<Host>) -> oracles::Views {
         let counts = self.duty_counts.borrow();
+        let hosts = self.duty_hosts.borrow();
         let drops = self.duty_drops.borrow();
         let moves = self.duty_moves.borrow();
         let cell = &self.cells[at];
@@ -6878,29 +6935,52 @@ impl<'c> Fleet<'c> {
             let Some(&(reads, writes)) = counts.get(&key) else {
                 continue;
             };
+            let beside =
+                (hosts.iter()).filter(|((host, of), _)| *of == key && Some(*host) != holder);
+            let apart = beside.fold(Sent::default(), |sum, (_, sent)| Sent {
+                reads: sum.reads + sent.reads,
+                writes: sum.writes + sent.writes,
+                drops: sum.drops + sent.drops,
+            });
             // A volume-record write that is no drop of ended pairs counts with the shard-record and page writes.
-            let dropped = drops.get(&key).map_or(0, |drops| drops.0);
-            let read = match key {
-                Key::Volume(_) => &mut views.volume,
-                Key::Shard(_) => &mut views.shard,
-                _ => &mut views.other,
+            let dropped = drops.get(&key).map_or(0, |drops| drops.0) - apart.drops;
+            let deposed = &mut views.deposed;
+            let (read, read_apart) = match key {
+                Key::Volume(_) => (&mut views.volume, &mut deposed.volume),
+                Key::Shard(_) => (&mut views.shard, &mut deposed.shard),
+                _ => (&mut views.other, &mut deposed.other),
             };
-            *read += reads;
+            *read += reads - apart.reads;
+            *read_apart += apart.reads;
+            let moved = moves.count_beside(&key, holder);
             views.drops += dropped;
-            views.moved += moves.count(&key);
-            views.writes += writes - dropped;
+            views.moved += moves.count(&key) - moved;
+            views.writes += writes - apart.writes - dropped;
+            views.deposed.moved += moved;
+            views.deposed.writes += apart.writes;
         }
         views
     }
 
+    /// `deposed_duties` counts the deposed tenures of cell `at` in `live` whose serving duties run.
+    fn deposed_duties(&self, live: &Live<'_>, at: usize) -> u64 {
+        let slots = self.deposed.iter().zip(live.iter().skip(self.cells.len()));
+        let runs = |serving: &Serving<'_>| serving.duties.is_some() && serving.duty_exit.is_none();
+        let of_cell =
+            slots.filter(|((cell, _), serving)| *cell == at && serving.as_ref().is_some_and(runs));
+        of_cell.count() as u64
+    }
+
     /// Cell `at`'s requests, records, duty requests and standby wait periods now, for the untouched-shard check.
-    fn sample(&self, at: usize) -> Sampled {
+    fn sample(&self, live: &Live<'_>, at: usize) -> Sampled {
         Sampled {
             at,
             requests: self.hosts_requests(at),
             seen: self.cells[at].seen(&self.store),
             round: self.round,
             duty: self.duty_views(at),
+            holder: self.holder_host(at),
+            deposed: self.deposed_duties(live, at),
             waits: self.cells[at].waits.len(),
         }
     }
@@ -6921,7 +7001,11 @@ impl<'c> Fleet<'c> {
             let serves = live[neighbor.at]
                 .as_ref()
                 .is_some_and(|serving| serving.owner.authority_report().state == State::Serving);
-            let (now, then) = (self.duty_views(neighbor.at), neighbor.duty);
+            let (now, then) = (
+                self.duty_views_beside(neighbor.at, neighbor.holder),
+                neighbor.duty,
+            );
+            let (apart, before) = (now.deposed, then.deposed);
             let watched = Watched {
                 shard: cell.placement.shard,
                 requested: self.hosts_requests(neighbor.at) != neighbor.requests,
@@ -6936,6 +7020,14 @@ impl<'c> Fleet<'c> {
                     rounds: self.round - neighbor.round,
                     faulted,
                     splits,
+                    deposed: oracles::DeposedViews {
+                        tenures: neighbor.deposed,
+                        volume: apart.volume - before.volume,
+                        shard: apart.shard - before.shard,
+                        other: apart.other - before.other,
+                        writes: apart.writes - before.writes,
+                        moved: apart.moved - before.moved,
+                    },
                 },
                 waits: (!self.hosts.is_empty())
                     .then(|| oracles::Waits::of(&cell.judged_waits(neighbor.waits))),
@@ -7703,9 +7795,14 @@ fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePoli
 /// The capture policy of a tenure that opens at `now_us`: a time ceiling of `now_us` from a start of zero, due at
 /// the open, which places the first pass of a tenure that loaded a named checkpoint, and due again once the tenure
 /// has served as long as the run had run when it opened. A cold tenure's first pass is due at its open whatever the
-/// ceiling (`Duties::settle`), and the ceiling places its later passes. The volume's layout holds three checkpoint
-/// slots and a tenure writes each slot at most once, so the tenure's fourth start finds no free slot and makes its
-/// roll due.
+/// ceiling (`Duties::settle`), and the ceiling places its later passes. A cold tenure of the drawn cycles in a
+/// cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes [`standing_policy`] in its place
+/// ([`Fleet::duties_of`]). The volume's layout holds three checkpoint slots. A capture start that is refused for
+/// no free slot (`PossiblyNamed::free_slot`) makes the tenure's roll due. A plain run of [`Scenario::LostAlone`]
+/// ends on the replacement's first tenure; the case
+/// `a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm` brings that tenure to the
+/// refusal at its fourth start under three controls of its own: it owes a publication at each due ceiling, fails
+/// one metadata write of the fresh tenure and holds the scenario's script open until the roll.
 fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(now_us.saturating_mul(1_000).max(1), 0)
 }
@@ -7714,7 +7811,9 @@ fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
 const STANDING_CEILING_NS: u64 = 1 << 50;
 
 /// The capture policy of a tenure that opens at `now_us` over a checkpoint its load restored: a time ceiling of
-/// [`STANDING_CEILING_NS`] from its open, which exceeds every run's duration.
+/// [`STANDING_CEILING_NS`] from its open, which exceeds every run's duration. A cold tenure of the drawn cycles
+/// in a cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes it as well ([`Fleet::duties_of`]): its
+/// open makes its first pass due, and no later pass is due by time.
 fn standing_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(STANDING_CEILING_NS, now_us.saturating_mul(1_000))
 }
@@ -7813,19 +7912,43 @@ fn duties_acknowledged_each(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
+/// `DutyHosts` counts duty-store reads, writes and drops of ended pairs by key and by the host the store names.
+/// `Sent::writes` includes the drops.
+pub(crate) type DutyHosts =
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<(Host, Key), Sent>>>;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Sent {
+    reads: u64,
+    writes: u64,
+    drops: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Moves {
-    held: std::collections::BTreeMap<Key, (crate::storage::store::Version, u64)>,
+    held: std::collections::BTreeMap<(Option<Host>, Key), (crate::storage::store::Version, u64)>,
     batch: bool,
-    pending: Option<Key>,
+    pending: Option<(Option<Host>, Key)>,
 }
 
 impl Moves {
     pub(crate) fn count(&self, key: &Key) -> u64 {
-        self.held.get(key).map_or(0, |held| held.1)
+        let of_key = self.held.iter().filter(|((_, of), _)| of == key);
+        of_key.map(|(_, held)| held.1).sum()
     }
 
-    fn raise(&mut self, key: &Key, version: crate::storage::store::Version) -> bool {
+    /// `count_beside` returns the portion of the key's move count attributed to hosts other than `holder`.
+    fn count_beside(&self, key: &Key, holder: Option<Host>) -> u64 {
+        let beside = |host: &Option<Host>| host.is_some() && *host != holder;
+        let of_key = (self.held.iter()).filter(|((host, of), _)| of == key && beside(host));
+        of_key.map(|(_, held)| held.1).sum()
+    }
+
+    fn raise(
+        &mut self,
+        key: &(Option<Host>, Key),
+        version: crate::storage::store::Version,
+    ) -> bool {
         let above = (self.held.get(key)).is_none_or(|held| version > held.0);
         let held = self.held.entry(*key).or_insert((version, 0));
         held.0 = held.0.max(version);
@@ -7926,6 +8049,7 @@ pub(crate) const OTHER_NAMESPACE: crate::failover::records::Namespace =
 pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
+    pub(crate) hosts: DutyHosts,
     pub(crate) drops: DutyDrops,
     pub(crate) moves: DutyMoves,
     pub(crate) unknowns: DutyUnknowns,
@@ -7945,12 +8069,19 @@ impl Store for DutyCounted {
             return Err(crate::storage::store::Unavailable);
         }
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
+        if let Some(host) = self.host {
+            self.hosts
+                .borrow_mut()
+                .entry((host, *key))
+                .or_default()
+                .reads += 1;
+        }
         // An unavailable reply stands, and the aim waits for a read that returns a value.
         let read = Ok(self.inner.read(key)?);
         if let (Key::Volume(_), Ok(Some(item))) = (key, &read) {
             let mut moves = self.moves.borrow_mut();
-            if moves.raise(key, item.version) && moves.batch {
-                moves.pending = Some(*key);
+            if moves.raise(&(self.host, *key), item.version) && moves.batch {
+                moves.pending = Some((self.host, *key));
             }
         }
         let aimed = match (key, self.stale.aimed.get()) {
@@ -8010,6 +8141,13 @@ impl Store for DutyCounted {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.counts.borrow_mut().entry(*key).or_default().1 += 1;
+        if let Some(host) = self.host {
+            self.hosts
+                .borrow_mut()
+                .entry((host, *key))
+                .or_default()
+                .writes += 1;
+        }
         let conditioned = match write {
             Write::Create(_) => None,
             Write::Exact { expect, .. } => {
@@ -8024,6 +8162,13 @@ impl Store for DutyCounted {
         let drop = read.filter(|read| drops_ended_pairs(read, value));
         if drop.is_some() {
             self.drops.borrow_mut().entry(*key).or_default().0 += 1;
+            if let Some(host) = self.host {
+                self.hosts
+                    .borrow_mut()
+                    .entry((host, *key))
+                    .or_default()
+                    .drops += 1;
+            }
         }
         waves::end_before_transfer(&self.ends, &self.inner, key, write);
         if handoff_faults::dead(&self.fault, self.cell) {
@@ -8043,7 +8188,7 @@ impl Store for DutyCounted {
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
         if let (Key::Volume(_), Outcome::Committed(version)) = (key, outcome) {
-            self.moves.borrow_mut().raise(key, version);
+            self.moves.borrow_mut().raise(&(self.host, *key), version);
         }
         if let Some(read) = drop {
             // The store committed this drop inside this call when the key's versions grew and the last holds the
@@ -8067,6 +8212,10 @@ impl Store for DutyCounted {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -8134,6 +8283,10 @@ impl<S: Store> Store for HostOut<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

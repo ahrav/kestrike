@@ -6252,12 +6252,135 @@ fn a_kept_command_and_its_rerun() -> Vec<Episode> {
     script
 }
 
+/// The script of [`a_kept_command_and_its_rerun`] with its rerun in the round of the hold: the rerun fires where the
+/// cell holds H1's activation hold of s3, ahead of any report of H1 that carries it. So the retry's bump of the
+/// record's attempt stands in the round the first activation held in, and no report period stands between them.
+fn a_kept_command_and_its_rerun_at_the_hold() -> Vec<Episode> {
+    let mut script = Scenario::LostAlone.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
+        scope: Vec::new(),
+        action: Action::KeepCommand(hosts::FAULTED),
+        heal: None,
+    });
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| {
+            let mut held = fleet.cells[hosts::FAULTED].held.iter();
+            held.any(|(of, held)| *of == 1 && held.activation)
+        }),
+        scope: Vec::new(),
+        action: Action::Rerun(hosts::FAULTED),
+        heal: None,
+    });
+    script
+}
+
+/// The attempt named by the first witness that H0's agent addressed for s3 with H1 as the target's owner. H0's agent
+/// reads s3's record again at each commit a loop's actuation makes to it (`Fleet::reread_hosts`), and the commit
+/// that names H0 the shard's standby is the loop's last ahead of that witness. So the witness names the attempt the
+/// record held at that naming: the retry's where the retry's bump stands ahead of it, and the attempt the retry
+/// superseded where it stands behind.
+fn h0_s_first_witness_against_h1(report: &Report) -> Option<u32> {
+    let shard = hosts::FAULTED as u32 + 1;
+    let mut addressed = report.hosts.addressed_witnesses.iter();
+    let first = addressed
+        .find(|(_, from, of, target)| (*from, *of) == (H0, shard) && target.owner.get() == H1);
+    first.map(|(.., target)| target.attempts)
+}
+
+/// One period of H0's standby wait over s3: its refusal, the count of reservation commands it logged, the attempt
+/// of the target its consumed witness names, the owner and the attempt of the record its role read returned, and
+/// the owner and the attempt of the record its write of the shard record carried, with whether the store
+/// acknowledged it.
+type Period<'a> = (
+    Option<&'a str>,
+    usize,
+    u32,
+    Option<(u64, u32)>,
+    Option<(u64, u32, bool)>,
+);
+
+/// The rows of H0's standby periods over s3 that consumed a witness whose target names H1 owner, each as
+/// [`Period`]: the periods behind the loss flip, since H1 owns s3 from that flip alone.
+fn h0_s_periods_against_h1(report: &Report) -> Vec<Period<'_>> {
+    let shard = hosts::FAULTED as u32 + 1;
+    let rows = (report.hosts.takeovers.iter()).filter(|row| (row.host, row.shard) == (H0, shard));
+    rows.filter_map(|row| {
+        let took = row.consumed.as_ref()?;
+        let target = took.nomination.3;
+        let read = took
+            .read
+            .map(|record| (record.owner.get(), record.attempts));
+        let wrote = took.wrote;
+        let wrote = wrote.map(|(record, acked)| (record.owner.get(), record.attempts, acked));
+        let refused = row.refused.as_deref();
+        let period = (refused, row.commands.len(), target.attempts, read, wrote);
+        (target.owner.get() == H1).then_some(period)
+    })
+    .collect()
+}
+
+/// A retry whose bring-up of a replacement has started when its standby takes a witness for the retry's own attempt
+/// hands the replacement to that standby. H1's fresh activation of s3 holds at a kept command, and its retry starts
+/// in the round of the hold (`a_kept_command_and_its_rerun_at_the_hold`), so the retry's bump to `E = 2` stands in
+/// that round, ahead of the commit by which the loop names H0 the shard's standby and of the read H0 makes at it.
+/// H0's witnesses then name the retry's attempt. From the retry's `Starting` status H1 reads unhealthy, H0's
+/// detector declares it, and a period of H0's wait takes the shard over at `E = 3`. The retry's tenure at `E = 2`
+/// has started its bring-up by then, and that bring-up ends cut off (`BringUp::Fenced` or `BringUp::Deposed`)
+/// ahead of H0's: H1 never serves s3. The case reads no write of that bring-up's format. The hand-over is H0's own,
+/// by its detector and its witness: the loop's count of a host's unhealthy reports (`UNHEALTHY_REPORTS`) judges the
+/// host of a standby or of a census slot and takes no shard from its owner.
 #[test]
-fn a_first_format_that_outlasts_the_loop_s_unhealthy_bound_hands_the_replacement_to_its_standby() {
-    let report = scripted(&Config::lost_alone(1), a_kept_command_and_its_rerun());
+fn a_first_format_that_runs_past_its_standby_s_witness_hands_the_replacement_to_its_standby() {
+    let report = scripted(
+        &Config::lost_alone(1),
+        a_kept_command_and_its_rerun_at_the_hold(),
+    );
     assert_eq!(report.recon.restarts, 0);
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     let s3 = &report.shards[hosts::FAULTED];
+    assert_eq!(
+        h0_s_first_witness_against_h1(&report),
+        Some(2),
+        "the retry's bump stands ahead of the read H0 makes at its naming"
+    );
+    let periods = h0_s_periods_against_h1(&report);
+    let (acquired, stopped) = periods.split_last().expect("H0's periods over s3");
+    let retried = Some((H1, 2));
+    let (refused, commands, consumed, read, wrote) = *acquired;
+    assert_eq!(
+        (refused, consumed, read, wrote),
+        (None, 2, retried, Some((H0, 3, true))),
+        "the last period consumes a witness for the retry's attempt and its write of (H0, 3) commits: {periods:?}"
+    );
+    assert!(commands > 0, "the acquiring period fences: {periods:?}");
+    let waited = (Some("Stopped"), 0, 2, retried, None);
+    assert!(
+        !stopped.is_empty() && stopped.iter().all(|row| *row == waited),
+        "each period ahead of it consumes the same attempt and stops with no command and no write: {periods:?}"
+    );
+    // H1's retry started its bring-up of the replacement at `E = 2`, the tenure `(g, 4)`, and that bring-up was cut
+    // off unserved ahead of H0's tenure at `E = 3`, `(g, 6)`.
+    let replaced = last.generation.get();
+    let risen: Vec<(u64, u64, BringUp)> = (report.evidence.activations.iter())
+        .filter(|(of, tenure, ..)| *of == s3.placement.shard && tenure.g == replaced)
+        .map(|&(_, tenure, host, ended)| (tenure.a, host.get(), ended))
+        .collect();
+    let [cut, taken] = risen[..] else {
+        panic!("two bring-ups of the replacement: {risen:?}")
+    };
+    assert_eq!((cut.0, cut.1), (4, H1), "{risen:?}");
+    assert!(
+        matches!(cut.2, BringUp::Fenced | BringUp::Deposed),
+        "H1's bring-up at E = 2 ends cut off: {risen:?}"
+    );
+    assert_eq!(taken, (6, H0, BringUp::Served), "{risen:?}");
+    let served_by_h1 = (s3.recoveries.iter()).any(|served| served.host.get() == H1);
+    assert!(
+        !served_by_h1,
+        "H1's bring-up serves nothing: {:?}",
+        s3.recoveries
+    );
     let served = s3.recoveries.last().map(|served| served.host);
     assert_eq!(
         (last.owner.get(), last.attempts, served, report.credit()),
@@ -6335,8 +6458,19 @@ fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
 /// at least twice behind held ends; no start of H0, the shard's standby, stands behind a held end; and behind the
 /// replacement H1's fresh activation holds at a kept command. The next incarnation of each named held process starts
 /// under the arm, so the activation's retry serves s3 cold at `E = 2`, as the scripted rerun's does, and the lone
-/// loss earns its credit. Each start behind a `Held` end
-/// stands [`HELD_RERUN_ROUNDS`] rounds or more behind the round the held run ended: the queue holds the entry to
+/// loss earns its credit.
+///
+/// The arm's count here is `ARM_ROUNDS`, a report period and the count the arm's other cases state
+/// ([`HELD_RERUN_ROUNDS`]). By the runs of this script the loop names H0 standby of s3 at most one report period
+/// behind the loss flip: eight rounds behind it, or at the first tick at H1's next report where no report of H1
+/// falls inside those rounds. H0 reads the record at that naming. The retry starts `ARM_ROUNDS` behind the hold,
+/// so its bump to `E = 2` stands behind that read: H0's witnesses name `E = 1`, the attempt the retry superseded,
+/// and each period that reads one stops with no command, while H1's format runs and serves. What the case does
+/// not show: at the product's own ratio, eight rounds to a report period of ten, the retry's bump and the standby's
+/// read fall within one round of each other, and the phase of the replacement's report decides which host serves;
+/// both ends pass every rule.
+/// Each start behind a `Held` end
+/// stands `ARM_ROUNDS` rounds or more behind the round the held run ended: the queue holds the entry to
 /// that round, which is the earliest the host loop runs it. The host log's count of reruns reads those starts
 /// and the starts behind a `Refused` end together, less one, the activation's retry, which the activation's own
 /// turn runs outside the queue of refused processes. The case prints the shard's attempts beside the count and
@@ -6346,6 +6480,7 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
  {
     use super::supervised::Supervised;
     use crate::failover::report::Ended;
+    const ARM_ROUNDS: u64 = hosts::REPORT_ROUNDS + HELD_RERUN_ROUNDS;
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
@@ -6353,8 +6488,20 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
         action: Action::KeepCommand(hosts::FAULTED),
         heal: None,
     });
-    let ran = played_rerunning(&Config::lost_alone(1), script, Some(HELD_RERUN_ROUNDS));
+    let ran = played_rerunning(&Config::lost_alone(1), script, Some(ARM_ROUNDS));
     let report = ran.expect("a run inside the limits");
+    assert_eq!(
+        h0_s_first_witness_against_h1(&report),
+        Some(1),
+        "the read H0 makes at its naming stands ahead of the retry's bump"
+    );
+    let periods = h0_s_periods_against_h1(&report);
+    let stale = (Some("Stopped"), 0, 1, Some((H1, 2)), None);
+    assert!(
+        !periods.is_empty() && periods.iter().all(|row| *row == stale),
+        "each period consumes a witness for the superseded attempt against a read of the retry's, and stops with \
+         no command and no write: {periods:?}"
+    );
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
     assert_eq!(
@@ -6368,7 +6515,7 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     let behind = starts_behind_a_hold(s3);
-    let early = |&&(_, held, next): &&(u64, u64, u64)| next < held + HELD_RERUN_ROUNDS;
+    let early = |&&(_, held, next): &&(u64, u64, u64)| next < held + ARM_ROUNDS;
     assert_eq!(behind.iter().find(early), None, "{behind:?}");
     let hosts: BTreeSet<u64> = behind.iter().map(|&(host, ..)| host).collect();
     assert_eq!(hosts, BTreeSet::from([H1, H3]), "{behind:?}");
@@ -10348,7 +10495,7 @@ fn flipped_under_the_loss_fence_alone(report: &Report) {
         none,
         0,
         vec![H3, H1],
-        2 * settle + 3 * tick,
+        2 * settle + 4 * tick,
     );
     assert_eq!(lone_loss_fence_rows(report), alone, "{}", report.summary());
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
@@ -17970,7 +18117,6 @@ fn a_get_whose_owner_withdraws_behind_its_data_settles_at_the_drop_with_the_page
 #[test]
 fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls_past_its_bound() {
     use super::super::{Answer, Event};
-    use super::volumes::Device;
     use crate::net::fetch::Decider;
     const AT: usize = 1;
     const LOST: &str = "unanswered";
@@ -17978,29 +18124,30 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
     const SENT_US: u64 = ROUND_US;
     const DATA_US: u64 = 3 * ROUND_US;
     let config = Config::lost_alone(10);
-    let (filled_at_boot, beside) = (9, 10);
+    let (filled_at_boot, beside, seeded) = (9, 10, 6);
     type Arm = (
         &'static [(u8, u64)],
         Option<u8>,
-        [&'static [&'static str]; 2],
+        [&'static [&'static str]; 3],
         bool,
     );
-    let arms: [Arm; 7] = [
-        (&[], None, [&[HIT], &[HIT]], false),
-        (&[], Some(9), [&[], &[HIT]], true),
-        (&[(9, SENT_US)], None, [&[LOST, HIT], &[HIT]], false),
-        (&[(9, DATA_US)], None, [&[HIT], &[HIT]], false),
+    let arms: [Arm; 8] = [
+        (&[], None, [&[HIT], &[HIT], &[HIT]], false),
+        (&[], Some(9), [&[], &[HIT], &[HIT]], true),
+        (&[(6, 0)], None, [&[HIT], &[HIT], &[LOST]], false),
+        (&[(9, SENT_US)], None, [&[LOST, HIT], &[HIT], &[HIT]], false),
+        (&[(9, DATA_US)], None, [&[HIT], &[HIT], &[HIT]], false),
         (
             &[(9, 0); 3],
             None,
-            [&[LOST, LOST, LOST, HIT], &[HIT]],
+            [&[LOST, LOST, LOST, HIT], &[HIT], &[HIT]],
             false,
         ),
-        (&[(9, 0); 4], None, [&[LOST; 4], &[HIT]], true),
+        (&[(9, 0); 4], None, [&[LOST; 4], &[HIT], &[HIT]], true),
         (
             &[(9, 0), (10, 0), (9, 0), (10, 0)],
             None,
-            [&[LOST, LOST, HIT], &[LOST, LOST]],
+            [&[LOST, LOST, HIT], &[LOST, LOST], &[HIT]],
             true,
         ),
     ];
@@ -18020,7 +18167,7 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
                     .any(|of| of.answered() == Some((tenure, n)))
             };
             assert!(
-                read(6) && !read(filled_at_boot) && !read(beside),
+                read(seeded) && !read(filled_at_boot) && !read(beside),
                 "premise: the tenure read a seeded object and neither published one"
             );
             let frames = serving.owner.report().get_frames;
@@ -18043,7 +18190,7 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
             let events = fleet.cells[AT].world.events.len();
             fleet.sweep_waits = waits.to_vec();
             fleet.refuse_sweep = refused;
-            let failed = fleet.fail_volume(live, slots, AT, Device::Lost);
+            let ended = lose_volume_at(fleet, live, slots, AT);
             fleet.refuse_sweep = None;
             let world = &fleet.cells[AT].world;
             let joined = &world.events[events..];
@@ -18059,22 +18206,200 @@ fn a_sweep_before_a_volume_loss_sends_a_get_of_an_unread_object_again_and_stalls
                 });
                 kinds.collect()
             };
-            assert_eq!([of(filled_at_boot), of(beside)], rows, "{arm}");
-            let dropped = joined
-                .iter()
-                .any(|event| matches!(event, Event::VolumeLost));
-            assert_eq!(dropped, !stalls, "{arm}");
-            match (stalls, failed) {
-                (false, Ok(())) => world.damage_outside_reads(),
-                (true, Err(Stopped::Stalled(stall))) => {
-                    assert_eq!(stall.waited, "an answered GET ahead of the volume's loss");
-                }
-                (_, failed) => panic!("{arm}: {failed:?}"),
-            }
+            assert_eq!([filled_at_boot, beside, seeded].map(of), rows, "{arm}");
+            let stalled = Err("an answered GET ahead of the volume's loss");
+            assert_eq!(ended, if stalls { stalled } else { Ok(()) }, "{arm}");
             Ok(())
         });
         ran.unwrap_or_else(|stopped| panic!("{arm}: {stopped:?}"));
     }
+}
+
+fn lose_volume_at<'w>(
+    fleet: &mut Fleet<'_>,
+    live: &mut Live<'w>,
+    slots: &mut Slots<'w>,
+    at: usize,
+) -> Result<(), &'static str> {
+    use super::super::Event;
+    let failed = fleet.fail_volume(live, slots, at, super::volumes::Device::Lost);
+    let world = &fleet.cells[at].world;
+    let lost = |event: &Event| matches!(event, Event::VolumeLost);
+    let recorded = world.events.iter().any(lost);
+    match failed {
+        Ok(()) => {
+            assert!(recorded, "a volume lost with no row of its loss");
+            world.damage_outside_reads();
+            Ok(())
+        }
+        Err(Stopped::Stalled(stall)) => {
+            assert!(!recorded, "a stalled loss in the history");
+            assert_eq!(stall.shard, Some(fleet.cells[at].placement.shard.get()));
+            Err(stall.waited)
+        }
+        Err(stopped) => panic!("{stopped:?}"),
+    }
+}
+
+fn read_by(fleet: &Fleet<'_>, at: usize, tenure: Tenure) -> BTreeSet<u8> {
+    let answered = fleet.cells[at].world.events.iter();
+    let answered = answered.filter_map(super::super::Event::answered);
+    let own = answered.filter(|&(by, _)| by == tenure);
+    own.map(|(_, n)| n).collect()
+}
+
+fn listed(fleet: &Fleet<'_>, at: usize) -> BTreeSet<u8> {
+    let objects = fleet.cells[at].world.objects.iter();
+    objects.map(|object| object.n).collect()
+}
+
+#[test]
+fn a_tenure_that_leaves_during_the_sweep_loses_its_volume_only_where_it_read_every_object() {
+    use super::handoff_faults::HandoffFault;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    for (read, lost) in [(true, Ok(())), (false, Err(super::volumes::UNREAD_AT_LOSS))] {
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+            if read {
+                fleet.send(live, AT, fill, Purpose::Sweep);
+                fleet.drain(live)?;
+            }
+            let (all, before) = (listed(fleet, AT), read_by(fleet, AT, tenure));
+            let unread: Vec<u8> = all.difference(&before).copied().collect();
+            let left: &[u8] = if read { &[] } else { &[fill] };
+            assert_eq!(unread, left, "premise: what the tenure has not read");
+            let host = fleet.topology.members[fleet.cells[AT].holder].host;
+            let shard = fleet.cells[AT].placement.shard;
+            let mut hook = fleet.waves.fault.borrow_mut();
+            hook.armed = Some((HandoffFault::TargetDies, AT, shard, host, host));
+            hook.crashed = true;
+            drop(hook);
+            let ended = lose_volume_at(fleet, live, slots, AT);
+            assert!(
+                fleet.waves.fault.borrow().dropped,
+                "premise: a turn of the sweep dropped the tenure"
+            );
+            fleet.waves.fault.borrow_mut().armed = None;
+            assert_eq!(read_by(fleet, AT, tenure), before, "premise: no later read");
+            assert_eq!(ended, lost, "read ahead: {read}");
+            Ok(())
+        });
+        ran.unwrap_or_else(|stopped| panic!("read ahead: {read}: {stopped:?}"));
+    }
+}
+
+#[test]
+fn a_volume_loss_behind_a_restart_goes_on_only_where_the_tenure_ahead_read_every_object() {
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    for (read, lost) in [(true, Ok(())), (false, Err(super::volumes::UNREAD_AT_LOSS))] {
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let ahead = live[AT].as_ref().expect("the boot tenure").tenure;
+            if read {
+                fleet.send(live, AT, fill, Purpose::Sweep);
+                fleet.drain(live)?;
+            }
+            fleet.kill(live, AT)?;
+            fleet.run_hosts(live, slots)?;
+            let tenure = live[AT].as_ref().expect("the restart's tenure").tenure;
+            assert!(tenure > ahead, "premise: a later tenure serves");
+            let all = listed(fleet, AT);
+            assert_eq!(read_by(fleet, AT, ahead).contains(&fill), read);
+            let ended = lose_volume_at(fleet, live, slots, AT);
+            assert_eq!(
+                read_by(fleet, AT, tenure),
+                all,
+                "the sweep of the last tenure"
+            );
+            assert_eq!(ended, lost, "read ahead: {read}");
+            Ok(())
+        });
+        ran.unwrap_or_else(|stopped| panic!("read ahead: {read}: {stopped:?}"));
+    }
+}
+
+#[test]
+fn a_tenure_with_no_answered_read_is_asked_each_object_once_and_loses_its_volume() {
+    use super::super::{Answer, Event};
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    let ran = settled_fleet(&config, |fleet, live, slots| {
+        fleet.send(live, AT, fill, Purpose::Sweep);
+        fleet.drain(live)?;
+        let all = listed(fleet, AT);
+        let unanswered: Vec<(u8, u64)> = all.iter().map(|&n| (n, 0)).collect();
+        fleet.sweep_waits = unanswered.clone();
+        fleet.kill(live, AT)?;
+        fleet.run_hosts(live, slots)?;
+        assert_eq!(fleet.sweep_waits, [], "the restart's sweep took each wait");
+        let tenure = live[AT].as_ref().expect("the restart's tenure").tenure;
+        let none = BTreeSet::new();
+        assert_eq!(
+            read_by(fleet, AT, tenure),
+            none,
+            "premise: no answered read"
+        );
+        let events = fleet.cells[AT].world.events.len();
+        fleet.sweep_waits = unanswered;
+        assert_eq!(lose_volume_at(fleet, live, slots, AT), Ok(()));
+        let asked = fleet.cells[AT].world.events[events..].iter();
+        let mut asked: Vec<u8> = asked
+            .filter_map(|event| match event {
+                Event::Read {
+                    n,
+                    tenure: of,
+                    answer: Answer::Unanswered(_),
+                    ..
+                } if *of == tenure => Some(*n),
+                _ => None,
+            })
+            .collect();
+        asked.sort_unstable();
+        assert_eq!(asked, Vec::from_iter(all), "each listed object once");
+        assert_eq!(read_by(fleet, AT, tenure), none);
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
+#[test]
+fn a_sweep_takes_a_turn_ahead_of_asking_again_for_an_object_whose_get_the_client_refused() {
+    use super::super::{Answer, Event};
+    use crate::failover::route::{FrameKind, HighWater, HolderFrame};
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let fill = config.shape.objects + 1;
+    let ran = settled_fleet(&config, |fleet, live, slots| {
+        let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+        assert!(!read_by(fleet, AT, tenure).contains(&fill));
+        let world = &fleet.cells[AT].world;
+        let Some(HighWater::Bound(bound)) = world.routes.route(world.shard) else {
+            panic!("premise: the route binds the tenure");
+        };
+        let unbound = HolderFrame {
+            tenure: bound,
+            kind: FrameKind::Invalid,
+        };
+        let route = world.routes.observe(world.shard, unbound);
+        assert_eq!(route, Some(HighWater::Candidate(bound)));
+        let events = world.events.len();
+        fleet.unsessioned = Some((AT, fleet.round - fleet.host_start));
+        assert_eq!(lose_volume_at(fleet, live, slots, AT), Ok(()));
+        let reads = fleet.cells[AT].world.events[events..].iter();
+        let reads: Vec<(u8, bool)> = reads
+            .filter_map(|event| match event {
+                Event::Read { n, answer, .. } => Some((*n, matches!(answer, Answer::Hit(..)))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, [(fill, true)], "the client refused every other GET");
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
 }
 
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of
@@ -18680,13 +19005,13 @@ fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
     let at = 3;
     let shard = fleet.cells[at].placement.shard;
     fleet.round = fleet.host_start + 50;
+    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
     let episode = super::Episode {
         dropped: false,
-        before: vec![fleet.sample(at)],
+        before: vec![fleet.sample(&live, at)],
         due: Vec::new(),
     };
     fleet.round = fleet.host_start + 350;
-    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
     let served = [(shard, true)];
     let judged = |fleet: &mut Fleet, windows: Vec<Window>| {
         fleet.faults.windows = windows;

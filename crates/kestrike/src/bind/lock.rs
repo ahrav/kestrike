@@ -236,7 +236,7 @@ use kept_threads::{Kept, forget_payload};
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -527,7 +527,15 @@ pub struct OwnerLock {
     state_dir: PathBuf,
     named: PathBuf,
     kept: Vec<KeptStaging>,
+    lent: std::cell::OnceCell<NvmeBinding>,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
+}
+
+#[derive(Debug)]
+pub enum Unlent {
+    Mappings(MappingsError),
+    Mapped,
+    Twice,
 }
 
 /// If [`OwnerLock`] implements `Sync`, two `AmbiguousIfSync` implementations apply and the lookup becomes ambiguous.
@@ -634,6 +642,19 @@ impl OwnerLock {
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
         let named = std::path::absolute(state_dir)?;
         Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
+    }
+
+    /// `acquire_below` locks the directory at the last name of `state_dir` below the held `root`, as
+    /// [`acquire`](Self::acquire) does where `make` holds and as `acquire_unswept` does where it does not. It
+    /// follows no link at that name, and `state_dir` has to lead to the directory it locked.
+    pub(crate) fn acquire_below(
+        root: &HeldDirectory,
+        state_dir: &Path,
+        make: bool,
+    ) -> io::Result<Self> {
+        let named = std::path::absolute(state_dir)?;
+        let directory = super::owners_root::own_directory(root, state_dir)?;
+        Self::acquire_in(directory, state_dir, named, None, make)
     }
 
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
@@ -771,6 +792,7 @@ impl OwnerLock {
             state_dir: canonical,
             named,
             kept,
+            lent: std::cell::OnceCell::new(),
             _one_thread: std::marker::PhantomData,
         })
     }
@@ -954,7 +976,7 @@ impl OwnerLock {
         Ok(self)
     }
 
-    pub(crate) fn directory(&self) -> &HeldDirectory {
+    pub fn directory(&self) -> &HeldDirectory {
         &self.directory
     }
 
@@ -999,6 +1021,29 @@ impl OwnerLock {
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
         Mappings::ruled_in(&self.directory, &self.state_dir)
+    }
+
+    /// [`entered`](Self::entered) uses `entry` as a fallback NVMe mapping for this lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Mappings` if `mappings()` fails, `Mapped` if the file supplies an NVMe mapping, and
+    /// `Twice` if the lock already holds a lent entry.
+    pub fn lend_entry(&self, entry: NvmeBinding) -> Result<(), Unlent> {
+        let mappings = self.mappings().map_err(Unlent::Mappings)?;
+        if mappings.nvme.is_some() {
+            return Err(Unlent::Mapped);
+        }
+        self.lent.set(entry).map_err(|_| Unlent::Twice)
+    }
+
+    /// Returns [`mappings`](Self::mappings) with the lent entry as the NVMe mapping when the file holds none.
+    pub(crate) fn entered(&self) -> Result<Mappings, MappingsError> {
+        let mut mappings = self.mappings()?;
+        if mappings.nvme.is_none() {
+            mappings.nvme = self.lent.get().cloned();
+        }
+        Ok(mappings)
     }
 
     /// [`mappings`](Self::mappings) where `accept` admits the metadata of the file the read opened, so a rule of

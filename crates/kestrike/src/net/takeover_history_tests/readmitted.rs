@@ -130,7 +130,7 @@ impl Row {
 /// The rounds a tenure's duties turn behind its fills.
 const SETTLES: u64 = 600;
 
-const PASS: u64 = 33;
+const PASS: u64 = 32;
 
 /// The label of a refill of object `n` at `version`: no label another publication of the history carries.
 pub(super) fn relabelled(n: u8, version: u64) -> Label {
@@ -1073,7 +1073,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
     assert_eq!(
         (&shown.acts[2], shown.changed, moved(&name, &shown)),
         (
-            &"fill 10: Err(Publish(History))".to_string(),
+            &"fill 10: Err(Publish(History(Room)))".to_string(),
             (0, 1, 3),
             (Vec::new(), Vec::new())
         ),
@@ -1106,7 +1106,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
         ),
         (
             &"fill 10: Ok(())".to_string(),
-            &"fill 11: Err(Publish(History))".to_string(),
+            &"fill 11: Err(Publish(History(Room)))".to_string(),
             (0, 2, 3),
             (Vec::new(), Vec::new())
         ),
@@ -1371,6 +1371,7 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
     changes_no_unit_beside_the_registration(captured(&[Act::Stage]));
     let row = Row {
         fills: &[6, 7],
+        settles: SETTLES - PASS / 2,
         ..captured(&[Act::Stage])
     };
     let (name, shown) = seen(row);
@@ -1392,7 +1393,7 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
     );
     changes_no_unit_beside_the_registration(row);
     let earlier = Row {
-        settles: SETTLES - PASS,
+        settles: row.settles - PASS,
         ..row
     };
     let (name, shown) = seen(earlier);

@@ -813,10 +813,21 @@ fn most_outstanding(control: &SimControl, from: usize) -> usize {
 }
 
 #[test]
-fn as_many_survey_reads_are_outstanding_at_once_as_the_metadata_share_holds_and_each_marks_its_own_units()
+fn as_many_survey_reads_are_outstanding_at_once_as_the_read_and_metadata_shares_and_the_maintenance_buffers_hold_and_each_marks_its_own_units()
  {
-    for (metadata_commands, buffers, at_once) in [(1, 1, 1), (1, 2, 1), (2, 2, 2), (3, 3, 3)] {
-        let case = format!("a share of {metadata_commands} and {buffers} maintenance buffers");
+    let rows = [
+        (1, 1, 1),
+        (1, 2, 2),
+        (1, 3, 3),
+        (1, 4, 3),
+        (2, 2, 2),
+        (3, 3, 3),
+        (3, 6, 5),
+    ];
+    for (metadata_commands, buffers, at_once) in rows {
+        let case = format!(
+            "two read commands, a share of {metadata_commands} and {buffers} maintenance buffers"
+        );
         let store = used_media(1 << 22);
         let (storage, arena) = (
             storage_with(SMALL, metadata_commands),
@@ -1233,4 +1244,6 @@ fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_l
     assert_eq!(loaded_behind_a_held_clear(0, true), dropped);
 }
 
+mod clear_depth;
+mod survey_depth;
 mod survey_misread;

@@ -57,6 +57,8 @@ pub enum Outcome {
     Contained = 13,
 }
 
+const PIECE: u64 = 8;
+
 /// What an operation asks of the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -69,7 +71,7 @@ pub enum Request {
         body_len: u32,
         ttl_ms: u32,
     },
-    /// The removal of the key's object at the owner, whatever version it holds, with `low..=high` as the versions the owner's coverage then holds. The owner ends every version of the key, and while its coverage holds the entry it refuses a fill of the key at a version inside the interval and one at version 0, which it judges by the key alone.
+    /// The removal of the key's object, and the end of its fill in flight, each unless its version is nonzero, above `high` and still admitted by the owner's coverage with this interval in it. The owner leaves an object or a fill at a nonzero version above `high` that its coverage still admits, and while its coverage holds the entry it refuses a fill of the key at a version inside the interval and one at version 0, which it judges by the key alone.
     Invalidate { low: u64, high: u64 },
 }
 
@@ -150,7 +152,7 @@ impl Limits {
     }
 }
 
-/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's and 4 the containment's, which a caller around the driver answers and the driver's own submit never does.
+/// Why a submit was refused, and the cause of a refused rekey, which reads `Busy` by its own rule, for a live request or for another rekey's place, as `Rekeyed` states. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's and 4 the containment's, which a caller around the driver answers and the driver's own submit never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Refusal {
@@ -310,11 +312,12 @@ enum Engine {
         manifest: Option<Manifest>,
         filled: usize,
     },
-    /// An upload, with its first `supplied` fragments in source slots, and whether the operation's last step left its next fragment waiting for a source slot.
+    /// `supplied` counts the upload's leading fragments copied into source slots. `starved` records whether the last step had to wait for a source slot for the next fragment. `copying` requests an immediate turn when the last step copied `PIECE` fragments and more remain.
     Put {
         id: RequestId,
         supplied: u32,
         starved: bool,
+        copying: bool,
     },
     /// A sent INVALIDATE: the request field the engine's call returned, the identity of the offer the transport took, and the epoch of the session that sent it. The request field never repeats within the engine's `u64` count of invalidate calls, retries included.
     Invalidate { request: u64, epoch: u64 },
@@ -416,6 +419,12 @@ impl Operation {
         self.buffer.is_some()
     }
 
+    /// Whether the operation's terminal stands, written and taken by no call, for a case's premise.
+    #[cfg(test)]
+    pub(super) fn ended(&self) -> bool {
+        self.terminal.is_some()
+    }
+
     /// Whether the operation still waits for the engine to admit it.
     pub(super) fn waiting(&self) -> bool {
         self.pending() && self.admission.is_none()
@@ -478,7 +487,7 @@ impl Operation {
     pub(super) fn rooms(&self) -> &'static [Room] {
         match self.request {
             Request::Get => &[Room::Receive, Room::Request],
-            Request::Put { .. } => &[Room::Request],
+            Request::Put { .. } => &[Room::Request, Room::Upload],
             Request::Invalidate { .. } => &[],
         }
     }
@@ -516,10 +525,13 @@ impl Operation {
         !self.pending() && self.terminal.is_none() && matches!(self.engine, Engine::Idle)
     }
 
-    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its ended engine request waits to retire. An invalidate no engine call has sent asks for no turn of its own here: the turn that offered it and found it unsent asks for one, and one that waits behind a pending invalidate of its key and interval is offered in the turn that ends that one or that finds the slot's route moved from that one's endpoint.
+    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its ended engine request waits to retire. An invalidate no engine call has sent asks for no turn of its own here: the turn that offered it and found it unsent asks for one, one that a turn held back behind a refused send of its endpoint is offered in the turn the refused one's offer named or in an earlier one, and one that waits behind a pending invalidate of its key and interval is offered in the turn that ends that one or that finds the slot's route moved from that one's endpoint.
     pub(super) fn wake_us(&self, now_us: u64) -> Option<u64> {
         if !self.pending() {
             return (!matches!(self.engine, Engine::Idle)).then_some(now_us);
+        }
+        if matches!(self.engine, Engine::Put { copying: true, .. }) {
+            return Some(now_us);
         }
         Some(self.deadline_us)
     }
@@ -570,6 +582,13 @@ impl Operation {
         self.pending() && matches!(self.engine, Engine::Put { starved: true, .. })
     }
 
+    #[cold]
+    pub(super) fn supply_ahead<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+        if self.starved() && !self.cancelled {
+            let _ = self.progress(client);
+        }
+    }
+
     /// Whether `invalidated` acknowledges this pending invalidate: it names the request field the engine's call returned, with the key and the interval that call sent, and its record carries the epoch of the session that sent the INVALIDATE.
     pub(super) fn acknowledged_by(&self, invalidated: &Invalidated) -> bool {
         let Request::Invalidate { low, high } = self.request else {
@@ -593,6 +612,33 @@ impl Operation {
         let held = !matches!(self.engine, Engine::Idle);
         let admission = self.admitted_under(turn.generation)?;
         (self.pending() && held && admission.accepted == turn.accepted).then_some(admission.now_us)
+    }
+
+    pub(super) fn rests(&self, unheard: Option<u64>) -> Option<u64> {
+        let rests = unheard.is_none() && self.pending() && self.get().is_some();
+        rests.then_some(self.deadline_us)
+    }
+
+    pub(super) fn put_rests(&self, unheard: Option<u64>) -> Option<(RequestId, u64)> {
+        let Engine::Put {
+            id,
+            starved: false,
+            copying: false,
+            ..
+        } = self.engine
+        else {
+            return None;
+        };
+        let rests = unheard.is_none() && self.pending() && !self.cancelled;
+        rests.then_some((id, self.deadline_us))
+    }
+
+    #[cfg(test)]
+    pub(super) fn put(&self) -> Option<(RequestId, u32)> {
+        match self.engine {
+            Engine::Put { id, supplied, .. } => Some((id, supplied)),
+            _ => None,
+        }
     }
 
     /// Ends a pending invalidate `Acknowledged` at `now_us`.
@@ -752,33 +798,37 @@ impl Operation {
         replied
     }
 
-    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer, and one the engine completed whose fragments came under a manifest that names allocation zero ends `Failed` with the integrity status; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
+    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
     fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
+        #[cfg(test)]
+        let endpoint = self.endpoint;
         match &mut self.engine {
             Engine::Idle => None,
             Engine::Get { id, manifest, .. } => {
-                // One copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
+                // Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
                 while let Some(lease) = client.take(*id) {
                     *manifest = Some(lease.manifest());
+                    #[cfg(test)]
+                    super::note_exposed(buffer, endpoint, lease.bytes());
                     #[cfg(test)]
                     if planted(Plant::ZeroAllocation)
                         && let Some(manifest) = manifest
                     {
                         manifest.allocation = 0;
                     }
-                    let at = lease.offset() as usize;
                     #[cfg(test)]
                     if planted(Plant::LastFragmentDropped)
                         && lease.index() + 1 == lease.manifest().count()
                     {
+                        let at = lease.offset() as usize;
                         buffer[at..at + lease.bytes().len()].fill(0);
                         continue;
                     }
-                    // The engine refuses a manifest above the get's caps, and a get's buffer holds both caps, so every fragment lies inside it.
-                    if !lease.copied() {
-                        buffer[at..at + lease.bytes().len()].copy_from_slice(lease.bytes());
-                    }
+                    assert!(
+                        lease.copied(),
+                        "a fragment of a pending get is in its buffer"
+                    );
                 }
                 let decided = client.terminal(*id)?;
                 let (outcome, status) = match decided.outcome {
@@ -812,9 +862,10 @@ impl Operation {
                 id,
                 supplied,
                 starved,
+                copying,
             } => {
                 // The wait is the step's own: one an earlier step found says nothing of this one.
-                *starved = false;
+                (*starved, *copying) = (false, false);
                 if let Some(outcome) = client.put_outcome(*id) {
                     return Some(match outcome {
                         UploadOutcome::Published => Ending::replied(Outcome::Published),
@@ -835,15 +886,15 @@ impl Operation {
                 else {
                     return None;
                 };
-                // The engine refuses the lengths until the owner's authority arrived and once the put is cancelled, and takes the same lengths again in every later turn.
                 if (client.prepare(*id, metadata_len, body_len, ttl_ms)).is_err() {
                     return None;
                 }
                 let total = u64::from(metadata_len) + u64::from(body_len);
                 let first = client.put_first(*id)?;
                 let count = FragmentGeometry::cut_fragments(first, total);
-                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and a later turn offers it again. THE REFUSAL'S KIND IS KEPT: where it is `Slots` or `Prefix`, the turn that made this step names the next one within the interval of this endpoint's client, since the device's return of a slot brings no datagram.
-                while u64::from(*supplied) < count {
+                // One copy a fragment, into a source slot. The engine takes a copy into a free source slot behind the owner's READY, or ahead of it for a fragment sent ahead; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and a later turn offers it again. THE REFUSAL'S KIND IS KEPT: where it is `Slots` or `Prefix`, the turn that made this step names the next one within the interval of this endpoint's client, since the device's return of a slot brings no datagram.
+                let end = count.min(u64::from(*supplied) + PIECE);
+                while u64::from(*supplied) < end {
                     let range = FragmentGeometry::cut_fragment(first, *supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];
                     if let Err(refused) = client.supply(*id, *supplied, bytes) {
@@ -853,6 +904,7 @@ impl Operation {
                     }
                     *supplied += 1;
                 }
+                *copying = u64::from(*supplied) == end && end < count;
                 None
             }
             Engine::Invalidate { .. } => None,
@@ -950,6 +1002,26 @@ impl Operation {
         shown
     }
 
+    fn state_lengths<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+        let (
+            Engine::Put { id, .. },
+            Request::Put {
+                metadata_len,
+                body_len,
+                ttl_ms,
+                ..
+            },
+        ) = (&self.engine, self.request)
+        else {
+            return;
+        };
+        let prepared = client.prepare(*id, metadata_len, body_len, ttl_ms);
+        let total = u64::from(metadata_len) + u64::from(body_len);
+        if prepared.is_ok() && FragmentGeometry::fragments(total) == 1 {
+            let _ = self.progress(client);
+        }
+    }
+
     /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission, and an invalidate the epoch of the session that sent its INVALIDATE beside its request field; the engine's pressure leaves it waiting at this endpoint, a get or a put with the room it was refused for and an invalidate as unsent; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown. An invalidate whose client has spent its request numbers is refused alike, with nothing sent, and is left for the router to stand at a later endpoint or to end; that refusal carries nothing for the policy.
     ///
     /// A GET COUNTS ONCE A CAUSE: a get the engine refuses adds one to `counted` under the refusal's cause where no engine refused this get for that cause before, at this endpoint or at another, and nothing where one did. One get can count under more than one cause, and an offer that is not made counts nothing.
@@ -1015,8 +1087,15 @@ impl Operation {
                     id,
                     supplied: 0,
                     starved: false,
+                    copying: false,
                 })
-                .map_err(|cause| refused(cause, Offered::Waits(Room::Request))),
+                .map_err(|cause| {
+                    let room = match client.has_upload_share() {
+                        true => Room::Upload,
+                        false => Room::Request,
+                    };
+                    refused(cause, Offered::Waits(room))
+                }),
             // An invalidate takes no request slot and reserves no receive box, so its wait names no room: the engine left its INVALIDATE unsent.
             Request::Invalidate { low, high } => client
                 .invalidate_under(self.key, low, high)
@@ -1030,6 +1109,7 @@ impl Operation {
             Ok(engine) => {
                 self.engine = engine;
                 self.admission = Some(turn);
+                self.state_lengths(client);
                 Offered::Admitted
             }
             Err(refused) => refused,

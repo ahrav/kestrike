@@ -27,13 +27,21 @@
 //! prints on its standard error, ahead of an exit with status 0, that the
 //! kernel flagged a listing as interrupted, that a dump ended early and
 //! that a reply reached it cut short, and a listing beside any text there
-//! may lack an entry. The kernel flags no listing of routes or of rules,
-//! so a read of one is a settled listing run
+//! may lack an entry. The kernel flags no listing of routes, of rules or
+//! of proxy neighbor entries, so a read of one is a settled listing run
 //! ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)),
-//! which runs the program again until two runs in a row agree and hold
-//! each line or element of the runs before them. A tool past either bound is killed, then awaited for
+//! which runs the program again until two runs that count, with no run
+//! that counts between them, agree and hold
+//! each line or element of the runs before them; every run counts but one
+//! that a census of its caller's moved across. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
-//! the deadline plus that bound. The refusal is a [`Stopped`] that records
+//! the deadline plus that bound and the time of what the runner does
+//! behind either in calls that do not block: behind the deadline, the
+//! capture's last pass over the tool's output pipes, which takes each
+//! stream's byte bound at the most, and, where that pass left every pipe
+//! closed, two waits for the exit at the most, the first of the run's wait
+//! for the exit and the one behind that wait's reading of the clock;
+//! behind the cleanup bound, one more wait. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
 //!
 //! The runner treats the PID file descriptor it opened for the tool's PID
@@ -69,6 +77,22 @@
 //! through that descriptor, and signals by PID where that wait finds the
 //! descriptor's process running.
 //!
+//! The capture of a tool's output ends for the deadline only behind one
+//! last pass over the two output pipes, made behind a reading of the clock
+//! that found the deadline reached: the runner's thread can be held
+//! between a turn's drains and that reading until the deadline has passed,
+//! and a tool whose last bytes and whose streams' ends stand unread in the
+//! pipes can have ended inside its bound. The pass makes no `poll`, whose
+//! timeout is a millisecond at the least, and writes no input, so no tool
+//! is given the end of its input just ahead of its kill. It reads both
+//! open output pipes in turns until a turn takes no byte from either, or
+//! to a stream's byte bound, and what it finds is honored as at every other
+//! turn: a failed read of standard output ends the run with its error, a
+//! failed read of standard error closes that stream, and a stream past its
+//! byte bound stops the run for that bound. Where every pipe is then
+//! closed, the run goes on to its wait for the exit; where one is open,
+//! the input's among them, the tool is stopped for the deadline.
+//!
 //! The run's wait for a tool's exit and the stop's wait for its reap each
 //! sleep in `poll(2)` on the confirmed descriptor, which the kernel reports
 //! readable once the tool has exited, so each ends at the exit or at its
@@ -93,7 +117,9 @@
 //! listing run writes nothing on the host, and its caller may hold a lock
 //! that others wait for. The capture of an ENI's
 //! network state finishes each program it has fed and leaves no fed
-//! program to that drop; a capture that refuses ahead of its feed leaves
+//! program to that drop but one, the first run of its IPv6 program where
+//! the route census's reading at that run's feed failed: the finish
+//! returns the reading's error and drops the fed run. A capture that refuses ahead of its feed leaves
 //! each of its listing runs to theirs. Behind a failed
 //! read of standard output, a failed `poll` or `fcntl` of the capture and
 //! an error of the wait for the exit, the run awaits the tool it killed in `poll` on
@@ -440,7 +466,9 @@ impl Running {
     /// This tool with its run reaching its total deadline at `deadline`,
     /// where that instant lies ahead of the one its spawn gave it; every
     /// other bound stays. For a run that repeats a listing run and shares
-    /// the first run's deadline for its input, output and exit waits
+    /// the first run's deadline for its input, output and exit waits, and
+    /// for each process of a settled listing run of a program that takes
+    /// one command a process, which share the settled run's
     /// ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)).
     pub(crate) fn ending_by(mut self, deadline: Instant) -> Self {
         self.deadline = self.deadline.min(deadline);
@@ -508,8 +536,10 @@ impl Running {
     /// the input
     /// [`feed`](Self::feed) left unwritten, closing standard input once it
     /// is written, while it captures both output streams, then waits for
-    /// the exit. A tool never fed reads an empty input. A run past a bound
-    /// ends in the stop's kill and bounded reap, which gives up the
+    /// the exit. A tool never fed reads an empty input. A run past an
+    /// output bound, and a run past its deadline whose tool the last look
+    /// behind the deadline does not find ended with its pipes closed, ends
+    /// in the stop's kill and bounded reap, which gives up the
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
     /// was observed. A run that fails with its tool unsettled, on a
     /// `poll` or `fcntl` error of its capture, on a failed read of
@@ -529,17 +559,25 @@ impl Running {
     /// child it started holds an output pipe open runs to the deadline.
     ///
     /// A nonzero exit takes precedence over an error writing the input,
-    /// and so does a listing run's failure on its standard error.
+    /// and so does the failure of a listing run with status 0 on its
+    /// standard error. A listing run with a nonzero exit is the exception
+    /// to the first: a caller may read its standard error as the run's
+    /// answer to its whole input, so a failed read of that stream and an
+    /// input left short come ahead of the text.
     ///
     /// # Errors
     ///
-    /// `Other` with the captured standard error for a nonzero exit, the
+    /// `Other` with the captured standard error for a nonzero exit, which
+    /// for a [listing](Self::listing) run is that stream read to its end
+    /// behind an input written whole; the
     /// error of a write that left the input short, `TimedOut` with a
     /// [`Stopped`] at the deadline, `FileTooLarge` with a [`Stopped`] for
     /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, output
-    /// read, wait or signal error. For a [listing](Self::listing) run that
-    /// ends with status 0, the error of a failed read of its standard
-    /// error, `InvalidData` with the first [`SHOWN`] bytes of its standard
+    /// read, wait or signal error. For a [listing](Self::listing) run, the
+    /// error of a failed read of its standard error, whatever its exit,
+    /// and for one that ends with a nonzero exit the error of a write that
+    /// left its input short, ahead of that `Other`. For one that
+    /// ends with status 0, `InvalidData` with the first [`SHOWN`] bytes of its standard
     /// error where it captured any byte there, and `InvalidData` where
     /// its standard output is no valid UTF-8. Every other run returns such
     /// an output with the replacement character in the place of each byte
@@ -575,6 +613,13 @@ impl Running {
             return Err(self.stop(Bound::Deadline));
         };
         if !status.success() {
+            if self.listing {
+                // A caller may take this text for the run's answer to its whole input.
+                if let Some(error) = unread {
+                    return Err(error);
+                }
+                self.input.written()?;
+            }
             return Err(io::Error::other(
                 String::from_utf8_lossy(&stderr).into_owned(),
             ));
@@ -969,14 +1014,25 @@ struct Captured {
 }
 
 /// Writes the unsent part of `input` to `child` and drains both its output
-/// streams until every pipe closes, by `deadline`, standard output within
-/// `limit` bytes and standard error within its bound in [`LIMITS`], and
-/// returns what it took of the two streams. The write's outcome
-/// shows in [`Input::written`].
+/// streams until every pipe closes, standard output within `limit` bytes
+/// and standard error within its bound in [`LIMITS`], and returns what it
+/// took of the two streams. The write's outcome shows in
+/// [`Input::written`]. Where a reading of the clock finds `deadline`
+/// reached, the capture makes one last pass over the two output pipes,
+/// with no `poll` and no write of input: it reads both open output pipes
+/// in turns until a turn takes no byte from either, or to a stream's byte
+/// bound, and a read of that
+/// pass ends the capture as a read of any other turn does. Where every
+/// pipe is then closed, the capture returns what it took. This thread can
+/// be held between a turn's drains and that reading until the deadline has
+/// passed, and a tool whose last bytes and whose streams' ends stand
+/// unread in the pipes can have ended inside its bound.
 ///
 /// # Errors
 ///
-/// `Stopped(Deadline)` at `deadline`, `Stopped(Stdout)` or
+/// `Stopped(Deadline)` where the last pass, behind a reading of the clock
+/// that found `deadline` reached, left a pipe open, the input's among
+/// them, `Stopped(Stdout)` or
 /// `Stopped(Stderr)` for a stream past its bound, `Failed` with the
 /// `fcntl` or `poll` error, and `Unread` with the error of a failed read of
 /// standard output.
@@ -990,10 +1046,29 @@ fn capture(
     let mut stdout = Pipe::new(child.stdout.take()).map_err(failed)?;
     let mut stderr = Pipe::new(child.stderr.take()).map_err(failed)?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    // Whether the last pass stands behind a reading that found the deadline reached.
+    let mut passed = false;
     while input.pipe.is_some() || stdout.pipe.is_some() || stderr.pipe.is_some() {
+        if passed {
+            return Err(Capture::Stopped(Bound::Deadline));
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Capture::Stopped(Bound::Deadline));
+            // The drains ahead of this reading can stand ahead of the deadline, and the tool's last
+            // bytes and the end of each stream between the two: one last pass reads each open output
+            // pipe, with no `poll`, which would wait, and repeats while a repeat took a byte, since
+            // a stream's end shows only in a read of its own. It writes no input. The loop's head
+            // returns what the pass left: what the capture took, or the stop for a pipe still open.
+            loop {
+                let taken = out.len() + err.len();
+                drain(true, &mut stdout, &mut out, limit, Bound::Stdout)?;
+                drain(true, &mut stderr, &mut err, LIMITS.stderr, Bound::Stderr)?;
+                if out.len() + err.len() == taken {
+                    break;
+                }
+            }
+            passed = true;
+            continue;
         }
         let ready = poll(
             [
@@ -1028,7 +1103,8 @@ fn capture(
 /// standard-error pipe at a read error as well, which it keeps in
 /// [`Pipe::unread`]: the run's answer rests on the tool's exit and its
 /// standard output, and standard error is the text of a failure, and what
-/// judges a listing run beside its exit.
+/// judges a listing run beside its exit, which [`Running::run`] answers
+/// with that read's error.
 ///
 /// # Errors
 ///
@@ -1075,8 +1151,9 @@ fn drain<T: Read>(
     Ok(())
 }
 
-/// Whether `error` means the call would block or was interrupted, so the
-/// next poll retries it.
+/// Whether `error` means the call would block or was interrupted. A turn
+/// of the capture retries it behind its next `poll`; the capture's last
+/// pass, which makes no `poll`, takes it as nothing read.
 fn blocked(error: &io::Error) -> bool {
     matches!(
         error.kind(),

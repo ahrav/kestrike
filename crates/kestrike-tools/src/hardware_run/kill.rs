@@ -27,7 +27,12 @@ impl<C: Clocks> Lane<'_, C> {
     /// After SIGKILL the marker
     /// stays; `kill` appends the `killed` event, waits `case.grace` for the leader and its group to
     /// end, relays the case's last observations, and hands a group that still stands to
-    /// [`Lane::leave_killed`].
+    /// [`Lane::leave_killed`]. Where that recheck found the leader ended beside a living member,
+    /// the lane still kills the group, and what it stores of the kill, the `killed` event's
+    /// fields and the object of a kill it could not record alike, holds the leader's status as
+    /// `ended`: the leader had not ended by this kill. A leader that ran at that read leaves no
+    /// such member. A lane with no observer log stores a null of a kill that found the leader
+    /// running and, of one that found it ended, an object that holds `ended` alone.
     pub(super) fn kill(
         &mut self,
         case: &Case,
@@ -105,26 +110,43 @@ impl<C: Clocks> Lane<'_, C> {
         // An unreaped leader keeps its group ID valid, so `killpg` succeeds after every member has
         // ended. The liveness check reserves SIGKILL and the `killed` event for groups with a live
         // member at the check.
-        if let Some(ended) = status(pid)?
-            && !alive(self)?
-        {
+        let ended = status(pid)?;
+        if ended.is_some() && !alive(self)? {
             unmark_sentinel(&self.directory, &name);
-            return Ok(Sent::Status(Some(ended)));
+            return Ok(Sent::Status(ended));
         }
         send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
         let delivered = Delivered::new();
         let mut signals = Record::new(&delivered);
         let mut fields = Object::new();
         fields.insert("case", Value::String(case.id.clone()));
+        // A leader that had ended at that read did not end by this kill: what the lane stores
+        // of the kill holds the leader's status then.
+        let ended = ended.map(|status| super::case::integer(i64::from(status)));
+        if let Some(ended) = &ended {
+            fields.insert("ended", ended.clone());
+        }
         match self
             .observer
             .append(&mut self.clocks, &mut signals, "killed", fields)
         {
-            Ok(event) => entry.insert("killed", event.map_or(Value::Null, Value::Object)),
+            Ok(Some(event)) => entry.insert("killed", Value::Object(event)),
+            Ok(None) => {
+                // No observer log: a null, or the status of a leader that this kill did not end.
+                let stored = ended.map(|ended| {
+                    let mut stored = Object::new();
+                    stored.insert("ended", ended);
+                    Value::Object(stored)
+                });
+                entry.insert("killed", stored.unwrap_or(Value::Null));
+            }
             Err(error) if failure(&error) => {
                 let shown = error.to_string();
                 let mut unrecorded = Object::new();
                 unrecorded.insert("unrecorded", Value::String(Text::from(shown.as_str())));
+                if let Some(ended) = ended {
+                    unrecorded.insert("ended", ended);
+                }
                 entry.insert("killed", Value::Object(unrecorded));
                 self.fail(text!(&case.id, " could not record its kill: ", shown));
             }

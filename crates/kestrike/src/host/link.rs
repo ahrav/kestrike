@@ -48,23 +48,25 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
+use super::gone::Gone;
 use crate::failover::detect::host::Revalidated;
-use crate::failover::records::{Host, VOLUME, VolumeId};
+use crate::failover::records::{Execution, Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_LEN, Ended, Phase, ReportError,
-    VolumeEntry, tables,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_15, ENTRY_16, ENTRY_LEN, Ended, Phase,
+    ReportError, Tables, VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 14;
-const _: () = assert!(crate::failover::report::SCHEMA == 13 && ENTRY_LEN == 611 && VERSION == 14);
+pub const VERSION: u16 = 17;
+const _: () = assert!(crate::failover::report::SCHEMA == 16 && ENTRY_LEN == 725 && VERSION == 17);
 pub const REQUEST_MAX: usize = 128;
+pub const UNSTARTED: u32 = 3;
 pub const INBOX: usize = 8;
 
 const HEADER: usize = 3;
@@ -78,10 +80,12 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 14);
+pub const READS: (u16, u16) = (10, 17);
 pub const STATUS_MOST: usize = status_len(READS.1);
 
-type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
+/// Reads a status's entry under the label tables of the report schema that the status's version carries.
+type EntryDecoder =
+    fn(&mut In<'_>, bool, &'static Tables) -> Result<Option<VolumeEntry>, LinkError>;
 
 const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
     match version {
@@ -90,6 +94,9 @@ const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
         12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
         13 => Some((ENTRY_12, 12, entry::<ENTRY_12>, true)),
         14 => Some((ENTRY_13, 13, entry::<ENTRY_13>, true)),
+        15 => Some((ENTRY_13, 14, entry::<ENTRY_13>, true)),
+        16 => Some((ENTRY_15, 15, entry::<ENTRY_15>, true)),
+        17 => Some((ENTRY_16, 16, entry::<ENTRY_16>, true)),
         _ => None,
     }
 }
@@ -235,6 +242,10 @@ impl Incarnation {
 
     pub const fn get(self) -> u64 {
         self.0.get()
+    }
+
+    pub const fn execution(self) -> Execution {
+        Execution::new(self.0.get().to_be_bytes())
     }
 
     /// The incarnation the starter assigns to the next run of a volume whose last run it assigned `last`, at `now`
@@ -676,7 +687,7 @@ fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
     let sampled_us = body.optional(presence & SAMPLED != 0)?;
-    let entry = entry(body, presence & ENTRY != 0)?;
+    let entry = entry(body, presence & ENTRY != 0, held)?;
     let other_version_frames = match counts_frames {
         true => body.u64(),
         false => 0,
@@ -704,11 +715,12 @@ fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
 fn entry<const N: usize>(
     body: &mut In<'_>,
     present: bool,
+    held: &'static Tables,
 ) -> Result<Option<VolumeEntry>, LinkError> {
     let bytes: [u8; N] = body.take();
     match present {
         true => {
-            let entry = VolumeEntry::decode_as(&bytes).map_err(LinkError::Entry)?;
+            let entry = VolumeEntry::decode_in(&bytes, held).map_err(LinkError::Entry)?;
             match entry.ended_exit {
                 None => Ok(Some(entry)),
                 Some(_) => Err(LinkError::Field),
@@ -746,6 +758,8 @@ struct Slots {
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
     other_version: AtomicU64,
+    gone: Mutex<Option<Gone>>,
+    unsent: AtomicU32,
 }
 
 impl StatusCell {
@@ -784,6 +798,33 @@ impl StatusCell {
     /// Each take returns the other-version frame count accumulated since the previous take.
     pub fn take_other_version(&self) -> u64 {
         self.0.other_version.swap(0, Ordering::Relaxed)
+    }
+
+    pub fn leave(&self, gone: Option<Gone>) {
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner) = gone;
+    }
+
+    pub fn gone(&self) -> Option<Gone> {
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn start_sent(&self) {
+        self.0.unsent.store(0, Ordering::Relaxed);
+    }
+
+    pub fn start_ended_unsent(&self) {
+        let add = |count: u32| Some(count.saturating_add(1));
+        let _ = (self.0.unsent).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    pub fn starts_rest(&self) {
+        self.0.unsent.store(UNSTARTED, Ordering::Relaxed);
+    }
+
+    /// `unstarted` returns true after [`UNSTARTED`] consecutive starts end without sending a status. `starts_rest` sets
+    /// the count directly to that threshold.
+    pub fn unstarted(&self) -> bool {
+        self.0.unsent.load(Ordering::Relaxed) >= UNSTARTED
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of

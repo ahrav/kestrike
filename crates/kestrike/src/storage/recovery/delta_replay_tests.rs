@@ -10,19 +10,23 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::capture::CaptureEntry;
+use super::checkpoint::{Checkpoint, Counted, encode_counted};
 use super::delta::*;
 use super::delta_replay::*;
+use super::delta_replay_oracle::{Report, SuffixLoad, alike, bytes, replay};
 use super::delta_tests::{
-    SESSION, block, packed, packed_as, packed_at, packed_in, packed_sectored, push, remove,
-    renamed, shard, wide,
+    SESSION, TAIL_UNIT, block, move_body, packed, packed_as, packed_at, packed_in, packed_sectored,
+    placed, placed_body, push, remove, renamed, shard, wide,
 };
 use super::load_guard::{LoadCause, LoadLimits};
 use super::unwritten_tests::{armed, hole as unwritten_hole, led_unit, seed};
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::{Crc32c, HeaderMismatch};
 use crate::storage::seeded::SplitMix64;
+use crate::storage::tail_page::{ReadPlaces, TailPlace};
 
 impl Patch {
     /// The fate of the checkpoint entry `entry`.
@@ -92,18 +96,19 @@ pub(crate) fn limits() -> LoadLimits {
         n_max: 1 << 20,
         record_chunk_len: 8192,
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 
 impl Medium {
     /// The suffix-only replay of `ancestry` from `cut`, as [`Medium::replay`] reads it.
-    fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, SuffixReport, Patch) {
-        let (live, report, patch, _) = self.patched(cut, ancestry);
+    fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, Report, Patch) {
+        let (live, report, patch, _) = self.patched(cut, ancestry, None);
         (live, report, patch)
     }
 
-    fn checked(&self, cut: u64, ancestry: &[Suffix]) -> (SuffixReport, Checked) {
-        let (_, report, _, checked) = self.patched(cut, ancestry);
+    fn checked(&self, cut: u64, ancestry: &[Suffix]) -> (Report, Checked) {
+        let (_, report, _, checked) = self.patched(cut, ancestry, None);
         (report, checked)
     }
 
@@ -111,17 +116,20 @@ impl Medium {
         &self,
         cut: u64,
         ancestry: &[Suffix],
-    ) -> (Vec<CaptureEntry>, SuffixReport, Patch, Checked) {
+        places: Option<&ReadPlaces>,
+    ) -> (Vec<CaptureEntry>, Report, Patch, Checked) {
         let layout = Layout {
             units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
             slots: 0,
             slot_units: 0,
             entries: 0,
         };
-        patch(
+        let tails = places.is_some();
+        let limits = LoadLimits { tails, ..limits() };
+        alike(
             crate::storage::device::BlockWrite::Atomic,
             (Crc32c::detect(), shard(), SESSION),
-            (&layout, &limits()),
+            (&layout, &limits, places),
             cut,
             ancestry,
             |lsn, unit| {
@@ -1774,7 +1782,9 @@ fn keys_of_one_wordwise_xor_are_searched_in_a_logarithmic_count_of_comparisons()
         key[8..16].copy_from_slice(&at.to_le_bytes());
         Probe(key)
     };
-    let held = Bucketed::new((0..HELD).map(|at| key(2 * at)), |probe| &probe.0);
+    let held = Bucketed::new(HELD as usize, (0..HELD).map(|at| key(2 * at)), |probe| {
+        &probe.0
+    });
     let most = 2 * (HELD.ilog2() as usize + 1);
     for at in 0..2 * HELD {
         let probe = key(at);
@@ -1818,6 +1828,82 @@ fn a_seek_over_entries_in_any_slot_order_gives_each_its_own_fate() {
     }
 }
 
+fn over_slots(slots: Vec<u64>) -> Patch {
+    let keys = Bucketed::new(0, std::iter::empty(), |key| key);
+    Patch::new((Exclusions::default(), keys), slots, Vec::new())
+}
+
+fn on_slot(patch: &Patch, seek: &mut Seek, slot: u64) -> bool {
+    let identity = identity_of(&owner(slot as usize, &[(0, 1)]));
+    patch.fate(seek, &identity, &[]) == Fate::Superseded
+}
+
+#[test]
+fn a_seek_answers_every_order_of_slots_over_lists_of_every_length_as_a_search_of_the_whole_list() {
+    let mut drawn = SplitMix64::new(0x5107);
+    for (len, apart) in (0..=66).flat_map(|len| [1, 2, 7].map(|apart| (len, apart))) {
+        let twice =
+            |at: u64| std::iter::repeat_n(3 + apart * at, 1 + usize::from(at.is_multiple_of(5)));
+        let slots: Vec<u64> = (0..len).flat_map(twice).collect();
+        let patch = over_slots(slots.clone());
+        let end = 3 + apart * len + 3;
+        let mut orders = [
+            (0..end).collect(),
+            (0..end).rev().collect(),
+            (0..end).flat_map(|slot| [slot, slot]).collect(),
+            Vec::from_iter((0..4 * end).map(|_| drawn.below(end))),
+        ];
+        for order in &mut orders {
+            let mut seek = Seek::default();
+            for (at, &slot) in order.iter().enumerate() {
+                let found = on_slot(&patch, &mut seek, slot);
+                assert_eq!(
+                    found,
+                    slots.contains(&slot),
+                    "slot {slot} at {at} of {order:?} over {slots:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_loads_of_a_slot_search_follow_the_slots_asked_and_not_the_slots_that_a_run_passes_over() {
+    const TABLE: u64 = 12_000_000;
+    const WINDOW: u64 = 64 * 41;
+    for held in [65_536, 262_144, 3_000_000] {
+        let apart = TABLE / held;
+        let patch = over_slots((0..held).map(|at| apart * at).collect());
+        let search = 2 * u64::from(held.ilog2() + 1) + 2;
+        let loads = |order: &mut dyn Iterator<Item = u64>| {
+            let mut seek = Seek::default();
+            LOADS.set(0);
+            for slot in order {
+                let named = slot % apart == 0 && slot / apart < held;
+                assert_eq!(on_slot(&patch, &mut seek, slot), named, "slot {slot}");
+            }
+            LOADS.get()
+        };
+        for first in (0..TABLE - WINDOW).step_by(400_000) {
+            let near = loads(&mut (first..first + WINDOW));
+            let most = search + 4 * WINDOW;
+            assert!(
+                near <= most,
+                "{held} held: {near} loads from slot {first}, at most {most}"
+            );
+        }
+        let spread = loads(&mut (0..WINDOW).map(|at| at * (TABLE / WINDOW)));
+        let mut drawn = SplitMix64::new(0x51DE);
+        let far = loads(&mut (0..WINDOW).map(|_| drawn.below(TABLE)));
+        let most = search * WINDOW;
+        assert!(
+            spread.max(far) <= most,
+            "{held} held: {spread} loads for {WINDOW} slots spread over the table and {far} for as many drawn, \
+             at most {most}"
+        );
+    }
+}
+
 /// An extent far longer than any valid one, which the load guard refuses as out of bounds, gets its exact fate: it
 /// meets the suffix's span and is superseded, or lies past it and is kept.
 #[test]
@@ -1835,7 +1921,7 @@ fn a_patch_gives_an_overlong_extent_its_exact_fate() {
 /// The patch of a replay that found nothing keeps every entry.
 #[test]
 fn an_empty_patch_keeps_every_entry() {
-    let patch = Patch::new(&SuffixReport::default(), std::iter::empty());
+    let patch = Patch::empty();
     assert!(patch.is_empty());
     assert_eq!(patch.fate_of(&owner(0, &[(3, 2)])), Fate::Kept);
 }
@@ -1955,9 +2041,9 @@ fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_
             std::slice::from_ref(&p),
             "{case}: the insert takes no slot from P"
         );
-        let holed = SuffixReport {
+        let holed = Report {
             damage: hole(0),
-            ..SuffixReport::default()
+            ..Report::default()
         };
         assert_eq!(
             load.report, holed,
@@ -1974,7 +2060,7 @@ fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_
             new,
         };
         let load = loaded(replace);
-        let holed = SuffixReport {
+        let holed = Report {
             excluded: ids(std::slice::from_ref(&p)),
             ..holed
         };
@@ -2009,9 +2095,9 @@ fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_
         cause: Cause::Evict,
     };
     let load = loaded(removal.clone());
-    let excluding = SuffixReport {
+    let excluding = Report {
         excluded: vec![named],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         (load.entries, &load.report),
@@ -2427,20 +2513,20 @@ fn a_withheld_damage_hole_leaves_the_limited_holes_and_the_unread_lsns_stay_sort
         (&mixed.unread, &mixed.disputed, mixed.missed),
         (&vec![0, 5, 7], &vec![0, 5], 3)
     );
-    let other = SuffixReport {
+    let other = Report {
         damage: vec![chunk],
         limited: vec![0],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         other.damage_cause(),
         Some(LoadCause::Saved),
         "the list names one LSN, and it is another than the read hole's"
     );
-    let unread = SuffixReport {
+    let unread = Report {
         damage: mixed.damage[..1].to_vec(),
         limited: vec![9],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         (unread.damage[0].cause, unread.damage_cause()),
@@ -2750,9 +2836,9 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
         lsn: 1,
         cause: BlockHole::Closed,
     };
-    let closed = SuffixReport {
+    let closed = Report {
         tails: vec![stop],
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(load.report, closed, "the stop is the report's one finding");
     assert!(load.installable(), "a load with the stop's tail installs");
@@ -2781,9 +2867,9 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
     let (load, asked, [p, y, x, z]) = closed_tail((SESSION, SESSION), Vec::from, |_| true);
     assert_eq!(load.entries, vec![y.clone(), x.clone(), z]);
     assert_eq!(asked, vec![0, 1, 2, 3]);
-    let whole = SuffixReport {
+    let whole = Report {
         excluded: ids(std::slice::from_ref(&p)),
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         load.report, whole,
@@ -2793,9 +2879,9 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
     let (load, asked, [p, y, x, _]) = closed_tail((older, SESSION), |[a, _]| vec![a], |_| true);
     assert_eq!(load.entries, vec![y, x]);
     assert_eq!(asked, vec![0, 1, 2]);
-    let whole = SuffixReport {
+    let whole = Report {
         excluded: ids(std::slice::from_ref(&p)),
-        ..SuffixReport::default()
+        ..Report::default()
     };
     assert_eq!(
         load.report, whole,
@@ -2879,7 +2965,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
     // The pinned reading: the judge returns the first reading that fails.
     let judged = |load: &SuffixLoad| {
         let report = &load.report;
-        let rest = SuffixReport {
+        let rest = Report {
             excluded: Vec::new(),
             paired: 0,
             ..report.clone()
@@ -2894,7 +2980,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
             Err("the report is not installable")
         } else if report.paired != 1 {
             Err("the report does not count the excluded insert's present pair")
-        } else if rest != SuffixReport::default() {
+        } else if rest != Report::default() {
             Err("the report differs from a default report beside its exclusion")
         } else {
             Ok(())
@@ -2909,9 +2995,9 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
     assert_eq!(judged(&control), Err(LIVE), "the control's first reading");
     let live = SuffixLoad {
         entries: vec![p, x],
-        report: SuffixReport {
+        report: Report {
             excluded: vec![own],
-            ..SuffixReport::default()
+            ..Report::default()
         },
     };
     assert_eq!(control, live, "the control's whole load: X is live");
@@ -2982,7 +3068,7 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
     };
     let first_failed_reading = |[p, q, x]: &[CaptureEntry; 3], load: &SuffixLoad| {
         let report = &load.report;
-        let rest = SuffixReport {
+        let rest = Report {
             excluded: Vec::new(),
             tails: Vec::new(),
             ..report.clone()
@@ -2995,7 +3081,7 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
             Err("the tail is not the unwritten block behind A's")
         } else if !load.installable() {
             Err("the report is not installable")
-        } else if rest != SuffixReport::default() {
+        } else if rest != Report::default() {
             Err("the report differs from a default report beside its exclusion and its tail")
         } else {
             Ok(())
@@ -3032,13 +3118,13 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
             ),
         "A's block fails the session check of its header: {tail:?}"
     );
-    let rest = SuffixReport {
+    let rest = Report {
         tails: Vec::new(),
         ..control.report.clone()
     };
     assert_eq!(
         rest,
-        SuffixReport::default(),
+        Report::default(),
         "the control's report holds its tail alone"
     );
 }
@@ -3089,7 +3175,7 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
     // The judge returns the first reading that fails.
     let judged = |load: &SuffixLoad| {
         let report = &load.report;
-        let rest = SuffixReport {
+        let rest = Report {
             excluded: Vec::new(),
             damage: Vec::new(),
             ..report.clone()
@@ -3104,7 +3190,7 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
             Err("the hole is not saved damage")
         } else if load.installable() {
             Err("the report is installable")
-        } else if rest != SuffixReport::default() {
+        } else if rest != Report::default() {
             Err("the report differs from a default report beside its exclusions and its hole")
         } else {
             Ok(())
@@ -3115,9 +3201,9 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
     assert_eq!(judged(&control), Err(LIVE), "the first control's reading");
     let live = SuffixLoad {
         entries: vec![o.clone()],
-        report: SuffixReport {
+        report: Report {
             excluded: gone[1..].to_vec(),
-            ..SuffixReport::default()
+            ..Report::default()
         },
     };
     assert_eq!(control, live, "the first control's whole load: O is live");
@@ -3129,10 +3215,10 @@ fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole
     );
     let whole = SuffixLoad {
         entries: Vec::new(),
-        report: SuffixReport {
+        report: Report {
             excluded: gone.clone(),
             paired: 1,
-            ..SuffixReport::default()
+            ..Report::default()
         },
     };
     assert_eq!(
@@ -3702,7 +3788,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
             *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
             true
         };
-        let limits = (&layout, &narrow);
+        let limits = (&layout, &narrow, None);
         let write = crate::storage::device::BlockWrite::Atomic;
         patch(write, reader, limits, 0, &ancestry, read).unwrap()
     };
@@ -3810,7 +3896,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
             load.entries, kept,
             "{name}: the entries under a limit that holds the INSERT, without it"
         );
-        let counted = SuffixReport {
+        let counted = Report {
             wide: left_out,
             ..all.report
         };
@@ -3981,11 +4067,21 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_64() {
+fn ebs_and_nvme_carry_16_suffix_blocks_a_command_with_no_wait_and_hdd_256_behind_its_wait() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 64]);
-    assert_eq!(COMMAND_BLOCKS, 64);
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [16, 16, 256]);
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_wait_ns),
+        [0, 0, 215_000_000]
+    );
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_gathered),
+        [1, 1, 256],
+        "the blocks a command waits to gather, which the plan's queue over a smaller region and its retired \
+         allowance count"
+    );
+    assert_eq!(COMMAND_BLOCKS, 256);
 }
 
 #[test]
@@ -4328,7 +4424,7 @@ fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_hol
         let (live, _, patch, _) = patch(
             write,
             reader,
-            (&layout, &narrow),
+            (&layout, &narrow, None),
             0,
             &history.ancestry,
             read,
@@ -4360,7 +4456,7 @@ fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_hol
             under.report.wide, left_out as u64,
             "seed {seed}: `wide` is the count of the entries that only the wider limit keeps"
         );
-        let counted = SuffixReport {
+        let counted = Report {
             wide: under.report.wide,
             paired: under.report.paired,
             ..all.report
@@ -4519,7 +4615,7 @@ fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_e
             "history {row}: {:?}",
             under.report
         );
-        let counted = SuffixReport {
+        let counted = Report {
             wide: under.report.wide,
             paired: under.report.paired,
             ..all.report
@@ -4533,7 +4629,7 @@ fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_e
         assert!(under.installable(), "history {row}: {:?}", under.report);
         let write = crate::storage::device::BlockWrite::Atomic;
         let (live, _, patch, _) =
-            patch(write, reader, (&layout, &narrow), 0, &ancestry, read).unwrap();
+            patch(write, reader, (&layout, &narrow, None), 0, &ancestry, read).unwrap();
         let standing = (entries[..base].iter()).filter(|entry| patch.fate_of(entry) == Fate::Kept);
         let joined: Vec<CaptureEntry> = standing.chain(&live).cloned().collect();
         assert_eq!(joined, of(kept), "history {row}: the patch's entries");
@@ -4574,7 +4670,7 @@ fn an_unread_block_behind_a_tail_hole_inside_the_command_s_length_holds_the_load
     assert_eq!(unread.entries, vec![x, a]);
 }
 
-const COMMAND: u64 = COMMAND_BLOCKS;
+const COMMAND: u64 = 64;
 const LONG: u64 = COMMAND_BLOCKS_READ;
 
 struct Commands {
@@ -5340,4 +5436,635 @@ fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behi
         issued, expected,
         "the third start reads the first suffix below its certified end, ahead of the landed part"
     );
+}
+
+/// A lost owner's command of 16 blocks lands behind the preempt, whole or in part. The successor's load read the owner's
+/// suffix to LSN 1 and certified that end. Ahead of the successor's own suffix in the record, a further start still reads
+/// the owner's suffix past that end and takes what landed up to the first hole. Behind it no start reads a block of the
+/// command, so its INSERTs and its REMOVE of X change nothing.
+#[test]
+fn a_displaced_owner_s_command_that_lands_behind_the_preempt_is_read_by_no_load_behind_the_successor_s_suffix()
+ {
+    let (first, second) = (SESSION - 2, SESSION);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let x = of(first, owner(0, &[(2, 1)]));
+    let base = std::slice::from_ref(&x);
+    let made: Vec<_> = (1..=16_u64)
+        .map(|lsn| of(first, owner(lsn as usize, &[(8 * lsn, 1)])))
+        .collect();
+    let a = Suffix {
+        session: first,
+        ..suffix(0, 1, 32)
+    };
+    let b = Suffix {
+        session: second,
+        ..suffix(32, 33, 40)
+    };
+    let y = of(second, owner(20, &[(400, 1)]));
+    for landed in [
+        0_u16,
+        0b1,
+        0b11,
+        0b1111_1110,
+        0b1000_0000_0000_0000,
+        u16::MAX,
+    ] {
+        let ahead = remove(&of(first, owner(30, &[(500, 1)])), Cause::Evict);
+        let mut medium = one_a_block_in(first, |lsn| lsn, &[(0, ahead)]);
+        for (at, entry) in made
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| landed >> at & 1 == 1)
+        {
+            let lsn = 1 + at as u64;
+            let record = match at {
+                1 => remove(&x, Cause::Evict),
+                _ => Record::Insert(entry.clone()),
+            };
+            let block = Block {
+                session: first,
+                ..block(lsn)
+            };
+            medium.write(lsn, packed_in(1, block, [(lsn, &record)]));
+        }
+        let own = Block {
+            session: second,
+            ..block(32)
+        };
+        medium.write(32, packed_at(own, [(0, &Record::Insert(y.clone()))]));
+
+        let hole = landed.trailing_ones() as usize;
+        let early = medium.replay_all(base, &[a], |_| true);
+        let taken = (0..hole).filter(|at| *at != 1).map(|at| made[at].clone());
+        let kept = base.iter().filter(|_| hole < 2).cloned();
+        assert_eq!(
+            early.entries,
+            Vec::from_iter(kept.chain(taken)),
+            "ahead of B's suffix, {landed:#018b}"
+        );
+        assert!(early.installable());
+
+        let mut issued = Vec::new();
+        let late = medium.replay_all(base, &[a, b], |lsn| {
+            issued.push(lsn);
+            true
+        });
+        assert_eq!(
+            late.entries,
+            [x.clone(), y.clone()],
+            "behind B's suffix, {landed:#018b}"
+        );
+        assert!(late.installable() && late.report.excluded.len() == 1);
+        assert!(
+            issued.iter().all(|lsn| !(1..32).contains(lsn)),
+            "{landed:#018b}: {issued:?}"
+        );
+    }
+}
+
+fn padded(lsn: u64, command: u64) -> Vec<Box<[u8; UNIT_LEN]>> {
+    use super::delta_tests::pad_unit;
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    vec![pad_unit(atomic, block(lsn), lsn - command, |_| {})]
+}
+
+#[test]
+fn a_pad_adds_no_record_and_the_records_on_both_sides_of_it_apply_and_an_empty_block_with_no_mark_is_damage()
+ {
+    use super::delta_tests::pad_unit;
+    let x = owner(9, &[(72, 1)]);
+    let [a, b, c] = [0, 1, 2].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = [x.clone()];
+    let own = [suffix(0, 0, 70)];
+    let mut medium = Medium::default();
+    medium.write(0, packed_in(0, block(0), [(0, &Record::Insert(a.clone()))]));
+    medium.write(1, padded(1, 0));
+    medium.write(2, packed_in(2, block(2), [(1, &Record::Insert(b.clone()))]));
+    medium.write(3, padded(3, 2));
+    medium.write(4, padded(4, 2));
+    medium.write(5, packed_in(5, block(5), [(2, &Record::Insert(c.clone()))]));
+    let load = medium.replay_all(&base, &own, |_| true);
+    assert_eq!(
+        load.entries,
+        [x.clone(), a.clone(), b.clone(), c.clone()],
+        "the records of blocks 0, 2 and 5, in order, and none of a pad"
+    );
+    assert_eq!(lsns(&load.report.tails), [6]);
+    assert!(load.report.damage.is_empty() && load.installable());
+    assert!(load.report.excluded.is_empty() && load.report.dropped.is_empty());
+    assert!(load.report.behind.is_empty());
+
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let unmarked = pad_unit(atomic, block(1), 1, |payload| payload[..8].fill(0));
+    medium.write(1, vec![unmarked]);
+    let load = medium.replay_all(&base, &own, |_| true);
+    assert_eq!(
+        lsns(&load.report.damage),
+        [1],
+        "an empty block with no mark"
+    );
+    assert!(load.report.tails.is_empty() && !load.installable());
+    assert_eq!(load.entries, [x, a]);
+    assert_eq!(load.report.dropped, ids(&[b, c]));
+}
+
+#[test]
+fn a_pad_behind_a_hole_classes_it_as_any_checked_block_does_and_a_pad_inside_an_open_record_is_damage()
+ {
+    let x = owner(9, &[(72, 1)]);
+    let a = owner(0, &[(0, 1)]);
+    let base = [x.clone()];
+    let behind_a_hole = |command: u64| {
+        let mut medium = Medium::default();
+        medium.write(0, packed_in(0, block(0), [(0, &Record::Insert(a.clone()))]));
+        medium.write(2, padded(2, command));
+        medium
+    };
+    let later = behind_a_hole(2).replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert_eq!(
+        lsns(&later.report.damage),
+        [1],
+        "a pad that names a command above the hole shows a completed write of the hole's block"
+    );
+    assert!(later.report.tails.is_empty() && !later.installable());
+    for command in [1, 0] {
+        let own = behind_a_hole(command).replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+        assert_eq!(lsns(&own.report.tails), [1], "command {command}");
+        assert_eq!(own.report.behind, [(1, 1)], "command {command}");
+        assert!(
+            own.report.damage.is_empty() && own.installable(),
+            "{command}"
+        );
+        assert_eq!(own.entries, [x.clone(), a.clone()], "command {command}");
+        let certified = behind_a_hole(command).replay_all(&base, &[suffix(0, 3, 70)], |_| true);
+        assert_eq!(
+            lsns(&certified.report.damage),
+            [1],
+            "below the certified end a pad behind the hole leaves it damage, command {command}"
+        );
+        assert!(!certified.installable());
+    }
+
+    let long = Record::Insert(wide(1, 100, 600));
+    let spanning = packed_in(0, block(0), [(0, &long)]);
+    assert_eq!(spanning.len(), 2, "premise: the insert spans two blocks");
+    let mut medium = Medium::default();
+    medium.write(0, spanning);
+    let whole = medium.replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert!(whole.installable() && whole.entries.len() == 2);
+    medium.write(1, padded(1, 0));
+    let cut = medium.replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert_eq!(
+        lsns(&cut.report.damage),
+        [1],
+        "a pad in the place of a record's second block"
+    );
+    assert!(!cut.installable());
+    assert_eq!(cut.entries, [x]);
+}
+
+/// A block of one REMOVE of `gone` and one record of `kind` with an INSERT body, the last block of a suffix
+/// behind one of an INSERT, at the header version `version`.
+fn beside_a_later_kind(gone: &CaptureEntry, kind: u8, version: u32) -> Medium {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(0, 0, 1))]));
+    let mut packer = Packer::default();
+    let (code, body) = remove(gone, Cause::Invalidate).body().unwrap();
+    push(&mut packer, 1, (code, &body));
+    let (_, body) = Record::Insert(wide(2, 16, 1)).body().unwrap();
+    push(&mut packer, 2, (kind, &body));
+    packer.seal();
+    let mut unit = seal(
+        Crc32c::detect(),
+        block(1),
+        &packer.sealed.pop_front().unwrap(),
+    );
+    unit[8..12].copy_from_slice(&version.to_le_bytes());
+    medium.units.insert(1, unit);
+    medium
+}
+
+#[test]
+fn a_block_that_holds_a_later_kind_is_damage_at_any_lsn_and_installs_nothing() {
+    let gone = wide(1, 8, 1);
+    for (kind, reads) in [(1, true), (9, false), (10, false), (0, false), (255, false)] {
+        for certified in 0..=2 {
+            let medium = beside_a_later_kind(&gone, kind, 3);
+            let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
+            assert_eq!(
+                load.installable(),
+                reads,
+                "kind {kind} certified {certified}"
+            );
+            if !reads {
+                let hole = Hole {
+                    lsn: 1,
+                    cause: BlockHole::Content,
+                };
+                assert_eq!(load.report.damage, vec![hole]);
+                assert_eq!(load.report.damage_cause(), Some(LoadCause::Saved));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_of_a_later_header_version_at_or_above_the_certified_end_is_the_tail_and_the_rest_installs()
+ {
+    let gone = wide(1, 8, 1);
+    for certified in 0..=2 {
+        let medium = beside_a_later_kind(&gone, 1, 5);
+        let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
+        assert_eq!(load.installable(), certified < 2, "certified {certified}");
+        if certified < 2 {
+            assert!(load.entries.contains(&gone), "the removed entry is back");
+            assert_eq!(load.report.tails.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_journal_block_and_a_checkpoint_unit_state_record_header_version_3_in_both_encodings() {
+    let crc = Crc32c::detect();
+    let entry = wide(0, 0, 1);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 1,
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let mut packer = Packer::under(write);
+        let (kind, body) = Record::Insert(entry.clone()).body().unwrap();
+        push(&mut packer, 0, (kind, &body));
+        packer.seal();
+        let mut journal = Box::new([0; UNIT_LEN]);
+        let payload = packer.sealed.pop_front().unwrap();
+        seal_under(crc, write, block(0), &payload, &mut journal);
+        let members = std::slice::from_ref(&entry);
+        let counted = (members, Counted::of(members));
+        let mut units =
+            encode_counted((crc, write), checkpoint, counted, 2, &mut Vec::new()).unwrap();
+        units.push(journal);
+        let versions: Vec<[u8; 4]> = (units.iter())
+            .map(|unit| unit[8..12].try_into().unwrap())
+            .collect();
+        assert_eq!(versions, [[3, 0, 0, 0]; 3], "{write:?}");
+    }
+}
+
+fn placed_beside_a_removal(x: &CaptureEntry, member: &CaptureEntry, place: u64) -> Medium {
+    let mut packer = Packer::default();
+    push(&mut packer, 0, (4, &placed_body(member, place)));
+    let (kind, body) = remove(x, Cause::Invalidate).body().unwrap();
+    push(&mut packer, 1, (kind, &body));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    let mut medium = Medium::default();
+    let unit = seal(Crc32c::detect(), block(10), &payload);
+    medium.units.insert(10, unit);
+    medium
+}
+
+#[test]
+fn a_removal_in_a_block_beside_an_insert_with_a_place_excludes_its_entry() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    assert_eq!(load.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(load.entries, vec![member]);
+    assert!(load.report.tails.is_empty() && load.report.damage.is_empty());
+    assert!(load.installable());
+}
+
+#[test]
+fn negative_control_a_reader_of_kinds_1_to_3_misses_the_removal_and_names_the_block_as_damage() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
+    KINDS_READ.with(|kinds| kinds.set(3));
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    KINDS_READ.with(|kinds| kinds.set(8));
+    assert_eq!(load.entries, vec![x]);
+    assert!(load.report.excluded.is_empty());
+    assert_eq!(
+        (load.report.tails.len(), lsns(&load.report.damage)),
+        (0, vec![10])
+    );
+    assert!(!load.installable(), "a load with damage installs nothing");
+}
+
+#[test]
+fn an_insert_whose_place_lies_outside_the_payload_is_no_live_entry_and_its_block_s_removal_applies()
+{
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, limits().payload_end);
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    assert_eq!(load.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(load.entries, vec![]);
+    assert_eq!(lsns(&load.report.damage), vec![10]);
+}
+
+fn bodies(lsn: u64, seq: u64, bodies: &[(u8, Vec<u8>)]) -> Box<[u8; UNIT_LEN]> {
+    let mut packer = Packer::default();
+    for (seq, (kind, body)) in (seq..).zip(bodies) {
+        push(&mut packer, seq, (*kind, body));
+    }
+    packer.seal();
+    seal(
+        Crc32c::detect(),
+        block(lsn),
+        &packer.sealed.pop_front().unwrap(),
+    )
+}
+
+fn places_with(member: &CaptureEntry, unit: u64) -> ReadPlaces {
+    let places = ReadPlaces::new(limits().slot_count);
+    places.row(member.allocation, TailPlace::new(unit).unwrap());
+    places
+}
+
+fn unit_of(places: &ReadPlaces, member: &CaptureEntry) -> Option<u64> {
+    places.of(&identity_of(member)).map(TailPlace::unit)
+}
+
+#[test]
+fn a_move_that_matches_no_live_member_is_skipped_alone_and_the_removal_behind_it_applies() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let (_, gone) = remove(&x, Cause::Invalidate).body().unwrap();
+    let moves = [
+        (6, move_body(&member, TAIL_UNIT + 1, TAIL_UNIT + 2)),
+        (6, move_body(&placed(9, 72), TAIL_UNIT, TAIL_UNIT + 2)),
+        (2, gone),
+        (6, move_body(&member, TAIL_UNIT, TAIL_UNIT + 5)),
+    ];
+    let mut medium = Medium::default();
+    medium.units.insert(10, bodies(10, 0, &moves));
+    let read = || {
+        let places = places_with(&member, TAIL_UNIT);
+        let (_, report, ..) = medium.patched(10, &[suffix(10, 11, 11)], Some(&places));
+        (unit_of(&places, &member), report)
+    };
+    let (unit, report) = read();
+    assert_eq!(report.excluded, ids(std::slice::from_ref(&x)));
+    assert!(report.installable() && report.tails.is_empty());
+    assert_eq!(unit, Some(TAIL_UNIT + 5));
+
+    KINDS_READ.with(|kinds| kinds.set(3));
+    let (unit, report) = read();
+    KINDS_READ.with(|kinds| kinds.set(8));
+    assert_eq!(lsns(&report.damage), [10], "a reader without the kind");
+    assert!(report.excluded.is_empty(), "it misses the removal");
+    assert_eq!(unit, Some(TAIL_UNIT));
+}
+
+#[test]
+fn the_last_move_of_a_whole_identity_gives_its_unit_and_an_insert_s_member_leaves_only_the_unit_it_has()
+ {
+    let member = placed(3, 24);
+    let of = |edit: fn(&mut CaptureEntry)| {
+        let mut other = member.clone();
+        edit(&mut other);
+        (6, move_body(&other, 900, 901))
+    };
+    let shift = |from, to| (6, move_body(&member, from, to));
+    let insert = || (4, placed_body(&member, 900));
+    let rows = [
+        (vec![shift(900, 901)], 901),
+        (vec![shift(900, 901), shift(901, 902)], 902),
+        (vec![shift(901, 902), shift(900, 901)], 901),
+        (vec![shift(900, 901), shift(900, 902)], 902),
+        (vec![shift(899, 900), shift(900, 901)], 901),
+        (vec![shift(900, 901), shift(900, 901)], 901),
+        (vec![shift(900, 901), shift(901, 900)], 900),
+        (vec![shift(900, 900)], 900),
+        (vec![of(|entry| entry.key[31] ^= 1)], 900),
+        (vec![of(|entry| entry.version += 1)], 900),
+        (vec![of(|entry| entry.session -= 1)], 900),
+        (vec![of(|entry| entry.allocation += 1)], 900),
+        (vec![insert(), shift(900, 901)], 901),
+        (vec![shift(900, 901), insert()], 900),
+        (vec![shift(900, 901), insert(), shift(900, 902)], 902),
+        (vec![insert(), shift(901, 902)], 900),
+        (vec![insert(), shift(900, 901), shift(900, 902)], 901),
+    ];
+    for (at, (parts, expected)) in rows.iter().enumerate() {
+        let mut medium = Medium::default();
+        medium.units.insert(0, bodies(0, 0, parts));
+        let places = places_with(&member, 900);
+        let (_, report, ..) = medium.patched(0, &[suffix(0, 1, 1)], Some(&places));
+        assert!(report.installable(), "row {at}");
+        assert_eq!(unit_of(&places, &member), Some(*expected), "row {at}");
+    }
+}
+
+#[test]
+fn a_move_behind_its_suffix_s_first_hole_or_to_a_unit_outside_the_payload_moves_no_member() {
+    let member = placed(3, 24);
+    let shift = |from, to| [(6, move_body(&member, from, to))];
+    let mut medium = Medium::default();
+    medium.units.insert(0, bodies(0, 0, &shift(900, 901)));
+    medium.units.insert(2, bodies(2, 1, &shift(901, 902)));
+    let places = places_with(&member, 900);
+    let (_, report, ..) = medium.patched(0, &[suffix(0, 1, 3)], Some(&places));
+    assert_eq!(unit_of(&places, &member), Some(901));
+    let holes = [&report.damage[..], &report.tails[..]].concat();
+    assert_eq!(lsns(&holes), [1]);
+
+    let outside = shift(900, limits().payload_end);
+    medium.units.insert(0, bodies(0, 0, &outside));
+    let places = places_with(&member, 900);
+    let (_, report, ..) = medium.patched(0, &[suffix(0, 1, 1)], Some(&places));
+    assert_eq!((lsns(&report.damage), report.limited), (vec![0], vec![0]));
+    assert_eq!(unit_of(&places, &member), Some(900));
+}
+
+fn folded(units: &[Box<[u8; UNIT_LEN]>], windows: &[usize], places: &ReadPlaces) -> SuffixReport {
+    let tails = true;
+    let limits = LoadLimits { tails, ..limits() };
+    folded_in(&limits, units, windows, places).1
+}
+
+fn folded_in(
+    limits: &LoadLimits,
+    units: &[Box<[u8; UNIT_LEN]>],
+    windows: &[usize],
+    places: &ReadPlaces,
+) -> (usize, SuffixReport) {
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let end = units.len() as u64;
+    let seal = (Crc32c::detect(), BlockWrite::Atomic);
+    let ancestry = [suffix(0, end, end)];
+    let fold = Fold::new(seal, (shard(), SESSION), (&layout, limits), (0, &ancestry));
+    let (mut fold, mut at) = (fold.unwrap(), 0);
+    for &count in windows {
+        let read = units[at..at + count].iter();
+        let mut bytes: Vec<u8> = read.flat_map(|unit| unit.iter().copied()).collect();
+        fold.take(at as u64, count as u64, &mut bytes);
+        at += count;
+    }
+    assert_eq!(at, units.len(), "premise: the windows cover the suffix");
+    let (live, report, ..) = fold.finish();
+    places.replayed(&live);
+    (live.len(), report)
+}
+
+fn sealed(records: &[(u8, Vec<u8>)]) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let mut packer = Packer::default();
+    for (seq, (kind, body)) in (0..).zip(records) {
+        push(&mut packer, seq, (*kind, body));
+    }
+    packer.seal();
+    let blocks = (0..).zip(packer.sealed.drain(..));
+    blocks
+        .map(|(lsn, payload)| seal(Crc32c::detect(), block(lsn), &payload))
+        .collect()
+}
+
+#[test]
+fn two_skipped_moves_and_a_removal_apply_alike_with_a_window_s_edge_inside_each_of_them() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let (_, gone) = remove(&x, Cause::Invalidate).body().unwrap();
+    let ends = [
+        (6, move_body(&member, TAIL_UNIT + 1, TAIL_UNIT + 2)),
+        (6, move_body(&placed(9, 72), TAIL_UNIT, TAIL_UNIT + 2)),
+        (2, gone),
+        (6, move_body(&member, TAIL_UNIT, TAIL_UNIT + 5)),
+    ];
+    let mut cut = [false; 4];
+    for extents in 440..500 {
+        let (kind, body) = Record::Insert(wide(5, 4_096, extents)).body().unwrap();
+        let mut records = vec![(kind, body)];
+        records.extend(ends.iter().cloned());
+        let units = sealed(&records);
+        if units.len() != 2 {
+            continue;
+        }
+        let first = &units[1][UNIT_LEN - room()..];
+        let seq = u64::from_le_bytes(first[14..22].try_into().unwrap());
+        let index = first[22];
+        if index == 0 || seq == 0 {
+            continue;
+        }
+        cut[seq as usize - 1] = true;
+        for windows in [&[1, 1][..], &[2]] {
+            let places = places_with(&member, TAIL_UNIT);
+            let report = folded(&units, windows, &places);
+            assert!(report.installable(), "{extents} {windows:?}: {report:?}");
+            assert_eq!(report.excluded, 1, "{extents} {windows:?}");
+            let ended = Some(TAIL_UNIT + 5);
+            assert_eq!(unit_of(&places, &member), ended, "{extents} {windows:?}");
+        }
+    }
+    assert_eq!(cut, [true; 4], "an edge inside each of the four records");
+}
+
+#[test]
+fn drawn_histories_leave_each_member_at_the_unit_that_a_list_of_its_changes_gives() {
+    let mut rng = SplitMix64::new(0x0006_D07E);
+    let (mut moved, mut kept) = (0, 0);
+    for history in 0..400 {
+        let mut members: Vec<(CaptureEntry, Option<u64>, bool)> = Vec::new();
+        for slot in 0..8 {
+            let unit = 900 + rng.below(5);
+            members.push((placed(slot, 8 * slot as u64), Some(unit), true));
+        }
+        let rows: Vec<(CaptureEntry, u64)> = (members.iter())
+            .map(|(entry, unit, _)| (entry.clone(), unit.unwrap()))
+            .collect();
+        let mut records = Vec::new();
+        for _ in 0..40 {
+            let at = rng.below(members.len() as u64) as usize;
+            let (from, to) = (900 + rng.below(5), 900 + rng.below(5));
+            match rng.below(8) {
+                0 if members.len() < 40 => {
+                    let slot = members.len();
+                    let new = placed(slot, 8 * slot as u64);
+                    records.push((4, placed_body(&new, to)));
+                    members.push((new, Some(to), false));
+                }
+                1 => {
+                    let (entry, unit, _) = &mut members[at];
+                    records.push((2, remove(entry, Cause::Evict).body().unwrap().1));
+                    *unit = None;
+                }
+                _ => {
+                    let (entry, unit, row) = &mut members[at];
+                    records.push((6, move_body(entry, from, to)));
+                    if unit.is_some() && (*row || *unit == Some(from)) {
+                        *unit = Some(to);
+                        moved += 1;
+                        kept += usize::from(*row);
+                    }
+                }
+            }
+        }
+        let units = sealed(&records);
+        let places = ReadPlaces::new(limits().slot_count);
+        for (entry, unit) in &rows {
+            places.row(entry.allocation, TailPlace::new(*unit).unwrap());
+        }
+        let report = folded(&units, &vec![1; units.len()], &places);
+        assert!(report.installable(), "history {history}: {report:?}");
+        for (entry, unit, _) in members.iter().filter(|member| member.1.is_some()) {
+            let slot = entry.slot();
+            assert_eq!(unit_of(&places, entry), *unit, "{history}: slot {slot}");
+        }
+    }
+    assert!(moved > 1_000 && kept > 400, "premise: {moved} {kept}");
+}
+
+#[test]
+fn one_node_a_moved_member_fills_the_bound_and_one_member_more_is_refused_with_no_entry() {
+    const BLOCKS: usize = 2_010;
+    const SLOTS: usize = 2_048;
+    let limits = LoadLimits {
+        slot_count: SLOTS,
+        n_max: SLOTS,
+        extents: 1,
+        tails: true,
+        ..limits()
+    };
+    // The bound in bytes, worked by hand: 48 an extent up to 2^18 of them, 348 a slot's INSERT, and 152 an identity
+    // that a REMOVE or a MOVE names. The INSERT of the log takes 300.
+    let pool = 48 * (1 << 18) + SLOTS * (348 + 152);
+    let fill = (pool - 300) / 152;
+    let of = |at: usize| CaptureEntry {
+        version: 100 + at as u64,
+        ..placed(3, 24)
+    };
+    let shift = |at, to| (6, move_body(&of(at), 900, to));
+    let gone = |at| (2, remove(&of(at), Cause::Evict).body().unwrap().1);
+    let read = |ends: &[(u8, Vec<u8>)]| {
+        let mut records = vec![Record::Insert(wide(5, 4_096, 1)).body().unwrap()];
+        records.extend((0..fill).map(|at| shift(at, 901)));
+        records.extend(ends.iter().cloned());
+        let further = (0..).map(|at| shift(at % 3, 902 + at as u64 % 50));
+        records.extend(further.take(BLOCKS * 45 - 60 - records.len()));
+        let units = sealed(&records);
+        assert_eq!(units.len(), BLOCKS - 1, "premise: one count of blocks");
+        let places = ReadPlaces::new(SLOTS);
+        folded_in(&limits, &units, &vec![1; units.len()], &places)
+    };
+    for (what, ends) in [
+        ("further moves of the same members", vec![]),
+        ("removals of moved members", vec![gone(7), gone(8), gone(9)]),
+    ] {
+        let (live, report) = read(&ends);
+        assert!(report.installable() && live == 1, "{what}: {report:?}");
+    }
+    for (what, ends) in [
+        ("a move of one member more", vec![shift(fill, 901)]),
+        ("a removal of one more", vec![gone(fill)]),
+    ] {
+        let (live, report) = read(&ends);
+        assert!(report.crowded.is_some(), "{what}: {report:?}");
+        assert!(!report.installable() && live == 0, "{what}");
+    }
 }

@@ -10,7 +10,15 @@
 //!   and the directory's default access rules leave of it. So the publication opens the staging entry with
 //!   no link followed, sets a regular file there to 0600 through that descriptor and reads the mode back,
 //!   and renames only behind a mode that reads 0600; where it cannot, the write ends with that error ahead
-//!   of the rename, and nothing is published.
+//!   of the rename, and nothing is published. Its open and its rename each take whatever entry the staging
+//!   name links by then. The form checks no directory: it rests on its caller's premise that, from the
+//!   caller's check of the directory to the end of the write, only the directory's user or root can write
+//!   an entry of it, each of whom can replace the record itself. Where one of them puts another entry
+//!   under the staging name behind the shared body's match, the rename can publish that entry, at whatever
+//!   mode it has where it took the name behind the read-back, and the writer does not undo the rename.
+//!   Where the look behind the rename finds another file under the record's name, the write returns
+//!   `Unconfirmed::Installed`; the form promises nothing of what the name links once the write has
+//!   returned, and what a reader of the record then accepts is that reader's own rule.
 //! - STAGED-PRIVATE: the staging file has mode 0600 before its first byte and before any name links it.
 //!   The shared body sets the mode through the descriptor that created the unnamed file and reads it back.
 //!   If the write stops after linking, the staging file retains mode 0600 so its owner can open it for
@@ -20,12 +28,12 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
 
 use super::held_directory::HeldDirectory;
-use super::mappings::{Mappings, check_record_name};
+use super::mappings::Mappings;
+use super::record_step::RecordStep;
 
-/// The cause a create-only record write ([`Mappings::create_bytes`], [`Mappings::create_bytes_in`]) carries
+/// The cause a create-only record write ([`Mappings::create_bytes_in`]) carries
 /// where its publication found the record's name taken. The entry under the name stands as it stood, of
 /// whatever kind it is. The write unlinks its own staging file where a look finds the staging name still
 /// linking that file; a look or an unlink that fails leaves the staging file, and the refusal is `Taken`
@@ -55,11 +63,23 @@ impl std::fmt::Display for Taken {
 impl std::error::Error for Taken {}
 
 impl Mappings {
-    /// Writes `bytes` at `path` only where its name links nothing: the staging file, the write, the file
-    /// sync and the match of [`write_kept`](Self::write_kept), published with mode 0600 (PUBLISHED-PRIVATE)
-    /// by a rename that leaves a standing
-    /// entry ([`HeldDirectory::rename_noreplace`]), with the look at the record's name and the directory sync
-    /// behind it. It replaces no entry and has no replacing fallback.
+    /// The path form of [`create_bytes_in`](Self::create_bytes_in), which the cases alone hold: it writes
+    /// `bytes` at `path` in the directory that the path's parent names at the call, with that function's
+    /// refusals, and ahead of the directory's open it refuses a name reserved for a staging or a displaced
+    /// entry. No other build compiles it: a caller of the product holds its directory and creates through it.
+    #[cfg(test)]
+    pub(crate) fn create_bytes(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+        let (parent, name) = HeldDirectory::split(path)?;
+        super::mappings::check_record_name(name)?;
+        Self::create_bytes_in(HeldDirectory::open(parent)?, name, bytes)
+    }
+
+    /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing: the staging
+    /// file, the write, the file sync and the match of [`write_kept`](Self::write_kept), published with mode
+    /// 0600 (PUBLISHED-PRIVATE) by a rename that leaves a standing entry
+    /// ([`HeldDirectory::rename_noreplace`]), with the look at the record's name and the directory sync behind
+    /// it. It replaces no entry and has no replacing fallback. Every step acts in the held directory,
+    /// whatever directory its path names by then.
     ///
     /// # Errors
     ///
@@ -72,24 +92,8 @@ impl Mappings {
     /// without `RENAME_NOREPLACE`), the write ends with that error, the name linking nothing and the staging
     /// file unlinked by the same cleanup.
     ///
-    /// Before writing, `create_bytes` propagates errors from setting or reading the staging file's mode. It
-    /// returns `PermissionDenied` if the mode differs from 0600.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the lab provisioning calls it, and that module compiles in tests and in a lab build"
-        )
-    )]
-    pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let (parent, name) = HeldDirectory::split(path)?;
-        check_record_name(name)?;
-        Self::create_bytes_in(HeldDirectory::open(parent)?, name, bytes)
-    }
-
-    /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing, as
-    /// [`create_bytes`](Self::create_bytes) does and with its refusals: every step acts in the held directory,
-    /// whatever directory its path names by then.
+    /// Before writing, `create_bytes_in` propagates errors from setting or reading the staging file's mode.
+    /// It returns `PermissionDenied` if the mode differs from 0600.
     #[cfg_attr(
         not(test),
         allow(
@@ -103,7 +107,8 @@ impl Mappings {
         bytes: &[u8],
     ) -> io::Result<()> {
         let held = directory.borrow();
-        let file = Self::published_in(held, name, bytes, true, None, left_standing)?;
+        let reached = &mut RecordStep::Create;
+        let file = Self::published_in(held, name, bytes, true, None, left_standing, reached)?;
         let installed = held.links(name, &file);
         Self::settled(directory, installed)
     }
@@ -113,7 +118,8 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> Result<File, (io::Error, Option<File>)> {
-        let published = Self::published_in(directory, name, bytes, true, None, unreplaced);
+        let reached = &mut RecordStep::Create;
+        let published = Self::published_in(directory, name, bytes, true, None, unreplaced, reached);
         let file = published.map_err(|error| (error, None))?;
         match Self::settled(directory, directory.links(name, &file)) {
             Ok(()) => Ok(file),
@@ -146,10 +152,7 @@ const PRIVATE: u32 = 0o600;
 /// it and reads the mode back. The descriptor is opened by the staging name with no link followed, for
 /// reading and, where the mode the creation left withholds that from its owner, for writing: a change of
 /// mode needs a descriptor that names an open file, and the shared body keeps the one it created the file
-/// through. The shared body matched the staging name to the file it wrote just ahead of this call, and the
-/// caller's look behind the rename holds the record's name to that file, so an entry that the directory's
-/// user or root exchanged under the staging name between the two is closed to group and others here and
-/// then refused there.
+/// through.
 ///
 /// # Errors
 ///

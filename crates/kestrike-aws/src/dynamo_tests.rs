@@ -71,6 +71,8 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         writes: 0,
         faults: Faults::default(),
         opened: Instant::now(),
+        asked: None,
+        calls: super::Calls::NONE,
     }
 }
 
@@ -231,7 +233,7 @@ fn every_request_names_the_opened_table() {
 }
 
 #[test]
-fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
+fn open_refuses_an_unusable_table_id_with_one_request() {
     for table_id in [
         "00000000-0000-0000-0000-000000000000",
         "8c2b0d9e6f1a4c3e9b7d2a5e4f6c1d03",
@@ -242,45 +244,131 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
     ] {
         let fake = FakeTable::with_id(table_id);
         assert_eq!(
-            Table::open(store_client(fake, "fake", DEADLINE), NAME).err(),
+            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
             Some(OpenError::Reply),
             "{table_id}"
         );
+        assert_eq!(fake.requests().len(), 1, "{table_id}");
+    }
+}
+
+const NOT_FOUND: &str = "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException";
+const INTERNAL: &str = "com.amazon.coral.service#InternalServerError";
+const THROTTLED: &str = "com.amazon.coral.availability#ThrottlingException";
+
+fn lost() -> Plant {
+    Plant::Lose { apply: true }
+}
+
+fn answered(status: u16, body: &str) -> Plant {
+    Plant::Reply {
+        apply: false,
+        status,
+        body: body.to_owned(),
+    }
+}
+
+fn coded(status: u16, code: &str) -> Plant {
+    answered(status, &json!({ "__type": code }).to_string())
+}
+
+#[test]
+fn open_sends_a_second_request_after_a_lost_call_a_5xx_or_a_throttle() {
+    let firsts = [
+        lost(),
+        coded(500, INTERNAL),
+        coded(503, "com.amazonaws.dynamodb.v20120810#ServiceUnavailable"),
+        coded(500, "Bad\nCode"),
+        answered(500, "[]"),
+        answered(503, "<html>Service Unavailable</html>"),
+        coded(400, THROTTLED),
+        coded(
+            400,
+            "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException",
+        ),
+        coded(400, "com.amazonaws.dynamodb.v20120810#RequestLimitExceeded"),
+    ];
+    for first in firsts {
+        let fake = FakeTable::new();
+        fake.plant(first.clone());
+        let opened = Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME);
+        assert_eq!(
+            opened.map(|table| table.namespace()),
+            Ok(Namespace::new(super::uuid(TABLE_ID).unwrap()).unwrap()),
+            "{first:?}"
+        );
+        let describe = ("DescribeTable".to_owned(), json!({ "TableName": NAME }));
+        assert_eq!(fake.requests(), [describe.clone(), describe], "{first:?}");
+    }
+}
+
+#[test]
+fn open_ends_at_its_first_request_for_a_refusal() {
+    let valid = described(&json!({}));
+    let long = "x".repeat(257);
+    let denied = "com.amazon.coral.service#AccessDeniedException";
+    let refusals = [
+        (coded(400, NOT_FOUND), OpenError::Code(NOT_FOUND.into())),
+        (coded(400, denied), OpenError::Code(denied.into())),
+        (coded(400, "Bad\nCode"), OpenError::Status(400)),
+        (coded(400, &long), OpenError::Status(400)),
+        (
+            answered(400, r#"{"message":"no code"}"#),
+            OpenError::Status(400),
+        ),
+        (answered(307, &valid), OpenError::Status(307)),
+        (answered(201, &valid), OpenError::Status(201)),
+    ];
+    for (first, refusal) in refusals {
+        let fake = FakeTable::new();
+        fake.plant(first.clone());
+        assert_eq!(
+            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
+            Some(refusal),
+            "{first:?}"
+        );
+        assert_eq!(fake.requests().len(), 1, "{first:?}");
+    }
+}
+
+#[test]
+fn an_open_whose_two_calls_fail_returns_the_second_call_s_error() {
+    let ends = [
+        (
+            [lost(), coded(500, INTERNAL)],
+            r#"DescribeTable returned "com.amazon.coral.service#InternalServerError""#,
+        ),
+        (
+            [coded(400, THROTTLED), answered(503, "<html></html>")],
+            "DescribeTable answered HTTP 503 with no code",
+        ),
+        (
+            [answered(503, ""), coded(400, NOT_FOUND)],
+            r#"DescribeTable returned "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException""#,
+        ),
+    ];
+    for (plants, line) in ends {
+        let fake = FakeTable::new();
+        for plant in plants {
+            fake.plant(plant);
+        }
+        fake.plant(lost());
+        let ended = Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME);
+        assert_eq!(
+            ended.err().map(|error| error.to_string()),
+            Some(line.to_owned())
+        );
+        assert_eq!(fake.requests().len(), 2, "{line}");
     }
     let fake = FakeTable::new();
-    fake.plant(Plant::Lose { apply: true });
+    for plant in [coded(500, INTERNAL), lost(), lost()] {
+        fake.plant(plant);
+    }
     assert!(matches!(
         Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME),
         Err(OpenError::Call(fault)) if fault.action == "DescribeTable" && fault.stage == Stage::Exchange
     ));
-    assert_eq!(fake.requests().len(), 1);
-    for status in [400, 500] {
-        fake.plant(Plant::Reply {
-            apply: false,
-            status,
-            body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException"}"#
-                .into(),
-        });
-        assert_eq!(
-            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
-            Some(OpenError::Code(
-                "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException".into()
-            )),
-            "{status}"
-        );
-        for code in ["Bad\nCode".to_owned(), "x".repeat(257)] {
-            fake.plant(Plant::Reply {
-                apply: false,
-                status,
-                body: json!({ "__type": code }).to_string(),
-            });
-            assert_eq!(
-                Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
-                Some(OpenError::Reply),
-                "{status} {code:?}"
-            );
-        }
-    }
+    assert_eq!(fake.requests().len(), 2);
     assert_eq!(
         OpenError::Code("Bad\nCode".into()).to_string(),
         r#"DescribeTable returned "Bad\nCode""#
@@ -388,10 +476,6 @@ fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
     let tagged =
         json!({ "__type": "x", "Table": serde_json::from_str::<Value>(&valid).unwrap()["Table"] });
     let replies = [
-        (307, valid.clone()),
-        (201, valid.clone()),
-        (500, "[]".to_owned()),
-        (400, r#"{"message":"no code"}"#.to_owned()),
         (200, tagged.to_string()),
         (200, "{}".to_owned()),
         (200, r#"{"Table":{}}"#.to_owned()),
@@ -2043,6 +2127,8 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             writes: 0,
             faults: Faults::default(),
             opened: Instant::now(),
+            asked: None,
+            calls: super::Calls::NONE,
         };
         (table, sends)
     };
@@ -2165,6 +2251,10 @@ impl<X: Exchange> Exchange for Compared<X> {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -2799,4 +2889,468 @@ fn the_store_client_of_a_table_reads_a_clock_that_a_pause_advances_by_its_wait()
     let before = client.pause(0).expect("a table keeps a clock");
     let after = client.pause(2_000).expect("a table keeps a clock");
     assert!(after - before >= 2_000, "{before} us and then {after} us");
+}
+
+struct Limits(FakeTable, Arc<Mutex<Vec<Instant>>>);
+
+impl Wire for Limits {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        self.1.lock().unwrap().push(deadline);
+        self.0.send(request, deadline)
+    }
+}
+
+fn limited(deadline: Duration) -> (FakeTable, Arc<Mutex<Vec<Instant>>>, Table<Limits, Manual>) {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 4, b"old", [9; 16]);
+    let limits = Arc::new(Mutex::new(Vec::new()));
+    let wire = Limits(fake.clone(), Arc::clone(&limits));
+    let table = Table::open(store_client(wire, "fake", deadline), NAME).unwrap();
+    limits.lock().unwrap().clear();
+    (fake, limits, table)
+}
+
+fn step() -> Write {
+    Write::Exact {
+        expect: Version::new(4).unwrap(),
+        value: b"new".to_vec(),
+    }
+}
+
+fn puts(fake: &FakeTable) -> Vec<Value> {
+    let requests = fake.requests();
+    let puts = requests
+        .into_iter()
+        .filter(|(action, _)| action == "PutItem");
+    puts.map(|(_, body)| body).collect()
+}
+
+#[test]
+fn a_short_ask_ends_at_250_ms_and_its_second_ask_takes_the_rest_of_the_second_for_the_same_write() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(Plant::Lose { apply: false });
+    let before = Instant::now();
+    let first = table.write_asked(&asked, Ask::Short);
+    let after = Instant::now();
+    assert_eq!(first, (vec![Err(Fault::Transport)], Pace::Silent));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    let slack = Duration::from_millis(1);
+    assert!(
+        before + crate::ASK <= limits[0] && limits[0] <= after + crate::ASK,
+        "the short ask's deadline lies {:?} behind its start",
+        limits[0] - before
+    );
+    assert!(
+        before + DEADLINE <= limits[1] && limits[1] <= after + DEADLINE + slack,
+        "the second ask's deadline lies {:?} behind the first ask's start",
+        limits[1] - before
+    );
+    let sent = puts(&fake);
+    assert_eq!(sent.len(), 2);
+    for member in [
+        "TableName",
+        "ConditionExpression",
+        "ExpressionAttributeValues",
+    ] {
+        assert_eq!(sent[0][member], sent[1][member], "{member}");
+    }
+    for attribute in ["pk", "ver", "val"] {
+        assert_eq!(
+            sent[0]["Item"][attribute], sent[1]["Item"][attribute],
+            "{attribute}"
+        );
+    }
+    assert_ne!(sent[0]["Item"]["wid"], sent[1]["Item"]["wid"]);
+    assert_eq!(fake.commits().len(), 2, "the seeded item and one commit");
+}
+
+/// The modeled store replies at send time + `after` if that time is at or before the deadline; otherwise the request
+/// ends silently. `took` records the modeled duration of each call.
+struct AnswersAfter {
+    table: FakeTable,
+    after: Duration,
+    took: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Wire for AnswersAfter {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.took.lock().unwrap().push(self.after.min(left));
+        if self.after <= left {
+            return self.table.send(request, deadline);
+        }
+        Err(Lost {
+            at: LostAt::Exchange,
+            step: None,
+            kind: std::io::ErrorKind::TimedOut,
+        })
+    }
+}
+
+#[test]
+fn a_store_that_answers_in_900_ms_passes_a_stated_500_ms_only_where_the_class_keeps_its_own_second()
+{
+    use kestrike::storage::store::{Ask, Pace};
+    let stated = Duration::from_millis(500);
+    let owned = DYNAMODB.within(500_000).expect("a second ask has 250 ms");
+    let called = |deadline: Duration, asks: &[Ask]| {
+        let fake = FakeTable::new();
+        fake.seed("shard#7", 4, b"old", [9; 16]);
+        let took = Arc::new(Mutex::new(Vec::new()));
+        let wire = AnswersAfter {
+            table: fake,
+            after: Duration::from_millis(900),
+            took: Arc::clone(&took),
+        };
+        let mut table = table_at(wire, "fake", deadline);
+        let write = step();
+        let asked = [("shard#7".to_owned(), &write)];
+        let ends: Vec<_> = (asks.iter())
+            .map(|ask| table.write_asked(&asked, *ask))
+            .collect();
+        let took = took.lock().unwrap().clone();
+        (
+            ends,
+            took,
+            kestrike::storage::store::dynamo::Exchange::request_us(&table),
+        )
+    };
+    let (ends, took, states) = called(DYNAMODB.deadline, &[Ask::Full]);
+    assert_eq!(ends[0].0, [Ok(Version::new(5).unwrap())]);
+    assert!(took[0] > stated, "the call passes the 500 ms: {took:?}");
+    assert_eq!(states, Some(1_000_000));
+    let (ends, took, states) = called(owned.deadline, &[Ask::Full]);
+    assert_eq!(ends[0].0, [Err(Fault::Transport)], "unknown");
+    assert!(took[0] <= stated, "{took:?}");
+    assert_eq!(states, Some(500_000));
+    let (ends, took, _) = called(owned.deadline, &[Ask::Short, Ask::Rest]);
+    assert_eq!(
+        ends,
+        [
+            (vec![Err(Fault::Transport)], Pace::Silent),
+            (vec![Err(Fault::Transport)], Pace::Slow)
+        ]
+    );
+    assert!(
+        took[0] <= crate::ASK && took[1] <= stated,
+        "both asks end inside the stated 500 ms of the first one's start: {took:?}"
+    );
+}
+
+#[test]
+fn a_second_ask_with_nothing_left_of_the_deadline_sends_no_request() {
+    use kestrike::storage::store::{Ask, Pace};
+    let short = Duration::from_millis(40);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(Plant::Lose { apply: true });
+    assert_eq!(
+        table.write_asked(&asked, Ask::Short),
+        (vec![Err(Fault::Transport)], Pace::Silent)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert_eq!(
+        table.write_asked(&asked, Ask::Rest),
+        (vec![Err(Fault::Unsent)], Pace::Slow)
+    );
+    assert_eq!(
+        limits.lock().unwrap().len(),
+        1,
+        "one request reached the wire"
+    );
+    assert_eq!(puts(&fake).len(), 1);
+}
+
+fn throttling() -> Plant {
+    Plant::Reply {
+        apply: false,
+        status: 400,
+        body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#ThrottlingException"}"#.to_owned(),
+    }
+}
+
+#[test]
+fn each_ask_behind_a_throttled_ask_ends_at_the_first_ask_s_deadline() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    fake.plant(throttling());
+    let before = Instant::now();
+    let first = table.write_asked(&asked, Ask::Full);
+    let after = Instant::now();
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    assert_eq!(first.1, Pace::Slow);
+    thread::sleep(Duration::from_millis(20));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert!(
+        matches!(&second.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(Duration::from_millis(20));
+    let third = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(third.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    let slack = Duration::from_millis(1);
+    for (ask, limit) in limits.iter().enumerate() {
+        assert!(
+            before + DEADLINE <= *limit && *limit <= after + DEADLINE + slack,
+            "ask {ask} ends {:?} behind the first ask's start",
+            *limit - before
+        );
+    }
+    let sent = puts(&fake);
+    assert_eq!(sent.len(), 3);
+    for attribute in ["pk", "ver", "val"] {
+        assert_eq!(sent[0]["Item"][attribute], sent[1]["Item"][attribute]);
+        assert_eq!(sent[0]["Item"][attribute], sent[2]["Item"][attribute]);
+    }
+    assert_eq!(fake.commits().len(), 2, "the seeded item and one commit");
+}
+
+#[test]
+fn an_ask_behind_a_throttled_ask_with_nothing_left_of_the_deadline_sends_no_request() {
+    use kestrike::storage::store::{Ask, Pace};
+    let short = Duration::from_millis(40);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert_eq!(
+        table.write_asked(&asked, Ask::Rest),
+        (vec![Err(Fault::Unsent)], Pace::Slow)
+    );
+    assert_eq!(
+        limits.lock().unwrap().len(),
+        1,
+        "one request reached the wire"
+    );
+    assert_eq!(puts(&fake).len(), 1);
+}
+
+#[test]
+fn a_full_ask_behind_a_throttled_ask_takes_a_deadline_of_its_own() {
+    use kestrike::storage::store::Ask;
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let _ = table.write_asked(&asked, Ask::Full);
+    thread::sleep(Duration::from_millis(30));
+    let before = Instant::now();
+    let second = table.write_asked(&asked, Ask::Full);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    assert!(
+        before + DEADLINE <= limits[1],
+        "the second full ask ends a whole deadline behind its own start"
+    );
+}
+
+#[test]
+fn a_pause_that_would_reach_a_throttled_ask_s_deadline_is_refused_with_no_sleep() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(200);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    let inside = Instant::now();
+    assert!(
+        table.pause(10_000).is_some(),
+        "a pause that ends inside the deadline is taken"
+    );
+    assert!(inside.elapsed() >= Duration::from_millis(10));
+    let refused = Instant::now();
+    assert_eq!(
+        table.pause(400_000),
+        None,
+        "the wrong form sleeps 400 ms, past a deadline of 200 ms"
+    );
+    assert!(refused.elapsed() < Duration::from_millis(100));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    assert_eq!(limits.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pause_shorter_than_the_deadline_is_refused_where_it_would_cross_it() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(200);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    assert!(
+        table.pause(120_000).is_some(),
+        "a pause that ends 120 ms behind the first ask's start is taken"
+    );
+    let refused = Instant::now();
+    assert_eq!(
+        table.pause(120_000),
+        None,
+        "the wrong form counts the deadline from the pause's start and sleeps to 240 ms"
+    );
+    assert!(refused.elapsed() < Duration::from_millis(60));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    assert_eq!(limits.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pause_behind_a_committed_ask_is_taken_whole_and_a_zero_pause_reads_the_clock() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(40);
+    let (fake, _, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    let committed = table.write_asked(&asked, Ask::Full);
+    assert_eq!(committed.0, [Ok(Version::new(5).unwrap())]);
+    let whole = Instant::now();
+    assert!(
+        table.pause(60_000).is_some(),
+        "the wrong form bounds a pause by the last ask's start whatever its reply"
+    );
+    assert!(whole.elapsed() >= Duration::from_millis(60));
+    let again = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let throttled = table.write_asked(&again, Ask::Full);
+    assert!(
+        matches!(&throttled.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert!(
+        table.pause(0).is_some(),
+        "a zero pause behind a spent deadline returns the clock"
+    );
+}
+
+#[test]
+fn a_full_ask_takes_the_service_deadline_and_reads_brisk_only_where_it_commits() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    let before = Instant::now();
+    let first = table.write_asked(&asked, Ask::Full);
+    let after = Instant::now();
+    assert_eq!(first, (vec![Ok(Version::new(5).unwrap())], Pace::Brisk));
+    let limit = limits.lock().unwrap()[0];
+    assert!(before + DEADLINE <= limit && limit <= after + DEADLINE);
+    let refused = table.write_asked(&asked, Ask::Short);
+    assert_eq!(
+        refused,
+        (
+            vec![Err(Fault::Error(CONDITION_FAILED.to_owned()))],
+            Pace::Slow
+        )
+    );
+    fake.plant(Plant::Lose { apply: false });
+    let lost = table.write_asked(&asked, Ask::Full);
+    assert_eq!(
+        lost,
+        (vec![Err(Fault::Transport)], Pace::Slow),
+        "a lost reply outside a short ask is no silence"
+    );
+    assert_eq!(puts(&fake).len(), 3);
+}
+
+#[test]
+fn a_short_ask_beside_page_writes_gives_250_ms_to_the_last_write_alone() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let (create, write) = (Write::Create(b"page".to_vec()), step());
+    let asked = [
+        ("page#7#0".to_owned(), &create),
+        ("page#7#1".to_owned(), &create),
+        ("shard#7".to_owned(), &write),
+    ];
+    let before = Instant::now();
+    let (written, pace) = table.write_asked(&asked, Ask::Short);
+    let after = Instant::now();
+    assert_eq!(
+        written,
+        [
+            Ok(Version::FIRST),
+            Ok(Version::FIRST),
+            Ok(Version::new(5).unwrap())
+        ]
+    );
+    assert_eq!(pace, Pace::Brisk);
+    let limits = limits.lock().unwrap().clone();
+    assert_eq!(limits.len(), 3);
+    for page in &limits[..2] {
+        assert!(before + DEADLINE <= *page && *page <= after + DEADLINE);
+    }
+    assert!(before + crate::ASK <= limits[2] && limits[2] <= after + crate::ASK);
+    let sent = puts(&fake);
+    assert!(
+        sent.iter()
+            .all(|put| put["ReturnConsumedCapacity"] == "TOTAL"),
+        "the writes of a call ask for their capacity, as `write_all` sends them"
+    );
+}
+
+#[test]
+fn a_table_counts_each_call_over_150_ms_and_keeps_the_longest_of_sixty_minutes() {
+    use kestrike::storage::store::CallTimes;
+    const MINUTE_US: u64 = 60_000_000;
+    let mut calls = super::Calls::NONE;
+    assert_eq!(calls.times(0), CallTimes::default());
+    calls.note(MINUTE_US / 2, 150_000);
+    assert_eq!(
+        calls.times(MINUTE_US / 2).slow,
+        0,
+        "150 ms is not over 150 ms"
+    );
+    calls.note(MINUTE_US / 2, 150_001);
+    calls.note(5 * MINUTE_US + 7, 900_000);
+    calls.note(6 * MINUTE_US, 40_000);
+    let times = |slow, longest_us| CallTimes { slow, longest_us };
+    assert_eq!(calls.times(6 * MINUTE_US), times(2, 900_000));
+    assert_eq!(
+        calls.times(64 * MINUTE_US + MINUTE_US - 1),
+        times(2, 900_000),
+        "the call of minute 5 stands through minute 64"
+    );
+    assert_eq!(
+        calls.times(65 * MINUTE_US),
+        times(2, 40_000),
+        "and is out in minute 65, where the call of minute 6 stands"
+    );
+    calls.note(65 * MINUTE_US + 1, 3_000);
+    assert_eq!(calls.times(66 * MINUTE_US), times(2, 3_000));
+    assert_eq!(calls.times(125 * MINUTE_US), times(2, 0));
+}
+
+#[test]
+fn a_table_times_its_calls_and_a_store_client_over_it_reads_them() {
+    let fake = FakeTable::new();
+    let mut client = over(&fake);
+    let times = client.call_times().expect("a table times its calls");
+    assert_eq!(times.slow, 0);
+    let created = client.create_shard(record());
+    assert!(created.is_ok(), "{:?}", created.err());
+    assert_eq!(client.call_times().map(|times| times.slow), Some(0));
 }

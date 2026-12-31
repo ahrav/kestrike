@@ -666,10 +666,10 @@ fn the_shallow_search_exhausts_its_bound() {
 /// the search is deterministic, so these totals pin the reachable state
 /// space, and a change to the alphabet, the driver or the pruning that
 /// alters that space fails this test.
-const SHALLOW_TOTALS: (usize, u64, usize) = (10_090, 20_735, 45);
+const SHALLOW_TOTALS: (usize, u64, usize) = (9_818, 20_575, 45);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (87_855, 188_851, 58);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (83_687, 184_267, 58);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
@@ -1217,11 +1217,11 @@ fn a_duplicate_before_the_drain_reaches_the_post_release_replay_state() {
 
 /// The pre-final-ACK search's distinct states, transitions and stack high
 /// water.
-const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (53_191, 128_774, 82);
+const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (51_201, 126_238, 82);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.
-const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (17_906, 47_071, 67);
+const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (17_364, 46_383, 67);
 
 /// Runs seeded bound `bounds` unplanted and checks it exhausts at its depth
 /// with `pinned` totals, observes every witness it names and earns credit.
@@ -1255,6 +1255,41 @@ fn the_prefinal_ack_search_exhausts_its_bound() {
 #[ignore = "nightly search bound; run with --ignored"]
 fn the_completed_held_search_exhausts_its_bound() {
     seeded(COMPLETED_HELD, COMPLETED_HELD_TOTALS);
+}
+
+/// The test covers a gap ACK and an ACK that advances the receipt base,
+/// each before and after an unsent poll: both orders reach the same
+/// canonical state. The two cores differ in the resend rounds of their
+/// staged batches. After the next poll, both orders yield the same
+/// `core.serve` debug output.
+#[test]
+fn an_ack_ahead_of_an_unsent_poll_and_behind_it_reach_one_state() {
+    let gap = Action::Ack(0, 0, 2, 1);
+    let advancing = Action::Ack(0, 1, 2, 0);
+    for (lead, ack) in [
+        ([Action::Advance, gap, Action::Advance], gap),
+        ([Action::Advance, gap, Action::Prefix(1)], advancing),
+    ] {
+        let reach = |tail: [Action; 2]| {
+            let mut state = root(PREFINAL_ACK, owned, Sender::Takes, Plant::None);
+            for action in lead.into_iter().chain(tail) {
+                apply(&mut state, action, owned);
+            }
+            state
+        };
+        let mut ahead = reach([ack, Action::Prefix(0)]);
+        let mut behind = reach([Action::Prefix(0), ack]);
+        let core = |state: &Node<Owned>| format!("{:?}", state.core.serve);
+        assert_ne!(
+            core(&ahead),
+            core(&behind),
+            "{ack:?}: the staged batches state two rounds"
+        );
+        assert_eq!(canonical(&ahead), canonical(&behind), "{ack:?}");
+        apply(&mut ahead, Action::Poll, owned);
+        apply(&mut behind, Action::Poll, owned);
+        assert_eq!(core(&ahead), core(&behind), "{ack:?}: the next poll");
+    }
 }
 
 /// Each seeded root is the state its name declares, reached from a fresh
@@ -1503,7 +1538,7 @@ fn a_seeded_search_without_its_witnesses_earns_no_credit() {
 }
 
 /// The pressed search's distinct states, transitions and stack high water.
-const PRESSED_TOTALS: (usize, u64, usize) = (65_089, 172_792, 46);
+const PRESSED_TOTALS: (usize, u64, usize) = (65_329, 172_792, 46);
 
 /// The states the pressed search stores that a poll reached whose batch
 /// replies filled while a request was due.

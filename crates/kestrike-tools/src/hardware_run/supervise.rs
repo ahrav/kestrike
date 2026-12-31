@@ -8,6 +8,7 @@
 
 use std::any::Any;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
@@ -17,18 +18,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
-use super::lane::{Case, Error, Lane, failure};
+use super::lane::{Case, Error, Lane, failure, past, transcript};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, dumping, group_alive, read, send, unmark_sentinel,
+    Clocks, Leader, Marked, POLL, TRANSCRIPT_BYTES, dumping, group_alive, send, unmark_sentinel,
     write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths::pure_bytes;
 use crate::python;
-use crate::test_run::{INTERRUPTED, REJECTED, start_leader};
-use crate::text::{Text, text};
+use crate::test_run::{INTERRUPTED, REJECTED, start_leader_on, truncated};
+use crate::text::{Text, newlines, text};
 
 /// [`Lane::end`] measures the reap timeout `REAP` on the lane's clock.
 const REAP: Duration = Duration::from_secs(10);
@@ -156,7 +157,9 @@ impl Supervised {
 
 impl<C: Clocks> Lane<'_, C> {
     /// `supervise` writes the sentinel `starting-<own pid>.json`. If it finds a recorded signal, it
-    /// refuses to start the case. Otherwise, it starts the case through the crate's `start_leader`
+    /// refuses to start the case. Otherwise, it starts the case through the crate's `start_leader_on`,
+    /// over the two transcripts it makes and of which the lane keeps a handle each until the read
+    /// behind the case,
     /// and writes the group's marker `<pgid>.json`, whose write removes the sentinel. `supervise` then
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
@@ -243,13 +246,14 @@ impl<C: Clocks> Lane<'_, C> {
                 &error.sentence()
             )));
         }
-        let child = match self.start_case(case, start) {
-            Ok(child) => child,
+        let (child, made) = match self.start_case(case, start) {
+            Ok(started) => started,
             Err(error) => {
                 unmark_sentinel(&self.directory, &sentinel);
                 return Err(error);
             }
         };
+        self.transcripts = Some(made);
         self.running = Some(child.id());
         self.guarded = Some(child.id());
         let mut started = None;
@@ -307,7 +311,11 @@ impl<C: Clocks> Lane<'_, C> {
         }
     }
 
-    fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<Child, Error> {
+    /// `start_case` makes the case's two transcripts, standard output's first, and starts the
+    /// case over them. Beside the child it returns a duplicate of each of the two descriptors,
+    /// taken ahead of the spawn: while the lane holds them, the files it made keep their device
+    /// and inode numbers, whatever the case puts at their names.
+    fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<(Child, [File; 2]), Error> {
         if let Some(signal) = self.interrupt.recorded() {
             return Err(Error::Refused {
                 code: INTERRUPTED,
@@ -320,14 +328,12 @@ impl<C: Clocks> Lane<'_, C> {
                 ),
             });
         }
-        match start_leader(
-            start.argv,
-            start.stdout,
-            start.stderr,
-            start.cwd,
-            start.environ,
-        ) {
-            Ok(Ok(child)) => Ok(child),
+        let out = truncated(start.stdout).map_err(Error::Start)?;
+        let err = truncated(start.stderr).map_err(Error::Start)?;
+        let made = out.try_clone().and_then(|out| Ok([out, err.try_clone()?]));
+        let made = made.map_err(Error::Unstarted)?;
+        match start_leader_on(start.argv, out, err, start.cwd, start.environ) {
+            Ok(Ok(child)) => Ok((child, made)),
             Ok(Err(error)) => Err(Error::Unstarted(error)),
             Err(stop) => Err(Error::Start(stop)),
         }
@@ -357,13 +363,14 @@ impl<C: Clocks> Lane<'_, C> {
         relayed: &mut [(PathBuf, u64)],
     ) -> Result<Ended, Error> {
         let mut ready_at = None;
+        let mut sought: Vec<Sought> = streams(start).into_iter().map(Sought::of).collect();
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         loop {
             match held(child.id()).map_err(Error::Process)? {
                 Held::Running => {}
                 Held::Ended(status) => {
-                    self.note_ready(case, entry, start, &mut ready_at)?;
+                    self.note_ready(case, entry, &mut sought, &mut ready_at)?;
                     self.note_observations(case, entry, relayed)?;
                     let descendants = self.survivors(child, entry)?;
                     return Ok(Ended::Exited {
@@ -375,7 +382,7 @@ impl<C: Clocks> Lane<'_, C> {
                     return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
                 }
             }
-            let failed = match self.note_ready(case, entry, start, &mut ready_at)? {
+            let failed = match self.note_ready(case, entry, &mut sought, &mut ready_at)? {
                 Some(reason) => Some(reason),
                 None => self.note_observations(case, entry, relayed)?,
             };
@@ -400,7 +407,7 @@ impl<C: Clocks> Lane<'_, C> {
                 loop {
                     match held(child.id()).map_err(Error::Process)? {
                         Held::Ended(status) => {
-                            self.note_ready(case, entry, start, &mut ready_at)?;
+                            self.note_ready(case, entry, &mut sought, &mut ready_at)?;
                             self.note_observations(case, entry, relayed)?;
                             let descendants = self.survivors(child, entry)?;
                             return Ok(Ended::Exited {
@@ -442,7 +449,7 @@ impl<C: Clocks> Lane<'_, C> {
                 entry.insert("stop", Value::String(reason.clone()));
                 // A readiness line the case wrote ahead of the deadline or the signal proves its
                 // close handler, so the close judges by a read made behind them.
-                if let Some(failed) = self.note_ready(case, entry, start, &mut ready_at)? {
+                if let Some(failed) = self.note_ready(case, entry, &mut sought, &mut ready_at)? {
                     return Ok(Ended::Stopped(failed));
                 }
                 return Ok(Ended::Stopped(reason));
@@ -463,9 +470,14 @@ impl<C: Clocks> Lane<'_, C> {
         }
     }
 
-    /// `note_ready` appends a `ready` event with `case.id` in the `case` field when the role's
-    /// readiness string occurs in the stripped stdout text followed by the stderr text and `entry`
-    /// lacks a `ready` key. The entry stores the returned event or `null` under `ready`. After the
+    /// `note_ready` appends a `ready` event with `case.id` in the `case` field when a turn of the
+    /// search finds the role's readiness string in one of the case's streams and `entry` lacks a
+    /// `ready` key. Each stream is searched by itself, through its [`Sought`]: a turn reads the
+    /// bytes that stand behind the turn before it and searches them with that turn's last bytes
+    /// ahead of them, so a string that two turns cut is found, and no turn reads a stream from
+    /// its first byte again. A string whose head ends one stream and whose tail opens the other
+    /// is not found, and a stream that holds more than the lane's budget of a transcript gives
+    /// the search nothing. The entry stores the returned event or `null` under `ready`. After the
     /// append succeeds, `note_ready` reads the monotonic clock and stores the reading in `ready_at`.
     /// It returns `Ok(Some(stop))` when `failure(&error)` is true and propagates other append errors
     /// as `Error::Observer`.
@@ -473,7 +485,7 @@ impl<C: Clocks> Lane<'_, C> {
         &mut self,
         case: &Case,
         entry: &mut Object,
-        start: &Start<'_>,
+        sought: &mut [Sought],
         ready_at: &mut Option<u64>,
     ) -> Result<Option<Text>, Error> {
         let Some(ready) = &self.role.ready else {
@@ -482,9 +494,7 @@ impl<C: Clocks> Lane<'_, C> {
         if entry.get("ready").is_some() {
             return Ok(None);
         }
-        let mut output = read(start.stdout).unwrap_or_default();
-        output.push_text(&read(start.stderr).unwrap_or_default());
-        if !output.contains(ready) {
+        if !sought.iter_mut().any(|stream| stream.holds(ready)) {
             return Ok(None);
         }
         let delivered = Delivered::new();
@@ -773,10 +783,11 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 
 /// The sentence under which the kill point withholds the kill, from one read of the case's
 /// output, or `None` where the kill goes out. Standard output and standard error are each read
-/// whole as [`Lane::note_ready`] reads them, and the lines of each apart, so the last line of
+/// whole, within the lane's budget of a transcript, by [`transcript`], and the lines of each apart, so the last line of
 /// standard output and the first of standard error are never one line. A custody notice is a line
 /// of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where the
-/// other stream gave no text. With no notice, a stream that gave no text gives the sentence of an
+/// other stream gave no text. With no notice, a stream that gave no text, one past the budget
+/// among them, gives the sentence of an
 /// output that cannot be read: the lane knows nothing of what such a case wrote, and the kill
 /// would free its memory.
 ///
@@ -786,7 +797,7 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 /// has met a fault and has not yet written its notice is killed.
 fn withheld(start: &Start<'_>) -> Option<&'static str> {
     let end = Text::from(NOTICE_END);
-    let streams = [start.stdout, start.stderr].map(read);
+    let streams = [start.stdout, start.stderr].map(transcript);
     let noticed = |text: &Text| text.splitlines().iter().any(|line| line.ends_with(&end));
     if streams.iter().flatten().any(noticed) {
         Some("kill withheld: the case's output holds a custody notice")
@@ -804,6 +815,74 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
         relayed.push((start.stderr.to_owned(), 0));
     }
     relayed
+}
+
+/// The place of the readiness search in one stream of a case: the count of the stream's bytes
+/// that its turns have searched, and the last of those bytes, kept for a string that two turns
+/// cut.
+struct Sought {
+    stream: PathBuf,
+    offset: u64,
+    tail: Vec<u8>,
+}
+
+impl Sought {
+    fn of((stream, offset): (PathBuf, u64)) -> Self {
+        Self {
+            stream,
+            offset,
+            tail: Vec::new(),
+        }
+    }
+
+    /// Whether the stream's bytes behind the search's place, read through [`past`] and decoded
+    /// with the kept tail ahead of them, hold `ready`. The decoding is that of a whole
+    /// transcript, with U+FFFD for an invalid sequence and `\r\n` and `\r` read as `\n`, and
+    /// strips nothing: a string that begins or ends with white space is found at the stream's
+    /// start and at its present end. The turn moves the place past the bytes it read and keeps
+    /// the last of them, twice the string's length: the bytes of a match are at most twice the
+    /// string's, since a `\r\n` of the stream is one `\n` of the string.
+    ///
+    /// A turn that reads no byte finds nothing: a stream that [`past`] does not return, one
+    /// that holds nothing behind the place, and one that is shorter than the place, as a
+    /// stream cut behind a turn is, which gives nothing until it grows past the place. The
+    /// tail is kept across such a cut, so the bytes ahead of the cut and those written behind
+    /// the place can join to the string; a case that cuts its stream could as well have
+    /// written the string.
+    ///
+    /// A stream that holds more than [`TRANSCRIPT_BYTES`] gives the search nothing, as it
+    /// gives the read of a whole transcript nothing: no part of a transcript past the budget
+    /// is read as the case's output. A turn reads one byte past what the budget leaves behind
+    /// the place. Where it takes that byte the stream holds more than the budget: the turn
+    /// finds nothing, also in its bytes within the budget, and the stream is searched no
+    /// more. A stream of exactly the budget is searched to its end, and no more behind it. So
+    /// the search reads at most the budget and one byte of a stream over a case, and its
+    /// memory does not follow a stream's length; the read behind the case fails the role of a
+    /// transcript past the budget. The read checks no close of the stream, where the read of a
+    /// whole transcript gives no text behind a failed close.
+    fn holds(&mut self, ready: &Text) -> bool {
+        let budget = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
+        if self.offset >= budget {
+            return false;
+        }
+        let most = (budget - self.offset).saturating_add(1);
+        let fresh = past(&self.stream, self.offset, most).unwrap_or_default();
+        if fresh.is_empty() {
+            return false;
+        }
+        let read = u64::try_from(fresh.len()).unwrap_or(u64::MAX);
+        self.offset = self.offset.saturating_add(read);
+        if self.offset > budget {
+            self.tail = Vec::new();
+            return false;
+        }
+        let mut window = std::mem::take(&mut self.tail);
+        window.extend_from_slice(&fresh);
+        let text = Text::from(newlines(String::from_utf8_lossy(&window).into_owned()));
+        let kept = ready.as_bytes().len().saturating_mul(2);
+        self.tail = window.split_off(window.len().saturating_sub(kept));
+        text.contains(ready)
+    }
 }
 
 /// `seconds` converts the nanoseconds from `earlier` to `now` to seconds. When `now < earlier`,

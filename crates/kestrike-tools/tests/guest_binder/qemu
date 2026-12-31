@@ -106,6 +106,9 @@ ids=(
     bind::network_tests::a_namespace_round_trips_the_maximum_mtu
     bind::network_tests::every_namespace_replay_case_is_witnessed
 )
+# The recorded consoles hold those eight. A caller whose inventory schedules another case names it, and
+# the guest reports it ahead of the case that runs every other.
+ids=("${ids[@]:0:7}" ${FAKE_NAMESPACE_CASE-} "${ids[@]:7}")
 [[ $mode == namespace-tools ]] || report 'namespace tools ready'
 for id in "${ids[@]}"; do
     result=passed
