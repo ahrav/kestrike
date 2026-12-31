@@ -49,14 +49,15 @@ beside a line that stands. What that cost differs by the append:
   the case did not start.
 - The readiness event: the entry took the same stop, a case that still
   ran was closed, and the role ended uncredited by `could not record
-  its readiness`, while a role that
-  waits for this one acknowledged the `ready` event in the log and
-  started its case beside a case that the lane was closing.
+  its readiness`, while a role that waits for this one could
+  acknowledge the `ready` event in the log and start its case beside a
+  case that the lane was closing.
 - The acknowledgement: the role halted with the status 2, uncredited,
   and the case did not start, beside an `ack` event in the log.
 
-A failed unlock or close behind a whole line is rare, and no run has
-shown one of the six: they were read from the code.
+A failed unlock or close behind a whole line is rare, and no unforced
+run has shown one of the six: they were read from the code, and the
+cases force one.
 
 The event comes from the variant. The observer builds the event, writes
 its line and returns it, and the variant holds that same event where
@@ -96,9 +97,13 @@ object holds `ended` as that object did, and a `killed` that holds
 What a reader of a receipt sees differently, only for a role one of
 whose appends failed at its unlock or its close behind the whole line:
 its entry holds the event where it held none, or held the `unrecorded`
-object, and the role is credited where it ended uncredited by the
-status 2 or 1. The one place where the credit stood before is the
-relay behind a kill, where the entry alone changes.
+object, and the append no longer costs the role its credit, where it
+ended the role uncredited by the status 2 or 1. That is not the same as
+credited: the role's verdict goes on as behind an append that returned,
+and a role that the lane fails for another reason stays failed, as a
+kill whose `killed` event holds `ended` fails the verdict. The one
+place where the append cost no credit before is the relay behind a
+kill, where the entry alone changes.
 
 Limits. `Written` says nothing of a sync, or of what stood in the log
 ahead of the line. The fault controller's own marks of a fault's start
@@ -115,5 +120,7 @@ had ended is no kill at the declared point": in the sentence on the
 the log behind a failed unlock or close". Where that line stands, the
 lane stores the `killed` event. The words behind them in that sentence,
 "every other error of the append ends the lane's call with that error
-and stores nothing", hold for every error but `Written`: for it the
-lane's call goes on and stores the event.
+and stores nothing", speak of the errors that `failure` does not take.
+The errors that `failure` takes still store the `unrecorded` object,
+and the rest end the lane's call with the error and store nothing, but
+for `Written`: for it the lane's call goes on and stores the event.

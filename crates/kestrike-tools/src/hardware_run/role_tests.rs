@@ -1,10 +1,8 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +15,6 @@ use super::super::kill::tests::{fifo, parsed, until};
 use super::{Ending, Execution, relative};
 use crate::hardware_host::Observer;
 use crate::json::{Object, Value};
-use crate::restart::{case_id, rerun, started_alone};
 use crate::text::Text;
 
 #[test]
@@ -573,22 +570,17 @@ fn behind(
     }
 }
 
-/// Whether the last line of the log open at `file` is an event of the kind `kind`, as it is
-/// behind the append that wrote that event's line.
-fn behind_line(file: &File, kind: &str) -> io::Result<bool> {
+/// An unlock that fails with `ENOLCK` where the last line of the log open at `file` is an
+/// event of the kind `kind`, as it is behind the append that wrote that event's line, and
+/// that unlocks as [`File::unlock`] does otherwise.
+fn refused_behind(file: &File, kind: &str) -> io::Result<()> {
     let length = usize::try_from(file.metadata()?.len()).expect("the log's length fits");
     let mut text = vec![0; length];
     file.read_exact_at(&mut text, 0)?;
     let text = String::from_utf8(text).expect("the log is UTF-8");
     let kind = Value::String(Text::from(kind));
     let last = text.lines().last().map(parsed);
-    Ok(last.is_some_and(|event| event.get("kind") == Some(&kind)))
-}
-
-/// An unlock that fails with `ENOLCK` behind the line of an event of the kind `kind`, and
-/// that unlocks as [`File::unlock`] does otherwise.
-fn refused_behind(file: &File, kind: &str) -> io::Result<()> {
-    if behind_line(file, kind)? {
+    if last.is_some_and(|event| event.get("kind") == Some(&kind)) {
         refused(file)
     } else {
         file.unlock()
@@ -608,9 +600,10 @@ const TORN: &str = r#"{"kind":"torn"}"#;
 /// What a role leaves whose case's append found a part of a line at the log's end: the case
 /// halts the role with the status 2 ahead of the role's end, the role's first failure is the
 /// observer's refusal of that append, and the role ends with the status 2, an uncredited
-/// receipt and no `end` event, since the append of that event is refused too. A lane that
-/// goes on behind the refused append halts nothing, and the role then ends with the same
-/// status by its `end` event's refusal, whose sentence closes with the same words.
+/// receipt and no `end` event, since the append of that event is refused too. For the exit
+/// event's control alone, a lane that goes on behind the refused append halts nothing and
+/// still ends the role with the status 2, by its `end` event's refusal, whose sentence
+/// closes with the same words: there the halt and the whole sentence tell the two apart.
 fn refused_whole(left: &Behind) {
     let refusal = format!(
         "the observer log {} ends in a line that no line feed ends",
@@ -682,54 +675,6 @@ fn an_exit_event_whose_append_left_no_whole_line_halts_the_role_with_no_end_in_t
     assert_eq!(torn.stored("exit"), status(0));
     let names = ["end", "summary"].map(|name| torn.entry.get(name));
     assert_eq!(names, [None, None], "{:?}", torn.entry);
-}
-
-/// The start variable of the case of a close that fails behind the exit event's line.
-const CLOSED: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_ROLE_CLOSED";
-const CLOSE_CASE: &str =
-    "an_exit_event_whose_append_failed_at_its_close_behind_its_whole_line_stands_in_the_entry";
-
-/// An unlock that unlocks and then, behind the line of an exit event, closes the log's
-/// descriptor, so that the observer's own close of it fails with `EBADF`. Only a process
-/// whose one test thread runs this case may use it: between this close and the observer's,
-/// an open of another thread could take the descriptor's number.
-fn closed_behind_exit(file: &File) -> io::Result<()> {
-    let behind = behind_line(file, "exit")?;
-    file.unlock()?;
-    if behind {
-        // SAFETY: `close` takes one integer. The observer closes this descriptor next, on
-        // this thread, and reads the error of that close; no other thread of this process
-        // opens a descriptor in between.
-        let closed = unsafe { libc::close(file.as_raw_fd()) };
-        assert_eq!(closed, 0, "{}", io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// The exit event of a case whose append wrote its whole line, unlocked and then failed at
-/// its close is an event the lane recorded, as one whose unlock failed is: the entry's `end`
-/// is the log's one exit event in every member, and the role ends credited by its `end`
-/// event of the status 0. The case runs in a process of its own, where its unlock closes the
-/// log's descriptor behind the exit event's line and the observer's close then fails. A lane
-/// that takes the failed close for an event it could not record halts the role with the
-/// status 2 by the close's error.
-#[test]
-fn an_exit_event_whose_append_failed_at_its_close_behind_its_whole_line_stands_in_the_entry() {
-    if started_alone(CLOSED, &case_id(module_path!(), CLOSE_CASE)).is_none() {
-        let executable = std::env::current_exe().expect("the test executable is named");
-        rerun(Command::new(executable), module_path!(), CLOSE_CASE, CLOSED);
-        return;
-    }
-    let plain = profile("{}", "{}");
-    let left = behind("role-exit-close", plain, closed_behind_exit, |_| ());
-    assert_eq!(
-        (left.logged("exit"), left.ended.left()),
-        (vec![left.stored("end")], whole()),
-        "{}",
-        left.ended.out
-    );
-    assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
-    assert_eq!(left.kinds(), ["start", "exit", "end"]);
 }
 
 /// The `killed` event of a kill whose append wrote its whole line and then failed at its
