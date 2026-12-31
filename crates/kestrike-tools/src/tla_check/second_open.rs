@@ -11,7 +11,9 @@
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
 use crate::stream::{Unbuffered, writable};
@@ -100,6 +102,7 @@ pub(crate) fn put_all<E>(
 /// byte or fails, the rest of `text` is dropped. A write that takes a part, or that a signal ended, is followed
 /// by the next try. On `stream` itself, behind a report of room that another writer took, a write waits until
 /// the stream's reader takes data.
+#[cfg(target_os = "linux")]
 pub(crate) fn put_at_once(stream: BorrowedFd<'_>, second: Option<&File>, text: &[u8]) {
     let through = second.map_or(stream, File::as_fd);
     let mut left = text;
