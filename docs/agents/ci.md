@@ -5723,7 +5723,8 @@ another user owns or can write is exit 2, and so is a receipt whose
 directory, at the run's end, no longer stands where the run checked it: a
 directory that was moved, with a link left at its old name, takes no
 receipt. A receipt's `run` names the judged commit, says in `evidence`
-whether the judged lane run was `stored` or one from a `clean-tree`, and
+whether the judged lane run was `stored` or one from a `clean-tree`, or `none` where a
+signal ended the run ahead of that judgment, and
 holds in `lane_receipt_sha256` the digest of the lane's saved receipt as the
 judgment read it, `null` where it read none. Its `key` has no member for the
 three, and its detail names the commit for a credited row and a surviving
@@ -5786,7 +5787,9 @@ judged commit's workspace, or that `scripts/test-inventory.json` does
 not list for the package, or lists for another as well, is exit 2. A run
 of exact tests, stored or live, reads those targets in a scratch copy of
 `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
-from a clean tree does. The mutant
+from a clean tree does. That copy is held to the commit, its `HEAD` and each file
+that the commit lists, behind the reading, as a lane's copy is behind the last child
+ahead of the lane's receipt: a copy that departs from it is exit 2. The mutant
 run takes a test by its package and target, the library as `lib` or an
 integration test of the package: a target of another kind, a binary's
 among them, is exit 2 ahead of the lane's judgment. A record's test is
@@ -5802,7 +5805,10 @@ of one below it is, one at whose name, or at whose worktree's, another entry sta
 than the directory that the run made, as where a child moved it and left a
 link, and one that it cannot read to tell. The last three hold as well of
 the directory that Git keeps for the copy's worktree in the checkout's own,
-which Git's removal empties too. A run the
+which Git's removal empties too, and a copy stays where one of the two files
+that join the worktree to that directory, its `.git` and the directory's
+`gitdir`, leads elsewhere. The run asks behind the copy's making, ahead of its
+first use, behind each child and ahead of the removal. A run the
 system kills leaves `verify-receipts-row-*` under `TMPDIR` as well.
 `git worktree remove --force --force <directory>/tree` and the directory's
 removal clear each of these copies, and neither looks at what it takes: run
@@ -5812,8 +5818,10 @@ refusal names the first entry that it met, and there can be more. A bind
 mount of the copy's own file system below one of these directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
 the copy can stay behind in part. A copy stays too where the Cargo that reads
-its configuration was not seen to end, or a process still held that Cargo's
-output open when the time of the reading was over.
+its configuration was not seen to end, or its output was not read to the end,
+which it reaches once no process holds it: a process still held it when the time
+of the reading was over, it passed the bound of the reading, or the reading
+failed.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
@@ -7350,7 +7358,7 @@ refuses the push. An unavailable old tip cannot be replaced by
 
 The hook runs the row at a base only where `git merge-base --is-ancestor`
 reads the base as a commit of the tip's history and the base's tree holds the
-row's marker file wherever the tip's tree holds it (`chaos/ledger.json` for
+row's marker file wherever the tip's commit holds it (`chaos/ledger.json` for
 the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
 judges' row), so the base's launcher, Cargo and build scripts start only from
 commits the pushed history holds. For any other base the hook prints the
@@ -8050,13 +8058,26 @@ moved it and left a link, stays in the same way, and the line's reason reads
 So does one that the tool cannot read to tell, with
 `since ENTRY cannot be read: ERROR`, a directory that it may not list among
 them. The same three are asked of the directory that Git keeps for the
-worktree in the repository's own, which Git's removal empties too. The line
-names the first entry that the tool met, and there can be more. A bind mount
+worktree in the repository's own, which Git's removal empties too, and the
+worktree stays as well where the file `.git` of the worktree or `gitdir` of
+that directory leads elsewhere, with
+`since ENTRY no longer joins the worktree to the directory that Git keeps for it`.
+That directory is asked of behind an add that failed or was stopped too, where the
+worktree holds a `.git` file. The line
+names the first entry that the tool met, with each character of its name that is
+not printable as an escape, and there can be more. A bind mount
 of the worktree's own file system below one of the two directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
-the worktree can stay behind in part. The tool asks the same ahead of each check
-it starts in the worktree, where nothing at one of the two names stops the check
-as well: that check does not run, and it is one of the push's failures.
+the worktree can stay behind in part. Behind a removal that Git made the tool
+removes nothing further. The tool asks the same ahead of each check
+it starts in the worktree, of a tip or of a base, where nothing at one of the two
+names stops the check as well, and it then holds the worktree to the commit: its
+`HEAD`, and each file that the commit lists, as Git's checkout leaves it. Where an
+earlier check left another commit or changed one of those files, or one of them
+cannot be compared, the check does not run, and it is one of the push's failures,
+as `COMMAND: its worktree holds FILE otherwise than REV lists it by now`. A file that
+the commit does not list stops no check, and a file that a check changed and put
+back is not seen.
 A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
 background group, and the tool waits for it. SIGKILL cannot be caught: a

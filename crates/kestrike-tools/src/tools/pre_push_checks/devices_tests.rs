@@ -4,10 +4,11 @@
 use std::fs::{self, DirEntry, File};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::{Made, Stray, Worktree, crossed, strayed};
+use crate::measurement_frame::tracked_tree::{commit, environ, git, output};
 use crate::paths::tests::Scratch;
 
 /// `unread` makes below `tree` a chain of directories that is longer than the longest path the
@@ -98,8 +99,9 @@ fn a_made_directory_is_held_open_so_no_later_one_takes_its_number() {
 
 /// The directory that Git keeps for a worktree is taken from a regular `.git` file that names
 /// one. A link at that name, a FIFO, which would hold the read for a writer, a file that names
-/// nothing, one that names a file, and one that names a link are each refused, and the question
-/// then has no answer.
+/// nothing and one that names a file are each refused, and the question
+/// then has no answer. A file whose path leads through a link to a directory gives that directory,
+/// which is the one that Git's removal empties.
 #[test]
 fn a_worktree_s_git_file_is_a_regular_file_that_names_a_directory() {
     let scratch = Scratch::new("pre-push-pointer");
@@ -109,23 +111,135 @@ fn a_worktree_s_git_file_is_a_regular_file_that_names_a_directory() {
     }
     let link = below("tree/.git");
     let names = |path: &Path| format!("gitdir: {}\n", path.display());
+    fs::write(below("kept/gitdir"), format!("{}\n", link.display())).expect("it is written");
+    symlink(below("kept"), below("alias")).expect("a link is made");
     fs::write(below("file"), names(&below("kept"))).expect("a file is written");
     let read = || {
         let tree = Worktree::new(Made::at(below("tree")).expect("its status"));
         let kept = tree.registered().map(|kept| kept.path.clone()).ok();
         let stray = strayed(None, &tree, false);
         fs::remove_file(&link).expect("the entry is taken away");
-        (kept, matches!(stray, Some(Stray::Unread(_))))
+        (kept, stray.map(|stray| matches!(stray, Stray::Unread(_))))
     };
-    fs::write(&link, names(&below("kept"))).expect("it is written");
-    assert_eq!(read(), (Some(below("kept")), false));
-    std::os::unix::fs::symlink(below("file"), &link).expect("a link is made");
-    assert_eq!(read(), (None, true), "a link");
+    for named in ["kept", "alias"] {
+        fs::write(&link, names(&below(named))).expect("it is written");
+        assert_eq!(read(), (Some(below("kept")), None), "{named}");
+    }
+    let unread = (None, Some(true));
+    symlink(below("file"), &link).expect("a link is made");
+    assert_eq!(read(), unread, "a link");
     let fifo = rustix::fs::Mode::from_raw_mode(0o600);
     rustix::fs::mkfifoat(rustix::fs::CWD, &link, fifo).expect("a FIFO is made");
-    assert_eq!(read(), (None, true), "a FIFO");
+    assert_eq!(read(), unread, "a FIFO");
     for named in [String::from("gitdir: \n"), names(&below("file"))] {
         fs::write(&link, &named).expect("it is written");
-        assert_eq!(read(), (None, true), "{named}");
+        assert_eq!(read(), unread, "{named}");
+    }
+}
+
+/// `added` makes a repository `top` of one commit in `scratch` with the worktrees `tree` and `other`
+/// of it, and returns `tree` as a caller holds it that has read nothing behind its add.
+fn added(scratch: &Scratch) -> Worktree {
+    let top = scratch.0.join("top");
+    fs::create_dir(&top).expect("the repository's directory is made");
+    git(&top, &["init", "--quiet"]);
+    commit(&top, "a commit");
+    for name in ["../tree", "../other"] {
+        git(&top, &["worktree", "add", "--quiet", "--detach", name]);
+    }
+    Worktree::new(Made::at(scratch.0.join("tree")).expect("its status"))
+}
+
+/// The path of the entry that `stray` names, where one of the two files that join a worktree to its
+/// directory of Git leads elsewhere.
+fn parted(stray: Option<Stray>) -> Option<PathBuf> {
+    match stray {
+        Some(Stray::Parted(file)) => Some(file),
+        _ => None,
+    }
+}
+
+/// The two files that join a worktree to the directory that Git keeps for it are read at each
+/// question, whether or not the caller still needs the worktree. A child that rewrites one of them
+/// behind the add, to lead to another worktree of the same commit, has Git take that one for this:
+/// each file is named, and with both as Git wrote them the question passes.
+#[test]
+fn a_worktree_whose_pointer_was_rewritten_is_named_by_that_file_at_each_question() {
+    let scratch = Scratch::new("pre-push-parted");
+    let tree = added(&scratch);
+    let kept = tree.registered().map(|kept| kept.path.clone());
+    let kept = kept
+        .map_err(|unread| unread.to_string())
+        .expect("it is read");
+    let other = kept.with_file_name("other");
+    for (file, theirs) in [
+        (scratch.0.join("tree/.git"), scratch.0.join("other/.git")),
+        (kept.join("gitdir"), other.join("gitdir")),
+    ] {
+        let own = fs::read(&file).expect("it reads");
+        for needs in [true, false] {
+            assert!(strayed(None, &tree, needs).is_none(), "{file:?} is Git's");
+            fs::write(&file, fs::read(&theirs).expect("it reads")).expect("it is written");
+            assert_eq!(parted(strayed(None, &tree, needs)), Some(file.clone()));
+            fs::write(&file, &own).expect("it is written back");
+        }
+    }
+}
+
+/// An add that failed can have registered the worktree, as one does whose checkout ends in an error
+/// behind Git's own files: the `.git` file that it wrote names the directory, and the question is
+/// asked of that directory too, here one that another replaced. A worktree with no such file is one
+/// that Git's removal refuses, by its own validation, with the registration left whole, so the
+/// question passes without it.
+#[test]
+fn the_directory_of_an_add_that_failed_is_asked_of_where_the_worktree_names_it() {
+    let scratch = Scratch::new("pre-push-failed-add");
+    let tree = added(&scratch);
+    let [link, away] = ["tree/.git", "tree/away"].map(|name| scratch.0.join(name));
+    let top = scratch.0.join("top");
+    let kept = top.join(".git/worktrees/tree");
+    assert!(
+        strayed(None, &tree, false).is_none(),
+        "both directories stand"
+    );
+    let again = Worktree::new(Made::at(scratch.0.join("tree")).expect("its status"));
+    let own = fs::read(kept.join("gitdir")).expect("it reads");
+    let theirs = kept.with_file_name("other").join("gitdir");
+    fs::copy(theirs, kept.join("gitdir")).expect("it leads elsewhere");
+    assert_eq!(
+        parted(strayed(None, &again, false)),
+        Some(kept.join("gitdir"))
+    );
+    fs::write(kept.join("gitdir"), own).expect("it is written back");
+    let unnamed = Worktree::new(Made::at(scratch.0.join("tree")).expect("its status"));
+    fs::rename(&link, &away).expect("the file moves");
+    assert!(
+        strayed(None, &unnamed, false).is_none(),
+        "nothing names one"
+    );
+    let removal = ["worktree", "remove", "--force", "--force", "../tree"];
+    let removed = output(&top, &environ(), &removal);
+    assert!(!removed.status.success(), "{removed:?}");
+    assert!(kept.join("gitdir").is_file() && away.is_file(), "both stay");
+}
+
+/// A directory that another one replaced is named by its own name with nothing below it read: the
+/// other one can be of any size and is none of the caller's. The one that stands at the name here
+/// holds a chain that no process can list by its path, which a reading ahead of the comparison would
+/// name in its place.
+#[test]
+fn a_replaced_directory_is_named_with_none_of_its_entries_read() {
+    let scratch = Scratch::new("pre-push-replaced");
+    let path = scratch.0.join("made");
+    fs::create_dir(&path).expect("the directory is made");
+    let made = Worktree::new(Made::at(path.clone()).expect("its status"));
+    let deep = unread(&path);
+    assert!(matches!(strayed(None, &made, true), Some(Stray::Unread(_))));
+    fs::rename(&path, scratch.0.join("aside")).expect("it moves");
+    fs::create_dir(&path).expect("another one takes its name");
+    let other = unread(&path);
+    assert_eq!(other, deep);
+    for needs in [true, false] {
+        assert!(matches!(strayed(None, &made, needs), Some(Stray::Moved(at)) if at == path));
     }
 }

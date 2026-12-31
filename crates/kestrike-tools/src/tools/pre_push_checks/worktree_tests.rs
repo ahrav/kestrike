@@ -6140,6 +6140,26 @@ fn a_base_s_worktree_with_an_entry_of_another_device_stays_and_the_checks_decide
     });
 }
 
+/// The one line that says why a worktree stays names an entry of it, and a name can hold a line feed
+/// or another control character: each stands in the line as its escape, whatever the reason.
+#[test]
+fn an_entry_s_name_leaves_the_reason_one_line() {
+    use super::super::devices::Stray;
+    let named = || std::path::PathBuf::from("tree/a\nb\tc");
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    for stray in [
+        Stray::Crossed(named()),
+        Stray::Moved(named()),
+        Stray::Gone(named()),
+        Stray::Parted(named()),
+        Stray::Unread(crate::ownership::PathError::new(&named(), denied)),
+    ] {
+        let reason = super::reason(&stray);
+        assert!(!reason.contains(char::is_control), "{reason}");
+        assert!(reason.contains("tree/a\\nb\\tc"), "{reason}");
+    }
+}
+
 /// The recursive removal of a worktree's directory asks nothing itself, so it takes nothing
 /// where the question ahead of Git's removal was not asked: run alone, it leaves the directory
 /// with its file.

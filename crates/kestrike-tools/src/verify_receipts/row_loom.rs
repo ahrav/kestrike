@@ -13,8 +13,8 @@ use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::refusal;
 use super::row_workspace::{
-    Build, CONCISE, LIBRARY, Rerun, borne, entries, housed, inherited, listing, pin, rerun,
-    rerunnable, stepped, unlocked, unrerunnable, workflow,
+    Build, CONCISE, LIBRARY, Rerun, borne, entries, housed, inherited, pin, rerun, rerunnable,
+    stepped, surveyed, unlocked, unrerunnable, workflow,
 };
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
@@ -261,7 +261,10 @@ impl Arm for Loom {
         if stopped.is_some() {
             return Ok(stopped);
         }
+        // The reading behind the lane follows the comparison of `stepped`, and the receipt names
+        // the commit, so the copy is held to it once more behind the last child ahead of the receipt.
         copy.stands()?;
+        copy.unchanged()?;
         let checkout = Checkout::read(&tree)?;
         let (job, module) = (Text::from(LOOM), Text::from(module));
         let revision = Text::from(run.commit);
@@ -294,8 +297,7 @@ impl Arm for Loom {
         if mutant {
             reruns(run, package)?;
         }
-        let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
-        let listing = match listed {
+        let listing = match surveyed(run)? {
             Ok(listing) => listing,
             Err(interrupted) => return Ok(Err(interrupted)),
         };

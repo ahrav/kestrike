@@ -976,12 +976,18 @@ fn a_git_that_cannot_start_for_the_base_checkout_exits_1_and_names_the_tip_s_wor
     unremoved(&fx, &run);
 }
 
-/// `git merge-base --is-ancestor` is the next Git command after the tip's checkout. When its
+/// `git merge-base --is-ancestor` is the first Git command behind the tip's check, ahead of which the
+/// tool's comparison of the worktree with its commit lists the commit's tree. When its
 /// start fails, the tool names the tip's worktree, then the failed start.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_git_that_cannot_start_for_the_history_read_exits_1_and_names_the_tip_s_worktree() {
-    let (fx, mut run) = pushed_past_git("if [ \"$1 $2\" = 'worktree add' ]; then rm -f \"$0\"; fi");
+    let (fx, mut run) = pushed_past_git(
+        "case \" $* \" in\n\
+         *' worktree add '*) : > \"$0.added\" ;;\n\
+         *' ls-tree -r '*) if [ -e \"$0.added\" ]; then rm -f \"$0\"; fi ;;\n\
+         esac",
+    );
     assert_eq!(fx.ran(), [CONTRACT_CHECK]);
     let fault = "pre-push-checks: git: No such file or directory (os error 2)\n";
     assert!(run.stderr.ends_with(fault), "{}", run.stderr);

@@ -15,7 +15,8 @@
 //! own, one at whose name or at whose worktree's another entry stands than the directory that
 //! was made there, and one that cannot be read to tell, and in the same three ways one for
 //! whose worktree the directory that Git keeps in the repository's own does not stand as it was
-//! made. A run asks behind each of its children,
+//! made, or is joined to it no more. A run asks behind the add, ahead of the copy's first use, behind
+//! each of its children,
 //! by [`Scratch::stands`], and ahead of the removal's first step, by [`removal`], and removes
 //! nothing there. The command installs the signal handlers ahead of its first copy, so SIGINT,
 //! SIGTERM and SIGHUP are recorded and the run ends through the removal.
@@ -52,9 +53,11 @@
 //!
 //! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
 //! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
-//! changes tracked bytes or `HEAD` and restores them inside its own run is not detected. A
+//! changes tracked bytes or `HEAD` and restores them inside its own run is not detected. The copy
+//! in which a plan reads a target's place is compared behind that reading. A
 //! clean-tree run's copy is compared at its making and behind the lane's two steps, not
-//! between them and not inside them. A change of a tracked file or of `HEAD` that stands at
+//! between them and not inside them, and the Loom lane's once more behind its last reading of the
+//! Cargo configuration, which follows those steps. A change of a tracked file or of `HEAD` that stands at
 //! that end is refused. A child of the lane (its script, a test of the suite, a process they
 //! start) that changes tracked bytes or `HEAD` and restores them ahead of that comparison,
 //! itself or through a later child, is not detected: the first step is one child that runs
@@ -87,7 +90,7 @@ use sha1::Sha1;
 
 use super::contract::git_read;
 use super::fault::Fault;
-use super::pointer_sides::Tree;
+use super::pointer_sides::{Departure, Stands, departure};
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
 use crate::json::Object;
@@ -484,7 +487,10 @@ impl<'a> Scratch<'a> {
     }
 
     /// `added` adds `commit` as the copy's worktree, reads the directory that Git keeps for it,
-    /// by [`Worktree::registered`], and holds its `HEAD` and its files to the commit.
+    /// by [`Worktree::registered`], asks whether the copy stands as it was made, by
+    /// [`Scratch::stands`], and holds its `HEAD` and its files to the commit. The question comes ahead
+    /// of the copy's first use: a program that Git starts for the checkout, as a filter of the
+    /// caller's configuration, runs during the add.
     fn added(&self, commit: &str) -> Result<(), Fault> {
         let tree = self.tree();
         let place = tree
@@ -504,6 +510,7 @@ impl<'a> Scratch<'a> {
         let failed = || refusal(format!("git {} failed", add.join(" ")));
         git_read(self.top, self.environ, &add.map(OsStr::new))?.ok_or_else(failed)?;
         self.worktree.registered()?;
+        self.stands()?;
         let head = git(&tree, self.environ, &["rev-parse", "HEAD"])?;
         match self.differs(None)? {
             _ if head != commit => Err(unmade(&"its HEAD is not the judged commit")),
@@ -590,32 +597,39 @@ impl<'a> Scratch<'a> {
         let head = git(&self.tree(), self.environ, &["rev-parse", "HEAD"])?;
         match head == self.commit {
             true => Ok(()),
-            false => Err(refusal(format!(
-                "the scratch copy's HEAD names {head} behind a child's run in it, not the judged commit {}",
-                self.commit
-            ))),
+            false => Err(self.elsewhere(&head)),
         }
     }
 
-    /// `entire` holds the copy's worktree to each entry of the judged commit behind a lane's
-    /// own run in it, by the pointer rule's comparison of a file's bytes, kind and execute
-    /// bit ([`super::pointer_sides::Side::departs`]). A lane leaves its build in the worktree,
-    /// so a file that the commit does not name is passed over; a tracked file that a child
+    /// The refusal of a copy whose `HEAD` names `head`.
+    fn elsewhere(&self, head: &str) -> Fault {
+        refusal(format!(
+            "the scratch copy's HEAD names {head} behind a child's run in it, not the judged commit {}",
+            self.commit
+        ))
+    }
+
+    /// `unchanged` holds the copy to the judged commit, its `HEAD` and each entry that the commit
+    /// lists, by [`departure`]: a file's bytes, its kind and its execute bit. It is asked behind the
+    /// last child of the copy ahead of what the run takes from the copy as the commit's: the
+    /// evidence that a receipt step judges, or a target's place. A lane leaves its build in the
+    /// worktree, so a file that the commit does not name is passed over; a tracked file that a child
     /// rewrote, a registry among them, is one the receipt step would read under the judged
     /// commit's name.
     ///
     /// # Errors
     ///
-    /// A file of the copy is not held as the commit lists it, or cannot be compared, or the
+    /// The copy's `HEAD` names another commit or cannot be read; a file of the copy is not held as
+    /// the commit lists it, or cannot be compared; or the
     /// commit lists an entry that the comparison does not read, a submodule's among them.
-    pub(super) fn entire(&self) -> Result<(), Fault> {
-        let tree = self.tree();
-        match Tree::new(&tree, self.environ).at(&self.commit).departs()? {
+    pub(super) fn unchanged(&self) -> Result<(), Fault> {
+        match departure(&self.tree(), self.environ, &self.commit, Stands::Stored)? {
             None => Ok(()),
-            Some((file, Some(unread))) => Err(refusal(format!(
+            Some(Departure::Head(head)) => Err(self.elsewhere(&head)),
+            Some(Departure::Unread(file, unread)) => Err(refusal(format!(
                 "the judged commit lists {file}, which {unread}: the command has not compared the entry with the scratch copy, behind a child's run in it"
             ))),
-            Some((file, None)) => Err(refusal(format!(
+            Some(Departure::Entry(file)) => Err(refusal(format!(
                 "the scratch copy holds {file} otherwise than the judged commit lists it, behind a child's run in it"
             ))),
         }
@@ -771,6 +785,10 @@ fn unstrayed(scratch: &Made, worktree: &Worktree, needs: bool) -> Result<(), Fau
         Stray::Gone(entry) => (
             entry.as_path(),
             "is gone, and the run still needs the directory that it made there".to_owned(),
+        ),
+        Stray::Parted(entry) => (
+            entry.as_path(),
+            "no longer joins the worktree to the directory that Git keeps for it".to_owned(),
         ),
         Stray::Crossed(entry) => (
             entry.as_path(),

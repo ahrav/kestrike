@@ -982,6 +982,24 @@ pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value,
     parsed.map(Ok).map_err(|error| unlisted(&error))
 }
 
+/// `surveyed` is [`listing`] in a scratch copy of its own, of which a plan reads where a target
+/// stands. The copy is dropped behind the reading, so it is held to the judged commit first, by
+/// [`Scratch::unchanged`]: a target that another commit, or a file that a child changed, places
+/// elsewhere is none of the commit that the plan is of.
+///
+/// # Errors
+///
+/// The refusals of [`Scratch::within`], of [`listing`] and of [`Scratch::unchanged`].
+pub(super) fn surveyed(run: &Run<'_>) -> Result<Result<Value, String>, Fault> {
+    Scratch::within(run.top, run.environ, run.commit, |copy| {
+        let listed = listing(run, copy)?;
+        if listed.is_ok() {
+            copy.unchanged()?;
+        }
+        Ok(listed)
+    })
+}
+
 /// `metadata` parses what Cargo printed for its metadata, with each byte sequence that is no
 /// UTF-8 read as U+FFFD. The inner error is the parser's refusal of the text.
 ///
@@ -1437,7 +1455,7 @@ fn selections(
 /// compiler and profile and the build that `build` words, by [`step`], and without the caller's
 /// step files, start-up files, lock file's path, profile variables, run names and evidence. The
 /// mutant's text is a new file that takes the target's name and mode, by
-/// [`hit_gate::write_receipt`], and no write to the file that stands there: a child of the copy
+/// [`hit_gate::write_at_mode`], and no write to the file that stands there: a child of the copy
 /// can have made the target a second name of a file outside the copy, one of the checkout's
 /// among them, and that file keeps its bytes. `rerun` ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, with the detail
@@ -1478,11 +1496,10 @@ pub(super) fn rerun(
     let before = fs::read_to_string(&file).map_err(unread)?;
     let mode = fs::metadata(&file).map_err(unread)?.permissions();
     let changed = run.mutant.applied(&before)?;
-    hit_gate::write_receipt(&file, &changed).map_err(|refused| {
+    hit_gate::write_at_mode(&file, &changed, mode).map_err(|refused| {
         let target = format!("the mutant's target {path} in the scratch copy");
         failed_write(&refused, &file, &target)
     })?;
-    fs::set_permissions(&file, mode).map_err(unread)?;
     let alone = || {
         copy.held()?;
         match copy.differs(Some((path, changed.as_bytes())))? {
@@ -1685,8 +1702,7 @@ pub(super) fn stepped(
             break;
         }
     }
-    copy.held()?;
-    copy.entire()?;
+    copy.unchanged()?;
     Ok(stopped)
 }
 
@@ -1873,8 +1889,7 @@ impl Arm for Workspace {
             Selection::Record(_) if mutant => None,
             Selection::Record(_) => return Ok(Ok(None)),
         };
-        let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
-        let listing = match listed {
+        let listing = match surveyed(run)? {
             Ok(listing) => listing,
             Err(interrupted) => return Ok(Err(interrupted)),
         };

@@ -179,6 +179,14 @@ impl Side<'_> {
         confined(self.top, self.environ)
     }
 
+    /// `unindexed` is [`Side::own`] with the repository's own index in the place of one that the
+    /// environment names.
+    fn unindexed(&self) -> Result<Environ, Fault> {
+        let mut own = self.own()?;
+        crate::environ::remove(&mut own, "GIT_INDEX_FILE");
+        Ok(own)
+    }
+
     fn git(&self, words: &[&str]) -> Result<Option<Vec<u8>>, Fault> {
         let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         Ok(git_read(self.top, &self.own()?, &words)?)
@@ -436,8 +444,7 @@ impl Side<'_> {
         let Some(commit) = self.commit else {
             return Ok(None);
         };
-        let mut own = self.own()?;
-        crate::environ::remove(&mut own, "GIT_INDEX_FILE");
+        let own = self.unindexed()?;
         // The two listings read their own error stream as a warning of an entry they could not
         // read, so their children write no trace of Git there: each variable of Git's tracing
         // leaves their environment, and the three targets of its second tracing are set off,
@@ -522,7 +529,7 @@ impl Side<'_> {
         // working file's owner's. Under a frozen path a name is held to the spelling a ledger
         // writes, so one of another spelling is named as one the rule cannot compare.
         let spelt = |name: &[u8]| str::from_utf8(name).is_ok_and(below);
-        self.held_entries(&own, commit, &paths, &covered, &module_covered, &spelt)
+        self.held_entries(&paths, &covered, &module_covered, &spelt, Stands::Stored)
     }
 
     /// `held_entries` names the first entry that the tree of `commit` lists at or under one of
@@ -536,8 +543,9 @@ impl Side<'_> {
     /// the rule cannot compare; and a submodule's entry that `module_covered` takes as one.
     /// A name goes through each walk as the bytes the tree lists, whatever its spelling, and
     /// is escaped only where it is named. It reads no index and applies no filter and no
-    /// conversion of the checkout, and a file that the commit does not name is none it reads.
-    /// `own` is the environment of its Git children.
+    /// conversion of the checkout, but for a file under [`Stands::CheckedOut`] whose bytes are not the
+    /// blob's own, and a file that the commit does not name is none it reads. The working tree's own
+    /// side names none.
     ///
     /// # Errors
     ///
@@ -545,13 +553,16 @@ impl Side<'_> {
     /// gives no id, and the fault of [`Side::working`] for a file it compares.
     fn held_entries(
         &self,
-        own: &Environ,
-        commit: &str,
         paths: &[&str],
         covered: &dyn Fn(&[u8]) -> bool,
         module_covered: &dyn Fn(&[u8]) -> bool,
         spelt: &dyn Fn(&[u8]) -> bool,
+        stands: Stands,
     ) -> Result<Option<(String, &'static str)>, Fault> {
+        let Some(commit) = self.commit else {
+            return Ok(None);
+        };
+        let own = &self.unindexed()?;
         let listing = [
             &LISTING[..2],
             &["-r"],
@@ -615,8 +626,20 @@ impl Side<'_> {
             }
             let listed = entry.id.as_deref().ok_or_else(unlisted)?;
             let ran = record.starts_with(b"100755");
-            let held = tree.working(name)?;
-            if !held.is_some_and(|(bytes, runs)| runs == ran && stored_as(listed, &bytes)) {
+            let held = tree.working(name)?.filter(|(_, runs)| *runs == ran);
+            let whole = match &held {
+                Some((bytes, _)) if stored_as(listed, bytes) => true,
+                Some(_) if stands == Stands::CheckedOut => {
+                    // Git's own reading of the file, through the conversions that its attributes
+                    // give the path, is the blob that a commit of it would store.
+                    let asked = [OsStr::new("hash-object"), OsStr::new("--")];
+                    let asked = [&asked[..], &[OsStr::from_bytes(name)]].concat();
+                    let id = git_read(self.top, own, &asked)?;
+                    id.is_some_and(|id| id.trim_ascii_end() == listed)
+                }
+                _ => false,
+            };
+            if !whole {
                 let how = "is not held with the bytes and the execute bit of the base's entry: the working tree lacks it, holds no regular file there, or holds other bytes or another execute bit";
                 return Ok(Some((spelled(name), how)));
             }
@@ -639,22 +662,74 @@ impl Side<'_> {
     /// [`enclosed`] is another: no walk below the top takes such a name, so the directory's
     /// file is not said to differ. A file the commit does not name is passed over, so a
     /// build's output in the directory is none it names. The working tree's own side names
-    /// none.
+    /// none. `stands` says how the caller takes a file that a checkout converts, and a submodule's
+    /// entry.
     ///
     /// # Errors
     ///
     /// `departs` returns the errors of [`Side::held_entries`].
-    pub(super) fn departs(&self) -> Result<Option<(String, Option<&'static str>)>, Fault> {
-        let Some(commit) = self.commit else {
-            return Ok(None);
-        };
-        let mut own = self.own()?;
-        crate::environ::remove(&mut own, "GIT_INDEX_FILE");
+    pub(super) fn departs(
+        &self,
+        stands: Stands,
+    ) -> Result<Option<(String, Option<&'static str>)>, Fault> {
         let each = |_: &[u8]| true;
-        let whole = self.held_entries(&own, commit, &[], &each, &each, &each)?;
+        let module = |_: &[u8]| stands == Stands::Stored;
+        let whole = self.held_entries(&[], &each, &module, &each, stands)?;
         let unread = |how: &'static str| [MODULE, NO_PATH].contains(&how).then_some(how);
         Ok(whole.map(|(file, how)| (file, unread(how))))
     }
+}
+
+/// How the entries of a commit stand in a directory in which nothing has changed them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// As the commit stores them. A submodule's entry is one that no comparison reads.
+    Stored,
+    /// As a checkout leaves them: a file's bytes can be the blob's as the attributes of the path
+    /// convert them, and a submodule's entry, whose files no checkout of the commit writes, is passed
+    /// over.
+    CheckedOut,
+}
+
+/// How a worktree has left the commit that it was added at.
+pub(crate) enum Departure {
+    /// Its `HEAD` names the commit of this id.
+    Head(String),
+    /// It holds the file of this name otherwise than the commit lists it.
+    Entry(String),
+    /// The commit lists the entry of this name, which no comparison reads, for this reason.
+    Unread(String, &'static str),
+}
+
+/// `departure` compares the worktree at `tree` with `commit`, the one that its caller names for what
+/// runs there: the commit of its `HEAD`, and each entry of the commit by [`Side::departs`], as `stands`
+/// says that they stood ahead of the caller's first child there. `commit` can
+/// be the id of an annotated tag, which stands for the commit that it leads to. It is asked behind a
+/// child that ran in the tree, or beside one that may still run, ahead of a judgment that names the
+/// commit. A child that changes `HEAD` or a tracked file and puts it back ahead of the question is not
+/// seen.
+///
+/// # Errors
+///
+/// Git cannot read the tree's `HEAD` or the commit, and the errors of [`Side::departs`].
+pub(crate) fn departure(
+    tree: &Path,
+    environ: &Environ,
+    commit: &str,
+    stands: Stands,
+) -> Result<Option<Departure>, Fault> {
+    let side = Tree::new(tree, environ).at(commit);
+    let unread = || Fault::new("Refusal", "git rev-parse HEAD failed");
+    let named = side.git(&["rev-parse", "HEAD", &format!("{commit}^{{commit}}")])?;
+    let named = String::from_utf8_lossy(&named.ok_or_else(unread)?).into_owned();
+    let (head, commit) = named.split_once('\n').ok_or_else(unread)?;
+    if head != commit.trim_end() {
+        return Ok(Some(Departure::Head(head.to_owned())));
+    }
+    Ok(side.departs(stands)?.map(|(file, unread)| match unread {
+        Some(why) => Departure::Unread(file, why),
+        None => Departure::Entry(file),
+    }))
 }
 
 /// `stored_as` tells whether `bytes` are the content of the blob that a tree lists under `id`.

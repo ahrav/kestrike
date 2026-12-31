@@ -9,7 +9,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::contract_tests::stand_in;
-use super::pointer_sides::Tree;
+use super::pointer_sides::{Stands, Tree};
 use crate::environ::Environ;
 use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, starts};
 use crate::paths::tests::Scratch;
@@ -18,7 +18,8 @@ use crate::paths::tests::Scratch;
 /// it does not read, why.
 fn compared(top: &Path, environ: &Environ, commit: &str) -> Option<(String, Option<&'static str>)> {
     let side = Tree::new(top, environ).at(commit);
-    side.departs().expect("the comparison is made")
+    side.departs(Stands::Stored)
+        .expect("the comparison is made")
 }
 
 /// The entry that the comparison of the directory at `top` with `commit` names.
@@ -71,6 +72,55 @@ const COMMITTING: [&str; 9] = [
     "-m",
     "a listed entry",
 ];
+/// A checkout writes a file as the attributes of its path convert it, and nothing for a submodule's
+/// entry. A comparison with the entries as they are stored names both, and one with the tree as it was
+/// checked out names neither, so a caller that takes a checkout as it is is refused none that nothing
+/// has changed. It still names each file that changed behind the checkout, one that a conversion wrote
+/// and one that none did, in its bytes and in its execute bit.
+#[test]
+fn a_checkout_that_converts_a_file_stands_as_checked_out_until_a_file_changes() {
+    let attributes = b"a.txt text eol=crlf\n";
+    let files: [(&str, &[u8]); 3] = [
+        (".gitattributes", attributes),
+        ("a.txt", b"one\n"),
+        ("b.txt", b"two\n"),
+    ];
+    let scratch = repository("sides-converted", &files);
+    let (top, environ) = (scratch.0.as_path(), environ());
+    let module = format!("160000,{},module", commit(top, "files"));
+    git(top, &["update-index", "--add", "--cacheinfo", &module]);
+    git(top, &COMMITTING);
+    let head = git(top, &["rev-parse", "HEAD"]).stdout;
+    let head = String::from_utf8(head)
+        .expect("an id is text")
+        .trim_end()
+        .to_owned();
+    let place = |name: &str| top.join(name);
+    fs::remove_file(place("a.txt")).expect("it is taken away");
+    git(top, &["checkout", "--", "a.txt"]);
+    assert_eq!(fs::read(place("a.txt")).expect("it reads"), b"one\r\n");
+    let named = |stands| {
+        let compared = Tree::new(top, &environ).at(&head).departs(stands);
+        compared
+            .expect("the comparison is made")
+            .map(|(file, _)| file)
+    };
+    assert_eq!(named(Stands::Stored).as_deref(), Some("\"a.txt\""));
+    assert_eq!(named(Stands::CheckedOut), None);
+    for (name, own, changed) in [
+        ("a.txt", "one\r\n", "one\r\nmore\r\n"),
+        ("b.txt", "two\n", "three\n"),
+    ] {
+        fs::write(place(name), changed).expect("it is written");
+        assert_eq!(named(Stands::CheckedOut), Some(format!("\"{name}\"")));
+        fs::write(place(name), own).expect("it is written back");
+        for (mode, wanted) in [(0o755, Some(format!("\"{name}\""))), (0o644, None)] {
+            fs::set_permissions(place(name), fs::Permissions::from_mode(mode)).expect("its mode");
+            assert_eq!(named(Stands::CheckedOut), wanted, "{name} at {mode:o}");
+        }
+    }
+}
+
 /// The bytes of the longest target a link holds, as the case states it: the system's bound on
 /// a path counts the byte that ends one.
 const TARGET: usize = libc::PATH_MAX as usize - 1;
