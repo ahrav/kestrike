@@ -1434,6 +1434,20 @@ rate, on a second such volume, it was 703 in four and 1,253 in eight: eight fill
 the write slots, so the count of open writes decides. A put in eight that this
 count chose was not read. One run each, by builds that cut every large put alike.
 
+Where such a volume is full of writes, a put of such a record leaves in one
+command: where at most one in 13 of the owner's write slots is free, 4 of its 62.
+Every part of it would wait there for a slot of its own. The owner reads this
+count at the same place, and the put keeps the form. On a simulated volume of
+256,000 operations that puts alone kept full, the owner's thread spent 13.2
+microseconds on a put for 15.2 and sent 0.91 write commands for 1.49, and as many
+puts ended a second. The 99th percentile of a put fell from 2.51 to 2.12
+milliseconds at 241,011 bytes and from 2.26 to 2.03 at 8,192, and rose from 2.15
+to 2.73 at 15,743 and from 2.13 to 2.68 at 8,076: a short write waits behind
+longer ones. At half and at nine tenths of the rate next to no put leaves so and no
+percentile moved. A client's part of the write slots counts commands, so one that
+sends large bodies then holds 241,664 bytes in a slot for 65,536. No device has
+read any of this.
+
 An owner whose file states more than 2,980,000,000 bytes a second checks the
 bodies of its uploads and of its hits on one thread beside its own, bound to
 a CPU on which it polls without rest (`AttachShape::body_checkers` in

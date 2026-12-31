@@ -257,7 +257,7 @@ pub(super) struct WriteRecord<'s> {
     /// Units of the extent the set writes now; `progress.len_units` counts every extent of the object.
     pub(super) extent_units: u16,
     pub(super) apart: bool,
-    pub(super) few: bool,
+    pub(super) form: LargeForm,
     pub(super) progress: WriteProgress,
     /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
     pub(super) device_failed: bool,
@@ -370,10 +370,22 @@ impl SavedRefusal {
 /// The most fills that owe parts at once: each owes one or more, and all of them owe at most `FewWrites::others` as one more enters.
 pub(crate) const OWING_MOST: usize = 32;
 
-/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
+/// The commands that a fill of the large form leaves in ([`LargeWrites`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LargeForm {
+    /// Of `write_part` bytes.
+    Parts,
+    /// Of `few` bytes.
+    Few,
+    /// One for the whole record.
+    Whole,
+}
+
+/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. WHOLE-WHERE-FULL: it leaves in one command where at most one in `whole_of` of the write commands is free. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
 #[derive(Debug)]
 pub(super) struct LargeWrites {
     others: Option<u32>,
+    whole_of: Option<u32>,
     few: u32,
     /// Sets of the `few` form with a part still to submit.
     owing: [Option<WriteSet>; OWING_MOST],
@@ -383,6 +395,7 @@ impl LargeWrites {
     pub(super) fn of(rule: Option<FewWrites>, buffer: u32) -> Self {
         Self {
             others: rule.map(|rule| rule.others),
+            whole_of: rule.and_then(|rule| rule.whole_of),
             few: rule.map_or(buffer, |rule| buffer / rule.parts),
             owing: [None; OWING_MOST],
         }
@@ -390,6 +403,11 @@ impl LargeWrites {
 
     fn admits(&self, open: u32) -> bool {
         self.others.is_some_and(|others| open <= others)
+    }
+
+    /// Whether `free` write commands beside `open` ones leave the volume full.
+    fn is_full(&self, free: u32, open: u32) -> bool {
+        self.whole_of.is_some_and(|of| free * of <= free + open)
     }
 }
 
@@ -421,9 +439,10 @@ impl WriteCut {
     fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
         let units = u32::from(record.extent_units);
         let whole = record.writes_one_extent_object();
-        let max = match record.few {
-            true => self.few,
-            false => self.command_len(units, whole),
+        let max = match record.form {
+            LargeForm::Few => self.few,
+            LargeForm::Whole => self.max,
+            LargeForm::Parts => self.command_len(units, whole),
         } as usize;
         let at = offset_units as usize * IO_UNIT;
         let remaining = units as usize * IO_UNIT - at;
@@ -918,7 +937,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             start_unit: locator.start_unit(),
             extent_units: units_of(locator),
             apart: false,
-            few: false,
+            form: LargeForm::Parts,
             progress: WriteProgress {
                 len_units: units,
                 ..WriteProgress::default()
@@ -1633,17 +1652,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Reads FEW-OPEN for the fill of `set` ahead of its first submit and returns the bytes of each of its commands.
+    /// Reads FEW-OPEN and WHOLE-WHERE-FULL for the fill of `set` ahead of its first submit and returns the bytes of each of its commands.
     pub(crate) fn settle_cut(&mut self, set: WriteSet) -> u32 {
         let owed = self.owed_parts();
+        let (free, open) = (self.write_room(), self.write_held + owed);
+        if self.large.is_full(free.saturating_sub(owed), open)
+            && let Some(record) = self.writes.get_mut(set.slot, set.generation)
+        {
+            record.form = LargeForm::Whole;
+            return self.write_max;
+        }
         let few = self.large.few;
         let left =
             |record: &WriteRecord<'_>| (record.progress.len_units * IO_UNIT as u32).div_ceil(few);
         let Some(parts) = self.writes.get(set.slot, set.generation).map(left) else {
             return self.write_part;
         };
-        let few_open =
-            self.large.admits(self.write_held + owed) && owed + parts <= self.room_of(set);
+        let few_open = self.large.admits(open) && owed + parts <= self.room_of(set);
         let place = self.large.owing.iter_mut().find(|place| place.is_none());
         let (Some(place), Some(record)) = (
             place.filter(|_| few_open),
@@ -1652,7 +1677,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.write_part;
         };
         *place = Some(set);
-        record.few = true;
+        record.form = LargeForm::Few;
         few
     }
 

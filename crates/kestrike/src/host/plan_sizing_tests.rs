@@ -1451,6 +1451,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Beside {} or more, or with fewer than eight slots free, the put leaves in four.",
         few.others + 1
     ));
+    let of = few.whole_of.expect("the row of ebs states it");
+    page.states(&format!(
+        "leaves in one command: where at most one in {of} of the owner's write slots is free, {} of its {}.",
+        fast.open_writes / of,
+        fast.open_writes
+    ));
     let lone = AttachShape::facts(DeviceKind::Hdd).few_writes;
     let lone = lone.expect("the row of hdd states it");
     assert_eq!((lone.others, lone.parts), (0, 8));
