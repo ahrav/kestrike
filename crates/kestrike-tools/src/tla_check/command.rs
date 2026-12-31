@@ -496,7 +496,7 @@ fn execute(
     }
 }
 
-fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
+pub(crate) fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
     let path = format!("/proc/thread-self/fd/{}", fd.as_raw_fd());
     let named = fs::metadata(&path)?;
     if !named.file_type().is_fifo() {

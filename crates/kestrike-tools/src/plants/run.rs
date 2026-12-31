@@ -32,6 +32,7 @@ use crate::ownership::make_private;
 use crate::process::Interrupt;
 use crate::stream::{SLICE, writable};
 use crate::text::{Text, text};
+use crate::tla_check::{REFUSED_PAUSE, second_open};
 
 /// The variable by which a caller gives Cargo another lock file than the one beside the workspace's
 /// manifest. A runner that builds in a tree of its own takes the caller's value out, so that Cargo
@@ -454,7 +455,8 @@ pub(crate) fn said(err: &mut impl Write, line: &Text) -> io::Result<()> {
 pub trait Progress: Write {
     /// `descriptor` is the open descriptor the stream writes to, which [`Run::run_store`] polls for
     /// room before each slice of a line, or `None` for a stream that holds none, whose write reports
-    /// its error.
+    /// its error. A stream that gives one holds no byte back: a line for a pipe is written through a
+    /// second open of that pipe, and the stream's own `write` is not called.
     fn descriptor(&self) -> Option<BorrowedFd<'_>>;
 }
 
@@ -467,8 +469,11 @@ impl Progress for io::Stderr {
 /// `progress` writes `line` and a line feed to `err` in slices of at most [`SLICE`] bytes and flushes
 /// it. Before each slice it waits until `err` can take a write, reading `interrupt` every 20 ms while
 /// it waits, so a signal recorded while the stream is full ends the wait and the rest of the line is
-/// not written. A stream that another writer fills between the poll and the write can still hold a
-/// slice's write until its reader drains it.
+/// not written. Where the stream's descriptor is a pipe's, `progress` writes the slices through a
+/// [`second_open`] of the pipe that does not block and not through `err`, which holds no byte back:
+/// where another writer fills the pipe between the poll and the write, the write returns and the slice
+/// waits again, behind a look at `interrupt` and a pause of [`REFUSED_PAUSE`]. Where no second open is made, a write of `err` behind the
+/// poll can wait until the stream's reader takes data.
 ///
 /// # Errors
 ///
@@ -486,11 +491,27 @@ pub(crate) fn progress(
         ))
     };
     let text = format!("{line}\n");
+    let second = err.descriptor().and_then(second_open);
     for slice in text.as_bytes().chunks(SLICE) {
-        if let Some(descriptor) = err.descriptor() {
-            writable(descriptor, || interrupt.check())?;
+        let Some(mut pipe) = second.as_ref() else {
+            if let Some(descriptor) = err.descriptor() {
+                writable(descriptor, || interrupt.check())?;
+            }
+            err.write_all(slice).map_err(failed)?;
+            continue;
+        };
+        // The pipe takes the slice, of fewer bytes than `PIPE_BUF`, whole or not at all.
+        loop {
+            writable(pipe.as_fd(), || interrupt.check())?;
+            match pipe.write_all(slice) {
+                Ok(()) => break,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    interrupt.check()?;
+                    std::thread::sleep(REFUSED_PAUSE);
+                }
+                Err(error) => return Err(failed(error)),
+            }
         }
-        err.write_all(slice).map_err(failed)?;
     }
     err.flush().map_err(failed)
 }

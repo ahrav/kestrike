@@ -41,6 +41,12 @@ use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 use sha2::{Digest, Sha256};
 
+use crate::chaos_receipt_replay::streams::{
+    Asleep, asleep, reopened, sleeps_and_wakes, status_flags,
+};
+use crate::pre_push_checks::push::filled;
+use crate::process_support::polls_refused;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
 /// The library target whose controls the cases plant a skip and a failure among.
@@ -75,7 +81,8 @@ const LONG: u32 = 600;
 /// chunk, with its traps standing), `ready` (a path it makes behind its first chunk),
 /// `release` (a path it waits for behind its first chunk), `keep` (a path to which it
 /// copies, ahead of its first chunk, the file `run.txt` that stands beside its two streams' file, the
-/// text the tool hands the judge), `ends` (a path it makes behind its last chunk), `sleep` (seconds it
+/// text the tool hands the judge), `appended` (a text that it appends behind its last chunk to its two
+/// streams' file, through an open of its own), `ends` (a path it makes behind that), `sleep` (seconds it
 /// sleeps behind the chunk `sleep_behind`), `spoil` (it makes a directory `held` of mode 000 with one
 /// file beside its two streams' file, which its user cannot remove), `link` with `linked` (it makes,
 /// beside its two streams' file, a symbolic link of the name in `link` to the path in `linked`),
@@ -191,6 +198,7 @@ for chunk in $(ls "$plan/$step/chunks" | grep -v '\.times$' | sort); do
   fi
   number=$((number + 1))
 done
+[ -e "$plan/$step/appended" ] && cat "$plan/$step/appended" >> "$first_stream"
 [ -n "$ends" ] && : > "$ends"
 if [ -e "$plan/$step/late" ]; then
   late=$(cat "$plan/$step/late"); late_done=$(cat "$plan/$step/late_done")
@@ -255,6 +263,8 @@ struct Step {
     after: Option<PathBuf>,
     release: Option<PathBuf>,
     keep: Option<PathBuf>,
+    /// What the step appends to its two streams' file through an open of its own.
+    appended: Option<&'static str>,
     ends: Option<PathBuf>,
     sleep: Option<u32>,
     sleep_behind: usize,
@@ -323,6 +333,9 @@ impl Step {
         }
         if let Some(name) = self.outlast {
             put("outlast", name.to_owned());
+        }
+        if let Some(text) = self.appended {
+            put("appended", text.to_owned());
         }
         if let Some((release, text, done)) = &self.late {
             put("late", release.display().to_string());
@@ -989,8 +1002,10 @@ impl Case {
     fn start_after(&self, planned: &Plan, out: Stdio, setup: fn() -> io::Result<()>) -> Tool {
         let mut command = self.command(&tree(), planned, &[]);
         command.stdout(out).stderr(Stdio::piped());
-        // SAFETY: `setup` is `ignore_sigchld`, `ignore_sigint` or `limit_file_size` of this file, each of
-        // which makes async-signal-safe system calls alone and touches no memory the parent shares.
+        // SAFETY: `setup` is `ignore_sigchld`, `ignore_sigint` or `limit_file_size` of this file,
+        // `refuse_one_byte_reads_at_a_place`, `refuse_second_opens` or `polls_refused`, each of which makes
+        // async-signal-safe system calls alone, touches no memory the parent shares, and returns a refusal
+        // of the kernel's, which `spawn` then reports here.
         unsafe { command.pre_exec(setup) };
         Tool(command.spawn().expect("the tool starts"))
     }
@@ -1184,6 +1199,14 @@ fn pipe() -> (File, File) {
     unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) }
 }
 
+/// Sets the pipe of the write end `end` to packet mode: each write of 1 to `PIPE_BUF` bytes is one
+/// packet, and a read takes one packet.
+fn packet_mode(end: &File) {
+    // SAFETY: `fcntl` with `F_SETFL` takes the pipe's descriptor and an integer.
+    let set = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+}
+
 /// The bytes the pipe `end` can hold.
 fn pipe_size(end: &impl AsRawFd) -> usize {
     // SAFETY: `F_GETPIPE_SZ` takes no argument and reads the open descriptor's pipe.
@@ -1198,6 +1221,17 @@ fn unread(end: &impl AsRawFd) -> usize {
     let asked = unsafe { libc::ioctl(end.as_raw_fd(), libc::FIONREAD, &raw mut held) };
     assert_eq!(asked, 0, "the pipe's unread bytes are counted");
     usize::try_from(held).expect("a count of bytes")
+}
+
+/// Whether a poll with no wait reports that the pipe behind the write end `end` takes a page.
+fn takes(end: &impl AsRawFd) -> bool {
+    let mut state = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+    unsafe { libc::poll(&raw mut state, 1, 0) > 0 }
 }
 
 /// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
@@ -2823,6 +2857,208 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
     assert_eq!(sorted_steps(&case.checked()), whole());
 }
 
+/// One line feed stands between two calls of one stream where the first of them leaves its last line
+/// open. The calls of a stream write into one file, and the judge reads `Terminated` as a cancel or
+/// timeout marker only where it is a line by itself: a call that ends with that word and no line end
+/// would hand it to the judge on one line with the next call's first bytes, a line the judge passes
+/// over, and the run would be credited. This run passes otherwise: every call ends 0, both listings
+/// are whole and every listed test is reported. The first call of the row `library` writes the word
+/// behind its last summary, and the row's second call opens with a line of Cargo's that is no header
+/// and no outcome. The judge refuses the run for the marker, and each stream's status stays 0.
+///
+/// The first call of the last stream ends at a carriage return, which is no line feed, so one stands
+/// behind it as well; the last stream's last call leaves its last line open, and nothing follows it.
+/// Standard output holds those two line feeds beside the calls' texts and the report, and the file the
+/// tool hands the judge, which the first listing call copies for the case, holds them beside the
+/// streams' texts. A tool that writes no line feed between two calls credits the run; one that takes
+/// a carriage return for the end of a line, or that ends the last line of a file's last call, holds
+/// another text.
+#[test]
+fn a_call_that_leaves_its_last_line_open_gets_one_line_feed_ahead_of_its_stream_s_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
+    let terminated = "Terminated";
+    let finished = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n";
+    planned
+        .step("library")
+        .chunks
+        .push(out(terminated.to_owned()));
+    planned
+        .step("library-doc")
+        .chunks
+        .insert(0, err(finished.to_owned()));
+    planned.step("others").chunks.push(out("\r".to_owned()));
+    let summary = "finished in 0.00s";
+    let last = planned.step("others-doc").chunks.last_mut();
+    let last = last.expect("the last call reports its doc tests");
+    last.text = last.text.trim_end().to_owned();
+    assert!(last.text.ends_with(summary), "{}", last.text);
+    let ended = case.judged(&planned, &[]);
+    // The report stands behind the open last line of the last stream's text.
+    let (_, reported) = ended
+        .out
+        .rsplit_once(summary)
+        .expect("the report follows the last summary");
+    let judged = parse(reported.trim()).expect("the judge's report is JSON");
+    assert_eq!(
+        field(&judged, &["credited"]),
+        &Value::Bool(false),
+        "the judge credited a run whose text holds the marker"
+    );
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    let reason = word(field(&judged, &["reason"]));
+    assert!(
+        reason.starts_with("cancel or timeout marker: ") && reason.contains(terminated),
+        "{reason}"
+    );
+    let closed = closing(4, [0, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+    let streams = [
+        planned.text(&[FIRST, "tools-1", "tools-2", "library"]),
+        planned.text(&["library-doc", "others"]),
+        planned.text(&["others-doc"]),
+    ]
+    .join("\n");
+    assert!(streams.contains(&format!("\n{terminated}\n{finished}")));
+    let report = format!("{}\n", reported.trim());
+    assert!(
+        ended.out == planned.text(&BUILD) + &streams + &report,
+        "standard output holds the calls' texts, one line feed at each of the two joins, and the report"
+    );
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert!(
+        judged_text == streams,
+        "the judged text holds the calls' texts and one line feed at each of the two joins"
+    );
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
+/// What a call appends to its stream's file through an open of its own stands ahead of the next call's
+/// text, and a line feed behind it where it leaves its last line open. Such an append moves the file's end
+/// and not the position of the open file that the calls share. The first call of the row `library` appends
+/// `Terminated` so, with no line end, and the first call of the row `others` a whole line. The run passes
+/// otherwise, and the judge refuses it for the marker. A tool whose calls write at their shared position
+/// loses both texts to the next calls' first bytes, and credits the run.
+#[test]
+fn what_a_call_appends_through_an_open_of_its_own_stands_ahead_of_its_stream_s_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
+    let (terminated, line) = ("Terminated", "a line through an open of its own\n");
+    planned.step("library").appended = Some(terminated);
+    planned.step("others").appended = Some(line);
+    let ended = case.judged(&planned, &[]);
+    let streams = [
+        planned
+            .text(&[FIRST, "tools-1", "tools-2", "library"])
+            .as_str(),
+        terminated,
+        "\n",
+        planned.text(&["library-doc", "others"]).as_str(),
+        line,
+        planned.text(&["others-doc"]).as_str(),
+    ]
+    .concat();
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert!(
+        judged_text == streams,
+        "the judged text holds both appended texts ahead of the next calls' texts"
+    );
+    let reported = ended
+        .out
+        .strip_prefix(&(planned.text(&BUILD) + &streams))
+        .expect("standard output holds the build step's text and the judged text");
+    let judged = parse(reported.trim_end()).expect("the judge's report is JSON");
+    assert_eq!(
+        field(&judged, &["credited"]),
+        &Value::Bool(false),
+        "the judge credited a run whose text holds the marker"
+    );
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
+/// One line feed stands between the two calls of a listing where the first of them leaves its last
+/// line open. The calls of a listing write into one file, and the judge reads a test, a footer and a
+/// header each as a line by itself. In this run, which passes otherwise, the first call of each listing
+/// ends its last footer with no line end, and the second call's first header follows. The judge credits
+/// the run and the tool ends 0. A tool that writes no line feed there hands the judge the footer and the
+/// header as one line, which is neither, and the judge refuses a sound run.
+#[test]
+fn a_listing_s_call_that_leaves_its_footer_open_gets_one_line_feed_ahead_of_the_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    for step in ["list-tools", "ignored-tools"] {
+        let footer = planned.step(step).chunks.last_mut().expect("a footer");
+        footer.text = footer.text.trim_end().to_owned();
+        assert!(footer.text.ends_with(" benchmarks"), "{}", footer.text);
+    }
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(
+        field(&report(&planned, &ended.out), &["credited"]),
+        &Value::Bool(true),
+        "the judge refused a sound run: {}",
+        ended.err
+    );
+    assert_eq!(ended.code, 0, "{}", ended.err);
+    assert!(ended.err.ends_with(&closing(0, [0; 4])), "{}", ended.err);
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
+/// A line feed between two calls that cannot be written is a fault: the tool ends 1 behind a line that
+/// names the calls' file, and starts no further call of that stream and no listing. The tool runs under
+/// a soft file size limit, and the first call of the row `library` writes as many bytes as the limit
+/// with no line feed among them, so the line feed behind them alone passes the limit; the other calls
+/// write nothing. A tool that drops the error of that write starts the row's second call.
+#[test]
+fn a_line_feed_between_two_calls_that_cannot_be_written_ends_the_tool_1_behind_the_file_s_name() {
+    let case = Case::new();
+    let mut planned = plan(&[], &[], 0);
+    let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
+    planned.step("library").chunks.push(out("z".repeat(limit)));
+    let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+    ends_behind(&ended, "cannot write", "File too large (os error 27)");
+}
+
+/// A last byte that cannot be read between two calls is a fault as well: the tool ends 1 behind a line
+/// that names the calls' file and starts no further call of that stream and no listing. The kernel
+/// answers each read of one byte at a named place with `EIO`, as a failing device does, and the first
+/// call of the row `library` writes one line; the other calls write nothing. A tool that takes the
+/// failed read for a file that ends its last line starts the row's second call.
+#[test]
+fn a_last_byte_between_two_calls_that_cannot_be_read_ends_the_tool_1_behind_the_file_s_name() {
+    let case = Case::new();
+    let mut planned = plan(&[], &[], 0);
+    planned
+        .step("library")
+        .chunks
+        .push(out("a line\n".to_owned()));
+    let setup = refuse_one_byte_reads_at_a_place;
+    let ended = case.ended(case.start_after(&planned, Stdio::piped(), setup));
+    ends_behind(&ended, "cannot read", "Input/output error (os error 5)");
+}
+
+/// Holds a run to the fault `fault` with the error `error` on the file of the stream `library` between
+/// that stream's two calls: the tool ended 1 behind its one line, which names the file, and started
+/// neither the stream's second call nor a listing.
+fn ends_behind(ended: &Ended, fault: &str, error: &str) {
+    assert_eq!(ended.code, 1, "{}", ended.err);
+    let file = format!("{}/library.txt", ended.work());
+    assert_eq!(
+        ended.err,
+        format!("suite-with-selection: {fault} {file}: {error}\n")
+    );
+    let started = steps(&ended.records);
+    let behind = ["library-doc", LIST[0], IGNORED[0]];
+    assert!(
+        !started.iter().any(|step| behind.contains(&step.as_str())),
+        "{started:?}"
+    );
+}
+
 /// The guard of a case that writes to the file a runner word names and starts the word's binary:
 /// `guarded` appends `line` to the file `expected` only where the words `runner` of the runner word
 /// are the case's own and `expected` stands where a run of the case's tool keeps the first stream's
@@ -2897,7 +3133,8 @@ fn guarded(
 
 /// [`guarded`] refuses a misdirected word before any write. This case gives it a file of the case's
 /// own, which holds no byte, beside a sentinel file, and a word misdirected one way at a time: its
-/// file is the sentinel; its binary is another program; its top level is another directory; it
+/// file is the sentinel, or the expected file by a spelling that ends in a separator or in a separator
+/// and a dot; its binary is another program; its top level is another directory; it
 /// holds four words, or six; its third and
 /// fourth words are no entry of the tool. Each is refused with its reason, and the sentinel holds
 /// its bytes at its modification time, the case's file holds no byte, and the directory holds the
@@ -3959,6 +4196,10 @@ fn a_test_filter_ahead_of_the_separator_ends_with_the_judge_s_refusal() {
 /// first call waits, the record holds no second call. The listing's first call marks its first chunk
 /// and waits for a third file, and the record holds no second call of the listing when the case, having
 /// seen the mark, makes that file.
+///
+/// While the first stream waits, the tool holds its output pipe under two descriptors, the caller's and
+/// the second open that it keeps, and the stream's call holds it under none. A tool that opens the pipe
+/// for each piece holds one, and an open without `O_CLOEXEC` shows in the call.
 #[test]
 fn the_suite_s_text_is_printed_while_the_suite_runs() {
     let case = Case::new();
@@ -3978,6 +4219,16 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
     File::create(&built).expect("the build step's release is made");
     let lead = planned.lead();
     let reader = led(reader, &lead[first.len()..]);
+    let ([call, ..], _) = case.stream_calls();
+    let printed = fs::read_link(format!("/proc/{}/fd/1", started.id())).expect("the pipe is named");
+    let holds = |pid: u32| {
+        fs::read_dir(format!("/proc/{pid}/fd"))
+            .expect("the process's descriptors are listed")
+            .flatten()
+            .filter(|entry| fs::read_link(entry.path()).is_ok_and(|link| link == printed))
+            .count()
+    };
+    assert_eq!([started.id(), call].map(holds), [2, 0], "the output pipe");
     File::create(&released).expect("the stream's release is made");
     let errors = started.stderr.take().expect("standard error is a pipe");
     let read = std::thread::spawn(move || drained(reader, errors));
@@ -4181,6 +4432,263 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             "{form}"
         );
     }
+}
+
+/// A second open of the pipe behind the write end `end`, for writes that wait for no room.
+fn second_open(end: &File) -> File {
+    File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", end.as_raw_fd()))
+        .expect("the pipe opens a second time")
+}
+
+/// The pages that [`contended`] frees at most ahead of its end.
+const PAGES: usize = 1024;
+
+/// Frees the full pipe `output` page by page and fills each page again through `filler`, a second open
+/// of the pipe that does not block, while the tool `pid` has text to write there on its descriptor 1.
+/// The tool polls that pipe and then writes, and the fill comes a while behind the free, so that it can
+/// take the room between the two: by the page's number from none to 16 microseconds, about
+/// the time in which an idle host wakes the tool, and at every other page to 192, for a host that is
+/// slower. The host's timing decides whether a page is taken there. Once
+/// the pipe is full again and the tool sleeps, `contended` looks where. It returns that place, behind
+/// the look that finds the tool in a `write` on the descriptor the case gave it, which it then leaves
+/// asleep, and else behind [`PAGES`] pages.
+///
+/// # Panics
+///
+/// The case is not reached: the host refuses the look, or the tool does not come to rest in [`LIMIT`].
+fn contended(mut output: &File, mut filler: &File, pid: u32) -> Asleep {
+    let mut page = [0; libc::PIPE_BUF];
+    for freed in 0.. {
+        let limit = Instant::now() + LIMIT;
+        let at = loop {
+            let seen = asleep(pid, 1);
+            let seen = seen.unwrap_or_else(|error| {
+                panic!("not reached: the host refuses the look at the tool's system call: {error}")
+            });
+            if let (false, Some(at)) = (takes(filler), seen) {
+                break at;
+            }
+            assert!(
+                Instant::now() < limit,
+                "not reached: the tool sleeps on no full pipe behind {freed} pages: {seen:?}"
+            );
+            std::thread::yield_now();
+        };
+        if at == Asleep::InWrite || freed == PAGES {
+            return at;
+        }
+        output.read_exact(&mut page).expect("a page is freed");
+        let step = u32::try_from(freed / 2 % 64).expect("a step below 64");
+        let unit = if freed % 2 == 0 { 250 } else { 3_000 };
+        let fill = Instant::now() + Duration::from_nanos(unit) * step;
+        while Instant::now() < fill {
+            std::hint::spin_loop();
+        }
+        if let Err(error) = filler.write_all(&page) {
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+        }
+    }
+    unreachable!("the loop returns behind its last page")
+}
+
+/// A stop signal ends the tool with 128 plus its number also while another process keeps the tool's
+/// output pipe full. A `poll` that reports room says nothing of the write behind it where another
+/// writer takes that room between the two: on a descriptor that blocks, that write sleeps until the
+/// pipe's reader takes data, and a stop signal that arrives then is read when it returns. The case
+/// holds a second writer on the tool's standard output and frees the pipe page by page, as
+/// [`contended`] does, while the first stream's text is longer than the pages it frees. It is reached
+/// where the tool sleeps in such a write, or where it polls a second open of the pipe that does not
+/// block behind every page. Then nobody reads, and SIGTERM goes to the tool: the tool ends 143 with its
+/// line on standard error, each call that ran has got the signal once and is gone, and no
+/// file is left. The descriptor that the case gave the tool keeps its file status flags: another
+/// process can hold the same open pipe, and its writes would fail under a flag of the tool's.
+#[test]
+fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full() {
+    let case = Case::new();
+    let (output, write) = pipe();
+    let kept = write
+        .try_clone()
+        .expect("the pipe's write end is duplicated");
+    let flags = status_flags(&kept);
+    let filler = second_open(&kept);
+    let mut planned = passing();
+    planned.held(&case.dir);
+    planned.quiet_build();
+    let text = PAGES * libc::PIPE_BUF + 2 * pipe_size(&output);
+    let line = "the suite prints a line beside another writer\n";
+    let first = line.repeat(text / line.len() + 1);
+    planned.step(FIRST).chunks.insert(0, out(first));
+    let (errors, second) = pipe();
+    let mut started = case.start_on(&planned, write, second);
+    let (streams, _) = case.stream_calls();
+    let at = contended(&output, &filler, started.id());
+    assert_ne!(
+        at,
+        Asleep::OnGiven,
+        "not reached: no page of {PAGES} was taken between the tool's poll and its write"
+    );
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(
+        &mut started,
+        "TERM beside another writer of its output pipe",
+    );
+    assert!(streams.into_iter().all(gone));
+    let err = rest(errors);
+    assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
+    assert_eq!(status_flags(&kept), flags, "the caller's descriptor");
+    assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
+}
+
+/// The same end where the pipe is full behind the `poll` whatever the host's timing. The kernel refuses
+/// each `poll` of the tool, behind which the tool writes at once, as it does behind a `poll` that
+/// reported room which another writer took, and the case has filled the pipe ahead of the tool's start.
+/// Once the tool has opened that pipe again, for its first write, and pauses behind a write that the
+/// pipe refused, SIGTERM ends it 143. A write on the descriptor that the case gave the tool sleeps there,
+/// whatever the tool polls, and a tool that tries again with no pause does not sleep.
+///
+/// The second run gives the tool a write end in packet mode. An open that takes that mode over and loses
+/// `O_NONBLOCK` sleeps in its write.
+#[test]
+fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
+    for packets in [false, true] {
+        let case = Case::new();
+        let (output, write) = pipe();
+        if packets {
+            packet_mode(&write);
+        }
+        let filled = filled(&second_open(&write));
+        let mut planned = passing();
+        planned.held(&case.dir);
+        planned.quiet_build();
+        let mut started = case.start_after(&planned, Stdio::from(write), polls_refused);
+        let (streams, _) = case.stream_calls();
+        until(
+            || reopened(started.id(), 1).then_some(()),
+            "the tool did not open its output pipe again",
+        );
+        until(
+            || sleeps_and_wakes(started.id()).then_some(()),
+            "the tool did not pause behind a write that the full pipe refused",
+        );
+        assert!(signal(started.id(), libc::SIGTERM));
+        let code = ends(
+            &mut started,
+            &format!("TERM behind a poll that another writer outran, packets: {packets}"),
+        );
+        assert!(streams.into_iter().all(gone));
+        let err = rest(started.stderr.take().expect("standard error is a pipe"));
+        // The line of a stop is written where a `poll` reports room, and here none does.
+        assert_eq!((code, err.as_str()), (128 + libc::SIGTERM, ""));
+        assert_eq!(unread(&output), filled, "the pipe holds the case's bytes");
+        assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
+    }
+}
+
+/// A piece that the full pipe refuses is written again in its place: the caller gets every byte once and
+/// in order. The kernel refuses each `poll` of the tool, so it writes into a pipe of one page at once,
+/// and the case reads only once the tool has read the first stream's text. A tool that goes on to the
+/// next piece behind `EAGAIN` loses bytes.
+#[test]
+fn a_piece_that_the_full_output_pipe_refuses_is_written_again_in_its_place() {
+    let case = Case::new();
+    let planned = passing();
+    let (output, write) = pipe();
+    let page = libc::c_int::try_from(libc::PIPE_BUF).expect("a page's bytes");
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer.
+    let size = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, page) };
+    assert!(size >= page, "{}", io::Error::last_os_error());
+    let mut started = case.start_after(&planned, Stdio::from(write), polls_refused);
+    let (_, file) = case.stream_calls();
+    until(
+        || (position(started.id(), &file)? > 0).then_some(()),
+        "the tool did not read the first stream's text",
+    );
+    let errors = started.stderr.take().expect("standard error is a pipe");
+    let (out, err) = drained(output, errors);
+    let code = ends(&mut started, "its text's end");
+    assert_eq!((code, err), (0, closing(0, [0; 4])));
+    assert_eq!(
+        field(&report(&planned, &out), &["credited"]),
+        &Value::Bool(true)
+    );
+    case.checked();
+}
+
+/// The kernel refuses the tool's second open of its output pipe with `EMFILE`, as where a process has no
+/// descriptor left, and the tool writes on the descriptor it was given. The case holds a page in the pipe
+/// and reads nothing. The tool fills the rest, a page at a time, and sleeps in `poll` on that descriptor,
+/// where SIGTERM ends it 143. A tool that takes the refused open as a failure does not get there, and one
+/// that writes without a `poll`, or a piece of more than `PIPE_BUF` bytes, sleeps in `write`.
+#[test]
+fn a_stop_signal_ends_the_tool_that_is_refused_a_second_open_of_its_output_pipe() {
+    let case = Case::new();
+    let (output, mut write) = pipe();
+    let size = pipe_size(&output);
+    let ahead = ".".repeat(libc::PIPE_BUF);
+    write
+        .write_all(ahead.as_bytes())
+        .expect("the pipe takes a page");
+    let mut planned = passing();
+    planned.held(&case.dir);
+    planned.quiet_build();
+    let text = "the suite prints a line that nobody reads\n".repeat(size);
+    planned.step(FIRST).chunks.insert(0, out(text.clone()));
+    let mut started = case.start_after(&planned, Stdio::from(write), refuse_second_opens);
+    let (streams, _) = case.stream_calls();
+    until(
+        || (unread(&output) == size).then_some(()),
+        "the pipe did not fill",
+    );
+    let at = until(
+        || asleep(started.id(), 1).expect("the host shows the tool's system call"),
+        "the tool does not sleep on its full pipe",
+    );
+    assert_eq!(at, Asleep::OnGiven);
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(&mut started, "TERM with no second open of its output pipe");
+    assert!(streams.into_iter().all(gone));
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
+    assert!(rest(output) == ahead + &text[..size - libc::PIPE_BUF]);
+    assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
+}
+
+/// A reader of an output pipe in packet mode gets the tool's pieces apart: its reads cut the text where
+/// the build step's text ends. A second open that loses the caller's packet mode joins the pieces. One call
+/// of the build step prints and the other nothing, so the text that the case waits for is two packets: a
+/// packet takes a buffer of its own, and a user past its limit of pipe memory gets a pipe of two.
+#[test]
+fn a_reader_of_an_output_pipe_in_packet_mode_gets_the_tool_s_pieces_apart() {
+    let case = Case::new();
+    let mut planned = passing();
+    planned.held(&case.dir);
+    planned.step(BUILD[1]).chunks.clear();
+    let (mut output, write) = pipe();
+    packet_mode(&write);
+    let (errors, second) = pipe();
+    let mut started = case.start_on(&planned, write, second);
+    let lead = planned.lead();
+    until(
+        || (unread(&output) == lead.len()).then_some(()),
+        "the pipe does not hold the tool's lead",
+    );
+    let (mut read, mut cuts) = (vec![0; lead.len()], vec![0]);
+    while let Some(&at) = cuts.last().filter(|&&at| at < lead.len()) {
+        cuts.push(at + output.read(&mut read[at..]).expect("a packet is read"));
+    }
+    assert_eq!(String::from_utf8_lossy(&read), lead);
+    let built = planned.text(&BUILD).len();
+    assert!(cuts.contains(&built), "{built} is none of {cuts:?}");
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(&mut started, "TERM behind its packets");
+    assert_eq!(
+        (code, rest(errors)),
+        (128 + libc::SIGTERM, stopped(libc::SIGTERM))
+    );
+    case.checked();
 }
 
 /// A write to a stream that the caller has closed fails, and the tool then ends each call it runs before
@@ -4714,6 +5222,25 @@ fn default_sigpipe() -> io::Result<()> {
     unblock(libc::SIGPIPE)
 }
 
+/// Has the kernel answer each `pread64` of one byte of the process that calls it, and of what it
+/// starts, with `EIO`: the read by which the tool looks at a file's last byte at its place. A read of
+/// more bytes passes, as the loader's are.
+fn refuse_one_byte_reads_at_a_place() -> io::Result<()> {
+    crate::process_support::argument_answered(libc::SYS_pread64, 2, 1, libc::EIO)
+}
+
+/// Has the kernel answer with `EMFILE` each `openat` whose flags are those of the tool's second open of a
+/// pipe, in the process that calls it and in each that it starts.
+fn refuse_second_opens() -> io::Result<()> {
+    let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    crate::process_support::argument_answered(
+        libc::SYS_openat,
+        2,
+        flags.cast_unsigned(),
+        libc::EMFILE,
+    )
+}
+
 /// Sets the soft file size limit of the process that calls it to [`FILE_LIMIT`] bytes and keeps its hard
 /// limit, with SIGXFSZ at its default action and unblocked: a write past the limit then ends a process
 /// that does not catch the signal, whatever disposition and mask the test runner inherited.
@@ -5036,7 +5563,7 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 /// A write to the judge's text that fails is a fault: the tool ends 1 behind the error's line and
 /// starts no listing and no judge. The tool runs under a soft file size limit, with standard
 /// output a pipe that the case reads, so no write to it fails; each stream's own file and the
-/// stand-in's record stay under the limit. In the first run the streams' texts hold 18,000
+/// stand-in's record pass the limit in none of the runs. In the first run the streams' texts hold 18,000
 /// bytes each: the judge's text, which takes each piece behind the write that prints it, passes
 /// the limit in the fourth stream's. In the second the texts hold 64,000 bytes together,
 /// under the limit, and a test program of the first stream wrote one cancel marker of some 2,000
@@ -5191,6 +5718,74 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
         "uname got the stop"
     );
     assert_eq!(sorted_steps(&case.checked()), whole());
+}
+
+/// A stop signal that arrives behind the last command, while the tool judges the run, ends the tool ahead
+/// of the report. The output is a regular file, which always has room, so a tool that reads the stop
+/// record only while it waits for room prints the report and ends 0. The case stops the tool by SIGSTOP
+/// once it has closed `uname`'s file, sends SIGTERM and lets it go on. Where the report stands by then,
+/// the case starts over, up to [`LIMIT`]. The tool can have stopped between a look at the record and the
+/// write behind it, and then writes that one piece, of at most `PIPE_BUF` bytes, ahead of its next look: the
+/// output may hold one piece behind the run's text and no more.
+#[test]
+fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
+    let limit = Instant::now() + LIMIT;
+    loop {
+        let case = Case::new();
+        let [named, printed] = ["uname-file", "printed"].map(|name| case.dir.join(name));
+        case.stand_in(
+            "uname",
+            &format!("#!/bin/sh\nreadlink \"/proc/$$/fd/1\" > \"$UNAME_FILE\"\necho {ARCH}\n"),
+        );
+        let planned = passing();
+        let mut command = case.command(&tree(), &planned, &[]);
+        command
+            .env("UNAME_FILE", &named)
+            .stdout(File::create(&printed).expect("the output file is made"))
+            .stderr(Stdio::piped());
+        let mut started = Tool(command.spawn().expect("the tool starts"));
+        let file = until(
+            || {
+                let text = fs::read_to_string(&named).ok()?;
+                text.strip_suffix('\n').map(str::to_owned)
+            },
+            "uname did not run",
+        );
+        while position(started.id(), &file).is_some() {
+            assert!(
+                Instant::now() < limit,
+                "the tool did not close uname's file"
+            );
+            std::thread::yield_now();
+        }
+        assert!(signal(started.id(), libc::SIGSTOP));
+        let id = libc::pid_t::try_from(started.id()).expect("a process id");
+        let state = || Some(crate::process_support::Stat::read(id).ok()??.state);
+        until(
+            || matches!(state(), Some(b'T' | b'Z')).then_some(()),
+            "the tool did not stop",
+        );
+        let text = planned.printed();
+        if fs::read_to_string(&printed).expect("the output is read") != text {
+            assert!(
+                Instant::now() < limit,
+                "not reached: the judge outran the case"
+            );
+            continue;
+        }
+        assert!(signal(started.id(), libc::SIGTERM));
+        assert!(signal(started.id(), libc::SIGCONT));
+        let code = ends(&mut started, "TERM behind its last command");
+        let err = rest(started.stderr.take().expect("standard error is a pipe"));
+        assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
+        let printed = fs::read_to_string(&printed).expect("the output is read");
+        let behind = printed
+            .strip_prefix(&text)
+            .expect("the run's text leads the output");
+        assert!(behind.len() <= libc::PIPE_BUF, "{} bytes", behind.len());
+        assert_eq!(sorted_steps(&case.checked()), whole());
+        return;
+    }
 }
 
 /// The runner's entry returns its status where its one line cannot be written. Given a program that
@@ -5460,7 +6055,8 @@ fn recorder_ran(command: Command) -> (ExitStatus, String, String) {
 /// file holds a byte and its last ends no line, the entry appends a line feed ahead of the start. The
 /// stream's file takes every test program of its stream, and a marker that a program writes first,
 /// such as `Terminated`, is a marker only as a whole line. This case starts a program through the
-/// entry six times over one file. The first leaves `.` with no line end; the second writes
+/// entry eight times over one file, six times with SIGXFSZ at its default action and then twice with
+/// it ignored. The first leaves `.` with no line end; the second writes
 /// `Terminated` and its line end, which then stands on a line of its own; the third writes a line
 /// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. The
 /// fifth leaves a line that a carriage return ends, at which the judge's reader ends a line as at
