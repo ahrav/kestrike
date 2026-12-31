@@ -1845,7 +1845,7 @@
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "1", "field": "Action"}],
    "in": ["The owner file's `engine_bytes` follows the same order: a build from before the key refuses a file that states it, so the line is added on each host just ahead of its restart onto the target, and every host that owns a volume or stands by for it states the same value.",
-          "run the target artifact's own `kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>`, with `--engine-bytes <n>` and `--volume-iops <n> --volume-bytes-per-sec <n>` where the file states their keys, and `--kind <kind>` on `nvme` or `hdd`, over the values that each owner's and standby's file of the color holds for the target.",
+          "on each host of the color, as the owner's user, run the target's `kestrike-inspect plan --config <file>` over a copy of each owner's and standby's file that holds the values for the target. It plans the file as a start does, with its clients and its device's kind.",
           "Exit 1 with the plan's refusal: the wave does not start over that file.",
           "Every other status or output is no verdict, and the wave does not start."]},
   {"case": "a_committed_rollback_names_the_checkpoint_unit_versions_a_build_declares_and_the_floor_behind_it",
