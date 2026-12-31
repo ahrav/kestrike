@@ -6,18 +6,17 @@
       "id": "d-closed-release-model",
       "title": "The suffix model with a close of admission",
       "paths": [
+        "tla/suffixClosed",
         "quint/suffix.qnt"
       ],
-      "backend": "quint",
+      "backend": "tlc",
       "kind": "model",
-      "artifact": "quint",
+      "artifact": "tla/suffixClosed",
       "selector": {
-        "file": "suffix.qnt",
-        "main": "suffixClosed",
-        "max-steps": "12",
-        "witness": "neverClosedReleaseRecovered"
+        "spec": "suffixClosed",
+        "witness-config": "Witness.cfg"
       },
-      "bounds": "class bounded check; suffixClosed binds BOUND = 12 and UNCERTIFIED = 4 over two keys, two payload units and a delta region of four blocks, within 12 steps",
+      "bounds": "class bounded check; suffixClosed binds BOUND = 12 and UNCERTIFIED = 4 over two keys, two payload units and a delta region of four blocks, within 12 steps from the initial state; Quint 0.33.0 made the text tla/suffixClosed/suffixClosed.tla from that module of quint/suffix.qnt, TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
       "hypotheses": [],
       "rationale": "The outcome needs a release, a claim, a crash and a recovery across two tenures, and the suffix model holds the release rule and the recovery."
     },
@@ -25,19 +24,18 @@
       "id": "d-stale-payload-attempt-model",
       "title": "The suffix model with an earlier write attempt at a payload unit that the same tenure freed and reused",
       "paths": [
+        "tla/suffixAttempt",
         "quint/attempt.qnt",
         "quint/suffix.qnt"
       ],
-      "backend": "quint",
+      "backend": "tlc",
       "kind": "model",
-      "artifact": "quint",
+      "artifact": "tla/suffixAttempt",
       "selector": {
-        "file": "attempt.qnt",
-        "main": "attempt",
-        "max-steps": "18",
-        "witness": "neverRecoveredOldBytesRefused"
+        "spec": "suffixCase",
+        "witness-config": "Witness.cfg"
       },
-      "bounds": "class bounded check; the module attempt takes UNCERTIFIED = 4 over two keys and two payload units, within 18 steps, and leaves BOUND free: the repository's quint lane binds it in a module that it generates, at 18 for the search from the initial state, and the pinned commit holds neither quint/attempt.qnt nor an instance of the module",
+      "bounds": "class bounded check; the module attempt takes UNCERTIFIED = 4 over two keys and two payload units, within 18 steps from the initial state; Quint 0.33.0 made the text tla/suffixAttempt/suffixCase.tla from quint/attempt.qnt over quint/suffix.qnt, through a module that the repository's quint lane generates, which binds BOUND at 18 and stands in no file of the pinned commit; TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
       "hypotheses": [],
       "rationale": "The suffix model writes a fill's bytes and publishes its entry in one step. The module attempt stands on that model and adds the commands of a fill, their landings and terminals, the write right, the return of a unit and the read of an entry."
     }
@@ -61,7 +59,7 @@
     {
       "id": "d-stale-payload-attempt-serves-no-hit",
       "target": "d-stale-payload-attempt-model",
-      "name": "StaleAttemptServesNoHit",
+      "name": "suffixCase_attempt_StaleAttemptServesNoHit",
       "text": "After an earlier payload attempt lands on a unit that the same tenure released and reused, no hit and no recovery returns that attempt's bytes for the unit's later entry.",
       "intent": {
         "kind": "owner",
