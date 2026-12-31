@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild};
 use kestrike::bind::{DeviceKind, Host, NvmeBinding, OwnerBudgets, OwnerLock, Seating};
+use kestrike::failover::records::Layout;
 use kestrike::failover::report::Ended;
 use kestrike::host::BuiltHere;
 use kestrike::host::config::Config;
 use kestrike::host::keys::PrincipalKeys;
+use kestrike::host::lab::LabRangesStore;
 use kestrike::host::link::StatusCell;
 use kestrike::host::range_process::{Finished, Way};
 use kestrike::host::several::{Road, road};
@@ -396,6 +398,28 @@ fn a_start_behind_no_record_makes_each_range_s_first_records_ahead_of_the_drive_
         assert_eq!(status, 1, "{lines}");
         last
     };
+    // A store whose record of shard 1 names the whole drive, the name a soak gives its one shard's record
+    // (`open_over` in `soak/store.rs`). The start holds that record to its first range's name, so it makes no
+    // record and ends with status 1; one that took the record for its first range's would make shard 2's
+    // records beside it and go on to the drive.
+    let whole = {
+        let lock = OwnerLock::acquire(&world.state).expect("the root's lock");
+        let mappings = lock.mappings().expect("the mappings");
+        let layout = Layout {
+            units: 64,
+            slots: 3,
+            slot_units: 3,
+            entries: 64,
+        };
+        let one = LabRangesStore::open(&lock, 1).expect("a store of one owner");
+        one.first_records(&[(world.drive.volume.as_str(), layout)], &mappings)
+    };
+    assert_eq!(whole, Ok(()), "premise: the whole drive's records");
+    let soaked = made(&world);
+    let named = "kestrike-owner: run: soak store: shard 1 names vol-0123456789abcd, not vol-0123456789abcd20; ";
+    assert!(soaked.starts_with(named), "{soaked}");
+    assert!(!store.join("shard-2").exists(), "the start makes no record");
+    std::fs::remove_dir_all(&store).expect("the whole drive's store goes");
     let first = made(&world);
     assert!(first.starts_with(raised), "{first}");
     let records = || {
