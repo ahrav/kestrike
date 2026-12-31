@@ -4908,8 +4908,9 @@ fn record_fed() -> Vec<String> {
 /// For the record-fed status rows tested here, the store guard preserves the firing state across a store-false tick
 /// that reports the clean value: the row fires once, and twice without its completeness guards. Inside a run one
 /// record short of a window of two or more, the same tick moves the run's count neither way: the row fires on the
-/// record behind it and on none before. A clean tick that read its store in that place ends the run, so as many
-/// records behind it as stood before it raise nothing.
+/// record behind it and on none before, and a run of one record fewer than the window raises nothing with that tick
+/// inside it, so the tick adds no record to the run. A clean tick that read its store in that place ends the run, so
+/// as many records behind it as stood before it raise nothing.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
 fn each_record_fed_status_row_holds_an_inconclusive_tick() {
@@ -4960,6 +4961,12 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
                 on,
                 [at[n]],
                 "{signal}: a store-incomplete clean tick inside a run moves its count neither way"
+            );
+            let (ahead, behind) = short.split_at(n - 2);
+            assert_eq!(
+                fired(row, &[ahead, &gap[..], behind].concat()).len(),
+                0,
+                "{signal}: a store-incomplete clean tick inside a run adds no record to it"
             );
             assert_eq!(
                 fired(row, &[short, &whole[..], short].concat()).len(),
