@@ -253,12 +253,17 @@ impl Judged {
                     }
                 }
             }
-            Metric::Hit => {
+            Metric::Hit | Metric::Mixed => {
                 let record = self.whole.first().map(|at| &self.sides(*at).1.side.record);
-                let gets = record.and_then(|record| record.number("bounds.gets").ok());
-                Some(gets.unwrap_or(self.series.workload.concurrency()))
+                let stated = |name: &str| record?.number(&format!("bounds.{name}")).ok();
+                let bound = match self.series.metric {
+                    Metric::Hit => stated("gets"),
+                    _ => stated("gets")
+                        .zip(stated("fills"))
+                        .map(|(gets, fills)| gets.saturating_add(fills)),
+                };
+                Some(bound.unwrap_or(self.series.workload.concurrency()))
             }
-            Metric::Mixed => Some(self.series.workload.concurrency()),
         };
         Ok(match held {
             _ if interval.low >= DRIVE_BOUND - ROUNDING => "drive",

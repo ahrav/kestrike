@@ -5693,8 +5693,10 @@ without words prints the rows, the states, the words of a void pair and of a ref
   and a line with no `made_ns` reads `unstated`. An empty list reads `unstated` as well. Each further line is read all
   the same, and one that contradicts itself is refused as `unread`. A fill's `in-flight` takes
   `fills_in_flight` from 1 to 1024, and another count is refused. A hit's takes the `gets` of `bounds` where the
-  owners' records state it, and else the workload's `concurrency`. `unknown` says that none of the three signs held, or
-  that no sign was read: the call holds no judged saturation of that build. A mix never reads `owner-thread`.
+  owners' records state it, and else the workload's `concurrency`. A mix's takes the `gets` and the `fills` of
+  `bounds` together where the records state them, and else that `concurrency`. `unknown` says that none of the
+  three signs held, or that no sign was read: the call holds no judged saturation of that build. A mix never reads
+  `owner-thread`.
 
 
 ## The tool measure-raw-pair

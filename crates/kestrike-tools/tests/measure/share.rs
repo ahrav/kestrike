@@ -1091,6 +1091,50 @@ fn hits_are_bounded_by_the_gets_that_the_owners_held_in_flight_and_by_the_worklo
     }
 }
 
+#[test]
+fn a_mix_is_bounded_by_the_gets_and_the_fills_that_the_owners_held_in_flight_together() {
+    const FILLS: &str = "\"fills_in_flight\": 64";
+    fn fewer(name: &str, text: String) -> String {
+        match name {
+            "workload" => swapped(text, "\"concurrency\": 64", "\"concurrency\": 63"),
+            _ => text,
+        }
+    }
+    fn even(_: &str, text: String) -> String {
+        let held = "\"fills_in_flight\": 32, \"bounds\": {\"fills\": 32, \"gets\": 32}";
+        text.replace(FILLS, held)
+    }
+    let short: Edit = |_, text| {
+        let held = "\"fills_in_flight\": 32, \"bounds\": {\"fills\": 32, \"gets\": 31}";
+        text.replace(FILLS, held)
+    };
+    let rows: [(Edit, &str, &str); 4] = [
+        (short, "(fills 32, gets 31)", "in-flight"),
+        (even, "(fills 32, gets 32)", "unknown"),
+        (
+            |name, text| even(name, fewer(name, text)),
+            "(fills 32, gets 32)",
+            "unknown",
+        ),
+        (fewer, "unstated", "in-flight"),
+    ];
+    for (edit, bounds, limit) in rows {
+        let slow = Made {
+            rates: vec![0.9; 10],
+            edit,
+            ..made("mixed", "saturation")
+        };
+        let (_, record) = judged(&[slow]);
+        stated(
+            &record,
+            &[
+                ("rows.0.builds.0.limit", limit),
+                ("series.0.bounds", bounds),
+            ],
+        );
+    }
+}
+
 /// Each malformed form holds the digits of the other sides' form, or stands on every side alike.
 #[test]
 fn a_setting_that_a_cache_side_states_in_another_form_is_unread_wherever_its_pair_stands() {
