@@ -4652,7 +4652,7 @@ fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
     );
 }
 
-/// A get of a key through the request driver beside a put of that key, also through the driver, whose writes the owner's device holds so that its fill stays open. The get is submitted once the put's PUT READY stands on the link toward the driver or, with `same_turn`, in the turn of the put's submit; `follow` is the owner's follower caps. The writes are released once the get has ended or has stood undecided for forty rounds. Returns the get's outcome and endpoint, whether it had ended by the time the writes were released, with the put still unpublished, whether it returned the put's exact bytes, and the owner's counts of GETs that joined a fill and that a wake started on a read.
+/// A get of a key through the request driver beside a put of that key, also through the driver, whose writes the owner's device holds so that its fill stays open. The get is submitted once the put's PUT READY stands on the link toward the driver or, with `same_turn`, in the turn of the put's submit; `follow` is the owner's follower caps. The writes are released once the get has ended or has stood undecided for forty rounds. Returns the get's outcome and endpoint, whether it had ended by the time the writes were released, with the put still unpublished, whether it returned the put's exact bytes, and the owner's counts of GETs that joined a fill and of parked GETs that a wake took out of the park, into a read or into the wait for a read seat.
 fn a_get_beside_its_keys_put(
     follow: super::parked::FollowConfig,
     same_turn: bool,

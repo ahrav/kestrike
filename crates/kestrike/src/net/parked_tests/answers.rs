@@ -386,8 +386,11 @@ fn spent(resends: &[u64], drew: u64, fetch: &FetchConfig) -> Option<(Outcome, De
 /// for a GET whose retry wait has reached the capped length, lasts
 /// `attempts + 1` of them at the most: one at the most to the first of the
 /// `attempts` resends, one from each resend to the next, and the wait
-/// behind the last. The bound holds one capped wait more, so the loop runs
-/// past that end, whose time the two cases that use it assert exactly.
+/// behind the last. The bound holds one capped wait more. Each loop that
+/// uses it stops where its GET ends, so a GET that ends as stated never
+/// reaches that wait; one that ends up to a capped wait late still ends
+/// inside the bound, and the two cases that use it then fail at the end's
+/// time, which each asserts exactly, and not at an outcome that is missing.
 fn silence_us(fetch: &FetchConfig) -> u64 {
     capped_us(fetch) * (u64::from(fetch.attempts) + 2)
 }
@@ -458,7 +461,7 @@ fn a_get_whose_owner_stops_answering_ends_owner_unavailable_by_its_own_wait() {
             .map(|ended| (ended.outcome, ended.decided_by, ended.decided_us));
         assert!(
             expected.is_some() && ended == expected,
-            "a get whose owner stops answering ends by its reader's own wait, {} resends one capped wait apart from the GET at {drawn_at} that drew its last answer, and one capped wait more behind the last answer it took: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
+            "a get whose owner stops answering ends by its reader's own wait, {} resends one capped wait apart from the GET at {drawn_at} that drew its last answer, and the end one capped wait behind the last of them: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
             fetch.attempts,
             resends.len()
         );
@@ -502,7 +505,7 @@ fn a_get_whose_owner_stops_answering_ends_owner_unavailable_by_its_own_wait() {
 /// that name the second, so the first GET outlasts the silence that spends
 /// its count and the case fails.
 #[test]
-#[should_panic(expected = "one capped wait more behind the last answer it took: None")]
+#[should_panic(expected = "the end one capped wait behind the last of them: None")]
 fn negative_control_a_reader_that_restarts_on_another_requests_frame_fails_the_silent_owner() {
     PLANT.with(|plant| plant.set(Plant::AnswerRestartsAll));
     a_get_whose_owner_stops_answering_ends_owner_unavailable_by_its_own_wait();
@@ -2148,7 +2151,7 @@ fn an_owner_that_closes_under_a_parked_get_sends_nothing_and_its_reader_ends_the
             .map(|ended| (ended.outcome, ended.decided_by, ended.decided_us));
         assert!(
             expected.is_some() && ended == expected,
-            "a get whose owner closed ends by its reader's own wait, {} resends one capped wait apart from the GET at {drawn_at} that drew its last answer, and one capped wait more behind the last answer it took: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
+            "a get whose owner closed ends by its reader's own wait, {} resends one capped wait apart from the GET at {drawn_at} that drew its last answer, and the end one capped wait behind the last of them: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
             fetch.attempts,
             resends.len()
         );
