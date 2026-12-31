@@ -1065,8 +1065,12 @@ fn opens_no_process_by_its_number() {
 /// row's clock, which starts ahead of the call. The leader of [`LEAVER`] reads its standard input
 /// to the end, which the helper's writer gives it behind the helper's first look, writes its own
 /// id and ends, while its sleeper holds the call's standard output open, so the call runs to
-/// [`SHORT`]. Another thread reads the id, pins the leader, which the helper holds unreaped, and
-/// waits until the pin shows that the leader has ended. It then makes the wait of a case that
+/// [`SHORT`]. Another thread reads the id and pins the leader by a handle that the leader opened on
+/// itself ahead of its program and sent to the row, beside the one that it sent to the helper: that
+/// pin is the leader's or fails, whatever process has the leader's number by then. A filter on that
+/// thread counts its `pidfd_open` calls. Up to the pin it counts none, and behind the thread's last
+/// wait it counts one that the thread makes on its own process. The thread waits
+/// until the pin shows that the leader has ended. It then makes the wait of a case that
 /// saved a group's number: [`push::group_alive`] takes the ended leader's status and reads its
 /// group as gone, since the sleeper leads a group of its own. The row holds the end of that wait
 /// under [`SHORT`] on a clock that starts ahead of the call, so a host too slow for it fails the
@@ -1101,20 +1105,25 @@ fn kills_through_the_handle() {
         .env("PATH", PATH_TAIL)
         .env(TOKEN, &tree.root);
     let (mut sleeper, mut leader) = (handing(&mut command), handing(&mut command));
+    let handle = handing_itself(&mut command);
     let begun = Instant::now();
     let mut signalled = None;
     let (ended, took, planted, met) = thread::scope(|scope| {
         let other = scope.spawn(|| {
+            let met = counting(libc::SYS_pidfd_open, |_| continued());
             let mut read = None;
             waited(|| {
                 read = leader.read().ok();
                 read.is_some()
             });
             let leader = read?;
-            let pin = Pinned::unreaped(u32::try_from(leader).ok()?);
+            let pin = Pinned::handed(u32::try_from(leader).ok()?, received(&handle).ok()?).ok()?;
+            let by_number = met.load(Ordering::SeqCst);
             let gone = waited(|| pin.ended()) && !push::group_alive(leader);
             pin.released();
-            Some((leader, gone, begun.elapsed()))
+            let at = begun.elapsed();
+            Pinned::unreaped(std::process::id()).released();
+            Some((leader, gone, at, (by_number, met.load(Ordering::SeqCst))))
         });
         let met = counting(libc::SYS_kill, |_| failure(libc::EPERM));
         let ended = catch_unwind(AssertUnwindSafe(|| {
@@ -1145,7 +1154,8 @@ fn kills_through_the_handle() {
         Err(payload) => payload,
         Ok(output) => panic!("the call ended with no panic: {output:?}; the sleeper: {sleeper:?}"),
     };
-    let (leader, gone, at) = planted.expect("premise: the other thread reads and pins the leader");
+    let (leader, gone, at, opens) =
+        planted.expect("premise: the other thread reads and pins the leader");
     assert!(
         gone && at < SHORT,
         "premise: the wait reads the group of the ended leader {leader} as gone ({gone}), {at:?} behind the call's start and ahead of the limit of {SHORT:?}"
@@ -1153,6 +1163,11 @@ fn kills_through_the_handle() {
     // The premises stand ahead of this pin's check: a host too slow for the stand-in to write the
     // sleeper's id inside the limit fails by a premise's name.
     let sleeper = sleeper.unwrap_or_else(|error| panic!("the sleeper is not pinned: {error}"));
+    assert_eq!(
+        opens,
+        (0, 1),
+        "the `pidfd_open` calls of the other thread up to its pin of the leader {leader}, and with one on its own process behind them"
+    );
     assert_eq!(
         signalled, None,
         "the limit calls no signal function for the leader {leader}, which another wait took"
