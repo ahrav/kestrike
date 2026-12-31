@@ -321,6 +321,19 @@ fn first_on_path(
     first_on_path_then(directory, name, script, environ, |_| ())
 }
 
+/// Writes `script` as the shim `name` of a new directory `bin` under `directory`, and returns
+/// `environ` with `bin` first on its `PATH`.
+///
+/// A search for the bare `name` passes over a candidate that it cannot execute and starts a later
+/// one of the inherited path. So a shim that the kernel does not let this process execute is refused
+/// ahead of every start of the case, and so is one whose probe the kernel or a sandbox does not
+/// answer. The refusal covers the session replay, whose `quint` a dependency starts by the C
+/// library's search.
+///
+/// Two states of a host pass the probe. With no executable `/bin/sh` the shim's start fails for its
+/// missing interpreter and the search passes on, and a toolchain proxy can put a directory of its
+/// own ahead of `bin` on the path it hands on. No case of this module tells the kernel's answer from
+/// a read of the mode bits, since a `noexec` mount alone tells the two apart.
 fn first_on_path_then(
     directory: &Path,
     name: &str,
@@ -339,6 +352,10 @@ fn first_on_path_then(
     let shim = bin.join(name);
     write_new(&shim, script.as_encoded_bytes(), true)?;
     after_write(&shim);
+    crate::ownership::execute_access(&shim).map_err(|error| {
+        let passed = "cannot be executed, so the search of the case's PATH would pass it over";
+        at(&shim, format!("{passed}: {error}"))
+    })?;
     let mut path = bin.into_os_string();
     path.push(":");
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
