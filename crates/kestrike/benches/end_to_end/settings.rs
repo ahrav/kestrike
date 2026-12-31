@@ -18,7 +18,10 @@
 //! - NO BYTE OF THE FILE IN A SENTENCE: a refusal names a setting by this reader's own name
 //!   for it, or a line by its number, and no byte of the file. So no sentence this reader
 //!   hands to the error stream holds the credential, also where the credential stands under
-//!   another name, in a name, or on a line joined to the line ahead of it.
+//!   another name, in a name, or on a line joined to the line ahead of it. `mappings` is held
+//!   here to the form that the client's start holds it to, an absolute path whose last
+//!   component is `mappings`: the start's refusal of a value out of that form prints the
+//!   value, so no such value leaves this reader.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -130,6 +133,13 @@ fn nodes(text: &str) -> Option<NodeMask> {
     NodeMask::from_nodes(&nodes?)
 }
 
+/// The path of the client's mappings: an absolute path whose last component is `mappings`, as
+/// the library's `soak::names_mappings` reads it.
+fn mappings(text: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(text);
+    (path.is_absolute() && kestrike::soak::names_mappings(&path)).then_some(path)
+}
+
 impl Settings {
     /// Reads the text of a settings file.
     ///
@@ -137,7 +147,8 @@ impl Settings {
     ///
     /// A sentence that names, by its number, the first line that is no name, a space and a
     /// value or whose name a line above it holds; or the first name of this reader's order
-    /// that the file lacks or whose value is out of its form, a `page_command` that is no
+    /// that the file lacks or whose value is out of its form, a `mappings` that is no absolute
+    /// path of a file named `mappings` and a `page_command` that is no
     /// absolute path among them; or, by its number, the first
     /// line whose name the reader does not know.
     pub(crate) fn read(text: &str) -> Result<Settings, String> {
@@ -229,7 +240,7 @@ impl Settings {
         };
         let config = Config {
             dataplane,
-            mappings: PathBuf::from(lines.text("mappings")?),
+            mappings: lines.read("mappings", mappings)?,
             principal,
             key: lines.read("key", key)?,
             key_epoch: lines.number("key_epoch")?,

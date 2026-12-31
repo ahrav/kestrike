@@ -225,17 +225,25 @@ fn page_command_may_stand_once_as_an_absolute_path_and_adds_no_member() {
 
 /// A value out of its form is refused under its name: a number that is not its own digits or
 /// passes its field's width, a page size that is no hugepage size, a switch that is neither 0
-/// nor 1, and a credential, a peer and a node set out of their forms. NO BYTE OF THE FILE IN A
+/// nor 1, a credential, a peer and a node set out of their forms, and a `mappings` that is no
+/// absolute path or whose last component is not `mappings`. NO BYTE OF THE FILE IN A
 /// SENTENCE:
 /// each refusal names the setting and no byte of the value, so a key that is one digit short,
 /// in uppercase or behind a second space reaches no log, and neither does a key whose line is
-/// joined to the line of the number ahead of it. A reader that answered with the text it does
-/// not take fails each of those rows.
+/// joined to the line of the number ahead of it, nor a key that stands as the value of
+/// `mappings`: alone, as a relative directory of a file named `mappings`, or as the last
+/// component of an absolute path. A reader that answered with the text it does
+/// not take fails each of those rows, and one that took such a `mappings` hands it to the
+/// client's start, whose refusal prints the value.
 #[test]
 fn a_value_out_of_its_form_is_refused_under_its_name() {
     let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
     let (whole, formed) = ("entries is no whole number", "key is out of its form");
+    let unnamed = "mappings is out of its form";
     for (name, value, refusal) in [
+        ("mappings", key, unnamed),
+        ("mappings", &format!("{key}/mappings"), unnamed),
+        ("mappings", &format!("/{key}"), unnamed),
         ("entries", "-1", whole),
         ("entries", "+1", whole),
         ("entries", "1.5", whole),
