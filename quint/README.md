@@ -7272,8 +7272,10 @@ Where the tenure learns the success, one `publish` call spans the model's
 `submit`, `apply` and `succeed`. In the two traces whose reply is given up the
 store keeps the write as it received it, and the double applies it at the
 `apply`: ahead of the host's loss in one, and in the other once the client, the
-set, the stage and the storage that made it are gone. The load behind each loss
-runs over the parts of a second tenure and installs nothing.
+set, the stage and the storage that made it are gone. After each loss the reader
+loads from the surviving medium using the next tenure's session number. A fresh
+heap storage supplies the record layout and payload offsets; the replay installs
+nothing.
 
 The unknown reply comes ahead of the commit in both, since the model takes no
 `unresolved` of a committed Publish. So no trace shows a Publish that commits

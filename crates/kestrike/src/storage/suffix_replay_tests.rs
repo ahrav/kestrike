@@ -415,7 +415,7 @@ pub(super) struct State {
     pub(super) durable: u64,
     pub(super) certified: u64,
     chain: Vec<Earlier>,
-    cut: u64,
+    pub(super) cut: u64,
     pub(super) base: Vec<Mutation>,
     named: bool,
     pub(super) held: BTreeSet<u64>,
@@ -727,7 +727,7 @@ pub(super) struct Replay {
     /// The counter of the capture pass in flight, as its start returned it.
     pub(super) counter: Option<u32>,
     /// The floor that the last publish handed the log.
-    floor: Option<u64>,
+    pub(super) floor: Option<u64>,
     /// The prefix model's driver makes each Publish and compares the tenure's set, which can hold a second slot.
     pub(super) shared: bool,
     /// The appends the log took, whose records it numbers from 0.

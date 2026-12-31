@@ -849,7 +849,7 @@ impl Host {
         });
         kept.map_err(|error| format!("suffix: {error}"))?;
         self.ghosts(st)?;
-        Ok(whole)
+        Ok(whole && report.withheld == 0)
     }
 }
 

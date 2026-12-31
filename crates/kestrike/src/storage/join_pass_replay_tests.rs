@@ -19,31 +19,37 @@
 //! | Joint step | Calls |
 //! | --- | --- |
 //! | `place` | the pass's side list taken, then `StagedCheckpoint::new`, which reserves the slot in the set and encodes the checkpoint |
-//! | `writeUnit(u)` | `Storage::submit_capture_unit` around the copy of unit `u` to the medium and the stage's `wrote` |
+//! | `writeUnit(u)` | `Storage::submit_capture_unit` around the copy of unit `u` to the medium, the stage's `wrote` and its `returned` |
 //! | `readBack(u)` | the stage's `read_back` over the medium's bytes of unit `u` |
 //! | `submit` | `Storage::cut_intact`; where an `apply` does not follow, also `checkpoint::publish`, whose write the store parks and answers unknown |
 //! | `apply(1)` ahead of the reply | that `checkpoint::publish`, which the store commits and acknowledges |
 //! | `apply(1)` of a parked write | the double's application of the write as it was received |
-//! | `succeed(1)` | the reply adopted; then the driver hands the settled floor to the log by `SuffixLog::covered` |
-//! | `unresolved(1)` | none: the unknown reply came at the submission |
+//! | `succeed(1)` | the reply adopted and the pass ended; then the driver hands the settled floor to the log by `SuffixLog::covered` |
+//! | `unresolved(1)` | the pass ended; the unknown reply came at the submission |
 //! | `lose` | the log's unread blocks read; then the volume, the storage, the client, the set and the stage dropped |
-//! | `recover` | the parent's load, over a storage, a client and a set of a second tenure, which installs nothing |
+//! | `recover` | the parent's load, over a storage of a second tenure, which installs nothing |
 //!
-//! The pass stays in flight behind its walk, as the owner holds it, and ends once the call of its Publish returned.
+//! After the walk the storage pass stays live. The driver ends it at `succeed` or `unresolved`; if loss comes before
+//! `submit`, it drops the storage with the pass still live. On adopting a Publish outcome the owner moves to `Finishing` and
+//! attempts to end the pass on a later turn.
 //!
 //! # What is compared
 //!
 //! - The capture and the suffix model's variables and `idOf` with `startCut`, as the parent module compares them. From
-//!   `place` to the end of the pass its cursor stands one past the last slot, where the parent's pass is over at the
-//!   `complete`.
+//!   `place` to the end of the pass its cursor stands one past the last slot, its side list is empty and the model's phase
+//!   is `done`, where the parent's pass is over at the `complete`.
 //!   The set may hold a second slot, so the prefix comparison takes the parent's of the set.
+//! - The stage at the `place`: a reader of the slot decodes it to the entries that the walk gave. The set admits it until
+//!   the `submit`.
 //! - The prefix model's variables as the prefix replay compares them, where an entry of the model is one entry of the
 //!   checkpoint. From the first `writeUnit` to the `submit` the model still has the earlier capture in the placed slot, so
 //!   the ghosts below take that slot's comparison. Behind a loss the store's half and the medium's are compared, and the
 //!   host's memory stands in the trace as it did ahead of the loss.
 //! - `slot`: the stage's. `wrote`: the units of the slot that hold the stage's bytes, where every other one holds what the
-//!   medium held at the `place`. `back`: the units that the stage holds as verified; behind the `submit`, as it held them
-//!   at the last `readBack`. `pub`: the write that submitted the checkpoint of the pass's own counter, by the driver's count.
+//!   medium held at the `place`. `back`: the units that the stage holds as verified; behind the `submit`, and behind a loss
+//!   ahead of one, as it held them at the last `readBack`. `pub`: the number of the write that submitted the stage.
+//! - The cut of a parked write against `askedCut`, or against `startCut` until the model holds one, and the floor that the
+//!   driver handed the log: none until `succeeded` holds the pass's Publish, and the model's cut from there on.
 //!
 //! No code stands for `late`, which two of the witnesses read. The prefix model's `pending` is compared at no state, as in
 //! the prefix replay.
@@ -51,11 +57,13 @@
 //! # What is not reached
 //!
 //! No trace has a placement refused, a unit command that fails or lands late, a read-back that differs, a Publish that the
-//! store refuses, a record read, a Confirm, or a step between two units. The copies take the place of the volume's unit
-//! commands, and the owner's own order of these calls is not run.
+//! store refuses, a record read, a Confirm, or a step between two units. In none does the store commit a Publish whose reply
+//! is lost behind the commit, and no host is lost while the Publish's call is under way. The copies take the place of the
+//! volume's unit commands, and the owner's own order of these calls is not run.
 
 use super::*;
 use crate::replay_trace::opened;
+use crate::storage::checkpoint::tests as slots;
 use crate::storage::checkpoint::{Checkpoint, PLANT, Plant, StageRefusal, StagedCheckpoint};
 use crate::storage::prefix_replay_tests::{self as prefix, Apart, Fault, Parking, Staged};
 use crate::storage::store_tests::{client, shard};
@@ -104,6 +112,16 @@ enum Driver {
     Faithful,
     /// A change that no suffix log recorded releases the pass ahead of its first unit.
     PassReleased,
+    /// The stage of the `place` lacks one of the walk's entries.
+    EntryDropped,
+    /// The set loses the reservation that the `place` made.
+    ReservationDropped,
+    /// The pass takes another start at the `place`.
+    StartMoved,
+    /// The pass stands behind the step that adopts what became of its Publish.
+    PassKept,
+    /// The `succeed` hands the log no floor.
+    FloorDropped,
     /// The stage takes `writeUnit(1)` as written, and no byte moves.
     WriteDropped,
     /// `readBack(1)` makes no call.
@@ -129,6 +147,7 @@ enum Step {
 
 impl Step {
     /// The step that a recipe entry names. The projection has no `complete`, and its first own write is the pass's Publish.
+    /// A `certify` and an `extend` write the record through the log's client, which the prefix driver does not count.
     fn parse(entry: &str) -> Option<Self> {
         Some(match entry {
             "place" => Self::Place,
@@ -140,7 +159,7 @@ impl Step {
             "apply(1)" => Self::Settle(prefix::Step::Apply(1)),
             "succeed(1)" => Self::Settle(prefix::Step::Succeed(1)),
             "unresolved(1)" => Self::Settle(prefix::Step::Unresolved(1)),
-            "complete" => return None,
+            "complete" | "certify" | "extend" => return None,
             _ => Self::Shared(super::Step::parse(entry)?),
         })
     }
@@ -162,15 +181,14 @@ struct State<'t> {
 }
 
 impl State<'_> {
-    /// The event that the suffix model's half of the joint action `act` records behind this state.
-    fn event<'e>(&'e self, act: &'e str) -> &'e str {
+    /// The event that the suffix model's half of the joint action `act` records behind this state, where `waits` tells
+    /// whether the driver's call of its Publish is still to be made.
+    fn event<'e>(&'e self, act: &'e str, waits: bool) -> &'e str {
         let ahead = &*self.shared.suffix.ev;
-        let pending = self.shared.joint[format!("{PREFIX}pending")].as_array();
         match act {
             "place" | "writeUnit" | "readBack" | "submit" | "succeed" => ahead,
             "unresolved" => "sendPass",
-            // The tenure waits for the reply while the model holds its Publish pending.
-            "apply" if pending.is_some_and(|pending| !pending.is_empty()) => "publishPass",
+            "apply" if waits => "publishPass",
             "apply" => "landAsked",
             act => event(act, ahead),
         }
@@ -196,6 +214,8 @@ struct Publishing {
     made: Option<Made>,
     /// The units that the stage held as verified when a comparison last read it.
     verified: BTreeSet<u32>,
+    /// The number of the write that submitted the stage, 0 ahead of it.
+    submitted: i64,
     lost: bool,
 }
 
@@ -244,6 +264,7 @@ impl Publishing {
             stage: None,
             made: None,
             verified: BTreeSet::new(),
+            submitted: 0,
             lost: false,
         }
     }
@@ -258,7 +279,6 @@ impl Publishing {
         let storage = tenure.storage;
         let last = self.written(host)?.last().copied();
         let through = (&mut self.store, &mut self.client);
-        let waits = !self.prefix.returned();
         match step {
             Step::Shared(step) => {
                 let states = (&before.shared, &after.shared);
@@ -272,8 +292,12 @@ impl Publishing {
                     session: host.session,
                     capture,
                 };
+                let given = match self.driver {
+                    Driver::EntryDropped => &entries[1..],
+                    _ => entries,
+                };
                 let placed = host.slots(through, |world| {
-                    let stage = world.stage(checkpoint, entries)?;
+                    let stage = world.stage(checkpoint, given)?;
                     let held = self.prefix.content(world, stage.slot());
                     Ok((stage, held))
                 });
@@ -281,6 +305,21 @@ impl Publishing {
                     placed.map_err(|refused: StageRefusal| format!("place {refused:?}"))?;
                 if stage.units().len() != STAGE as usize {
                     return Err("a stage of another size".into());
+                }
+                let layout = *host.possible.layout();
+                let image = slots::prefix(&layout, stage.slot(), stage.units());
+                let limits = capture::limits(storage);
+                let decoded = slots::whole_entries(&layout, stage.named(), limits, &image);
+                if decoded != Some(canonical(entries.to_vec())) {
+                    return Err("place: staged entries".into());
+                }
+                match self.driver {
+                    Driver::ReservationDropped => {
+                        let named = Some(host.first);
+                        host.possible = PossiblyNamed::new((shard(), host.session), layout, named);
+                    }
+                    Driver::StartMoved => storage.pool().capture_lock().unwrap().step_at(0),
+                    _ => {}
                 }
                 let ahead = host.slot(&host.media.borrow(), stage.slot()).to_vec();
                 self.made = Some(Made {
@@ -325,20 +364,23 @@ impl Publishing {
                     Some(Step::Settle(step)) => Some(step),
                     _ => None,
                 };
-                host.slots(through, |world| {
+                self.submitted = host.slots(through, |world| {
                     let staged = made.staged.clone();
                     self.prefix.capture(world, (stage, staged), following)
                 })?;
             }
-            Step::Settle(step) => self.settle(host, step)?,
-        }
-        // The owner ends its pass once the call of its Publish returned.
-        if (waits || step == Step::Submit) && self.prefix.returned() {
-            tenure.capture.finish()?;
-        }
-        if let Step::Settle(prefix::Step::Succeed(_)) = step {
-            let committed = self.prefix.held();
-            tenure.driven(host, |suffix, world| suffix.settled(world, committed))?;
+            Step::Settle(step) => {
+                self.settle(host, step)?;
+                let succeeds = matches!(step, prefix::Step::Succeed(_));
+                let adopts = succeeds || matches!(step, prefix::Step::Unresolved(_));
+                if adopts && self.driver != Driver::PassKept {
+                    tenure.capture.finish()?;
+                }
+                if succeeds && self.driver != Driver::FloorDropped {
+                    let committed = self.prefix.held();
+                    tenure.driven(host, |suffix, world| suffix.settled(world, committed))?;
+                }
+            }
         }
         Ok(())
     }
@@ -352,7 +394,10 @@ impl Publishing {
         host.slots((&mut self.store, &mut self.client), |world| {
             self.prefix.step(world, step, None)
         })?;
-        if applies && let Some(Made { staged, .. }) = &self.made {
+        if let prefix::Step::Apply(id) = step
+            && self.prefix.committed(id)
+            && let Some(Made { staged, .. }) = &self.made
+        {
             host.published = (staged.named, staged.rows.clone());
         }
         Ok(())
@@ -377,17 +422,19 @@ impl Publishing {
         Ok(written)
     }
 
-    /// Compares the store's record, the checkpoint slots and the projection's own four ghosts of the stage with the joint
-    /// state `st`, and names the first that differs.
+    /// Compares the store's record, the checkpoint slots, the projection's own four ghosts of the stage, the parked cut and
+    /// the settled floor with the joint state `st`, and names the first that differs.
     fn agree(&mut self, host: &mut Host, st: &State<'_>) -> Result<(), String> {
         let written = self.written(host)?;
         if let Some(stage) = &self.stage {
+            if !host.possible.admits(stage) {
+                return Err("pass: slot reservation".into());
+            }
             let verified = (0..STAGE).filter(|unit| stage.unit_verified(*unit));
             self.verified = verified.collect();
         }
         let made = self.made.as_ref();
-        let named = made.map(|made| made.staged.named);
-        let submitted = named.map_or(0, |named| self.prefix.submitted(named));
+        let submitted = self.submitted;
         let apart = Apart {
             staged: (made.filter(|_| submitted == 0 && !written.is_empty()))
                 .map(|made| (made.staged.named.slot, made.ahead.1)),
@@ -397,18 +444,30 @@ impl Publishing {
             self.prefix.agree(world, &st.prefix, apart)
         });
         compared.map_err(|variable| format!("prefix: {variable}"))?;
-        let slot = named.map_or(-1, |named| i64::from(named.slot));
+        let slot = made.map_or(-1, |made| i64::from(made.staged.named.slot));
         let ghost = |name: &str| &st.shared.joint[name];
-        let holds = |name: &str, units: &BTreeSet<u32>| {
-            let members = ghost(name).as_array().into_iter().flatten();
-            let members: Option<BTreeSet<u64>> = members.map(Value::as_u64).collect();
-            members == Some(units.iter().map(|unit| u64::from(*unit)).collect())
+        let members = |name: &str| -> Option<BTreeSet<i64>> {
+            let members = ghost(name).as_array()?.iter();
+            members.map(Value::as_i64).collect()
         };
+        let holds = |name: &str, units: &BTreeSet<u32>| {
+            members(name) == Some(units.iter().map(|unit| i64::from(*unit)).collect())
+        };
+        let asked = ghost(&format!("{SUFFIX}askedCut")).as_u64();
+        let cut = asked.or_else(|| ghost("startCut").as_u64());
+        let learned = members(&format!("{PREFIX}succeeded"));
+        let learned = learned.is_some_and(|learned| learned.contains(&submitted));
+        let floor = (submitted > 0 && learned).then_some(st.shared.suffix.cut);
         for (component, agrees) in [
             ("slot", *ghost("slot") == slot),
             ("units written", holds("wrote", &written)),
             ("units read back", holds("back", &self.verified)),
             ("submitted Publish", *ghost("pub") == submitted),
+            (
+                "parked cut",
+                self.store.parked_cuts().iter().all(|held| *held == cut),
+            ),
+            ("settled floor", host.suffix.floor == floor),
         ] {
             if !agrees {
                 return Err(format!("pass: {component}"));
@@ -417,18 +476,19 @@ impl Publishing {
         Ok(())
     }
 
-    /// Makes the client and the set of a second tenure over the record as it stands, in the place of the lost one's.
-    fn succeeded(&mut self, host: &mut Host) {
+    /// Drops the lost tenure's stage, its two clients and its set. The store is read through clients of no tenure from here
+    /// on, and a set that names no slot gives the layout: no fence ran, so no set of a second tenure can be made.
+    fn dropped(&mut self, host: &mut Host) {
         (self.stage, self.lost) = (None, true);
         self.client = self.store.client();
         host.client = client(&host.store);
-        let named = read(&mut host.client).value().checkpoint;
-        let (tenure, layout) = ((shard(), host.session + 2), *host.possible.layout());
-        host.possible = PossiblyNamed::new(tenure, layout, named);
+        let (tenure, layout) = ((shard(), host.session), *host.possible.layout());
+        host.possible = PossiblyNamed::new(tenure, layout, None);
     }
 }
 
-/// Replays `json`, the trace of a witness or an altered copy of it, under `driver`, and returns the action of each step.
+/// Replays `json`, the trace of a witness or an altered copy of it, under `driver`, and returns the action of each step
+/// whose state it compared.
 ///
 /// # Errors
 ///
@@ -453,14 +513,16 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
     let loses = |(_, step): &(&str, Step)| *step == Step::Shared(super::Step::Lose);
     let lost = steps.iter().position(loses).ok_or("fixture loss")?;
     let layout = suffix::replay_layout();
-    let limits = capture::limits(&heap(&layout));
+    let storage = heap(&layout);
+    let limits = capture::limits(&storage);
     let (mut host, session) = Host::seeded(super::Driver::Faithful, limits)?;
     host.suffix.shared = true;
     let mut before = state(0).map_err(at(0))?;
+    let mut acts = Vec::new();
     stepped(&before.shared, 0, "init", "init").map_err(at(0))?;
     // The first tenure's storage, volume and drivers end with this block.
     let mut publishing = {
-        let (storage, buffers) = (heap(&layout), arena_with(4, 9));
+        let (storage, buffers) = (storage, arena_with(4, 9));
         let mut tenure = Tenure::attached(&mut host, &storage, &buffers, session)?;
         let mut publishing = Publishing::over(&mut host, driver);
         (publishing.agree(&mut host, &before)).map_err(at(0))?;
@@ -468,21 +530,30 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         for (i, (act, step)) in (1..).zip(&steps[..lost]) {
             let after = state(i).map_err(at(i))?;
             let following = steps.get(i).map(|(_, step)| *step);
+            let waits = publishing.prefix.waits();
             let world = (&mut host, &mut tenure);
             let acted = publishing.act(world, (*step, following), (&before, &after));
             acted.map_err(at(i))?;
-            stepped(&after.shared, i, act, before.event(act)).map_err(at(i))?;
+            tenure.capture.stands = match step {
+                Step::Place => true,
+                Step::Settle(prefix::Step::Succeed(_) | prefix::Step::Unresolved(_)) => false,
+                _ => tenure.capture.stands,
+            };
+            stepped(&after.shared, i, act, before.event(act, waits)).map_err(at(i))?;
             publishing.agree(&mut host, &after).map_err(at(i))?;
             let agreed = tenure.agree(&mut host, &after.shared, step.shared());
             agreed.map_err(at(i))?;
+            acts.push((*act).to_owned());
             before = after;
         }
         let drained = tenure.drained(&mut host, &before.shared);
         drained.map_err(at(lost + 1))?;
         publishing
     };
+    publishing.dropped(&mut host);
     for (i, (act, step)) in (lost + 1..).zip(&steps[lost..]) {
         let after = state(i).map_err(at(i))?;
+        let waits = publishing.prefix.waits();
         match step {
             Step::Shared(super::Step::Lose | super::Step::Recover) => {}
             Step::Settle(step @ prefix::Step::Apply(_)) => {
@@ -490,14 +561,17 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
             }
             _ => return Err(at(i)("no tenure serves".into())),
         }
-        stepped(&after.shared, i, act, before.event(act)).map_err(at(i))?;
+        stepped(&after.shared, i, act, before.event(act, waits)).map_err(at(i))?;
         if after.shared.capture != before.shared.capture {
             return Err(at(i)("capture: the lost host's memory".into()));
         }
-        if after.prefix.host() != before.prefix.host() {
+        let kept = |name: &&str| {
+            let name = format!("{PREFIX}{name}");
+            tagged[i][&name] == tagged[i - 1][&name]
+        };
+        if !prefix::HOST.iter().all(kept) {
             return Err(at(i)("prefix: the lost host's memory".into()));
         }
-        publishing.succeeded(&mut host);
         let recovers = *step == Step::Shared(super::Step::Recover);
         if recovers {
             let model = suffix::state_under(&trace, i, SUFFIX).map_err(at(i))?;
@@ -508,9 +582,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         if !recovers {
             host.lost(&after.shared).map_err(at(i))?;
         }
+        acts.push((*act).to_owned());
         before = after;
     }
-    Ok(steps.iter().map(|(act, _)| (*act).to_owned()).collect())
+    Ok(acts)
 }
 
 /// Whether `witness` holds in joint state `i` of `trace`, by its definition in the projection's module.
@@ -523,14 +598,15 @@ fn holds(witness: &str, trace: &Value, i: usize) -> bool {
     let pending = list(&format!("{PREFIX}pending"));
     let waits = pending.iter().any(|own| own["id"] == joint["pub"]);
     let loads = joint["act"] == "recover" && !list(&format!("{SUFFIX}recovered")).is_empty();
-    let late = joint["late"] == true;
+    let late = joint["late"].as_bool().unwrap();
+    let stage = Vec::from_iter((0..STAGE).map(Value::from));
     let excluded = list(&format!("{SUFFIX}excludedIds"));
     let saved = joint[CAPTURE]["side"].as_array().unwrap().iter();
     let mut saved = saved.filter_map(|e| joint["idOf"][e["id"].to_string()].as_i64());
     loads
         && match witness {
             "witnessLostBeforeCommit" | "witnessLostBeforeCommitPaired" => {
-                list("back").len() == 2 && submitted.is_none()
+                list("back") == stage && joint["pub"] == 0
             }
             "witnessUnknownPublishRecovered" => pass_named && !late && !waits && !learned,
             "witnessLostAfterCommit" => {
@@ -569,13 +645,44 @@ fn committed_pass_traces_replay() {
     assert_eq!(taken, TAKEN);
 }
 
-/// A driver that departs from the table at one step fails at the state of that step. So does the faithful driver over two
+/// A driver that departs from the table at one step fails at the state of that step, or at the first that shows it. So does
+/// the faithful driver over two
 /// planted defects of the code: a set that takes a write of unknown outcome for one that was never sent, and a fold of the
 /// suffix that applies no removal. A driver that reads back the unit it wrote last alone fails the one trace that writes
 /// both units ahead of a read-back, and passes the others.
 #[test]
 fn a_departure_of_the_driver_the_set_or_the_fold_fails_at_a_named_state() {
     for (witness, driver, error) in [
+        (
+            "witnessLostBeforeCommit",
+            Driver::EntryDropped,
+            "state 13: place: staged entries",
+        ),
+        (
+            "witnessLostBeforeCommit",
+            Driver::ReservationDropped,
+            "state 13: pass: slot reservation",
+        ),
+        (
+            "witnessLostBeforeCommit",
+            Driver::StartMoved,
+            "state 13: capture: t0",
+        ),
+        (
+            "witnessUnknownPublishRecovered",
+            Driver::PassKept,
+            "state 19: capture: cursor",
+        ),
+        (
+            "witnessLostAfterCommit",
+            Driver::PassKept,
+            "state 23: capture: cursor",
+        ),
+        (
+            "witnessLostAfterCommit",
+            Driver::FloorDropped,
+            "state 23: pass: settled floor",
+        ),
         (
             "witnessLostBeforeCommit",
             Driver::PassReleased,
@@ -625,7 +732,8 @@ fn a_departure_of_the_driver_the_set_or_the_fold_fails_at_a_named_state() {
 
 /// Each edit of one recorded variable, made alone, fails its trace at the state it changes, on the component that the
 /// variable is compared by: the projection's own four ghosts of the stage, the placed slot's content, which the model keeps
-/// to the Publish, and what stands behind the loss. The parent module's edits hold the variables of the two other models.
+/// to the Publish, the parked cut, what stands behind the loss, and one variable of the two other models for each place
+/// where this replay calls their comparison. The parent module's edits hold the rest of those two.
 #[test]
 fn an_altered_pass_trace_fails_at_the_state_it_changes() {
     let (ahead, unknown, behind, applied) = (
@@ -638,8 +746,11 @@ fn an_altered_pass_trace_fails_at_the_state_it_changes() {
         let slots = [[0, 0], [1, placed], [2, 0]].map(|pair| pair.map(int));
         serde_json::json!({ "#map": slots })
     };
-    let rows: [(&str, usize, &str, Value, &str); 17] = [
+    let host = "prefix: the lost host's memory";
+    let memory = "capture: the lost host's memory";
+    let rows: [(&str, usize, &str, Value, &str); 31] = [
         (ahead, 13, "slot", int(2), "pass: slot"),
+        (ahead, 13, "wrote", Value::Null, "pass: units written"),
         (ahead, 14, "wrote", set(&[]), "pass: units written"),
         (ahead, 18, "wrote", set(&[0]), "pass: units written"),
         (ahead, 15, "back", set(&[]), "pass: units read back"),
@@ -652,13 +763,13 @@ fn an_altered_pass_trace_fails_at_the_state_it_changes() {
         (behind, 23, "P::possible", set(&[0, 1]), "prefix: possible"),
         (applied, 20, "P::inflight", set(&[]), "prefix: inflight"),
         (applied, 21, "P::ver", int(0), "prefix: ver"),
-        (
-            behind,
-            24,
-            "P::known",
-            int(0),
-            "prefix: the lost host's memory",
-        ),
+        (behind, 24, "P::known", int(7), host),
+        (behind, 24, "P::knownNamed", int(7), host),
+        (behind, 24, "P::knownId", int(7), host),
+        (behind, 24, "P::succeeded", set(&[1, 7]), host),
+        (behind, 24, "P::possible", set(&[7]), host),
+        (behind, 24, "P::quar", set(&[7]), host),
+        (behind, 24, "P::reuses", true.into(), host),
         (
             behind,
             25,
@@ -668,14 +779,29 @@ fn an_altered_pass_trace_fails_at_the_state_it_changes() {
         ),
         (behind, 22, "S::ev", "landAsked".into(), "suffix: event"),
         (applied, 21, "S::ev", "publishPass".into(), "suffix: event"),
+        (unknown, 19, "S::askedCut", int(0), "pass: parked cut"),
+        (behind, 22, "S::cut", int(0), "suffix: stored cut"),
+        (applied, 21, "S::cut", int(0), "suffix: stored cut"),
+        (ahead, 14, "C::st.phase", "idle".into(), "capture: phase"),
+        (ahead, 14, "C::st.cursor", int(0), "capture: cursor"),
+        (behind, 17, "C::st.side", set(&[]), "capture: side list"),
+        (ahead, 18, "C::st.clock", int(9), memory),
     ];
     for (witness, i, variable, value, component) in rows {
+        let (variable, field) = match variable.split_once('.') {
+            Some((variable, field)) => (variable, Some(field)),
+            None => (variable, None),
+        };
         let name = match variable.contains("::") {
             true => format!("joinsCase::{variable}"),
             false => variable.to_owned(),
         };
         let edited = altered(run(witness).json, |trace| {
             let held = &mut trace["states"][i][&name];
+            let held = match field {
+                Some(field) => &mut held[field],
+                None => held,
+            };
             assert_ne!(*held, value, "the edit changes nothing");
             *held = value;
         });
@@ -686,6 +812,14 @@ fn an_altered_pass_trace_fails_at_the_state_it_changes() {
             "{witness}: {variable}"
         );
     }
+    // A trace that holds the Publish pending again and names the event of a call that waits agrees with itself alone.
+    let edited = altered(run(unknown).json, |trace| {
+        let pending = format!("{PREFIX}pending");
+        trace["states"][19][&pending] = trace["states"][18][&pending].clone();
+        trace["states"][20][format!("{SUFFIX}ev")] = "publishPass".into();
+    });
+    let failed = replay(&edited, Driver::Faithful).unwrap_err();
+    assert_eq!(failed, "state 20: suffix: event");
 }
 
 /// A trace of another text of any of the four model files, of another count of steps or of another recipe is refused.
@@ -710,6 +844,8 @@ fn a_pass_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     assert_eq!(failed, "fixture steps");
     for (state, entry, error) in [
         (13, "complete", "state 13: recipe"),
+        (13, "certify", "state 13: recipe"),
+        (13, "extend", "state 13: recipe"),
         (14, "writeUnit(2)", "state 14: recipe"),
         (20, "apply(2)", "state 20: recipe"),
         (18, "read", "state 18: recipe"),

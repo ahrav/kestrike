@@ -369,8 +369,9 @@ pub(super) struct Replay<'s, 'a> {
     checkpoint: Vec<CaptureEntry>,
     /// The publication proof that `complete` took of a pass whose changes the suffix log recorded.
     proof: Option<CutIntact>,
-    /// The pass gave its side list and stays in flight.
-    stands: bool,
+    /// The caller expects the pass that gave its side list to stand, for its units and its Publish. The caller alone sets
+    /// it, so a pass that ends early or late disagrees.
+    pub(super) stands: bool,
 }
 
 impl<'s, 'a> Replay<'s, 'a> {
@@ -483,7 +484,6 @@ impl<'s, 'a> Replay<'s, 'a> {
         let saved = saved.map_err(|error| format!("complete {error:?}"))?;
         self.saved = saved.into_iter().collect();
         self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
-        self.stands = true;
         Ok(counter)
     }
 
@@ -497,7 +497,6 @@ impl<'s, 'a> Replay<'s, 'a> {
     /// Ends the pass in flight.
     pub(super) fn finish(&mut self) -> Result<(), String> {
         let counter = self.counter.ok_or("finish without a pass")?;
-        self.stands = false;
         finish_test_capture(self.storage, counter).map_err(|error| format!("finish {error:?}"))
     }
 
@@ -770,16 +769,24 @@ impl<'s, 'a> Replay<'s, 'a> {
         if (cursor == Err(CaptureError::Abandoned)) != abandoned {
             return Err("abandonment".into());
         }
-        let passing = text(st, "phase") == "capture" && !abandoned;
-        // A pass that is abandoned, finished or not started has no cursor to read.
-        if (passing || self.stands) && cursor != Ok(n(st, "cursor") as usize)
-            || text(st, "phase") != "capture" && !self.stands && cursor != Err(CaptureError::Idle)
-        {
+        let phase = text(st, "phase");
+        if self.stands && phase != "done" {
+            return Err("phase".into());
+        }
+        let passing = phase == "capture" && !abandoned;
+        let live = passing || self.stands;
+        // An abandoned pass has no cursor to read.
+        let expected = match (live, phase) {
+            (true, _) => Some(Ok(n(st, "cursor") as usize)),
+            (false, "capture") => None,
+            (false, _) => Some(Err(CaptureError::Idle)),
+        };
+        if expected.is_some_and(|expected| cursor != expected) {
             return Err("cursor".into());
         }
         // The pass gives its own `t0` while it is in flight; where none is, the start's reading of the insert
         // clock stands for it.
-        let held = if passing {
+        let held = if live {
             batch.map(|(own, _)| own).ok()
         } else {
             Some(self.t0)
@@ -791,8 +798,11 @@ impl<'s, 'a> Replay<'s, 'a> {
             return Err("emitted entries".into());
         }
         let length = (self.counter).map(|counter| self.storage.capture_side_len(counter));
+        // The model keeps the entries of the side list that the `complete` took out of the pass.
+        let taken = self.stands || step == Some(Step::Complete);
         if passing && length != Some(Ok(entries(st, "side").len()))
-            || step == Some(Step::Complete) && !self.names.stands(st, "side", &self.saved)
+            || self.stands && length != Some(Ok(0))
+            || taken && !self.names.stands(st, "side", &self.saved)
         {
             return Err("side list".into());
         }
