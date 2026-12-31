@@ -967,6 +967,20 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
         crate::table::settings(&asking(250_001)),
         Ok((least, "kestrike-lab"))
     );
+    // A second table in a second Region, each written out here: settings that gave the fixture's table or
+    // Region for every file would state the name or the endpoint above.
+    let elsewhere = Config {
+        table: "kestrike-cell-2".to_owned(),
+        region: "eu-west-1".to_owned(),
+        ..asking(400_000)
+    };
+    let second =
+        crate::table::settings(&elsewhere).map(|(aws, table)| (aws.host().to_owned(), table));
+    let named = (
+        "dynamodb.eu-west-1.amazonaws.com".to_owned(),
+        "kestrike-cell-2",
+    );
+    assert_eq!(second, Ok(named));
     // One file through both: the fixture's file loads and the open refuses its request of 4,000 us, and
     // the same file with a view and a listing period of 2.5 s, a store call of 400 ms and a request of
     // 300 ms loads and gives the open its client's settings.
