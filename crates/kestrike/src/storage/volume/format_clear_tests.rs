@@ -995,6 +995,7 @@ fn a_survey_read_reports(status: DeviceStatus, reads: usize) {
     assert_eq!(commands(&control).split_off(probes), expected);
     let bootstrapping = MetadataOutcome::Bootstrapping;
     ended_ahead_of_its_roots(&mut volume, &control, (&store, bootstrapping));
+    assert!(volume.zeroed(), "{status:?}");
     let zeroed = failed.0 as usize..failed.0 as usize + 16_384;
     holds_zeros_in(&store, zeroed.clone());
     drop(volume);

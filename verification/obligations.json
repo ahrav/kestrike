@@ -38516,7 +38516,7 @@
       ],
       "controls": [],
       "no_control": "The cases resize the file ahead of the raise or behind its sync and judge the refusal, the bytes and the next load. None of them plants a change in the raise's own looks at the length.",
-      "reference": "cases over files: a client over the seeded store double, snapshots of the file's bytes, and images that the test encodes and resizes by itself. LIMITS: the length is read at two instants, so a file that is cut and lengthened back between them passes both; no crash runs, and nothing is shown of a file that a crash leaves"
+      "reference": "cases over files: a client over the seeded store double, snapshots of the file's bytes, and images that the test encodes and resizes by itself. LIMITS: the length is read at two instants, so a file that is cut and lengthened back between them passes both; no crash runs, and nothing is shown of a file that a crash leaves; the hook's position behind sync_data is read from write_slots, and neither cited case observes the sync"
     },
     {
       "id": "whole-replace-excludes-its-old-identity-at-a-failed-new-entry",
