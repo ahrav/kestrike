@@ -532,6 +532,18 @@ pub(super) fn cases() -> Vec<Scenario> {
             }),
         ),
         refused(
+            "a_joint_replay_that_states_constants_beside_its_bounds_is_a_mismatch",
+            1,
+            format!("{JOINED}: result trace bounds differ from the declaration"),
+            single(|run| run.one(JOINED, &[("constants", Some(r#"{"BOUND": "12"}"#))])),
+        ),
+        refused(
+            "a_suffix_replay_that_states_no_bounds_is_a_mismatch",
+            1,
+            "suffix-replay: result trace bounds differ from the declaration",
+            single(|run| run.one("suffix-replay", &[("trace_bounds", None)])),
+        ),
+        refused(
             "an_average_that_is_not_finite_is_malformed_evidence",
             2,
             "malformed evidence: simulation records an average trace length of inf, not a finite \

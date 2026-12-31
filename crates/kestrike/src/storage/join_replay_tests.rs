@@ -89,7 +89,6 @@ use super::owner_fixture::storage_from_configs;
 use super::publish_tests::{index_config, storage_config};
 use super::recovery::checkpoint::Chunk;
 use super::recovery::checkpoint_tests::{canonical, routing};
-use super::recovery::key_pair_tests::print;
 use super::recovery::suffix::{SuffixLog, sealed_cut};
 use super::recovery::{
     Capture, CaptureEntry, CaptureError, GuardedLoad, LSN_SHIFT, LoadLimits, reusable,
@@ -103,7 +102,7 @@ use super::warm_sim::release_capture;
 use super::{DELTA_REPLAY_PLANT, DeltaReplayPlant, IO_UNIT, ServingAuthority, Session, Storage};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, NamedCheckpoint};
 use crate::failover::retire::Target;
-use crate::index::{IndexConfig, reduce};
+use crate::index::{IndexConfig, Prefetch};
 
 /// One witness of the projection: its committed trace, the steps the trace records and the SHA-256 of its recipe, the
 /// compact JSON text of the array under `#meta`.
@@ -796,16 +795,21 @@ impl Host {
             let extent = media.get(unit(entry)..).unwrap_or_default();
             capture::recorded(storage, (entry, *turn), reader, extent)
         });
-        // An install binds an entry by the fingerprint and the destination that the reader hands it, not by its key.
-        let destinations = slot.shards.len();
-        let (hasher, _) = routing(destinations);
-        let routed = slot.shards.iter().enumerate().all(|(at, chunks)| {
+        // An install binds an entry by the fingerprint and the destination that the reader hands it, not by its key. A
+        // lookup over as many shards derives both from the key.
+        let shards = [SLOTS; suffix::DESTINATIONS];
+        let config = storage_config(SLOTS).validate().expect("a configuration");
+        let index = index_config(&shards, (1, 1), 2).validate(&config);
+        let index = index.expect("an index of enabled shards");
+        let (hasher, _) = routing(suffix::DESTINATIONS);
+        let placed = slot.shards.iter().enumerate().all(|(at, chunks)| {
             let mut placed = chunks.iter().flat_map(Chunk::captured);
-            placed.all(|(entry, stored)| {
-                let expected = print(&hasher, &entry.key);
-                (stored, at) == (expected, reduce(expected, destinations))
+            placed.all(|(entry, print)| {
+                let route = hasher.route_unpaid(&entry.key, &index, Prefetch::NONE);
+                route.is_some_and(|to| (to.fingerprint(), to.position()) == (print, at))
             })
         });
+        let routed = placed && slot.shards.len() == suffix::DESTINATIONS;
         for (component, agrees) in [
             ("damage", whole != model.damage),
             ("conflict", (report.withheld != 0) == model.conflict),

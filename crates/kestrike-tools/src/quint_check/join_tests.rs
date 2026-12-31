@@ -994,9 +994,10 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
 }
 
 /// A trace pins the whole of `joins.qnt` and of both sources: a line behind the last module of any of them, which no
-/// case text of the projection holds, refuses the replay. With the checkout unchanged between verification and copying,
-/// the replay hands over the pinned bytes, including a carriage return. The hand-over reads the files a second time behind
-/// the check of their digests, and the judge refuses a difference by its own read.
+/// case text of the projection holds, refuses the replay. After the digest check, the replay opens the three files again
+/// to copy them. With the checkout unchanged, it hands over the pinned bytes, including a carriage return. The judge
+/// rereads the inputs and refuses a recorded digest or retained copy that differs from what it reads. The reads are not
+/// an atomic snapshot.
 #[test]
 fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
     let replay = replay();

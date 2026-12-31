@@ -330,7 +330,8 @@ fn returned(error: &Error) -> bool {
 ///
 /// It returns the first of these, in order: an error of [`common_checks`]; an error of
 /// [`RunnerView::stated`]; the mismatch `<name>: result trace bounds differ from the declaration` where that member is
-/// `trace_bounds` and the result's own is absent or unequal; an error of [`RunnerView::replays`]; then by kind.
+/// `trace_bounds` and the result's own is absent or unequal or stands beside `constants`; an error of
+/// [`RunnerView::replays`]; then by kind.
 ///
 /// A replay of committed traces: [`Error::Key`] for a result without `traces`, then without
 /// `actions`.
@@ -386,10 +387,13 @@ pub fn check_result(
     bounds.insert("seconds", seconds);
     let (member, stated) = view.stated(case)?;
     let stated = Value::Object(stated);
-    if member == "trace_bounds" && !equal(result.get(member).unwrap_or(ABSENT), &stated) {
-        return Err(mismatch(format!(
-            "{name}: result trace bounds differ from the declaration"
-        )));
+    if member == "trace_bounds" {
+        let agrees = equal(result.get(member).unwrap_or(ABSENT), &stated);
+        if !agrees || result.get("constants").is_some() {
+            return Err(mismatch(format!(
+                "{name}: result trace bounds differ from the declaration"
+            )));
+        }
     }
     bounds.insert(member, stated);
     if view.replays(case)? {
