@@ -20,7 +20,9 @@
 //! values, also names what matched (`Matched`): the row's signal, that value and the record's writer host, writer
 //! boot and sequence. Every other firing names none. For run conditions, the evaluator also applies
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
-//! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. Among the
+//! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. A `guard`
+//! filter that states `known` in the place of `in` holds every record whose count it finds known, 0 among them, so a
+//! row can stand aside for the row that reads that count. Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
 //! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
@@ -152,7 +154,6 @@ struct Contract {
     arrays: BTreeSet<String>,
     /// Entry counts saturate at 254 for `known_u8` and at 4,294,967,294 for a `known_u32` count that `resets` names.
     saturating: BTreeMap<String, u64>,
-    schema: Option<u64>,
 }
 
 fn kinds_of(
@@ -289,9 +290,6 @@ impl Contract {
             zero_based,
             arrays,
             saturating,
-            schema: contract["reads"][1]
-                .as_u64()
-                .or(contract["schema"].as_u64()),
         }
     }
 
@@ -609,8 +607,9 @@ fn structural(row: &Value, name: &str, level: bool) -> bool {
 }
 
 /// Refuses a `where` or `guard` that is not a list of filters, each an object of exactly a contract `field` and the
-/// labels or flag values `in` it. A field at or below a nested array, and an entry or zone field on a row whose
-/// signal reads another series, also trigger a refusal.
+/// labels or flag values `in` it. A guard filter may hold `known` true in the place of `in` and names a number
+/// then. A field at or below a nested array, and an entry or zone field on a row whose signal reads another
+/// series, also trigger a refusal.
 fn validate_filters(
     row: &Value,
     contract: &Contract,
@@ -625,7 +624,8 @@ fn validate_filters(
         };
         for filter in filters {
             let keys = keys_of(filter);
-            if keys != BTreeSet::from(["field", "in"]) {
+            let asks_known = name == "guard" && keys == BTreeSet::from(["field", "known"]);
+            if !asks_known && keys != BTreeSet::from(["field", "in"]) {
                 refuse(out, id, format!("{name} filter keys {keys:?}"));
                 continue;
             }
@@ -650,7 +650,13 @@ fn validate_filters(
                 );
                 continue;
             }
-            label_values(contract, field, &filter["in"], id, out);
+            if !asks_known {
+                label_values(contract, field, &filter["in"], id, out);
+            } else if filter["known"] != true {
+                refuse(out, id, "known holds true alone".into());
+            } else if contract.kind(field) != Some(Kind::Number) {
+                refuse(out, id, format!("known on {field}, which is no number"));
+            }
         }
     }
 }
@@ -872,9 +878,6 @@ fn label_values(
             (Some(Kind::Label), Value::String(name)) => {
                 contract.table(field).is_some_and(|t| t.contains(name))
             }
-            (Some(Kind::Number), Value::Number(schema)) if field == "schema" => schema
-                .as_u64()
-                .is_some_and(|schema| Some(schema) <= contract.schema),
             _ => false,
         };
         if !known {
@@ -1084,11 +1087,14 @@ fn unavailable(value: Option<&Value>, gauge: bool) -> bool {
         || (gauge && value.is_some_and(|v| v == "unavailable"))
 }
 
-/// Whether one filter holds for one series: its field holds one of its values.
+/// Whether one filter holds for one series: its field holds one of its values, or, for a filter with `known`, any
+/// value, 0 among them.
 fn filter_holds(record: &Value, scope: &Value, filter: &Value) -> bool {
     let held = field(record, scope, filter["field"].as_str().unwrap());
-    let values = filter["in"].as_array().unwrap();
-    held.is_some_and(|held| values.contains(held))
+    match filter["in"].as_array() {
+        Some(values) => held.is_some_and(|held| values.contains(held)),
+        None => !unavailable(held, false),
+    }
 }
 
 fn filters(list: &Value) -> &[Value] {
@@ -2395,9 +2401,9 @@ fn each_label_of_a_named_table_is_named_by_a_row_or_listed_quiet() {
     }
 }
 
-/// The histories that prove each `where` filter and each guard on a hold flag: the row's control with the filter's
-/// field at a value the filter excludes, or with the hold flag set, raises nothing. A filter or hold guard that a
-/// later change adds to a row gains an entry here.
+/// The histories that prove each `where` filter and each guard on a hold flag or on a known count: the row's control
+/// with the filter's field at a value the filter excludes, with the hold flag set, or with the count at 0, the
+/// lowest known one, raises nothing. A filter or such a guard that a later change adds to a row gains an entry here.
 fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
     let hold = |row| (row, "zones.flags.warm-up", Value::Bool(true));
     vec![
@@ -2440,8 +2446,8 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
             "entries.holdings.slots_floor",
             false.into(),
         ),
-        ("read-failed-byte", "schema", 13.into()),
-        ("write-failed-byte", "schema", 13.into()),
+        ("read-failed-byte", "entries.read_failed", 0.into()),
+        ("write-failed-byte", "entries.write_failed", 0.into()),
         ("capture-side-list", "entries.role", "standby".into()),
         ("census-near-cap", "zones.flags.cap-below", false.into()),
         ("sources-unread", "zones.flags.reports", true.into()),
@@ -2511,9 +2517,10 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// Each row's `where` filters and hold guards do their work: the control with one filtered field outside its
-/// filter, or with one hold flag set, raises nothing, while the unchanged control fires. The listed twins cover
-/// every `where` filter and every hold guard of the shipped catalog, so a row that loses a filter fails on its twin.
+/// Each row's `where` filters, hold guards and guards on a known count do their work: the control with one filtered
+/// field outside its filter, with one hold flag set, or with the guarded count at 0, raises nothing, while the
+/// unchanged control fires. The listed twins cover every such filter and guard of the shipped catalog, so a row that
+/// loses one fails on its twin.
 #[test]
 fn each_filter_and_hold_guard_keeps_its_twin_silent() {
     let catalog = catalog();
@@ -2726,7 +2733,8 @@ fn with_value(inputs: &[Input], signal: &str, value: &Value) -> Vec<Input> {
 
 /// The validator's controls: each planted edit of the shipped catalog yields the named refusal on the named row.
 /// The edits cover the row shape and its closed nested shapes (an `action` key, a condition or filter key outside
-/// its operator's shape, a `where` or `guard` that is no list, an id that is no name), the pinned contracts (a stale
+/// its operator's shape, `known` in a `where` filter, at false or on a field that is no number, a `where` or `guard`
+/// that is no list, an id that is no name), the pinned contracts (a stale
 /// digest, a swapped or missing path, an extra pin or contract key), the head (a root that is no object, null rows,
 /// a route that is no name), the contract tables (a signal, filter field or label outside them, a delta of a per-tick
 /// count, a level condition on a counter), the thresholds (an absolute gauge value, a ratio with no single valid
@@ -3099,10 +3107,31 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 17 outside the table of schema",
+            "label 13 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([17]);
+                c["rows"][at]["guard"][0] = json!({"field": "schema", "in": [13]});
+            },
+        ),
+        ("read-failed-byte", "known holds true alone", &|c| {
+            let at = row_at(c, "read-failed-byte");
+            c["rows"][at]["guard"][0]["known"] = false.into();
+        }),
+        (
+            "read-failed-byte",
+            "known on entries.serving, which is no number",
+            &|c| {
+                let at = row_at(c, "read-failed-byte");
+                c["rows"][at]["guard"][0]["field"] = "entries.serving".into();
+            },
+        ),
+        (
+            "checkpoint-stale",
+            "where filter keys {\"field\", \"known\"}",
+            &|c| {
+                let at = row_at(c, "checkpoint-stale");
+                c["rows"][at]["where"][0] =
+                    json!({"field": "entries.checkpoint_age_us", "known": true});
             },
         ),
         (
