@@ -6,17 +6,18 @@
 //! [`NoInformation`] outcomes are valid for every outcome-recording kind
 //! that [`ActionKind::admits_no_information`] accepts.
 //! `Persistence`, `Admission`, `Restart`, `Captured`, `Damaged`,
-//! `CutRecorded`, `Dropped` and `LoadRefused` are recovery evidence kinds and require abstract or
+//! `CutRecorded`, `Dropped`, `LoadRefused` and `PageSaturated` are recovery evidence kinds and require abstract or
 //! qualified evidence; a lookup may also carry qualified evidence. Every
 //! other kind may be live; the ledger accepts abstract evidence on fill,
 //! receive, write completion, publication, replacement and invalidation rows
-//! without effect, leaves captures, cut records, damage, drops and load
-//! refusals to the retained-set judgment, and rejects any other abstract kind
+//! without effect, leaves captures, cut records, damage, drops, load
+//! refusals and saturated pages to the retained-set judgment, and rejects any other abstract kind
 //! unless its outcome carries no information. A `CutRecorded` row requires a cut and
 //! no key; the row `Script::cut_recorded` writes names its cut alone, so it
 //! counts toward no bound on a history's keys.
 //! A `Dropped` row requires a cut and the tenure that dropped it.
 //! A `LoadRefused` row requires a cut, the tenure whose load refused it and one device unit.
+//! A `PageSaturated` row requires a key and the tenure that stored the key's coverage page saturated.
 //! The remote PUT kinds, from `PutBegin` on, describe one upload attempt;
 //! [`attempt`](super::attempt) holds their further rules.
 
@@ -102,10 +103,14 @@ pub(crate) enum ActionKind {
     /// that the load read and that a recorded fault names. The row's writer holds the conditions on the load, its
     /// reads and the fault, and writes one row for each block that meets them; the oracle checks none of them.
     LoadRefused,
+    /// The row's tenure stored the coverage page of the row's key saturated, so each later tenure's warm load omits
+    /// every version of the key. The row's writer holds the evidence that the page's entries passed the page's cap,
+    /// and writes one row for each key it knows on the page; the oracle checks none of it.
+    PageSaturated,
 }
 
 impl ActionKind {
-    pub(crate) const ALL: [Self; 38] = [
+    pub(crate) const ALL: [Self; 39] = [
         Self::Fill,
         Self::Receive,
         Self::WriteCompleted,
@@ -144,6 +149,7 @@ impl ActionKind {
         Self::CutRecorded,
         Self::Dropped,
         Self::LoadRefused,
+        Self::PageSaturated,
     ];
 
     /// The fields a row of this kind must carry, in the order admission
@@ -233,6 +239,7 @@ impl ActionKind {
             Self::CutRecorded => &[Cut, Response, Episode],
             Self::Dropped => &[Cut, Tenure, LoadCause, Response, Episode],
             Self::LoadRefused => &[Cut, Tenure, DamagedUnit, Response, Episode],
+            Self::PageSaturated => &[Key, Tenure, Response, Episode],
         }
     }
 
@@ -278,6 +285,7 @@ impl ActionKind {
                 | Self::CutRecorded
                 | Self::Dropped
                 | Self::LoadRefused
+                | Self::PageSaturated
         )
     }
 }

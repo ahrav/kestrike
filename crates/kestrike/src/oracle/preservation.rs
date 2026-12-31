@@ -4,7 +4,8 @@
 //! stronger claim a retention witness needs: every member of an activation's
 //! retained set is served, or is accounted to recorded damage: on one of its
 //! own units, or on a journal block that a refusal of the activation's load
-//! of the whole cut names.
+//! of the whole cut names; or was omitted by the load for its saturated
+//! coverage page.
 //!
 //! The retained set is the one [`retention`](super::retention) judges: the
 //! entries the activation's cut captured, less those an acknowledged
@@ -83,6 +84,16 @@
 //! nothing: a `LoadRefused` row excuses no member without the damage row of
 //! the unit it names.
 //!
+//! A member is omitted when it is neither served nor excused, a tenure below
+//! the activated one stored its key's coverage page saturated ahead of the
+//! activation, and the activated tenure did not restore it: the warm load
+//! omits every version of a key on such a page (the retention module states
+//! the rule, [`omitted`]). It was retained and eligible at the cut, so it
+//! counts as a member, and the account lists it apart from the excused ones.
+//! A member that the load restored is no omission: answered only by misses,
+//! it fails as it does with no such page. A planned handoff whose account
+//! lists an omitted member is not exact.
+//!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only
 //! live lookups count: a recovery-ledger lookup serves no member and sets no
@@ -107,14 +118,15 @@ use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::{
-    captured_in, damaged_before, damages, dropped_count, excluded_by_unknown, publications,
-    refusals, retained_set, segments,
+    captured_in, damaged_before, damages, dropped_count, excluded_by_unknown, omitted,
+    publications, refusals, retained_set, segments,
 };
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Inconclusive, Verdict, Violation};
 
-/// The rule [`preserved`] fails when no GET of an activation served a retained member that no damage excuses.
+/// The rule [`preserved`] fails when no GET of an activation served a retained member that no damage excuses and no
+/// load omitted for its saturated coverage page.
 pub(crate) const NEVER_SERVED: &str =
     "a retained entry outside every damage set was never served after host loss";
 
@@ -132,6 +144,9 @@ pub(crate) struct Preserved {
     pub(crate) served_bytes: u64,
     /// The members never served whose loss recorded damage accounts for.
     pub(crate) excused: Vec<(KeyId, Label)>,
+    /// The members that the activation's load omitted for their saturated
+    /// coverage page and that recorded damage does not account for.
+    pub(crate) omitted: Vec<(KeyId, Label)>,
     /// The entries the activation's cut captured before it, where the
     /// activation's own tenure dropped that cut, and 0 otherwise. A dropped
     /// cut has no member, so `members` alone reads it like a cut that
@@ -153,8 +168,8 @@ pub(crate) struct Preserved {
 /// # Errors
 ///
 /// The verdict of `check` when it is not a pass; then a `Restart` violation
-/// naming the first member of a retained set that was neither served nor
-/// excused, in any activation; then `UnknownExclusion` naming the first
+/// naming the first member of a retained set that was neither served,
+/// excused nor omitted, in any activation; then `UnknownExclusion` naming the first
 /// captured entry that only an unknown outcome removes from a retained set.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
 /// an unserved member, and an entry that a fact row settles ([`last_read`])
@@ -210,6 +225,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             served: 0,
             served_bytes: 0,
             excused: Vec::new(),
+            omitted: Vec::new(),
             dropped: dropped_count(&rows, &log, activation),
         };
         let refused = refusals(&rows, &log, activation);
@@ -222,6 +238,8 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
             } else if excused_by_damage(&rows, &log, activation, &refused, entry) {
                 account.excused.push(named);
+            } else if omitted(&rows, &log, activation, entry) {
+                account.omitted.push(named);
             } else {
                 return Err(Verdict::Violation(Violation {
                     obligation: Obligation::Restart,

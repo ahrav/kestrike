@@ -21,6 +21,9 @@ pub(crate) enum Rule {
     /// A hit after a recorded removal of its label in the same tenure fails
     /// unless a recorded restore of that label follows the removal.
     EvidenceClass,
+    /// A retained entry that a load omitted for its saturated coverage page is
+    /// accounted to that page; disabled, it is a loss like any other.
+    SaturatedPage,
 }
 
 thread_local! {

@@ -1,0 +1,214 @@
+//! Retention and preservation read a `PageSaturated` row by its key and its
+//! place: ahead of an activation it accounts for each captured entry of the
+//! key that the activation's load did not restore, which the account counts
+//! as omitted, and it accounts for no other member.
+
+use super::checker::check;
+use super::golden::*;
+use super::history::History;
+use super::ids::{KeyId, Label, OpId, Tenure};
+use super::obligation::Obligation;
+use super::outcome::Outcome;
+use super::preservation::{NEVER_SERVED, Preserved, preserved};
+use super::rules::{Rule, without};
+use super::script::Script;
+use super::tenure_golden::{CUT, T1, T2};
+use super::verdict::{RuleText, Verdict, Violation};
+
+/// The payload unit of `(K, A)`.
+const PAYLOAD: u32 = 10;
+
+/// `CUT` captures the published entries `(K, A)` and `(J, C)`, each on units of its own. Returns the two captures.
+fn captured(s: &mut Script) -> [OpId; 2] {
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    [
+        s.captured(RECOVERED, (K, A), CUT, (0, PAYLOAD)),
+        s.captured(RECOVERED, (J, C), CUT, (1, 11)),
+    ]
+}
+
+/// The capturing tenure stored the coverage page of `key` saturated.
+fn saturated(s: &mut Script, key: KeyId) {
+    s.page_saturated(RECOVERED, Tenure::INITIAL, key);
+}
+
+/// `tenure` activates `CUT` and restores the entries of `restored`.
+fn loaded(s: &mut Script, tenure: Tenure, restored: &[(KeyId, Label)]) {
+    s.activate(RECOVERED, Some(tenure), Some(CUT));
+    for &(key, label) in restored {
+        s.restore(key, label, CUT);
+    }
+}
+
+/// A whole hit of `key` under `label`.
+fn hit(s: &mut Script, key: KeyId, label: Label) {
+    let op = s.lookup(key, HIT, Some(label));
+    let read = bytes(key, label, BODY);
+    s.deliver(op, key, label, BODY, Outcome::Complete, read);
+}
+
+/// `T1`'s load of `CUT` restores `(J, C)` alone. A GET of `K` misses, and one of `J` hits.
+fn read_without_k(s: &mut Script) {
+    loaded(s, T1, &[(J, C)]);
+    s.lookup(K, MISSING, None);
+    hit(s, J, C);
+}
+
+/// An activation's tenure, its members, the served ones and the omitted ones.
+type Account = (Tenure, u32, u32, Vec<(KeyId, Label)>);
+
+/// The account of each activation of a history that the checker passes, none of whose members is excused.
+fn accounts(history: &History) -> Vec<Account> {
+    let verdict = check(history);
+    assert!(verdict.satisfies(&[Obligation::Restart]), "{verdict:?}");
+    let accounts = preserved(history).unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let read = accounts.into_iter().map(|account| {
+        assert_eq!(account.excused, []);
+        let Preserved {
+            tenure,
+            members,
+            served,
+            omitted,
+            ..
+        } = account;
+        (tenure, members, served, omitted)
+    });
+    read.collect()
+}
+
+/// Asserts that the checker fails `history` by `rule` at the capture `lost`.
+fn assert_lost(history: &History, rule: RuleText, lost: OpId, what: &str) {
+    let failed = Verdict::Violation(Violation {
+        obligation: Obligation::Restart,
+        op: lost,
+        rule,
+    });
+    assert_eq!(check(history), failed, "{what}");
+}
+
+/// The member whose page is saturated is omitted and counted; the member off the page stays required and is served.
+#[test]
+fn a_member_on_a_saturated_page_is_omitted_beside_a_member_off_it_that_is_served() {
+    let mut s = Script::new();
+    captured(&mut s);
+    saturated(&mut s, K);
+    read_without_k(&mut s);
+    assert_eq!(accounts(&s.finish()), [(T1, 2, 1, vec![(K, A)])]);
+}
+
+/// The control of the case above: its script with no row of the page fails as a loss, and so does its whole script
+/// with the rule taken out.
+#[test]
+fn control_a_member_that_no_saturated_page_accounts_for_is_lost_on_host_loss() {
+    let rule = rule!("a retained entry outside every damage set was lost on host loss");
+    let mut s = Script::new();
+    let [first, _] = captured(&mut s);
+    let mut stored = s.clone();
+    read_without_k(&mut s);
+    assert_lost(&s.finish(), rule, first, "no row");
+
+    saturated(&mut stored, K);
+    read_without_k(&mut stored);
+    let history = stored.finish();
+    without(Rule::SaturatedPage, || {
+        assert_lost(&history, rule, first, "no rule");
+    });
+}
+
+#[test]
+fn a_served_member_on_a_saturated_page_counts_as_served() {
+    let mut s = Script::new();
+    captured(&mut s);
+    saturated(&mut s, K);
+    loaded(&mut s, T1, &[(K, A), (J, C)]);
+    hit(&mut s, K, A);
+    hit(&mut s, J, C);
+    assert_eq!(accounts(&s.finish()), [(T1, 2, 2, vec![])]);
+}
+
+/// The class is for a member that the load omits: one that the load restored and that only misses answer fails by the
+/// rule of an unserved member, though the row names its key.
+#[test]
+fn a_restored_member_on_a_saturated_page_that_only_misses_answer_fails_as_unserved() {
+    let mut s = Script::new();
+    captured(&mut s);
+    saturated(&mut s, K);
+    loaded(&mut s, T1, &[(K, A), (J, C)]);
+    s.lookup(K, MISSING, None);
+    hit(&mut s, J, C);
+    let history = s.finish();
+    let verdict = check(&history);
+    assert!(verdict.satisfies(&[Obligation::Restart]), "{verdict:?}");
+    let unserved = preserved(&history).expect_err("an unserved member");
+    assert_eq!(
+        unserved.violated(),
+        Some((Obligation::Restart, NEVER_SERVED))
+    );
+}
+
+/// A row of another key, a row behind the activation, whose page the load did not read, and a row that carries no
+/// information account for no member.
+#[test]
+fn a_saturated_page_row_accounts_for_its_own_key_at_a_later_activation_alone() {
+    let rule = rule!("a retained entry outside every damage set was lost on host loss");
+    type Rows = fn(&mut Script);
+    let cases: [(&str, Rows); 3] = [
+        ("another key", |s| {
+            saturated(s, J);
+            read_without_k(s);
+        }),
+        ("behind the activation", |s| {
+            loaded(s, T1, &[(J, C)]);
+            s.page_saturated(RECOVERED, T1, K);
+            s.lookup(K, MISSING, None);
+            hit(s, J, C);
+        }),
+        ("no information", |s| {
+            s.without_information_next();
+            saturated(s, K);
+            read_without_k(s);
+        }),
+    ];
+    for (what, rows) in cases {
+        let mut s = Script::new();
+        let [first, _] = captured(&mut s);
+        rows(&mut s);
+        assert_lost(&s.finish(), rule, first, what);
+    }
+}
+
+/// The page stays saturated, so the tenure that stored it keeps its own account and the next one omits the member.
+#[test]
+fn the_tenure_that_saturates_a_page_serves_the_member_that_the_next_one_omits() {
+    let mut s = Script::new();
+    captured(&mut s);
+    loaded(&mut s, T1, &[(K, A), (J, C)]);
+    hit(&mut s, K, A);
+    hit(&mut s, J, C);
+    s.page_saturated(RECOVERED, T1, K);
+    loaded(&mut s, T2, &[(J, C)]);
+    s.lookup(K, MISSING, None);
+    hit(&mut s, J, C);
+    assert_eq!(
+        accounts(&s.finish()),
+        [(T1, 2, 2, vec![]), (T2, 2, 1, vec![(K, A)])]
+    );
+}
+
+/// A member that recorded damage accounts for as well stays among the excused, so no account lists it twice.
+#[test]
+fn a_damaged_member_on_a_saturated_page_stays_excused() {
+    let mut s = Script::new();
+    captured(&mut s);
+    saturated(&mut s, K);
+    s.damaged(RECOVERED, Some(PAYLOAD));
+    read_without_k(&mut s);
+    let accounts = preserved(&s.finish()).unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let [account] = accounts.as_slice() else {
+        panic!("{accounts:?}");
+    };
+    assert_eq!((account.members, account.served), (2, 1));
+    assert_eq!(account.excused, [(K, A)]);
+    assert_eq!(account.omitted, []);
+}

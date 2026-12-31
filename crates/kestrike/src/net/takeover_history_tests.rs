@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ use crate::storage::gate_fixture::{
     Control, OwnerClock, Reserving, Strategy, bounds_of, bounds_with, limits,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::page_coverage::Interval;
+use crate::storage::page_coverage::{Entry as CoverageEntry, Interval, page_of};
 use crate::storage::record::{Crc32c, RecordConfig, claim_header};
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Client as StoreClient, Store, WatermarkLog};
@@ -86,6 +86,11 @@ const ACK: Outcome = Outcome::Acknowledged;
 /// The microseconds one round of a tenure lasts: each round advances the tenure's true-time cell by this much, and
 /// the tenure's client and owner poll at its round number times this.
 const ROUND_US: u64 = 100;
+/// The most entries that a coverage page of [`PAGE_BYTES`] encoded bytes holds: 19 bytes of the page and 48 of each
+/// entry make 4,051 bytes at 84 entries and 4,099 at 85.
+const PAGE_ENTRIES: usize = 84;
+/// The page cap of the seeded shard record.
+const PAGE_BYTES: u32 = 4096;
 /// The device log of a takeover by a host that registers its key first.
 const REGISTERING: [&str; 7] = [
     "start", "ready", "host", "report", "register", "preempt", "report",
@@ -229,6 +234,10 @@ enum Event {
     Cut { cut: CutId },
     /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
     Invalidate { n: u8, tenure: Option<Tenure> },
+    /// `tenure` stored the coverage page of an object saturated, and the history put more entries on that page than it
+    /// holds ([`World::note_saturated`]): the next load omits the object at every version, whether or not an INVALIDATE
+    /// named it.
+    PageSaturated { n: u8, tenure: Tenure },
     /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
     /// and the media hold of it for the object's `label`; `None` records no evidence.
     Unanswered {
@@ -489,6 +498,7 @@ impl Event {
             Self::Publish { n, .. }
             | Self::Captured { n, .. }
             | Self::Invalidate { n, .. }
+            | Self::PageSaturated { n, .. }
             | Self::Unanswered { n, .. }
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
@@ -529,6 +539,9 @@ impl Event {
             Self::Invalidate { n, tenure } => {
                 script.in_tenure(*tenure);
                 script.invalidate(KeyId(*n), ACK);
+            }
+            Self::PageSaturated { n, tenure } => {
+                script.page_saturated(EVIDENCE, *tenure, KeyId(*n));
             }
             Self::Unanswered {
                 n,
@@ -658,6 +671,9 @@ struct World {
     reservation: Rc<RefCell<Reservation>>,
     routes: Arc<ShardRoutes>,
     events: Vec<Event>,
+    /// The distinct entries that the history put on each coverage page: the ones a tenure acknowledged
+    /// ([`World::note_acknowledged`]) and the ones a fixture wrote ([`World::invalidate`]).
+    page_entries: BTreeMap<u16, BTreeSet<CoverageEntry>>,
     stale_reads: Vec<usize>,
     objects: Vec<Object>,
     /// Each fill a tenure published while its suffix log's admission was open: the tenure, the object and the LSN
@@ -999,6 +1015,7 @@ impl World {
             reservation,
             routes,
             events,
+            page_entries: BTreeMap::new(),
             stale_reads: Vec::new(),
             objects,
             journaled: Vec::new(),
@@ -1065,11 +1082,15 @@ impl World {
 
     /// The checkpoint the shard record names, read without a store request.
     fn checkpoint_named(&self) -> Option<NamedCheckpoint> {
+        self.stored_record().checkpoint
+    }
+
+    /// The shard record as it stands, read without a store request.
+    fn stored_record(&self) -> ShardRecord {
         let store = self.records.0.borrow();
         let item = (store.current(&crate::storage::store::Key::Shard(self.shard)))
             .expect("a stored shard record");
-        let record = ShardRecord::decode(&item.value).expect("a shard record that decodes");
-        record.checkpoint
+        ShardRecord::decode(&item.value).expect("a shard record that decodes")
     }
 
     /// Records the capture of a checkpoint `serving`'s serving duties published, once, when the shard record names a
@@ -1480,7 +1501,65 @@ impl World {
     fn invalidate(&mut self, n: u8) {
         self.fixture_only("invalidate");
         acknowledged_invalidation(&self.records, object_key(n));
+        self.count_entry((object_key(n), interval()));
         self.events.push(Event::Invalidate { n, tenure: None });
+    }
+
+    /// Adds `entry` to the entries that the history put on its coverage page, which this returns.
+    fn count_entry(&mut self, entry: CoverageEntry) -> u16 {
+        let page = page_of(&entry.0, self.stored_record().pages);
+        self.page_entries.entry(page).or_default().insert(entry);
+        page
+    }
+
+    /// Counts `entries`, which `tenure` acknowledged, and records each of their pages that they saturate
+    /// ([`World::note_saturated`]).
+    fn note_acknowledged(&mut self, tenure: Tenure, entries: &[CoverageEntry]) {
+        let pages: BTreeSet<u16> = entries
+            .iter()
+            .map(|entry| self.count_entry(*entry))
+            .collect();
+        for page in pages {
+            self.note_saturated(tenure, page);
+        }
+    }
+
+    /// Records [`Event::PageSaturated`] for each object that the world lists on coverage page `page`, once an object,
+    /// where a version of the page under `tenure`'s fence reads saturated and the history put more than
+    /// [`PAGE_ENTRIES`] distinct entries on it. The history's own count keeps the row independent of the product:
+    /// where the product stores a page saturated below its cap and the next load omits a retained member on it, the
+    /// history fails as a loss. Intervals of one key that join leave that count above what the page holds. The page
+    /// is read without a store request.
+    fn note_saturated(&mut self, tenure: Tenure, page: u16) {
+        use crate::failover::records::CoveragePage;
+        use crate::storage::store::Key;
+        let entries = self.page_entries.get(&page).map_or(0, BTreeSet::len);
+        if entries <= PAGE_ENTRIES {
+            return;
+        }
+        let record = self.stored_record();
+        assert_eq!(
+            record.page_cap.get(),
+            PAGE_BYTES,
+            "PAGE_ENTRIES is the count of this cap"
+        );
+        let saturated = {
+            let store = self.records.0.borrow();
+            let versions = store.versions(&Key::Page(self.shard, page)).iter();
+            let mut pages = versions.filter_map(|item| CoveragePage::decode(&item.value).ok());
+            pages.any(|value| value.fence == fleet::degraded::fence_of(tenure) && value.saturated)
+        };
+        if !saturated {
+            return;
+        }
+        for object in &self.objects {
+            let n = object.n;
+            let noted =
+                |event: &Event| matches!(event, Event::PageSaturated { n: of, .. } if *of == n);
+            if page_of(&object_key(n), record.pages) == page && !self.events.iter().any(noted) {
+                self.events.push(Event::PageSaturated { n, tenure });
+            }
+        }
     }
 
     /// The coverage page key of object `n`.
@@ -1838,6 +1917,7 @@ impl World {
                 Event::Publish { n, .. } => (*n, "a publication"),
                 Event::Captured { n, .. } => (*n, "a capture"),
                 Event::Invalidate { n, .. } => (*n, "an invalidation"),
+                Event::PageSaturated { n, .. } => (*n, "a saturated page"),
                 Event::Unanswered { n, .. } => (*n, "an unanswered invalidation"),
                 Event::Evict { n, .. } => (*n, "an eviction"),
                 Event::Restore { n, .. } => (*n, "a restore"),
@@ -1999,6 +2079,7 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
         served,
         served_bytes,
         excused,
+        omitted,
         dropped,
     } = account;
     assert_eq!(sum.tenure, tenure, "one activation's accounts");
@@ -2006,6 +2087,7 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.served += served;
     sum.served_bytes += served_bytes;
     sum.excused.extend(excused);
+    sum.omitted.extend(omitted);
     sum.dropped += dropped;
 }
 
@@ -3803,7 +3885,8 @@ fn hold(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
 /// Runs the held INVALIDATE of object `n` through its coverage page write, at most 64 rounds, and records it once
 /// the owner acknowledges an entry of `n`'s key. Returns whether it was acknowledged. An INVALIDATE whose page write
 /// is still unresolved after the rounds stays held. A coverage call that withdraws the owner, or one on an owner
-/// already withdrawn, drops the held entries unacknowledged. Each coverage write goes through `client`.
+/// already withdrawn, drops the held entries unacknowledged. Each coverage write goes through `client`. Every entry
+/// the owner acknowledges on the way counts on its page ([`World::note_acknowledged`]).
 fn publish<S: Store, L: WatermarkLog>(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -3814,11 +3897,10 @@ fn publish<S: Store, L: WatermarkLog>(
     let mut acknowledged = Vec::new();
     for _ in 0..64 {
         let now = serving.step();
-        if serving
-            .owner
-            .cover_pending(client, &mut acknowledged, now)
-            .is_err()
-        {
+        let from = acknowledged.len();
+        let covered = (serving.owner).cover_pending(client, &mut acknowledged, now);
+        world.note_acknowledged(serving.tenure, &acknowledged[from..]);
+        if covered.is_err() {
             return false;
         }
         if acknowledged.iter().any(|(of, _)| *of == key) {

@@ -13,7 +13,8 @@
 //! entry is restored in the activated tenure from that cut unless a damage
 //! row recorded before the tenure's first answered lookup names one of its units, the
 //! whole volume, or a journal block that a refusal of the tenure's load of the
-//! cut names ([`refusals`]); an eviction of it recorded in that tenure before any
+//! cut names ([`refusals`]), or unless the load omitted it for its saturated
+//! coverage page ([`omitted`]); an eviction of it recorded in that tenure before any
 //! restore is a stale refusal standing in for a recorded eviction. A restore
 //! needs its entry captured in the cut it names, whether or not that cut
 //! recorded any capture or a cut record names it; the key model judges its
@@ -199,6 +200,12 @@
 //! accounts for the refusal and proves no cause. The members stay in the retained set and the cut stays
 //! live, so a later activation of the cut owes its restores. A refusal with no damage row on its unit excuses nothing,
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
+//!
+//! A `PageSaturated` row records that a tenure stored the coverage page of the row's key saturated. A later tenure's
+//! warm load omits every version of a key on such a page, so a captured entry of the key that the load did not restore
+//! is an omission: retained and eligible at the cut, omitted at the warm load for the saturated page, and counted
+//! ([`omitted`]). The entry stays in the retained set. The row accounts for no entry that the load restored: such an
+//! entry owes its hit as it does with no row.
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
@@ -213,6 +220,7 @@ use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
+use super::rules::{Rule, holds};
 use super::tenure::{Activation, ActivationLog, Place};
 use super::verdict::{Activations, Inconclusive, RuleText, Violation};
 
@@ -754,6 +762,28 @@ pub(super) fn damages(
                 && row.responded < Some(activation.at)
                 && invoked_after(row.op)
         })
+}
+
+/// Whether `activation`'s load omitted captured `entry` for its saturated
+/// coverage page: a `PageSaturated` row of the entry's key stands ahead of
+/// the activation, and so names an earlier tenure, and the activated tenure
+/// restored the entry from no capture of its cut.
+pub(super) fn omitted(
+    rows: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+) -> bool {
+    let of_key = |kind| {
+        rows.iter()
+            .filter(move |row| row.kind == kind && row.records_event() && row.key() == entry.key())
+    };
+    let saturated =
+        of_key(ActionKind::PageSaturated).any(|row| row.responded < Some(activation.at));
+    let restored = of_key(ActionKind::Restore).any(|row| {
+        row.label == entry.label && row.cut == activation.cut && log.tag(row) == activation.tenure
+    });
+    holds(Rule::SaturatedPage) && saturated && !restored
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
@@ -2179,6 +2209,7 @@ fn judge_cold_start(
 /// Judges `captured`, the entries `cut` captured before `activation`,
 /// against the restores of `activation`'s tenure from `cut`: each entry of
 /// `retained` is restored, or its loss is accounted to damage ([`damages`]),
+/// or the load omitted it for its saturated coverage page ([`omitted`]),
 /// and no restore names an entry the cut
 /// never captured or a captured live-only entry ([`Owed::Omission`]). A hit
 /// or an expired lookup in the tenure of a captured live-only entry's key
@@ -2210,7 +2241,7 @@ fn judge_cut(
         let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row| {
             row.damaged_unit.is_none() || damages(rows, log, activation, &refused, row, entry)
         });
-        if !restores.iter().any(named) && !damaged {
+        if !restores.iter().any(named) && !damaged && !omitted(rows, log, activation, entry) {
             let stale = in_tenure(ActionKind::Evict)
                 .chain(in_tenure(ActionKind::VisibilityEnded))
                 .any(|row| {

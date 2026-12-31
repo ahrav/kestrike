@@ -686,6 +686,18 @@ impl Script {
         self.instant(row);
     }
 
+    /// `tenure` stored the coverage page of `key` saturated.
+    pub(crate) fn page_saturated(
+        &mut self,
+        evidence: impl Into<Evidence>,
+        tenure: Tenure,
+        key: KeyId,
+    ) {
+        let mut row = self.evidence(ActionKind::PageSaturated, evidence, key, None);
+        row.tenure = Some(tenure);
+        self.instant(row);
+    }
+
     /// Damage found in `unit`, or in the whole volume when `None`.
     pub(crate) fn damaged(&mut self, evidence: impl Into<Evidence>, unit: Option<u32>) {
         let mut row = self.evidence(ActionKind::Damaged, evidence, KeyId(0), None);
