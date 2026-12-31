@@ -1788,5 +1788,10 @@
           "with `entries.serving` `serving`, `entries.phase` neither `held` nor `parked`, nothing withheld, no refusal, no withdrawal and `entries.served` above 0;",
           "A cold open over the cleared record gives up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay ancestry would recover, which the refused checkpoint did not hold.",
           "Read those fields with condition 4"],
-   "out": ["gives up only what the refused checkpoint held", "`clock` or `later`", "Read those nine fields"]}
+   "out": ["gives up only what the refused checkpoint held", "`clock` or `later`", "Read those nine fields"]},
+  {"case": "a_committed_handoff_names_the_outgoing_owner_as_a_taker_of_an_ended_target_s_shard",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"section": "## A transfer to an ended target"}, {"before": "Its cost is the"}],
+   "in": ["the loop prefers eligible hosts with a live attach to the retained volume among candidates equal on its earlier ranking keys; if designated, the outgoing owner (listed `active` in the directory and read live) or a third host (attached fresh if needed) can recover it by takeover."],
+   "out": ["a third host, attached fresh to the retained volume, recovers it by takeover."]}
 ]}
