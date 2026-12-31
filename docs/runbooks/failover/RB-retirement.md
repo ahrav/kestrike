@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 132 |
+| Revision | 133 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked short of `Live` with a request, of either origin: an authority that stands over a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)), or an authority that withdrew with a flip request ahead of `Live`, whose entry reads `entries.flip` true beside `entries.serving` `withdrawn`. Read the second origin by `entries.flip` true, and infer no cause from a label the entry does not carry. A fresh acquisition's request and a bring-up's are read from the entry their park publishes, and so is the request of a restart that went on to finish an interrupted first acquisition, which is a fresh acquisition's. The request of a restart's own sequence is read from no report entry: its incarnation hands the request to the caller of the driver ahead of its park, and the read of a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume for the shard's next tenure ([RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) reads how it ends), and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1079,9 +1079,13 @@ later record that closed either. With no such record, or where one of the reads 
   the place of the later run's own
   ([RB-route-recovery](RB-route-recovery.md#a-capture-start-refused-while-a-publication-is-owed)): the receipt of
   such an entry lies further back, and a later run of the volume has started. So the restart
-  is bound to the run under check: its stop names that run, by its process id and its incarnation, and ends no other
-  process. The command that conditions the stop on that run is `TBD - BLOCKS EXECUTION` (no supervisor ships on this
-  tree); without it, make no restart on the two reads. For a request parked before service without an owner entry, a
+  is bound to the run under check: its stop names that run by four values, the host's boot, the volume, the
+  process id and the incarnation, compares each of the four with the process it is about to end, at the act and
+  not at an earlier read, and ends no other process. A process id names a process only while that process lives,
+  and an incarnation orders a volume's runs within one host boot alone (step 1), so the two name no run without
+  the boot and the volume. The command that conditions the stop on that run is `TBD - BLOCKS EXECUTION` (no
+  supervisor ships on this tree); without it, make no restart on the two reads. For a request parked before
+  service without an owner entry, a
   restart's among them, do not wait for
   one or restart on an earlier capture or handover; retain the volume and escalate to `{escalation_owner}` with the
   evidence in hand. For the reported request, compare the generation, owner, active volume and attempt on that
