@@ -147,7 +147,7 @@ fn a_validator_s_sentence_holds_its_value_and_its_constant_s_number() {
     );
 }
 
-/// The two refusals of the fetch boxes that a start's driver stage reaches beside the pool's each read as their own bound: the request driver's, of boxes that together pass the receive view's data capacity, with the two fields that form that capacity, and the engine client's, of boxes below one fetch window.
+/// The two refusals of the fetch boxes beside the pool's each read as their own bound: the request driver's, of boxes that together pass the receive view's data capacity, with the two fields that form that capacity, and the engine client's, of boxes below one fetch window. Of the two, a start's driver stage reaches the request driver's alone: the engine client's stands in its own construction, behind the configuration's check, which refuses boxes below the window ahead of every stage.
 ///
 /// The case rejects a sentence of the one printed for the other, and a driver's sentence that names the capacity by no field of the configuration.
 #[test]

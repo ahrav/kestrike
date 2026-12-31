@@ -6,13 +6,16 @@ use super::capture_tests::{capture_duties_under, policy_every, shard_record};
 use super::tests::{TEST_VIEW_US as VIEW_US, periods, records};
 use super::{Duties, Linked, Open, STATUS_US};
 use crate::failover::records::{MAX_CHAIN, Suffix};
-use crate::failover::report::{Observed, Phase, RecoveryStatus, VolumeEntry};
+use crate::failover::report::{Ended, Observed, Phase, RecoveryStatus, VolumeEntry, Withdrawal};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
+use crate::host::agent::tests::healthy_behind;
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
 use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, encode_status};
-use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, read_held, staged, staged_over};
+use crate::host::serve::loop_tests::{
+    ROUND_US, Rounds, Stage, read_held, refusing_two_gets, staged, staged_over,
+};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
@@ -75,6 +78,49 @@ fn received(status: &Status) -> Status {
         Ok(Message::Status(status)) => *status,
         other => panic!("a status decodes to a status: {other:?}"),
     }
+}
+
+#[test]
+fn a_serving_tenure_s_status_states_the_gets_it_refused_ahead_of_its_end() {
+    use crate::failover::report::GetRefusals;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = linked_duties(&stage, link);
+        let stated: RefCell<Vec<(Phase, GetRefusals)>> = RefCell::default();
+        let refused = |peer| GetRefusals {
+            busy: Some(0),
+            peer: Some(peer),
+            table: Some(0),
+            reads: Some(0),
+            deadline: Some(0),
+            followers: Some(0),
+        };
+        let both = (Phase::Serving, refused(2));
+        let (served, record) = stage.serve_until(
+            refusing_two_gets(|| stated.borrow().contains(&both)),
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if let Some(status) = link.status.take().map(|status| received(&status))
+                    && let Some(entry) = status.entry
+                {
+                    let mut stated = stated.borrow_mut();
+                    stated.push((status.phase, entry.get_refusals));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let stated = stated.into_inner();
+        assert_eq!(
+            stated.first().map(|(_, first)| *first),
+            Some(refused(0)),
+            "a tenure's counts start at 0"
+        );
+        assert!(
+            record.contains(" busy 0 peer 2 table 0 reads 0 deadline 0 followers 0 "),
+            "the tenure's last line states the same counts: {record}"
+        );
+    });
 }
 
 #[test]
@@ -397,6 +443,47 @@ fn a_cell_held_on_the_turn_a_force_detach_retires_keeps_the_withdrawn_status() {
 }
 
 #[test]
+fn a_tenure_behind_a_held_start_that_a_suspend_ends_publishes_a_last_status_that_declares_no_hold()
+{
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            ended: Some(Ended::Held),
+            ..linked(link)
+        });
+        let mut entered = false;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if entered {
+                    owner.authority_event(Event::Withdraw(Cause::Suspend), now);
+                    return duties.turn(owner, now);
+                }
+                let exit = duties.turn(owner, now);
+                entered = (link.status.take()).is_some_and(|status| status.entry.is_some());
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn));
+        let last = link.status.take().expect("the exit turn's status");
+        let entry = last.entry.expect("the last status carries the entry");
+        assert_eq!(
+            (last.phase, last.tenure.is_some(), entry.withdrawal),
+            (Phase::Withdrawn, true, Some(Withdrawal::Suspend))
+        );
+        let bare = Status {
+            entry: None,
+            ..last
+        };
+        assert_eq!(
+            (healthy_behind(&last), healthy_behind(&bare)),
+            (true, false),
+            "the host's health with the entry and without it"
+        );
+    });
+}
+
+#[test]
 fn a_held_status_cell_leaves_the_turn_unblocked_and_the_next_period_writes() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let link = leaked();
@@ -671,7 +758,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
 fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 157..len - 132].try_into().unwrap()
+    bytes[len - 185..len - 160].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
