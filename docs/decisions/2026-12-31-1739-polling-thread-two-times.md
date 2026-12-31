@@ -1,4 +1,4 @@
-# 2026-12-31. A driver's file states the polling thread's two times under form 2, at each bound of its three phases or on no line, and the handle gives them by two calls
+# 2026-12-31. A driver's file states the polling thread's two times under form 2, the CPU time at each bound of its three phases and the longest turn at the close of each phase that counted a turn, or neither on any line, and the handle gives them by two calls
 
 The repair by which a phase line and the pair's record state the CPU
 time and the longest turn of the hosted client's polling thread decided
@@ -6,7 +6,11 @@ four things. No entry recorded them until this one.
 
 They extend the entry of 2026-12-22 under "Measurement tools" in
 [Decisions](../DECISIONS.md) that opens "`measure-pair lines` reads two
-forms of a driver's file", which stays as it is. Four passages of it
+forms of a driver's file", which stays as it is. They stand beside
+[the decision on the count of poll turns](2026-12-31-0930-driver-file-poll-turns.md):
+where the entry says that a phase line "may state `poll_turns`", that
+decision asks the count at both bounds of each of the three phases of a
+file that states counters. Four passages of the entry
 are extended: "on lines that each hold both members and may state
 `poll_turns` beside them", "One reader holds every later phase line to
 the first one's form whole", "so does a file of either form whose
@@ -35,12 +39,17 @@ either: `edge` takes a phase line by its named members and no other, so
 a `measure-pair` built before the two times takes a line that states
 either as no phase line of the form and refuses the file.
 
-**A file that states a time on one phase line states the two times at
-each bound of its three phases, or is refused whole.** In a file of
+**A file that states a time on one phase line states the CPU time at
+each bound of its three phases and the longest turn at the close of
+each of them that counted a turn, or is refused whole.** In a file of
 which any phase line states `poll_cpu_us` or `poll_longest_us`, a line
 of the read-back's pair among them, each opening and closing line of
-`load`, `steady` and `saturation` states `poll_cpu_us` and each of their
-closing lines `poll_longest_us`. The read-back's two lines need state
+`load`, `steady` and `saturation` states `poll_cpu_us`. The closing
+line of each of the three states `poll_longest_us` as well where its
+count of turns stands above its opening line's. No opening line states
+`poll_longest_us`, in such a file or in any other. `edge` of `driven.rs`
+takes an opening line that states one as no phase line of the form, and
+`read` refuses the file there. The read-back's two lines need state
 neither time. Two lines of one section that state equal counts of turns
 counted no turn: the section's closing line states no longest turn, and
 one stated there is refused, in the read-back's pair as in a phase.
@@ -53,14 +62,25 @@ form's own refusals and behind the counts of turns, and `read` refuses
 the file at the first phase line, in the file's order, that breaks it:
 `measure-pair lines` ends at exit 1 with no line and no record. Reason:
 the number stays 2, so the lines are the one mark of what a file's
-client reads, and one time on one line says that the client's runtime
-gives the times. Of the record of a run that drives such a client
-`verification/measurement/targets/value-rules-io2-served.md`
-asks the CPU time and the longest turn for each phase, and a file that
-lacks one at a bound of a phase cannot give that record. The reader
-refuses it as the entry of 2026-12-22 refuses a file that states
-counters on some phase lines alone, and writes no record with a reading
-missing where one failed.
+client reads. A time on a line says that the client's runtime gave that
+reading at that bound. Of the record of a run that drives a hosted
+client `verification/measurement/targets/value-rules-io2-served.md`
+asks the CPU time and the longest turn for each phase. A file that
+lacks the CPU time at a bound of a phase, or the longest turn at the
+close of a phase that counted a turn, cannot give that record. The
+reader refuses it as the entry of 2026-12-22 refuses a file that states
+counters on some phase lines alone. So no record is made from a file
+that states a time on one line and lacks a time that the rule asks on
+another. The rule holds a file to completeness and detects no failed
+reading by itself. The writer states each reading that the client gave
+and leaves out each that is absent (`Counted` of `samples.rs`). A hosted
+client's CPU time is absent while the polling thread has no clock
+named, as a thread whose clock has no id never has, and where the named
+clock gives no reading (`Clocked::over` of `runtime.rs`,
+`Handle::poll_cpu_us` of `handle.rs`). A file whose client gave no
+reading of either time at any bound states neither time on any line,
+and `timed` takes it with both unknown. Such a file does not tell a run
+whose readings all failed from a client whose runtime gives none.
 
 **The record's member `poll` names the span of a longest turn by one
 fixed word.** For a driver's file whose phase lines state counters the
@@ -81,9 +101,14 @@ rule file asks the three readings of the record for each phase, and the
 record is read apart from the guides. The word says in the record itself
 what a longest turn spans: the call of one turn of the polling thread,
 from the turn's own time, which the thread reads as the turn takes the
-table's work, to one reading of the same clock that the turn makes as
-its last act, behind its publication and its wakes and ahead of the
-section of the report's lock that folds the length into the maximum. It
+table's work, to one reading of the same clock that the turn makes
+behind its publication, its wakes and its count of the reports that the
+table refused. Behind that reading, and in no turn's length, the call
+folds the length into the maximum in a section of the report's lock. It
+then chooses the thread's period and returns the time to which the
+thread waits at the latest (`turn` of `runtime.rs`). A pass that finds
+admission closed returns ahead of the driver's turn and is no counted
+turn. It makes no second reading and folds no length. A turn's length
 is wall time on the runtime's clock. It holds no wait for the table's
 lock ahead of the turn's time, no wait for the report's lock at that
 fold, no recovery of the port, no look at the port and no wait between
@@ -101,11 +126,16 @@ the span and where the last counted turn has not returned. The span is
 the runtime's and no handle's: a second caller that opens one ends the
 first caller's. `Handle::poll_cpu_us()` reads the polling thread's CPU
 time from that thread's own CPU-time clock, whose id the thread names in
-the shell for the life of its body
+the shell for the life of its body where the host gives the thread one
 (`crates/kestrike/src/native/hosted/handle.rs`, with the turn's closing
-reading and the thread's frame in `runtime.rs` beside it). For the
-longest turn a turn pays one reading of the clock as its last act and,
-behind that reading and outside the turn's length, one section of the
+reading and the thread's frame in `runtime.rs` beside it). The call
+answers `None`, and never 0, while no clock is named: ahead of the
+thread's polling body, from the body's end on, and for the whole life
+of a thread whose clock has no id. It answers `None` as well where the
+named clock gives no reading. For the longest turn a turn pays one
+reading of the clock, which it makes behind its publication, its wakes
+and its count of refused reports. Behind that reading and outside the
+turn's length it pays one section of the
 report's lock, a compare, and one or two stores (`Shell::turned`). For
 the CPU time a turn pays nothing: no turn reads that clock and no turn
 takes its lock. Reason: a measuring program states both readings for
