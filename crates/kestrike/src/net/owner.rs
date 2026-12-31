@@ -800,6 +800,10 @@ impl Seats {
         (self.waits.iter()).any(|waits| waits.iter().any(|(waiter, ..)| *waiter == id))
     }
 
+    fn waiting(&self) -> usize {
+        self.waits[0].len() + self.waits[1].len()
+    }
+
     /// An owner whose GETs are counted by bytes keeps the cost of the read at each request slot.
     fn take(&mut self, slot: u16, cost: Cost) {
         if let Some(kept) = self.costs.get_mut(usize::from(slot)) {
@@ -2390,7 +2394,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.permits.check(peer)
     }
 
+    #[inline]
     pub(super) fn waits_for_runs(&mut self) -> u32 {
+        if self.put.live() == 0 {
+            return 0;
+        }
+        self.run_waiters()
+    }
+
+    #[inline(never)]
+    fn run_waiters(&mut self) -> u32 {
         let storage = self.volume.storage();
         self.put
             .waits_for_runs(&mut self.requests, |units| storage.takes_run(units))
@@ -4574,10 +4587,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
+    /// A waiting upload triggers the publication pass when its write ends or it counts its last fragment.
+    #[inline]
     fn publish_ended(&mut self, now_us: u64) {
-        if !self.put.ends_pending(&mut self.volume) {
-            return;
+        if self.put.ends_pending(&mut self.volume) {
+            self.publish_ended_pass(now_us);
         }
+    }
+
+    #[inline(never)]
+    fn publish_ended_pass(&mut self, now_us: u64) {
         self.put.tick(&mut self.requests, &mut self.serve, now_us);
         let (mut from, mut looks, mut published) = (0, 0, false);
         while let Some((rank, table)) = self.put.next_ended(&mut self.requests, &self.volume, from)
@@ -4912,10 +4931,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks.publish();
     }
 
+    #[inline]
     fn take_verdicts(&mut self, now_us: u64) {
-        if self.checks.out() == 0 {
-            return;
+        if self.checks.out() != 0 {
+            self.take_verdicts_out(now_us);
         }
+    }
+
+    #[inline(never)]
+    fn take_verdicts_out(&mut self, now_us: u64) {
         assert!(!self.checks.failed(), "a body checker's thread ended");
         #[cfg(test)]
         if HOLD_VERDICTS.get() {
@@ -6001,6 +6025,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Starts the reads of the requests that wait for a seat, each list in its order while its first request's bytes fit, at most `batch` of a list in a turn. A request that ended leaves its list, and one whose deadline passed ends `TimedOut`. A GET that never parked is looked up by its key afresh; a GET that joined a fill reads the version it joined or ends, as [`read_version`](Self::read_version) states.
     fn seat_waiting(&mut self, now_us: u64) {
+        if self.seats.waiting() == 0 {
+            return;
+        }
         for list in 0..2 {
             let mut starts = self.config.batch;
             while starts > 0 {
