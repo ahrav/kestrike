@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 16), (15, 15)),
-    ("Report", (9, 15), (14, 14)),
+    ("Link", (10, 17), (16, 16)),
+    ("Report", (9, 16), (15, 15)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -56,7 +56,7 @@ const ENTERED: &[Row] = &[];
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
-    ("CoveragePage", (1, 1), (1, 1)),
+    ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
@@ -175,7 +175,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 44] = [
+const BREAKS: [Break; 45] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -640,6 +640,18 @@ const BREAKS: [Break; 44] = [
             after: Versions {
                 reads: (9, 15),
                 writes: (15, 15),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CoveragePage",
+        change: "coverage-page-by-whole-key-hash",
+        migration: Migration::Owed {
+            before: Versions::one(1),
+            after: Versions {
+                reads: (1, 2),
+                writes: (2, 2),
             },
             work: "format-step-migrations",
         },

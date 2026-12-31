@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -266,8 +266,8 @@ shard record's `pages:`.
   `pages:`, read `page#<shard>#<page>` with `kestrike-record`
   ([reading a store record](README.md#reading-a-store-record)). A saturated page prints `saturated: true`, and
   the largest page prints the most bytes in its `entries:` line. A key lies on the page whose number is the
-  remainder of the key's first eight bytes, read as a little-endian number, by the page count (`page_of` in
-  `storage/cache/coverage.rs`).
+  remainder of a fixed hash of the whole key by the page count (`page_of` in `storage/cache/coverage.rs`), so no
+  part of a key read by eye names its page.
   Neither row licenses a write, and this guide writes nothing. No step of this tree clears or rewrites a
   saturated page, adds a page to a shard or raises a shard's page capacity. The one remedy the code holds is a
   shard under another name, whose creation sets its own page count and page capacity. Plan that successor shard
@@ -276,10 +276,16 @@ shard record's `pages:`.
   created shard. No production binary of
   this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
 - **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
-  It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows
-  a fence below the tenure's, as a store regression. Either way the tenure withdraws from the shard's pages, and
-  the refusal clears and rewrites no page. The saturated gauge counts no such page. The blocker runbook reads
-  the hold that follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
+  It never passes as a valid page. The coverage fence tests a page it reads in one order, and the first test that
+  fails names the refusal (`Fencing::checked` in `storage/cache/coverage.rs`): a fence above the tenure's session
+  withdraws the tenure as a newer fence, whatever else the page holds; a page stored in page format 1 in a shard
+  of more than one page is refused for its placement (`Placement`), ahead of its form; every other such page
+  fails the form check (`Malformed`). That order holds among the checks of a page once the store client has
+  recorded the marks its reads raised: a failed write of the client's watermark log answers ahead of them as a
+  store error, and the host takes a store hold. A re-read of a page the tenure fenced first answers a fence below the
+  tenure's as a store regression, and then tests the page in the same order. Each way the tenure withdraws from
+  the shard's pages, and the refusal clears and rewrites no page. The saturated gauge counts no such page. The
+  blocker runbook reads what follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
 
 ## A record that does not decode
 
