@@ -15,7 +15,7 @@ use super::super::super::bringup::{ReleaseReport, ReleaseStage};
 use super::super::super::bringup_tests;
 use super::super::config::{Config, ConfigError, PrincipalKey};
 use super::super::handle::{Completion, Handle, PeerRow, Shell, Taken, Ticket};
-use super::super::lock::SIMULATED_US;
+use super::super::lock::{SCRIPTED_US, SIMULATED_US};
 use super::super::runtime::{
     Failure, OnLoan, Parts, Polling, Runtime, Stage, StartError, serve, spawn,
 };
@@ -42,10 +42,15 @@ fn pair_config() -> Config {
 }
 
 /// Runs the runtime's body on this thread over one simulated link for each client of `config`, in simulated time from zero, with no owner launched. `step` runs behind each turn with the owners' side, the handle and the count of the turns finished; behind it the owners' side takes its turn at the runtime's clock, which then moves one round on. The body ends behind the step that answers false. Returns the `ReadResponse` buffers that stood free in the arena's pool behind the first turn, with the driver built and every client's source slots taken.
-fn over_links(
+fn over_links(config: Config, step: impl FnMut(&mut OwnersSide<'_>, &Handle, u64) -> bool) -> u32 {
+    closed_over_links(config, step).0
+}
+
+/// [`over_links`], with the shell its body ran over beside the count of free buffers. The last step closed the shell's admission and nothing has stopped its table, so the table holds each request no turn ended, and a case ends them as its runtime's stop would.
+fn closed_over_links(
     config: Config,
     mut step: impl FnMut(&mut OwnersSide<'_>, &Handle, u64) -> bool,
-) -> u32 {
+) -> (u32, Arc<Shell>) {
     let valid = (config.validate())
         .expect("one slot that lists an owner and its standby, a client and a peer for each");
     SIMULATED_US.set(Some(0));
@@ -106,7 +111,7 @@ fn over_links(
         );
     });
     SIMULATED_US.set(None);
-    free.expect("the body took a turn")
+    (free.expect("the body took a turn"), shell)
 }
 
 /// The count of rows the runtime holds, and what its read wrote into a slice of two: nothing until a turn has finished, and a place past the count stays as it stands here, under a slot no configuration lists and with no session.
@@ -238,6 +243,60 @@ fn a_slot_of_an_owner_and_its_standby_answers_a_put_and_a_get_behind_the_takeove
         };
         true
     });
+}
+
+/// A get that the stop ends carries the reading of the turn that admitted it. The owner stands and its session is up. The case submits a get between two turns, so the first turn behind the submit takes the get from its entry and its engine call admits it, at the reading the fixture moves the timer to behind the step: the rounds finished by then, each of 100 microseconds. Behind the submit the case moves the callers' clock, the lock's other script, 7 microseconds past that reading, so a reading taken anew inside the admitting turn is another number. The step behind that turn finds the get undecided, since the owner has not turned on it, and closes admission. The case then moves the timer one second on and stops the table, as a runtime's stop does behind its polling thread's join: the get reads `Stopped`, and its admission is the admitting turn's reading.
+///
+/// The case rejects a runtime that reads the clock anew for the admission it reports, and a stop that stamps the admissions it carries with its own reading: each passes a case that holds the stamp for presence alone.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_the_stop_ends_carries_the_reading_of_the_turn_that_admitted_it() {
+    /// The microseconds the callers' clock stands past the admitting turn's reading.
+    const MOVED_US: u64 = 7;
+    /// The microseconds from the admitting turn's reading to the timer's reading at the stop.
+    const STOP_US: u64 = 1_000_000;
+    let config = pair_config();
+    let shard = config.slots[0].shard;
+    let mut asked = None;
+    let (_, shell) = closed_over_links(config, |owners, handle, turn| {
+        assert!(turn < ROUNDS, "the owner's session opens");
+        if turn == 1 {
+            owners.launch(0, (shard, 1, 0));
+        }
+        match asked {
+            None if serving(handle, 0) == Some(1) => {
+                let ticket = get(handle, KEY);
+                // The turn behind this step runs at the reading the fixture gives the timer behind it.
+                let admitted_us = turn * ROUND_US;
+                SCRIPTED_US.set(Some(admitted_us + MOVED_US));
+                asked = Some((ticket, admitted_us));
+                true
+            }
+            None => true,
+            Some((ticket, _)) => {
+                assert!(
+                    matches!(handle.take(ticket), Taken::Pending),
+                    "the owner has not turned on the get, so nothing decided it"
+                );
+                false
+            }
+        }
+    });
+    SCRIPTED_US.set(None);
+    let (ticket, admitted_us) = asked.expect("the case submitted its get");
+    SIMULATED_US.set(Some(admitted_us + STOP_US));
+    shell.lock.stop();
+    let stopped = done(shell.handle().take(ticket));
+    SIMULATED_US.set(None);
+    assert_eq!(stopped.outcome(), Outcome::Stopped);
+    assert_eq!(
+        stopped.admitted_us(),
+        Some(admitted_us),
+        "the admission's stamp is the reading of the turn that admitted the get: {stopped:?}"
+    );
 }
 
 /// The rows of a slot of two read each endpoint's own session, and no datagram of a listed endpoint is a stranger's. Behind the first turn the read gives two rows, each under slot 0, with no admission and no session. An owner then stands at endpoint 0 under the slot's shard at generation 1 and a standby at endpoint 1 at generation 2, each from a boot nonce of its own. Behind both READYs each row reads admitted, under no fault, behind one activation, with its own endpoint's boot nonce, the declared shard and its own tenure, and the snapshot counts no stranger, since each datagram came from an endpoint the slot lists. A runtime that holds one row, that shows the first endpoint's session in both, or that files the standby's datagrams under no endpoint, fails here. The arena's pool of 9 `ReadResponse` buffers stands with one buffer free behind the first turn: each of the two clients took 4 of them as its source slots, where a start that gives the first client every buffer leaves none free.
