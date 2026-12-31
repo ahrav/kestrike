@@ -290,10 +290,11 @@ use crate::failover::loss::{
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    AttachmentEvent, CodecError, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, SmallPages, SuccessorRule,
-    VolumeId, VolumeRecord, VolumeState, attachment_key,
+    AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
+    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, SuccessorRule, VolumeId,
+    VolumeRecord, VolumeState, attachment_key,
 };
+use crate::failover::records::{CodecError, SmallPages};
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
 use crate::failover::standbys::{
