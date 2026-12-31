@@ -1863,8 +1863,12 @@ alone, so the `rust-format` entry is the one cover of the Rust sources outside
 them. That check follows no declaration inside a macro's call, so the entry
 is also the one cover of a file that a wrapped declaration loads and of each
 file below it: a green `workspace` shows nothing of such a file's format.
-The peak bound is stated for four test threads, the workflow's
-`RUST_TEST_THREADS`, so a suite run on more threads is no input for
+The peak bound is stated at each count of test threads that a check
+uses: four, the workflow's `RUST_TEST_THREADS`, which holds for each of
+its jobs, the `workspace` job among them, whose lane script names a
+count for the tools crate's `tools` program alone; and eight, on which
+the landing checks outside the workflow run the library's cases. A run
+on more test threads than a check uses is no input for
 it. The gate's suite runs outside the lane's hold, and
 its output shows the `ok` line of each case of `MOUNT_CASE`, which the
 selection entry requires. The gate sets no `KESTRIKE_REQUIRE_BODY`, so a case
