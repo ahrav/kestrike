@@ -3013,6 +3013,10 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
 /// The words [`answered`] fails with where its bound passes with no answer.
 const BOUND_PASSED: &str = "the guard waited for a reader of a FIFO at the expected file's name";
 
+/// The words [`answered`] fails with where the guard's thread ended with no answer.
+const NO_ANSWER: &str =
+    "the guard's thread ended with no answer for a FIFO at the expected file's name";
+
 /// What the guard's thread sent on `wait` within `bound`, for the row of a FIFO at `fifo`. The
 /// row fails at once where that thread ended with no answer: no writer then waits in an open of the
 /// FIFO, so nothing opens it, and an open for reading would wait for a writer that never comes.
@@ -3032,9 +3036,7 @@ fn answered<T>(
 ) -> T {
     match wait.recv_timeout(bound) {
         Ok(answer) => answer,
-        Err(RecvTimeoutError::Disconnected) => {
-            panic!("the guard's thread ended with no answer for a FIFO at the expected file's name")
-        }
+        Err(RecvTimeoutError::Disconnected) => panic!("{NO_ANSWER}"),
         Err(RecvTimeoutError::Timeout) => {
             let reader = OpenOptions::new()
                 .read(true)
@@ -3062,52 +3064,64 @@ fn fifo_of(case: &Case) -> PathBuf {
 
 /// The words that [`answered`] fails with for `wait` and the FIFO `fifo` under `bound`, with
 /// `keep` for the reader it leaves, or `None` where it took an answer. The wait runs on a thread
-/// of its own inside the bound of the cases, so a wait that does not end fails the case there.
+/// of its own, and one that does not end in [`LIMIT`] fails the case there. Such a wait can stand in
+/// an open of the FIFO that waits for a writer, so this then opens both ends of the FIFO, an open that
+/// waits for nobody and ends that one, and gives the thread as long again to end.
 fn unanswered(
     wait: mpsc::Receiver<()>,
     fifo: PathBuf,
     bound: Duration,
     keep: mpsc::Sender<File>,
 ) -> Option<String> {
-    within("the wait for the guard's answer did not end", move || {
+    let named = fifo.clone();
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
         let wait = std::panic::AssertUnwindSafe(|| answered(&wait, &fifo, bound, &keep));
-        let failed = std::panic::catch_unwind(wait).err()?;
-        let said = failed
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| failed.downcast_ref::<&str>().map(|said| (*said).to_owned()));
-        Some(said.unwrap_or_default())
-    })
+        let _ = done.send(std::panic::catch_unwind(wait).err());
+    });
+    let failed = ended.recv_timeout(LIMIT).unwrap_or_else(|_| {
+        let _both = OpenOptions::new().read(true).write(true).open(named);
+        let ended = ended.recv_timeout(LIMIT).is_ok();
+        panic!(
+            "the wait for the guard's answer did not end in {} seconds; behind an open of the FIFO \
+             its thread ended: {ended}",
+            LIMIT.as_secs()
+        )
+    })?;
+    let said = failed
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| failed.downcast_ref::<&str>().map(|said| (*said).to_owned()));
+    Some(said.unwrap_or_default())
 }
 
 /// The FIFO row of the guard's case fails at once where the guard's thread ended with no answer, as
 /// behind a panic in the guard, and opens no FIFO for it. The wait is given a channel whose sender
-/// is gone and a FIFO that no process has open: it fails inside the bound of the cases. A wait
-/// that opens the FIFO for reading there waits for a writer that never comes, and this case then
-/// fails at that bound.
+/// is gone and a FIFO that no process has open: it fails inside the bound of the cases, by the words
+/// of the ended thread, and hands no reader on. A wait that opens the FIFO for reading there waits
+/// for a writer that never comes, and this case then fails at that bound.
 #[test]
 fn the_fifo_row_s_wait_fails_at_once_where_the_guard_s_thread_ended_with_no_answer() {
     let case = Case::new();
     let fifo = fifo_of(&case);
     let (done, wait) = mpsc::channel::<()>();
     drop(done);
-    let (keep, _kept) = mpsc::channel();
-    assert!(
-        unanswered(wait, fifo, LIMIT, keep).is_some(),
-        "the wait took an answer from a thread that sent none"
-    );
+    let (keep, kept) = mpsc::channel();
+    let failed = unanswered(wait, fifo, LIMIT, keep);
+    assert_eq!(failed.as_deref(), Some(NO_ANSWER));
+    assert!(kept.try_recv().is_err(), "the wait opened the FIFO");
 }
 
 /// Where its bound passes, the FIFO row's wait leaves a reader on the FIFO, so a writer that
 /// reaches its open of the FIFO only behind the bound ends that open, as one that waits in it
 /// when the bound passes does. The wait is given a channel whose sender stands and sends nothing,
-/// a FIFO that no process has open and a bound of no time: it fails by the words of the bound
-/// that passed. Only behind its return the case starts the writer, a shell that opens the FIFO
-/// for writing and writes nothing, with no delay between the two: the writer's open is reached
-/// behind the wait's end whatever the host's load. The open ends, by the shell's status 0,
-/// inside the bound of the cases. The case opens no reader of its own, and holds the receiver of
-/// the wait's reader until the writer has ended. A wait that closes its reader at once leaves
-/// that writer in its open: the case then fails at its bound, and kills and reaps the writer.
+/// a FIFO that no process has open, for writing or for reading, and a bound of no time. It fails by
+/// the words of the bound that passed, which a wait that read the thread as ended does not say, and
+/// inside the bound of the cases, where a wait whose own open waits for a writer does not return.
+/// The case takes the reader that the wait handed on. Only behind that it starts the writer, a shell
+/// that opens the FIFO for writing and writes nothing: the writer's open is reached behind the wait's
+/// end whatever the host's load. The open ends, by the shell's status 0, inside the bound of the
+/// cases. The case opens no reader of its own, and holds the wait's until the writer has ended.
 #[test]
 fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound() {
     let case = Case::new();
@@ -3117,6 +3131,7 @@ fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound(
     let failed = unanswered(wait, fifo.clone(), Duration::ZERO, keep);
     drop(live);
     assert_eq!(failed.as_deref(), Some(BOUND_PASSED));
+    let reader = kept.try_recv().expect("the wait hands its reader on");
     let mut writer = Command::new("sh");
     writer.args(["-c", ": > \"$1\"", "sh"]).arg(&fifo);
     let (status, printed, errors) = ran(writer, "the open that waited for a reader did not end");
@@ -3125,25 +3140,7 @@ fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound(
         (Some(0), "", ""),
         "{status:?}"
     );
-    drop(kept);
-}
-
-/// Where its bound passes and no writer has opened the FIFO, the FIFO row's wait still fails
-/// inside the bound of the cases: its open of the FIFO for reading waits for no writer. The wait
-/// is given a channel whose sender stands until the wait has returned and sends nothing, a FIFO
-/// that no process has open, for writing or for reading, and a bound of no time. It fails by the
-/// words of the bound that passed, which a wait that read the thread as ended does not say. A
-/// wait whose open waits for a writer does not return there: the case then fails at the bound of
-/// the cases, and the one thread left in that open ends with the failed test process.
-#[test]
-fn the_fifo_row_s_wait_fails_at_its_bound_where_no_writer_has_opened_the_fifo() {
-    let case = Case::new();
-    let fifo = fifo_of(&case);
-    let (live, wait) = mpsc::channel::<()>();
-    let (keep, _kept) = mpsc::channel();
-    let failed = unanswered(wait, fifo, Duration::ZERO, keep);
-    drop(live);
-    assert_eq!(failed.as_deref(), Some(BOUND_PASSED));
+    drop(reader);
 }
 
 /// The made program of the runner's case. By the path its first argument gives, it records its
