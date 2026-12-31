@@ -481,6 +481,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         return;
     }
     let mut page = Page::read();
+    page.states(
+        "**`measure-host run` destroys all data on each drive that it is given.** It writes over the drives ahead of its \
+         measuring, so name only drives that hold nothing you keep.",
+    );
 
     let (objects, volumes) = page.table();
     assert_eq!(objects, [4096, 20_000, 65_536, EXTENT_PAYLOAD - 64]);
@@ -5108,6 +5112,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(delta),
         grouped(((carried + 5) / 10 * 10) as u64)
     ));
+    let same = new_volume(64 * GIB, 1_530_000, 1_024).expect("the owner plans");
+    assert_eq!(same.delta_blocks, delta);
+    let [(_, by_units), ..] = same.journal;
+    assert!(
+        u128::from(by_units) > carried,
+        "{by_units} by the units alone, {carried} with the walk"
+    );
+    page.states(&format!(
+        "By the start's count, which takes in the walk of the slots, two passes over 1.53 million objects fill {} \
+         blocks at {} a second",
+        grouped(delta),
+        grouped(((carried + 5) / 10 * 10) as u64)
+    ));
+    page.states(
+        "The line `journal` of `kestrike-inspect plan` counts the units of a pass alone, so it gives a higher rate for \
+         the same keys",
+    );
     page.states(
         "On an `io2` volume an owner of 12,000,000 keys was live again later behind a clean stop over 262,147 blocks \
          than over 65,539, and it took more evicting fills a second over the longer region.",

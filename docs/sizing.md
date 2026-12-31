@@ -35,12 +35,16 @@ lists the gates. So this page sizes a zone that no program starts. The page
 states no figure of a run on a device or on a host, and no throughput and no
 latency of a request. Where such a run decided a rule, the text says which
 form was later or whether a bound was met. It says the same of a simulated run, and
-gives a figure of one only where it names the case that gives it. **For the rate of
-your own host, run
-`bash scripts/tool.sh measure-host run`:** it measures raw drives and the cache
-on them in pairs, and `bash scripts/tool.sh measure-host share` judges the
-cache's share of the drives' ceiling. Each prints its text when it is given no
-further word. The time this page gives for a lost host is a
+gives a figure of one only where it names the case that gives it.
+
+**`measure-host run` destroys all data on each drive that it is given.** It writes
+over the drives ahead of its measuring, so name only drives that hold nothing you
+keep. With such drives, `bash scripts/tool.sh measure-host run` gives the rate of
+your own host: it measures raw drives and the cache on them in pairs, and
+`bash scripts/tool.sh measure-host share` judges the cache's share of the drives'
+ceiling. Each prints its text when it is given no further word.
+
+The time this page gives for a lost host is a
 sum of the zone loop's constants
 ([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
 
@@ -1544,7 +1548,7 @@ first is the one that the volume ends on.
 | --- | --- | --- | --- |
 | The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
 | Its operations | The stated operations a second, 64,000 on that volume | One for each hit and at most two for each PUT, more where a large object leaves in up to 8 commands, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
-| The journal's room | The blocks of two passes. By the plan's count two passes over 1.53 million objects fill 16,387 blocks at 3,380 a second, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)). The line `journal` of `kestrike-inspect plan` gives the count for your keys | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
+| The journal's room | The blocks of two passes. By the start's count, which takes in the walk of the slots, two passes over 1.53 million objects fill 16,387 blocks at 3,380 a second, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)). The line `journal` of `kestrike-inspect plan` counts the units of a pass alone, so it gives a higher rate for the same keys | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
 | The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The passage on a slow store, below |
 | The owner's one thread | 108,000 PUTs of 4,096 bytes a second. 2,980 MB of PUTs a second where that thread checks the bodies itself, the most that the plan leaves to it | Each PUT | [Under a stated rate](#under-a-stated-rate) |
 
@@ -1564,9 +1568,9 @@ sent the three larger sizes behind the owner's answer to each, where the product
 client sends their first fragments ahead of it, so the product may stand lower. No
 burst was read. With one host attached, a bare program whose writes the volume
 joins wrote more than the one above; it was not read with two. No volume stated
-between 16,000 and 256,000 operations was read with two hosts. Measure your own
-volume, with the second host attached, by `bash scripts/tool.sh measure-host run`,
-and plan below what it gives.
+between 16,000 and 256,000 operations was read with two hosts. Read your own
+volume while it is full and evicts, with the second host attached, and plan below
+that reading. `measure-host run` evicts nothing, so its rate is none for this load.
 
 **A slow store ends such a volume while its journal has room.** The bound of 2,048
 blocks above the certified end is the same on every volume of 2,048 keys or more. At
@@ -1915,8 +1919,7 @@ waited longer for the drive than the other two. The counts rest on trials of
 one pair of runs each, owners beside the raw drive. Hits of 4,096 bytes with four
 owners were also read in ten pairs. The entry of 2026-12-30 in
 [the decisions](DECISIONS.md) that opens "Small hits of a local NVMe drive take
-four owners" holds the decision. To hold a count to your own drive, run
-`bash scripts/tool.sh measure-host run` over it. A drive of
+four owners" holds the decision. A drive of
 small objects can need more owners for its keys than for its rate:
 [What a region carries](#what-a-region-carries) gives the most objects of one
 `nvme` owner over the region of a new volume.
@@ -2093,8 +2096,9 @@ blocks touched. The 14 touches a page come to 58,720,256 blocks of 64 KiB over a
 stretch of 16 GiB, and a rate of small hits holds for objects read under that
 many blocks a stretch since their laying. State a hit rate of a local drive with
 its blocks touched a stretch since the laying, or say that the count is not known.
-How much of its rate your drive keeps past the count is not known here: read your
-own worn drive with `bash scripts/tool.sh measure-host run` ahead of the plan.
+How much of its rate a drive keeps past the count is not known here. To read it on
+your own drive, use data whose reads since the laying are known, and leave that data
+as it lies: data that is written anew starts its count anew.
 
 An owner starts with the rewrites off, and then its stretches come to the
 count by what is read. Five things to plan by. The second was read on
