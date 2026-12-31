@@ -373,7 +373,7 @@ pending receipt step 2 admits, does not wait for it.
   `Created` it holds one until the loop retires the created volume and opens the next attempt, which it does by
   itself past three settle times of the attempt and `loss_ticks` ticks on which the volume read available
   (`withdraws` in `failover/zone_loop/replace.rs`).
-  Where the shard record names another spare than that volume, the loop withdraws nothing and the unit stays taken: escalate as at `Issued`.
+  Where the shard record names another spare than that volume, the loop withdraws nothing. The receipt then keeps its unit unless the volume's row of the zone listing refuses its layout, which counts as none in flight (`listed_layout`): read that row ahead of naming this shard for another's wait, and escalate as at `Issued`.
   The row stays `ReplacementHeld`: reread the receipt, whatever the three holds of
   `status.json` read. The row's state is the receipt's: `assess` in `failover/zone_loop/plan.rs` returns `ReplacementHeld` for a
   pending receipt that reads `held: true` and reads no hold, and `plan` (same file) calls it on the records of
