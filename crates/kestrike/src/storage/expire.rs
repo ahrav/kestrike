@@ -193,14 +193,22 @@ impl<P: Platform> Storage<P> {
                         true => {
                             let steps = budget.remaining() - looked * SELECT_PER_VISIT;
                             let eviction = PREDICATE_READ + SELECT_MIN + reserve;
-                            hands.walk(tables, live, (steps, lacks, eviction), &mut report)
+                            let restarts = &self.maintain.restart_at_tail;
+                            let from = match restarts.load(Ordering::Relaxed) {
+                                true => tables.queue().tail(),
+                                false => tables.queue().start(),
+                            };
+                            let work = (steps, lacks, eviction);
+                            hands.walk(tables, live, work, from, &mut report)
                         }
                         false => usize::MAX,
                     };
                     let before = report.visited;
                     let left = slots.min(visits - before);
                     let victim = sweep(tables, live, sample, left, &mut report, &mut next);
-                    hands.walked(report.visited - before, victim.is_some());
+                    if ordered {
+                        hands.walked(report.visited - before, victim.is_some());
+                    }
                     (victim, None)
                 }
             };
@@ -421,6 +429,7 @@ impl Hands {
         tables: &mut Tables<'_>,
         live: &Pool,
         (steps, lacks, eviction): (usize, u64, usize),
+        from: u32,
         report: &mut ExpiryReport,
     ) -> usize {
         let lacking = usize::try_from(lacks).unwrap_or(usize::MAX);
@@ -436,7 +445,7 @@ impl Hands {
             return WALK;
         }
         let before = report.visited;
-        let passed = passed_ahead(tables, live, lacking, report).unwrap_or(LOOKS);
+        let passed = passed_ahead(tables, live, (lacking, from), report).unwrap_or(LOOKS);
         let peeked = report.visited - before;
         share(funded.saturating_sub(peeked + passed)).max(WALK)
     }
@@ -521,16 +530,16 @@ fn behind(live: &Pool, victim: &Victim) -> u64 {
     }
 }
 
-/// `passed_ahead` examines up to `PEEK` members starting at the eviction hand, or at the tail when the hand is
-/// `POLICY_NONE`. It counts a member as passed if `takes_at_once` returns false.
+/// `passed_ahead` examines up to `PEEK` members from `from`, the one that the next eviction looks at first, and counts a
+/// member as passed if `takes_at_once` returns false.
 fn passed_ahead(
     tables: &mut Tables<'_>,
     live: &Pool,
-    victims: usize,
+    (victims, from): (usize, u32),
     report: &mut ExpiryReport,
 ) -> Option<usize> {
     let ordered = tables.places() != 0;
-    let mut member = tables.queue().start();
+    let mut member = from;
     let (mut met, mut passed) = (0, 0);
     for _ in 0..PEEK {
         let record = live.records().get(member as usize)?;

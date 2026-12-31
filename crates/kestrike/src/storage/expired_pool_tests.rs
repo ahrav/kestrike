@@ -746,18 +746,62 @@ fn a_walk_that_met_no_victim_in_16_384_slots_reads_16_a_call_until_it_meets_one_
         .for_each(the_walk_gets_short_and_long_again);
 }
 
-fn the_walk_gets_short_and_long_again(join: (u32, bool)) {
-    const LEASED: usize = 4_000;
+/// A full volume whose residents have no deadline, but for resident `ends`, which ends at `ENDS_S`.
+fn full_where_one_ends(join: (u32, bool), ends: usize) -> Storage<TestPlatform> {
     let storage = laid_volume(20_000, RESIDENTS, join, (1, 1));
     storage.platform.ticks(&[Some(SECOND_NS)]);
     for n in 0..RESIDENTS {
-        let deadline = if n == LEASED {
+        let deadline = if n == ends {
             ENDS_S * SECOND_NS
         } else {
             u64::MAX
         };
         lay(&storage, n, 100, deadline);
     }
+    storage
+}
+
+/// The oldest resident ended under its lease, and the next one lives on under another. Each eviction looks at both ahead
+/// of its victim, since a volume that places by address begins it at the oldest resident again.
+#[test]
+fn a_long_walk_leaves_each_eviction_the_looks_that_two_leased_residents_at_the_tail_take() {
+    let storage = full_where_one_ends((IO_UNIT as u32, false), 0);
+    let mut reader = storage.register().unwrap();
+    let mut lease = |n| reader.lookup(&numbered(n), RETRIES, &mut work()).unwrap();
+    let (ended, living) = (lease(0), lease(1));
+    storage.platform.ticks(&[Some(ENDS_S * SECOND_NS)]);
+    let steps = storage.maintain_steps(4);
+    let fill_and_call = |n: usize| {
+        lay(&storage, n, 100, u64::MAX);
+        let call = storage.maintain(&mut WorkBudget::new(steps));
+        let Ok(Maintained::Open(report)) = call else {
+            panic!("an open call: {call:?}");
+        };
+        assert!(
+            report.expiry.visited > 100,
+            "premise: a long walk: {report:?}"
+        );
+        assert_eq!(
+            report.evicted, 1,
+            "fill {n} has its victim in its own call. A walk that looks for it from the member behind the last victim \
+             leaves the eviction one look, which the oldest member takes: {report:?}"
+        );
+    };
+    (RESIDENTS..RESIDENTS + 8).for_each(fill_and_call);
+    drop(living);
+    fill_and_call(RESIDENTS + 8);
+    let oldest = reader.lookup(&numbered(1), RETRIES, &mut work());
+    assert!(
+        matches!(oldest, Err(LookupError::Missing)),
+        "the oldest living resident leaves next once its lease has ended. A walk that takes the eviction's return to \
+         the tail for itself leaves it there"
+    );
+    drop(ended);
+}
+
+fn the_walk_gets_short_and_long_again(join: (u32, bool)) {
+    const LEASED: usize = 4_000;
+    let storage = full_where_one_ends(join, LEASED);
     let mut reader = storage.register().unwrap();
     let lease = reader.lookup(&numbered(LEASED), RETRIES, &mut work());
     assert!(lease.is_ok(), "premise: a lease keeps the one that ends");
