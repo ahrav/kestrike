@@ -128,6 +128,7 @@
         "storage::builder_tests::a_gate_held_cancel_over_a_slot_of_another_incarnation_refunds_and_parks_without_a_mark"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: a cancel ends without handing the slot to the park, which failed storage::builder_tests::a_gate_held_cancel_over_a_slot_of_another_incarnation_refunds_and_parks_without_a_mark at `a slot the hold does not return goes to the park` (0 against 1); a cancel leaves the builder's remaining charge in the escrow, which failed storage::builder_tests::a_gate_held_cancel_over_a_slot_in_another_state_refunds_and_parks_it_for_service at `the hold refunds the charge` (64 against 0). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the slot ledger, free set and arena bytes read under the gate on the empty storage and before the cancel, the escrow's gate-free refund term, and the probe's per-thread event log"
     },
     {
@@ -529,6 +530,7 @@
         "storage::join_tests::a_budget_or_gate_refusal_precedes_the_second_observation_and_poisons_nothing"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 4 wrong forms were planted one at a time: a follower takes a record of another serial for its own, which failed storage::join_tests::a_record_of_an_earlier_issued_serial_is_corrupt_and_poisons_the_gate at `EarlierSerial` (Ok(Pending) against Err(Corrupt)); a Free record reads as pending, which failed storage::join_tests::a_free_record_is_corrupt_and_poisons_the_gate with Ok(Pending) against Err(Corrupt); the follower's own departed record under the grant's terminal reads as pending, which failed storage::join_tests::the_follower_s_own_departed_record_still_granted_is_corrupt_and_poisons_the_gate with Ok(Pending) against Err(Corrupt); a record still malformed under the gate leaves the gate unpoisoned, which failed storage::join_tests::a_free_record_is_corrupt_and_poisons_the_gate at `assertion failed: poisoned`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the serials the fixture's own two grants issued, the words it stores through fill::FREE, fill::occupied and fill::depart, and the gate's poison flag read before the record is restored"
     },
     {
@@ -1339,6 +1341,7 @@
         "storage::cache::coverage::crash_tests::fence_all_on_a_latched_withdrawal_returns_it_with_no_read_or_write_sent"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and one wrong form was planted: fence_all on a latched withdrawal goes on to its reads, which failed storage::cache::coverage::crash_tests::fence_all_on_a_latched_withdrawal_returns_it_with_no_read_or_write_sent at `call 0: a latched withdrawal returns before requests begin` (5 reads against 3). No commit keeps the form: it replaces a branch of a function that takes no test switch for it.",
       "reference": "a store wrapper that counts each read and write before handing it on, read before and after the calls"
     },
     {
@@ -2643,6 +2646,7 @@
         "storage::publish_tests::a_malformed_table_refuses_corrupt_and_poisons_the_gate"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: a spent allowance or a full table poisons the shard gate, which failed storage::publish_tests::a_spent_allowance_refuses_with_the_published_count_and_leaves_the_gate_open at `the refusal at 1 steps kept or poisoned the shard gate`; a malformed bucket releases the shard gate unpoisoned, which failed storage::publish_tests::a_malformed_table_refuses_corrupt_and_poisons_the_gate with Ok(()) against Err(Poisoned) at the next take of the gate. A third form, a restored binding that takes incarnation 1 in the place of its tag's, passes every test of this record, since each tag of their fixture names incarnation 1, so none of them holds that a published binding keeps the incarnation its tag names; storage::volume::warm::suffix_sim_tests::cut_identity::a_third_tenure_s_load_of_the_second_s_checkpoint_and_suffix_holds_what_the_second_held, which the record does not name, fails under it with Err(Poisoned). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "a try-lock of the shard gate after each call, a reader's snapshot of each of the three keys against the slot and incarnation bits of the fixture's tags, the shard report's visible count, and the published counts the test lists per allowance"
     },
     {
@@ -3475,6 +3479,7 @@
         "storage::extent::bitmap_tests::a_first_chunk_at_each_word_boundary_is_summarized_from_its_own_words"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: a chunk's eight-word group is read past the last word of the bitmap, which failed storage::extent::bitmap_tests::a_first_chunk_at_each_word_boundary_is_summarized_from_its_own_words at `node 0 of level 0 of a 448-unit volume after the fill` (max 4 against 0); a short chunk's words are read to the end of the space, which failed storage::extent::bitmap_tests::a_short_first_chunk_is_summarized_from_its_own_words at `node 0 of level 0 of a 400-unit volume after the fill` (max 3 against 0). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "a vector of free flags the test keeps from the extents the allocator returned"
     },
     {
@@ -3679,6 +3684,7 @@
         "storage::join_tests::a_word_still_malformed_under_the_gate_returns_corrupt_and_poisons_it"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: the follower poisons the gate on its reading outside the gate, which failed storage::join_tests::a_word_well_formed_again_under_the_gate_returns_its_observation_and_leaves_the_gate_open at `the word is well formed whenever the gate is free`; a word still malformed under the gate leaves the gate unpoisoned, which failed storage::join_tests::a_word_still_malformed_under_the_gate_returns_corrupt_and_poisons_it at `assertion failed: gate(&storage).is_poisoned()`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the word read before the plant, the allowance's coordination attempts, the shard's failed-try count before and after the call, and a try-lock of the gate after it"
     },
     {
@@ -3848,6 +3854,7 @@
         "storage::reserve_tests::the_same_reservation_at_live_with_no_withdrawal_claims_a_slot"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and one wrong form was planted: the reservation ignores the result of its readiness check under the pool gate, which failed storage::reserve_tests::a_withdrawal_between_the_open_read_and_the_gate_try_refuses_the_reservation_and_writes_nothing at `the readiness read that follows the withdrawal refuses` (None against Some(Closed)). No commit keeps the form: it replaces a branch of a function that takes no test switch for it.",
       "reference": "the pool report's ledger, every slot's state and incarnation, the free-slot set's membership and the extent bitmap's free runs read before the call, the hook and the paused storage found consumed after it, the budget's counters, and the probe's count of gate takes since the interposed step"
     },
     {
@@ -4711,6 +4718,7 @@
         "storage::remove_tests::an_unfunded_reroute_releases_the_held_gate_and_the_named_shard_s_hold_removes_the_pair"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a route that names another shard releases the held gate unpoisoned, which failed storage::remove_tests::a_route_naming_another_shard_than_the_held_one_poisons_the_held_gate at `the next acquisition of the held gate finds it poisoned`; an unfunded reroute poisons the held gate, which failed storage::remove_tests::an_unfunded_reroute_releases_the_held_gate_and_the_named_shard_s_hold_removes_the_pair at `released unpoisoned`; a storage without an index poisons the gate it was given, which failed storage::remove_tests::a_storage_without_an_index_releases_the_supplied_gate_and_refuses_no_index at `released unpoisoned`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "both shard reports, the key's snapshot candidates and the object's reference count read before the call, and a try-lock of each shard gate after it"
     },
     {
@@ -4815,6 +4823,7 @@
         "storage::release_tests::a_retired_anchored_flag_without_its_anchor_poisons_service_before_grace"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and one wrong form was planted: service ignores a zero count on an anchored slot and goes on to judge its grace, which failed storage::release_tests::a_retired_anchored_flag_without_its_anchor_poisons_service_before_grace at the unwrap_err of the service call, which returned instead of poisoning the gate. No commit keeps the form: it replaces a branch of a function that takes no test switch for it.",
       "reference": "the slot's state, flags and count read before each pass, the word read after the plant, and a try-lock of the pool gate after the panic"
     },
     {
@@ -4911,6 +4920,7 @@
         "storage::volume::attach::tests::each_allowed_registrant_adds_its_entry_and_pending_room_to_the_charge"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: attach charges one registrant whatever the driver's limit, which failed storage::volume::attach::tests::attach_charges_the_arrays_of_three_registrants at `attach_charge over a driver under a registrant limit of 3 states the total of the charges the test adds up` (417616 against 417744); attach charges no room for the pending pairs, which failed storage::volume::attach::tests::attach_charges_the_arrays_of_forty_registrants at `attach_charge over a driver under a registrant limit of 40 states the total of the charges the test adds up` (418832 against 420112). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the sizes of a registrant entry and of a pending pair with its time, times the test's registrant count, added to the charge read from the same attach over a driver that states no reservation limits and to the table's reservation-slot bytes"
     },
     {
@@ -7972,6 +7982,7 @@
         "storage::recovery::capture_tests::a_later_start_refused_with_allocation_leaves_the_counter_unchanged"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and one wrong form was planted: the start stores its counter ahead of the side list's reservation, which failed storage::recovery::capture_tests::a_first_start_refused_with_allocation_leaves_the_counter_at_zero at `attempt 0: a start refused with Allocation leaves the counter unchanged` (1 against 0). No commit keeps the form: it replaces a branch of a function that takes no test switch for it.",
       "reference": "the counter each capture is built at"
     },
     {
@@ -8516,6 +8527,7 @@
         "storage::recovery::checkpoint::verification::row_codec_round_trips_and_refuses_reserved_bytes"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Kani 0.68.0 under the lane's options verified both harnesses unpatched and refused each of 4 wrong forms planted one at a time: the allocation word keeps 16 bits of the capture, which failed `x.allocation >> 32 == u64::from(a.capture)` in storage::recovery::checkpoint::verification::unit_identity_is_injective; the unit identity drops the session's epoch, which failed there the equality of the two identities and `x.session == a.session`; the row decode leaves bytes 88 to 96 unread, and the row decode admits an extent index equal to its count, which each failed `zero && mark.is_some() && count > 0 && index < count` in storage::recovery::checkpoint::verification::row_codec_round_trips_and_refuses_reserved_bytes. No commit keeps a form: each changes a line of the function that the harness calls, which takes no switch for it.",
       "reference": "the payload layout the storage::recovery::checkpoint module documentation states, restated in the harness as byte offsets; Checkpoint::identity, row and put_row are the codec's own functions; covers reach equal identities, a shared checkpoint with distinct units, an admitted row and a refused row with zero reserved bytes; a hand-run control that truncates the capture to 16 bits in the allocation word fails the identity harness's allocation assertion"
     },
     {
@@ -9251,6 +9263,7 @@
         "soak_tests::an_exhausted_invalidation_budget_takes_no_feed_position"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 4 wrong forms were planted one at a time: an advance below the applied position is stored, which failed storage::volume::coverage_tests::advance_refusals_leave_the_applied_position as the regression left 4 where 5 was applied; an advance to zero is taken, which failed net::owner_tests::the_owner_s_coverage_wrappers_forward_to_the_storage with Ok(Unchanged) against Err(Zero); an advance is taken after the storage closed, which failed storage::volume::coverage_tests::advance_refusals_leave_the_applied_position with Ok(Advanced) to 6 against Err(Closed) at 5; the soak gives a refused invalidation a feed position, which failed soak_tests::an_exhausted_invalidation_budget_takes_no_feed_position with 21 against 20. A fifth form, an advance that keeps the low 32 bits of its position, passes every test of this record, since none of them advances past 32 bits, so none of them holds that a position is applied whole: under it an advance to 1 << 32 from 5 returns Advanced and leaves 5 applied. The other cases of storage_unit and net_unit pass it too. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the storage API over the simulated device, and the soak's stand-in feed, which assigns a position only to an invalidation that returned Ok"
     },
     {
@@ -12942,7 +12955,16 @@
         "net::owner_tests::window_caps_start_at_n_minus_one_and_n_and_refuse_n_plus_one",
         "net::memory_tests::request_slots_admit_n_minus_one_and_n_and_refuse_n_plus_one"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::boundary_tests::unit_boundaries_place_cross_and_fill_to_the_final_unit_exactly",
+          "violation": "control {rule:?} passed"
+        },
+        {
+          "test": "storage::boundary_tests::record_layouts_match_the_header_arithmetic_at_every_named_boundary",
+          "violation": "control {control:?} passed"
+        }
+      ],
       "reference": "a best-fit free-run model with the clean reserve and the header rule 108 + 4 * (ceil(payload / chunk_len) + 1) bytes in whole 4,096-byte units"
     },
     {
@@ -13824,6 +13846,7 @@
         "storage::attempt_tests::a_key_with_no_attempt_takes_the_first_free_record"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: the scan ends at the first Free record, which failed storage::attempt_tests::a_keys_attempt_in_the_run_of_four_behind_the_first_free_record_refuses_in_progress at `a live attempt at record 1 behind the Free record 0` (None against Some(InProgress)); a run of four is skipped when its first record is Free, which failed storage::attempt_tests::a_keys_attempt_alone_in_the_run_of_four_behind_the_first_free_record_refuses_in_progress at `a live attempt alone at record 2 behind the Free record 0` (None against Some(InProgress)). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the record states the fixture expects per position from its own grants, aborts and service passes, and the table read before each refused call"
     },
     {
@@ -13912,6 +13935,7 @@
         "storage::extent::bitmap_tests::a_reservation_no_indexed_run_fits_takes_the_boundary_run_at_its_first_unit"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: first fit on a wide level drops the free run that ends the child before, which failed storage::extent::bitmap_tests::a_run_across_a_wide_child_boundary_fits_at_its_first_unit at `first fit names the first unit of the lowest run of n free units` (None against Some(16777214)); first fit on a wide level names a child's first unit for a run that starts in the child before, which failed storage::extent::bitmap_tests::inside_child_and_later_child_fits_agree_with_the_free_unit_model at `first fit names the first unit of the lowest run of n free units` (16777216 against 16777215). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the list of maximal free runs each volume is restored from, searched in address order; for the level count, the module documentation's geometry of 512 units a chunk and eight children a node over 2^15 + 1 chunks"
     },
     {
@@ -17826,6 +17850,7 @@
         "net::auth_tests::sixteen_full_fragments_tag_in_four_groups_of_four_chains"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed in the instrumented build with every form off, and 7 wrong forms were planted one at a time: the chains of one group store each other's states, which failed net::sha_lanes_tests::the_sha2_kernels_run_every_chain_count_and_match_the_reference at `2 chains, 0 blocks at offset 0`; the lane fold drops the register it is given, which failed net::frame_tests::the_lane_fold_encodes_and_parses_every_golden_header_as_the_bitwise_crc at `detected: hello: HeaderCrc { stored: 164007970, computed: 441138003 }`; the CRC-instruction loop skips the last byte, which failed storage::record::crc32c_tests::the_crc_instruction_kernel_runs_and_matches_the_table at `crc instruction` (1619493018 against 3808858755); the reduction of a carry-less product starts from a register of one, which failed storage::record::crc32c_tests::the_pmull_fold_runs_and_matches_the_table at `pmull start 0 len 240` (2712277015 against 3902172464); the POLYVAL reduction multiplies the high sum where it takes the low one, which failed net::data_hash_tests::the_pmull_engine_runs_and_matches_the_reference at `length 1 split 0 wide true`; the joined kernel joins its two CRC chains in the wrong order, which failed net::data_hash_tests::the_joined_kernel_runs_and_matches_the_references at `length 1024 cuts [] wide true crc detected` (1229714268 against 1621446874); the copying loop stores each step eight bytes late, which failed net::data_hash_tests::the_copying_loop_runs_and_matches_the_references at `length 1024 alignment 0: the target`. The first form also fails net::auth_tests::sixteen_full_fragments_tag_in_four_groups_of_four_chains, so each of the record's 8 tests has a form that fails it. No commit keeps a form: each replaces a step of a kernel that takes no test switch for it.",
       "reference": "SHA-256 compression by the sha2 crate and the FIPS 180-4 digests of \"abc\" and the 448-bit message, HMAC-SHA256 built by hand from SHA-256 (RFC 2104), frames assembled byte by byte with a bitwise crc32c, the slicing-by-8 table crc with the check value, the polyval crate's POLYVAL of the joined, zero-padded body, and a bitwise crc32c of the body"
     },
     {
@@ -17845,6 +17870,7 @@
         "index::lanes::tests::only_a_full_group_runs_the_vector_pass"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls, and no native x86-64 run: Miri of nightly-2026-07-27 on Linux aarch64 interpreted the x86-64 build of a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f with the kernels' target features enabled and the AVX-512 ternary-logic instruction, which it does not interpret, written out by its truth table. There, in the instrumented build with every form off, the frame case and the four tag cases passed, and the two storage::record::crc32c_tests cases were ended after 11 minutes with no failure and no result. Of 4 wrong forms planted one at a time, the chain join drops the register it is given, which failed net::frame_tests::the_chain_join_encodes_and_parses_every_golden_header_as_the_bitwise_crc at `detected: hello`; the reduction of a carry-less product starts from a register of one, which failed storage::record::crc32c_tests::the_narrow_x86_kernels_run_and_match_the_table at `narrow start 0 len 384`; the AVX-512 fold drops the register it is given, which failed storage::record::crc32c_tests::the_wide_x86_fold_runs_and_matches_the_table at `wide start 0 len 256`; the sixteen-lane pass finishes each pair of lanes from the other's state, which failed the cases of nine, fifteen, sixteen and seventeen inputs at `{count} inputs, split false`. index::lanes::tests::only_a_full_group_runs_the_vector_pass keeps its vector pass off under Miri, so no form of that pass was run and nothing here speaks for it. No commit keeps a form: each replaces a step of a kernel that takes no test switch for it.",
       "reference": "frames assembled byte by byte with a bitwise crc32c, the slicing-by-8 table crc and the check value, HMAC-SHA256 built by hand from SHA-256 (RFC 2104), and the scalar SipHash-1-3 pass of each key"
     },
     {
@@ -18233,6 +18259,7 @@
         "storage::volume::read::verification::handoff_units_98304_131072"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Kani 0.68.0 under the lane's options verified all 24 bands unpatched and refused each of 2 wrong forms, planted one at a time, in every band: the place of a chunk in its command's buffer ignores the command's offset, which failed `bytes.start <= bytes.end && bytes.end <= command.len as usize`; a handoff starts at the record's first chunk instead of the command's, which failed the subtraction of that offset in Command::in_buffer, `attempt to subtract with overflow`. No commit keeps a form: each changes a line of the function that the harness calls, which takes no switch for it.",
       "reference": "the layout's chunks(first, upto) range and the command's offset and len, from which the harness computes the bytes Command::handed_off must name; storage::volume::read's documentation of Command::plan, Command::following and hand_off"
     },
     {
@@ -18913,6 +18940,7 @@
         "storage::tables_tests::a_locator_tag_outside_both_forms_poisons_the_return_that_decodes_it"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a completion ignores the ledger's refusal of its reserved bytes, which failed storage::tables_tests::a_reserved_term_below_a_filling_slots_payload_poisons_its_publication at the unwrap_err of the publication, which returned instead of poisoning the gate; a removal ignores the ledger's refusal of its resident bytes, which failed storage::tables_tests::a_resident_term_below_a_resident_slots_payload_poisons_its_retirement at the unwrap_err of the retirement, which returned instead of poisoning the gate; a locator of neither form reads as a direct extent, which failed storage::tables_tests::a_locator_tag_outside_both_forms_poisons_the_return_that_decodes_it at `a slot's extent or its ledger phase does not match its record`, where the test expects `a slot's locator names neither an extent nor a sequence`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the ledger's reserved and resident terms computed from the 24 payload bytes of each fixture reservation, Held::decode of the planted locator, and a try-lock of the pool gate after the panic"
     },
     {
@@ -18962,6 +18990,7 @@
         "storage::readiness_tests::no_readiness_state_admits_a_fill_under_pre_boundary_or_closed_authority"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: an authority of PreBoundary or Closed reads as none, which failed storage::readiness_tests::a_live_word_under_pre_boundary_or_closed_authority_refuses_closed at `PreBoundary (rows 0)` (None against Some(Closed)); a word under PreBoundary or Closed refuses Bootstrapping in every state, which failed storage::readiness_tests::no_readiness_state_admits_a_fill_under_pre_boundary_or_closed_authority at `PreBoundary (rows 1)` (Bootstrapping against Closed for the Live word). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the refusal per readiness state the test lists for each of the two authorities, and the same word's admission under Serving and with no authority published"
     },
     {
@@ -19251,6 +19280,7 @@
         "scaled::every_larger_geometry_passes_on_one_engine_each"
       ],
       "controls": [],
+      "no_control": "admission reads a control's violation from a test fn of the record's own lane, and this lane's tests are worker cases whose text it does not resolve; storage::churn_tests::scaled::a_short_run_fails_by_its_first_member is a control of the workspace lane's short run and no evidence for this lane. Disposable source patches show the cases' own failing forms: on Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f both cases passed unpatched, and both failed under each of 2 wrong forms planted one at a time: a claim spends the clean reserve, which ended both at seed 0, action 31, the seeds at `assertion failed: free >= needed` and the geometries at `a claim spent the clean reserve`; a claim whose extent is refused keeps its slot out of the free set, which ended both at seed 0 in the recovery behind action 409600, at `recovery publication: the first demand published nothing`.",
       "reference": "the scaled run constants and the ordinary corpus's per-seed and aggregate bounds; the short-run control is storage::churn_tests::scaled::a_short_run_fails_by_its_first_member"
     },
     {
@@ -20753,6 +20783,7 @@
         "storage::record::layout::verification::windows_units_2_4"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Kani 0.68.0 under the lane's options verified all 7 harnesses unpatched. Of 4 wrong forms planted one at a time, the window count rounds down, and the window count takes one window more at an exact multiple, which failed `windows * c >= bytes` and `windows == 0 || (windows - 1) * c < bytes` in both windows harnesses; the local chunk count leaves out the header, and the local layout states a header four bytes short, which failed `u64::from(layout.chunk_count()) == count` and `layout.header_bytes() as u64 == header` in all 5 local_layout harnesses. No commit keeps a form: each changes a line of the function that the harness calls, which takes no switch for it.",
       "reference": "the division inequalities stated in the harnesses, which share no code with windows or local_layout; current layout constants (108 fixed header bytes, 4-byte entries, 4096-byte units); durable property ordering-and-custody-evidence P-N-146, P-N-147"
     },
     {
@@ -21378,6 +21409,7 @@
         "storage::lease::tests::final_drop_on_another_thread_releases_right_then_credit_then_root"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Miri of nightly-2026-07-27 at seed 0 under the lane's flags passed the record's test in the instrumented build with every form off and failed it under each of 3 wrong forms planted one at a time: the drop returns the credit ahead of the right, which failed the paused drop's `report(shared).reserved` with 0 against 1; the drop gives up the right behind the credit, which failed `refs(shared, slot)` there with 2 against 1; the drop returns no credit, which failed `report(&storage).reserved` behind the drop with 1 against 0. The first two then ended in a deadlock that Miri reports. That build, also with every form off, lacks the drop's debug assertion that the slot counts a right. No commit keeps a form: each changes a step of a function that takes no switch for it, and the lane's own controls are cases of undefined behavior that Miri names.",
       "reference": "the paused drop's slot and credit counts"
     },
     {
@@ -21408,6 +21440,7 @@
         "storage::lookup_tests::a_held_lease_outlives_its_interval_and_reclamation_waits_for_it"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Miri of nightly-2026-07-27 at seed 0 under the lane's flags passed both tests in the instrumented build with every form off and failed them under each of 3 wrong forms planted one at a time: a lease's drop leaves its right on the slot, which failed storage::lookup_tests::a_lease_and_a_registration_outlive_the_facade with (2, 0) rights and credits against (1, 0) and storage::lookup_tests::a_held_lease_outlives_its_interval_and_reclamation_waits_for_it with 1 right against 0; a lease's drop returns no credit, which failed the first with (1, 1) against (1, 0); service returns a retired slot whatever rights its word counts, which failed the second under the held lease at `an extent returned while a right or the anchor is outstanding, or with a malformed word`. That build, also with every form off, lacks the drop's debug assertion that the slot counts a right. No commit keeps a form: each changes a step of a function that takes no switch for it, and the lane's own controls are cases of undefined behavior that Miri names.",
       "reference": "the slot word's count and the service result"
     },
     {
@@ -21437,6 +21470,7 @@
         "storage::publication_tests::every_unwind_cut_leaves_a_known_owner_or_fixed_custody"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Miri of nightly-2026-07-27 at seed 0 under the lane's flags passed the record's test in the instrumented build with every form off and failed it under each of 4 wrong forms planted one at a time: an unwind behind the settlement returns neither the right nor the credit of the lease, which failed the candidate's count at `SettledPreRelease refused=false` with 2 against 1; an unwind between the even store and the settlement leaves the shard open, which failed the sequence at `AfterEvenPreSettle refused=false` with 4 against the terminal value; the custody record skips the phase of the mapping stores, which failed the custody row at `MidStores refused=false` with phase 2 against 3; a hold that a panic ends leaves its gate open, which failed the gate at `HeldPreCustody refused=false` with None against Some(Poisoned). That build, also with every form off, lacks a lease drop's debug assertion that the slot counts a right. No commit keeps a form: each changes a step of a function that takes no switch for it, and the lane's own controls are cases of undefined behavior that Miri names.",
       "reference": "the cut table's custody rows"
     },
     {
@@ -21604,6 +21638,7 @@
         "storage::attempt_tests::every_keyed_operation_refuses_and_changes_nothing_when_no_shard_is_enabled"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: a route debits its hash charge ahead of the enabled-shard check, which failed storage::attempt_tests::every_keyed_operation_refuses_and_changes_nothing_when_no_shard_is_enabled with hashes: 1 against hashes: 0; a reroute debits its hash charge ahead of the enabled-shard check, which failed storage::attempt_tests::every_keyed_operation_refuses_and_changes_nothing_when_no_shard_is_enabled with 1 against 0. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the pool, lease, era and shard reports, the key's route and the cutoff read before the first call, the registration's report, and each budget's counters against WorkCounters::default"
     },
     {
@@ -21686,6 +21721,7 @@
         "net::attribution_tests::a_clock_outage_during_expiry_shows_in_the_owner_report_and_expiry_resumes_when_the_clock_returns"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a poisoned pool gate sets more_work as a busy one does, which failed storage::maintain_tests::a_poisoned_pool_gate_does_not_hold_more_work_forever at `more_work never cleared`; the refusals of a poisoned shard set more_work without end, which failed storage::maintain_tests::a_poisoned_shard_gate_does_not_hold_more_work_forever at `more_work never cleared`; a missing clock sample leaves clock_unavailable clear, which failed net::attribution_tests::a_clock_outage_during_expiry_shows_in_the_owner_report_and_expiry_resumes_when_the_clock_returns at `a call met the outage beside the expired resident`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the maintenance module contract's clean-coverage meaning of more_work; adm-e-10 (a) refined under D6 option A to every stage done unless contended or clock_unavailable names the skip, since a poisoned pool gate leaves Reclaim and Headroom undone in a clean report"
     },
     {
@@ -21804,6 +21840,7 @@
         "storage::volume::authority_tests::a_serving_volume_submits_no_report_while_one_is_pending"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and one wrong form was planted: a Report is due while an earlier one is pending, which failed storage::volume::authority_tests::a_serving_volume_submits_no_report_while_one_is_pending at `one Report at a time`. No commit keeps the form: it replaces a branch of a function that takes no test switch for it.",
       "reference": "the reserving driver's log of reservation commands, and the pending Report read before the polls"
     },
     {
@@ -24316,6 +24353,7 @@
         "storage::policy_tests::a_member_carrying_the_evicted_bit_refuses_its_detach_and_changes_nothing"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a second eviction mark is taken, which failed storage::policy_tests::a_second_eviction_mark_panics_and_changes_nothing at `the queue accepted the call it must refuse` for `evicted twice`; a slot with a stale prev link is linked, which failed storage::policy_tests::a_link_of_a_slot_with_stale_state_panics_and_changes_nothing at `the queue accepted the call it must refuse` for `a resident slot linked twice or linked with stale state`; a linked slot with a second policy bit passes as a member, which failed storage::policy_tests::a_member_with_a_second_policy_bit_panics_and_changes_nothing at `the queue accepted the call it must refuse` for `a member with a second policy bit`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the domain, the next table and each slot's word and prev link copied before the call, and the panic's message"
     },
     {
@@ -25970,6 +26008,7 @@
         "storage::readiness_tests::every_production_readiness_word_writer_is_named"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 5 wrong forms were planted one at a time: a withheld attempt begins its replay and reaches Live, which failed storage::readiness_tests::every_cell_of_the_table_holds at `Withheld on BeginReplay { matches: true, rows: 0 }` (Ok(Live) against Err(Ended(Withheld))); a Replaying word admits fills, which failed storage::readiness_tests::a_direct_reservation_refuses_bootstrapping_below_live_and_closed_once_ended at `Replaying` (None against Some(Bootstrapping)); a builder's placement ignores the result of its readiness check under the pool gate, which failed storage::builder_tests::a_placement_refuses_closed_after_withdrawal_and_bootstrapping_below_live_placing_nothing with None against Some(Reserve(Closed)); a direct reservation ignores the result of its readiness check under the pool gate, which failed storage::readiness_tests::withdraw_waits_for_an_open_gate_hold at `a reservation after the withdrawal's return refuses` (None against Some(Closed)); a tick that unwinds leaves the attempt's readiness as it was, which failed storage::volume::readiness_tests::a_tick_that_unwinds_on_a_live_volume_withdraws_the_attempt with Live against Withheld. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the closed table listed cell by cell in the test, and RESET attaches over the simulated device"
     },
     {
@@ -26318,6 +26357,7 @@
         "storage::word::tests::a_reserved_bit_fails_every_transition"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: the return of an extent leaves the record generation, which failed storage::volume::generation_tests::the_return_clears_the_column_and_leaves_another_slot_s with 4294967300 against 0; the restored install stores the current writer's session, which failed storage::volume::generation_tests::two_retained_sessions_read_exact_bytes_under_a_third with 4294967302 against 4294967298; the restored install takes a session that the read predicate refuses, which failed storage::volume::generation_tests::admission_uses_read_predicate at `case 0` (Ok(()) against Err(Session)). A return that clears the version of every slot fails the_return_clears_the_column_and_leaves_another_slot_s at the read of the other slot's record, which expects version 0 and finds 71. Of the stored plants under verification/plants, i5-record-generation, which takes the generation out of the read predicate, fails admission_uses_read_predicate at `case 1` and a_restored_slot_holds_one_anchor_and_its_historical_facts, and i6-later-tenure-epoch, which asks for an equal epoch, fails both of these and two_retained_sessions_read_exact_bytes_under_a_third. This record's lane runs neither plant. No commit keeps the other four forms: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the simulated device with records placed at a slot's extent under chosen sessions, the restored install over plain tables under generated sessions against the stated bounds, and the slot record's size beside the side arrays' columns"
     },
     {
@@ -27154,6 +27194,7 @@
         "storage::clean_reserve_tests::projected_retirement_funds_no_claim_and_a_return_funds_one"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: a claim spends the clean reserve, which failed storage::clean_reserve_tests::projected_retirement_funds_no_claim_and_a_return_funds_one with None against Some(CleanReserve); an exhausted slot leaves the free set without its quarantine, which failed storage::reserve::tests::exhausted_incarnation_quarantines_the_slot_and_stale_identities_are_rejected with Free against Quarantined. A third form, a claim whose extent is refused and whose slot stays out of the free set, passes every test of this record, so none of them holds that a refused claim gives its slot back; storage::reserve::tests::keyless_claims_follow_the_cursor_and_a_refusal_keeps_it, which the record does not name, fails under it. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "snapshots of the tables and ledger taken before each refused call"
     },
     {
@@ -28346,6 +28387,7 @@
         "storage::volume::coverage_tests::a_parked_retirement_keeps_its_registration_until_service_converts_its_park"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: the end of a registration leaves its count, which failed storage::volume::coverage_tests::a_parked_retirement_keeps_its_registration_until_service_converts_its_park at `the conversion ended the registration` ((1, 0) against (0, 0)); a count at its limit leaves admission open, which failed storage::volume::coverage_tests::the_epoch_word_counts_each_registration_until_its_release at `assertion failed: exhausted(&full)`. A third form, a retirement that takes the free pool gate at once and leaves its registration counted, passes every test of this record, since they read the count behind a park alone, so none of them holds the end of an immediate retirement's registration: under it an invalidation with the gate free leaves the slot Retired and the counts at (1, 0). The other cases of storage_unit pass it too. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the production epoch-word operations over a plain word and the simulated device"
     },
     {
@@ -28448,6 +28490,7 @@
         "durable::position"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Verus 0.2026.10.04.426d8b0 with Z3 4.16.0 verified the durable module unpatched, 10 verified and 0 errors, and refused each of 5 wrong bodies planted one at a time: reusable returns a slot of one right, which failed `admitted ==> refs == 0`; reusable takes a position whose LSN equals the bound, and reusable drops its test of UNSTAGED, which each failed `admitted && !closed && position != NO_RECORD ==> position != UNSTAGED && (position >> LSN_SHIFT) < prefix`; position shifts the LSN by 15 bits, and position drops the index, for each of which Verus could no longer prove `packed < RESERVED` and `packed >> LSN_SHIFT == lsn`. A failed proof names no counterexample: both bodies keep the bound, and the one that drops the index keeps the LSN as well and is wrong in the low 16 bits alone, as at LSN 1 and index 1. These runs read the one module on aarch64; the lane runs the x86-64 build of the same release over the whole crate. No commit keeps a body: the lane's crate must verify whole, so a body that Verus refuses would fail the lane.",
       "reference": "the contracts of reusable and position in crates/kestrike/src/storage/recovery/durable.rs; the contracts hold for any bound, and the call in Walk::visit before both return paths stays with the workspace reuse tests, of which storage::volume::removed_slot_tests::a_slot_removed_under_an_open_suffix_returns_only_behind_a_certified_end_past_its_block holds the certified end"
     },
     {
@@ -28782,6 +28825,7 @@
         "storage::extent::allocator_tests::a_search_past_the_work_limit_refuses_and_changes_nothing"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: a run-end search counts one visit for a whole group of words, which failed storage::extent::allocator_tests::run_end_searches_count_the_visits_of_a_word_and_sibling_scan at `step 0: after 111158` (17 visits against 23); first fit drops a run that crosses a word boundary, which failed storage::extent::allocator_tests::an_index_miss_takes_the_lowest_fit_across_a_word_boundary_and_indexes_its_remainder at `fits: NoFit { units: 30 }`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the free-unit model and the word-then-sibling scan written in allocator_tests"
     },
     {
@@ -28797,6 +28841,7 @@
         "storage::builder_tests::a_waiting_retry_refuses_without_the_gate_until_a_return_joins_a_run"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a no-run refusal leaves the waiting flag clear, which failed storage::builder_tests::a_refused_placement_preserves_placement_and_sets_the_waiting_flag with a waiting flag of false against true; a placement that makes progress leaves the waiting flag set, which failed storage::builder_tests::a_waiting_retry_refuses_without_the_gate_until_a_return_joins_a_run at `progress clears the waiting flag`; a cancel leaves the builder's remaining charge in the escrow, which failed storage::builder_tests::a_waiting_builder_refunds_once_on_every_exit at `Cancel` (64 against 0). A fourth form, a refusal on the root summary that stores no run bound, passes every test of this record, so none of them holds that bound; storage::builder_tests::a_waiting_retry_places_when_the_longest_run_equals_the_waited_extent, which the record does not name, fails under it at `the refusal under the gate lowers the bound to the longest run`. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the builder's waiting flag, read beside the promise and physical censuses and the escrow"
     },
     {
@@ -29520,6 +29565,7 @@
         "storage::recovery::session::verification::session_encoding_injective_and_parity"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Kani 0.68.0 under the lane's options verified the harness unpatched and refused each of 2 wrong forms planted one at a time: an activated epoch of 2n + 1, which failed `u64::from(n1) * 2 + 2 > u64::from(crate::net::ownership::ActivatedEpoch::MAX)`; an encoding that keeps 16 bits of the generation, which failed `same == (g1 == g2 && n1 == n2)`. No commit keeps a form: each changes a line of the function that the harness calls, which takes no switch for it.",
       "reference": "the arithmetic bounds stated in the harness over the private encode, activated and candidate helpers Session::activate and Session::get call; two covers reach equal generations with distinct attempts and a refused attempt"
     },
     {
@@ -31038,6 +31084,7 @@
         "storage::maintain_tests::every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: a removal ends the obligation of every key, which failed soak::monitor_tests::another_keys_eviction_cannot_authorize_missing with no failure against Missing { key: 1, generation: 1 }; a removal ends the obligation of a later incarnation of its key, which failed soak::monitor_tests::old_incarnation_eviction_keeps_republished_generation_obligated at `assertion failed: soak.published[0].unwrap().resident`; a removal ends no obligation, which failed soak::monitor_tests::matching_removal_and_own_invalidation_authorize_missing with Missing { key: 0, generation: 0 } against no failure. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "actual Soak::poll maintenance consumption, independent victim and survivor index lookups, exact report identities and same-slot stale-incarnation controls"
     },
     {
@@ -31754,8 +31801,13 @@
         "failover::zone_loop::tests::survey::a_lost_owner_during_reenrollment_needs_fresh_and_attaches_the_slot_host",
         "failover::zone_loop::tests::survey::a_live_unenrolled_attach_at_a_full_pair_set_reads_closed"
       ],
-      "controls": [],
-      "reference": "storage/store/client.rs Client::designate, failover/reconcile.rs Reconciler::designate behind StandbyGate, failover/standbys.rs need, Census, Population::admit, Census::released and Slot::held, storage/store Key::Standbys; the tenure model's nameStandby admits any host other than the owner whose newest attach is live and enrolled, which keeps the re-designation of a live attach (D16) and matches Reconciler::designate's candidate enrollment check, the model's live entry standing for an attach event with no detach event in the format-2 record; it is a superset of Reconciler::designate, which also checks STANDBY-TENURE's E > 0 and serving's volume state, owner enrollment and page-0 fence, and the owner-enrollment check differs once the reclaim schedule ends the owner's entry (witnessOwnerEntryEnded, designationRacesEndAfterCas); these model cases credit nothing in this record; the parent amendment names the reconciler role as a function outside the cache hosts and states no instance count, and reconcile.rs treats several reconcilers as possible (Flip::Past), so the cap is a compare-and-swap on one census record per AZ; the census has no watermark entry, so a store that returned an earlier census could admit designations past the cap, which bounds load and decides no ownership; an entry whose reconciler stopped before its designation stays counted until the shard's tenure moves; the caller supplies each shard's AZ, since the shard record names none; the 10-minute replacement target is a qualification measurement; Client::designate is pub(crate); SLOT-RECLAMATION (stated in the failover/standbys.rs module doc): an attach ends in recorded steps, so a volume outlives any number of replacements while it holds at most MAX_ATTACHED live attaches and MAX_EVENTS entries: Reconciler::end_attach ends the attach of a host the shard record names neither owner nor standby, the owner drops the ended pair after a Report without its key, and Reconciler::release_attach marks the entry gone after two settled listings without its instance; while MAX_ATTACHED attaches are live, or the record holds MAX_EVENTS entries with no removable gone entry, record_standby refuses every new attach, and a Standby need and a Fresh need are each met only by a live, enrolled, attached host other than the owner, designated again under its attachment key (KEY-REUSE-EXPOSURE); the Outcome's recovery after both attached hosts fail therefore holds while the volume admits a new attach or a third attached host is live; recorded pairs stay within the pair cap, and successors that each enroll and end with no owner past its fencing boundary fill it, after which the next attach refuses Closed; SUPERSEDED-TENURE-PREEMPT bounds the takeover chain's depth by E alone (ATTEMPTS_MAX); until its end, an attach whose request failed for good stays live with no enrolled pair and is admitted through its entry's instance, or through peers for a format-2 entry; the held-successor recovery rests on the caller obligation that a host whose restart holds sends healthy false, and no heartbeat producer is wired; DESIGNATION-STAGING: Reconciler::reserve, Reconciler::release and Reconciler::designate need a StandbyGate whose constructors compile under cfg(test) and under the lab cfg alone; their library caller is ZoneLoop::actuate (failover/zone_loop/actuate.rs), which takes the same gate, and no binary calls it (the reconciler service calls ZoneLoop::tick); the fresh-host path after a successor stopped before its preempt is failover::takeover::tests::a_fresh_host_recovers_the_volume_after_a_successor_stops_before_its_preempt under standby-takeover-cas-mints-one-tenure; a fresh host's takeover with nobody holding refuses Holder(Unresolved) and stays open"
+      "controls": [
+        {
+          "test": "failover::reconcile_tests::standbys_replay::negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_replay",
+          "violation": "write at 4: the census of zone 1 holds shard 9"
+        }
+      ],
+      "reference": "storage/store/client.rs Client::designate, failover/reconcile.rs Reconciler::designate behind StandbyGate, failover/standbys.rs need, Census, Population::admit, Census::released and Slot::held, storage/store Key::Standbys; the tenure model's nameStandby admits any host other than the owner whose newest attach is live and enrolled, which keeps the re-designation of a live attach (D16) and matches Reconciler::designate's candidate enrollment check, the model's live entry standing for an attach event with no detach event in the format-2 record; it is a superset of Reconciler::designate, which also checks STANDBY-TENURE's E > 0 and serving's volume state, owner enrollment and page-0 fence, and the owner-enrollment check differs once the reclaim schedule ends the owner's entry (witnessOwnerEntryEnded, designationRacesEndAfterCas); these model cases credit nothing in this record; the parent amendment names the reconciler role as a function outside the cache hosts and states no instance count, and reconcile.rs treats several reconcilers as possible (Flip::Past), so the cap is a compare-and-swap on one census record per AZ; the census has no watermark entry, so a store that returned an earlier census could admit designations past the cap, which bounds load and decides no ownership; an entry whose reconciler stopped before its designation stays counted until the shard's tenure moves; the caller supplies each shard's AZ, since the shard record names none; the 10-minute replacement target is a qualification measurement; Client::designate is pub(crate); SLOT-RECLAMATION (stated in the failover/standbys.rs module doc): an attach ends in recorded steps, so a volume outlives any number of replacements while it holds at most MAX_ATTACHED live attaches and MAX_EVENTS entries: Reconciler::end_attach ends the attach of a host the shard record names neither owner nor standby, the owner drops the ended pair after a Report without its key, and Reconciler::release_attach marks the entry gone after two settled listings without its instance; while MAX_ATTACHED attaches are live, or the record holds MAX_EVENTS entries with no removable gone entry, record_standby refuses every new attach, and a Standby need and a Fresh need are each met only by a live, enrolled, attached host other than the owner, designated again under its attachment key (KEY-REUSE-EXPOSURE); the Outcome's recovery after both attached hosts fail therefore holds while the volume admits a new attach or a third attached host is live; recorded pairs stay within the pair cap, and successors that each enroll and end with no owner past its fencing boundary fill it, after which the next attach refuses Closed; SUPERSEDED-TENURE-PREEMPT bounds the takeover chain's depth by E alone (ATTEMPTS_MAX); until its end, an attach whose request failed for good stays live with no enrolled pair and is admitted through its entry's instance, or through peers for a format-2 entry; the held-successor recovery rests on the caller obligation that a host whose restart holds sends healthy false, and no heartbeat producer is wired; DESIGNATION-STAGING: Reconciler::reserve, Reconciler::release and Reconciler::designate need a StandbyGate whose constructors compile under cfg(test) and under the lab cfg alone; their library caller is ZoneLoop::actuate (failover/zone_loop/actuate.rs), which takes the same gate, and no binary calls it (the reconciler service calls ZoneLoop::tick); the fresh-host path after a successor stopped before its preempt is failover::takeover::tests::a_fresh_host_recovers_the_volume_after_a_successor_stops_before_its_preempt under standby-takeover-cas-mints-one-tenure; a fresh host's takeover with nobody holding refuses Holder(Unresolved) and stays open; the control is a census write that lists a shard holding no slot, which the replay refuses; no control designates an unattached or unenrolled host, moves a slot from a live incumbent or writes over another tenure"
     },
     {
       "id": "standby-holds-a-declared-nomination-behind-a-gap-of-its-own-syncs",
@@ -32775,6 +32827,7 @@
         "storage::store::tally_tests::a_batch_reaches_the_store_as_one_call_and_adopts_nothing_behind_a_withdrawal"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 3 wrong forms were planted one at a time: the alarm keeps the last withdrawal cause, which failed storage::store_tests::a_batched_log_write_that_unwinds_after_a_regression_keeps_the_first_cause with Log against Regression; an outcome of a page counts under the shard class, which failed storage::store::client::tally_saturation_tests::a_count_at_its_limit_and_a_total_past_it_saturate with a shard count of 2 against 1; a refused write counts nowhere, which failed storage::store::tally_tests::each_tallied_outcome_counts_once_under_its_record_class with no (Shard, Refused, 1) in the tally. No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the store double's arms and a recording store that keeps every request with its whole write value; the two independence tests share one comparison, failover::restart::tests::same_runs_whatever_the_tally, and its controls run inside it as in-test computations: one extra shard read through the client in one run makes the runs differ and removing that request makes them equal, one store request moved across one device command makes the traces differ while both lists stay equal, and one dropped log write makes the journals differ; no production caller reads the tally or the alarm on this revision"
     },
     {
@@ -34220,6 +34273,7 @@
         "storage::extent::allocator_tests::a_merge_takes_the_longest_run_across_a_chunk_boundary_and_through_a_free_chunk"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 2 wrong forms were planted one at a time: a join that reaches a node's end keeps the node's old end run, which failed storage::extent::summary_tests::a_join_gives_the_summary_of_the_bitmap_after_it_in_every_node_it_overlaps at `join 0..1 over 0..1` (an end run of 0 against 1); a split of a longest run keeps the old maximum without a recomputation, which failed storage::extent::summary_tests::a_split_is_exact_when_it_answers_and_answers_every_node_the_run_covers at `split 0..1 of 0..1 over 0..1` (max 1 against 0). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the run reading in summary_tests, computed unit by unit from each bitmap"
     },
     {
@@ -36834,6 +36888,7 @@
         "failover::flip_kani::verification::every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f, Kani 0.68.0 under the lane's options verified the harness unpatched and refused each of 2 wrong forms planted one at a time: a writer that consumes an attempt leaves E as it was, which failed `next == expected(writer, &read)`; a label write over E = 0 is admitted, which failed `next.err() == refusal(writer, &read)`. No commit keeps a form: each changes a line of the function that the harness calls, which takes no switch for it.",
       "reference": "failover/flip.rs flipped, bumped, bound, taken_over, transferred, designated, label_pending, label_committed, superseded and dropped, which Client::flip, Client::bump, Client::bump_bound, Client::take_over, Client::transfer, Client::designate, Client::label_pending, Client::label_commit, Client::supersede and Client::drop_checkpoint in storage/store/client.rs call before their exact-version write, while Client::retire calls none of them and replaces the spare field alone; the harness states each writer's record and refusal in its own predicate, written by the same author as the functions, so it checks them against that author's reading of SUCCESSOR-RULES; the functions are loop-free, and every harness loop runs a constant count, MAX_CHAIN suffixes in the record generator and the record comparison and 16 iterations in the volume name check's lane word, and the proof runs at Kani's default unwinding on one thread for the host's 64-bit target under Kani's default checks, and Kani 0.68.0 ran on aarch64; a one-time planted successor write that keeps the label failed the record assertion, a one-time run outside the tree which the change that added the successor write lists; a one-time planted bump that keeps E failed the record assertion, and with that assertion removed failed the (g, E) assertion, a one-time run outside the tree whose plant and failed assertions the compute-tenure-writers-records change lists; the four unreachable checks are compiler checks inside the standard library (a format-argument shift, two subtractions of usize::abs_diff and a pointer-alignment subtraction), located in a verbose run; that each Client method writes its function's record and maps its refusal to the same StoreError rests on the unedited storage::store tests and on the workspace record tenure-writers-refuse-before-any-request, and for Client::bump_bound on the workspace test failover::flip::tests::a_bound_bump_commits_the_binding_on_its_read_version_alone, which reads the stored record back after its write, refuses Condition for a read whose version moved with (g, owner, E) kept, for one whose E moved and for an older read of a client that has since read a newer version, refuses Codec(Field) for a Shared read and AttemptsExhausted and Withdrawn with no request, and replaces an earlier tenure's binding with one of another instance and then with one of the same instance and another execution, each witness held to the committed record and version, on failover::flip::tests::a_bound_bump_whose_reply_is_lost_or_whose_commit_stands_at_another_version_yields_no_witness, under which a lost reply, an unavailable store, a parked write, whose release then commits, and a commit the store reports at another version, which stands in the store, each yield no witness, and a rerun over a record that already holds the caller's binding yields no witness without an acknowledged write of its own, and on failover::flip::tests::a_bound_bump_witness_holds_its_acknowledged_write_when_a_second_writer_commits_behind_it, under which a second writer commits between the acknowledgment and the call's return and the witness holds the acknowledged write; the Kani harness covers the pure next-record function alone, and the client's encoding, submission and acknowledgment rest on those three tests; the credit is a step lemma over a single write, never a proof of NoEpochReuse over histories, which rests on three premises this proof leaves unproved: induction over the committed writes of a shard record, the store's rule that at most one exact-version write commits per version (open under store-qualification), and a session's adoption only from an acknowledged write; the planned transfer's next-record function, transferred, is one of the harness's Writer arms, whose run of the pr profile on aarch64 under Kani 0.68.0 with the lane's CBMC argument, at this ticket's merge of main, reclaim-ended-reservation-confirming's top and the declare-cbmcs-array-field change, satisfied 19 of 19 covers with four unreachable checks, and with the single-reach bump at its first head satisfied 21 of 21 covers with four unreachable checks, and with the bound bump's binding drawn from two instances in its second review round satisfied 22 of 22 covers with four unreachable checks in 50 seconds, and at its merge of main at 18624a02, with the transfer's owner-only cover narrowed to a record whose standby is its target, satisfied 22 of 22 covers with four unreachable checks in 55 seconds, one run of this harness alone with the lane's CBMC argument, and with the two label writes satisfied 26 of 26 covers with four unreachable checks in 66 seconds, and with the label writes' shard check and the label covers of its second review round satisfied 31 of 31 covers, and with the drop, in a run of this one harness on aarch64 inside an Ubuntu 24.04 root, satisfied 28 of 28 covers with four unreachable checks in 81 seconds, and with the drop's rule on the reserved generation and the covers of that rule's arms, in a run of this one harness on aarch64 inside an Ubuntu 24.04 root, satisfied 39 of 39 covers with four unreachable checks in 135 seconds, where a one-time planted clear without the activated-session condition failed the refusal assertion and left four covers unsatisfied; measured alone under the lane's CBMC argument at the 50 covers the harness held with the single-reach successor write and the drop together, the harness's CBMC process peaked at 1.49 GiB resident with a 1.92 GB JSON result in 142 seconds, and at the drop's first 28 covers at 1.29 GiB with 1.23 GB, so the harness weighs the scheduled batch budget in verification/kani/expected.json; that Client::drop_checkpoint writes the drop's record on its read version alone rests on the workspace record refused-warm-load-reopens-cold; eligible for credit through an accepted receipt of a complete pr profile run or of a scheduled run; and with the single-reach successor write of this ticket satisfied 30 of 30 covers with four unreachable checks at its first head, and 32 of 32 covers with four unreachable checks at the head that holds its six successor covers named above, and 37 of 37 covers with four unreachable checks in 94 seconds at its merge with the label writes' shard check and label covers, each run with and without the lane's CBMC argument; and with the single-reach successor write and the drop together, in one run of this one harness on aarch64 inside an Ubuntu 24.04 root with the lane's CBMC argument, satisfied 50 of 50 covers with four unreachable checks; and with each label writer's refusal covered under one guard alone, another (g, owner, E), E = 0 or Shared reach, with the two other guards passing, and the commit over a committed label covered at the label's own ID, in one run of this one harness on aarch64 inside an Ubuntu 24.04 root with the lane's CBMC argument, satisfied 56 of 56 covers with four unreachable checks in 213 seconds, where a one-time planted admission of both label writers at E = 0 failed the refusal assertion and left two covers unsatisfied, and a one-time planted admission that ignored the tenure and the reach and committed over a committed label of the same ID failed it and left five"
     },
     {
@@ -38297,6 +38352,7 @@
         "storage::store::watermark::decode_tests::an_adopted_checkpoint_at_generation_zero_under_a_resealed_digest_is_refused_with_field"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at a5507b5c81271d0cfd049acaec7a8aeb3e7caf3f this record's tests passed unpatched, and 4 wrong forms were planted one at a time: nonzero padding in the header is ignored, which failed storage::store::watermark::decode_tests::nonzero_header_padding_under_a_resealed_digest_is_refused_with_flag at `padding byte 10 = 0x1` (Ok against Err(Flag)); a slot of an unknown kind reads as a page's, which failed storage::store::watermark::decode_tests::a_kind_byte_outside_its_values_under_a_resealed_digest_is_refused_with_flag at `slot 0 kind 0x2` (Err(Field) against Err(Flag)); a second slot of one key replaces the first, which failed storage::store::watermark::decode_tests::two_slots_of_one_key_under_resealed_digests_are_refused_with_field at `the key of slot 0 repeated in slot 1` (Ok against Err(Field)); an adopted checkpoint at generation zero reads as none, which failed storage::store::watermark::decode_tests::an_adopted_checkpoint_at_generation_zero_under_a_resealed_digest_is_refused_with_field with Ok against Err(Field). No commit keeps a form: each replaces a branch of a function that takes no test switch for it.",
       "reference": "the refusal the documentation names for each defect, over the encoding of a watermark the test builds; the unchanged file's decode is the control"
     },
     {
