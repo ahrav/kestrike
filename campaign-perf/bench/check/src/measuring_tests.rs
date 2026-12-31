@@ -230,13 +230,20 @@ fn an_exit_0_with_a_record_that_states_no_digest_beside_a_readable_samples_file_
 }
 
 #[test]
-#[should_panic(expected = "the measure run r exited")]
 fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
     let scratch = Scratch::new("exited");
     kept(&scratch.0, CLEAN);
     let record = record_of(CLEAN).replace("\"exit\":0", "\"exit\":1");
     fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
-    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
+    for code in [1, 3, 101] {
+        let state = scratch.0.clone();
+        let exited = ExitStatus::from_raw(code << 8);
+        let ended = std::panic::catch_unwind(move || judged(&launched(), &state, exited));
+        let refusal = ended.expect_err("the assertion on the exit");
+        let said = refusal.downcast_ref::<String>().expect("a message");
+        let wanted = format!("the measure run r exited exit status: {code}; its records stand in ");
+        assert!(said.starts_with(&wanted), "{code}: {said}");
+    }
 }
 
 #[test]
@@ -245,8 +252,10 @@ fn an_exit_1_fails_by_the_assertion_beside_no_record_and_beside_a_record_of_exit
     let scratch = Scratch::new("exited-unrecorded");
     let other = record_of(CLEAN).replace("\"run\":\"r\"", "\"run\":\"s\"");
     assert_ne!(other, record_of(CLEAN));
-    for record in [None, Some(other)] {
-        fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+    for (sampled, record) in [(false, None), (true, None), (true, Some(other))] {
+        if sampled {
+            fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+        }
         if let Some(record) = &record {
             fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
         }
@@ -256,7 +265,7 @@ fn an_exit_1_fails_by_the_assertion_beside_no_record_and_beside_a_record_of_exit
         let refusal = ended.expect_err("the assertion");
         let said = refusal.downcast_ref::<String>().expect("a message");
         let wanted = "the measure run r exited exit status: 1; its records stand in ";
-        assert!(said.starts_with(wanted), "{record:?}: {said}");
+        assert!(said.starts_with(wanted), "{sampled} {record:?}: {said}");
     }
 }
 
@@ -283,15 +292,21 @@ fn an_exit_other_than_0_over_a_record_of_exit_0_an_exit_2_and_a_signal_s_end_are
 }
 
 #[test]
-fn an_exit_101_or_127_beside_no_record_is_unknown_and_its_reason_keeps_the_status() {
+fn an_exit_101_or_127_beside_no_record_of_this_launch_is_unknown_and_its_reason_keeps_the_status() {
     let scratch = Scratch::new("unknown-unrecorded");
-    for code in [101, 127] {
+    let refused = record_of(CLEAN).replace("\"exit\":0", "\"exit\":1");
+    let other = refused.replace("\"run\":\"r\"", "\"run\":\"s\"");
+    assert_ne!(other, refused);
+    for (code, record) in [(101, None), (127, None), (101, Some(other))] {
+        if let Some(record) = &record {
+            fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
+        }
         let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(code << 8));
         let refusal = ended.expect_err("the outcome is unknown");
         let wanted = format!(
             "the measure run r exited exit status: {code}, a status that the measure names for no end"
         );
-        assert!(refusal.starts_with(&wanted), "{refusal}");
+        assert!(refusal.starts_with(&wanted), "{record:?}: {refusal}");
     }
 }
 
@@ -302,12 +317,29 @@ fn refused_get() -> String {
 }
 
 #[test]
-#[should_panic(expected = "1 of the saturation's 2 get rows read refused or miss")]
-fn an_exit_1_over_a_record_of_exit_0_fails_by_the_assertion_where_the_record_s_samples_hold_a_refused_get()
+fn an_exit_1_or_3_over_a_record_of_exit_0_fails_by_the_assertion_where_the_record_s_samples_hold_a_refused_or_mismatched_get()
  {
     let scratch = Scratch::new("unknown-refused");
-    kept(&scratch.0, &refused_get());
-    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
+    let steady = "{\"phase\":\"steady\",\"begin_us\":3}\n";
+    assert_eq!(CLEAN.matches(steady).count(), 1);
+    let row = format!("{steady}[3,3,4,\"get\",2,8192,\"mismatched\"]\n");
+    let mismatched = CLEAN.replace(steady, &row);
+    let refused = "the measure run r: 1 of the saturation's 2 get rows read refused or miss";
+    let unequal =
+        "the measure run r: 1 get rows read mismatched, the first at line 5 of its samples file";
+    for (samples, code, wanted) in [
+        (refused_get(), 1, refused),
+        (refused_get(), 3, refused),
+        (mismatched, 1, unequal),
+    ] {
+        kept(&scratch.0, &samples);
+        let state = scratch.0.clone();
+        let exited = ExitStatus::from_raw(code << 8);
+        let ended = std::panic::catch_unwind(move || judged(&launched(), &state, exited));
+        let refusal = ended.expect_err("the assertion on the rows");
+        let said = refusal.downcast_ref::<String>().map(String::as_str);
+        assert_eq!(said, Some(wanted), "exit {code}");
+    }
 }
 
 #[test]

@@ -79,13 +79,15 @@ the measure as KESTRIKE_CELL_COMMIT the commit CAMPAIGN_PERF_BASE_COMMIT names, 
 id of the checkout's files, and names it with its source on its first line and in check-commit of
 the run directory. It exits 0 for a verified run, 101 by an assertion for a refused result, and 128
 where it started no measure, where a signal ended the measure, where the measure exited 2 ahead of a
-run, with a status above 2, or with 1 over a record of this launch that states exit 0, where behind
+run, with a status above 2 beside no record of this launch that states exit 1, or with 1 over a record
+of this launch that states exit 0, where behind
 the measure's exit 0 the run's record or its samples are absent, unreadable, of another launch or of
 other bytes than the record states, or where it
 could not write one of its lines to standard output. An exit 1 of the measure reads 101 whatever its
 record shows, but for a record of this launch that states exit 0, so a failure ahead of a run that
-ends with exit 1 reads 101 as a refused result does. Samples that such a record's digest holds and
-that fail an assertion on their rows read 101 as well.";
+ends with exit 1 reads 101 as a refused result does. A status above 2 beside a record of this launch
+that states exit 1 reads 101 too. Samples that a record of exit 0 holds by its digest beside an exit of 1
+or above 2, and that fail an assertion on their rows, read 101 as well.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {

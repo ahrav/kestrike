@@ -27,6 +27,10 @@ pub(crate) struct Record(Value);
 
 impl Record {
     pub(crate) fn of(text: &str, launched: &Launched) -> Result<Self, String> {
+        Self::exited(text, launched, 0)
+    }
+
+    pub(crate) fn exited(text: &str, launched: &Launched, exit: u64) -> Result<Self, String> {
         let record = json::parse(text)?;
         let word = |name: &str| record.member(name).and_then(Value::text);
         let shape = record
@@ -54,7 +58,7 @@ impl Record {
                 return Err(format!("the record is of another {name} than {wanted}"));
             }
         }
-        for (name, wanted) in [("form", FORM), ("exit", 0), ("seed", launched.seed)] {
+        for (name, wanted) in [("form", FORM), ("exit", exit), ("seed", launched.seed)] {
             if record.member(name).and_then(Value::whole) != Some(wanted) {
                 return Err(format!("the record is of another {name} than {wanted}"));
             }

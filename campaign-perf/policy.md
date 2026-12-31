@@ -283,7 +283,8 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
-  101) where the measure exits 1 and no record of this launch states exit 0, where a get
+  101) where the measure exits 1 and no record of this launch states exit 0, where it
+  exits with a status above 2 beside a record of this launch that states exit 1, where a get
   row of any phase reads
   `mismatched`, where a get row of the saturation phase reads `error`, `refused` or
   `miss`, or where that
@@ -299,7 +300,9 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   before any measure starts, or on the last behind a verified run. It exits 128 as well
   for four ends of the measure that state no result: a signal; exit 2, the measure's
   refusal ahead of a run; a status above 2, which the measure names for no end, as the
-  101 of the Rust runtime for a panic outside the abort guard and the 127 of a loader;
+  101 of the Rust runtime for a panic outside the abort guard and the 127 of a loader,
+  but for one beside a record of this launch that states exit 1, by which the measure
+  refused the run;
   and exit 1 over a record
   of this launch that states exit 0. A measure whose line the standard output refused, as
   where its reader had gone, ends in that last pair; the pair shows neither that cause

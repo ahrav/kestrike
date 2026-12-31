@@ -106,7 +106,9 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   their spans, hits and fills to the samples file, and ends at 128 where one of those does
   not hold. Behind a check that exited 0 it also ends at 128, with no figure, where the
   saturation of the samples file holds a get row that is no hit; the check of this tree
-  fails such a run by its assertion first, and the driver forwards that status.
+  fails such a run by its assertion first, and the driver forwards that status. One
+  exception stands: where the driver cannot start the thread that reads the check's
+  output, it ends at 128 and names the check's status in its reason.
 - **The generator's bound (working).** The record states `generator.share_ppm`, the time of
   the harness's own compare over the saturation's span, in parts per million. The driver
   computes it from the generator's members, and at 250,000 or more, with no such
