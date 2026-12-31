@@ -4659,6 +4659,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
 
     let pool = arena.pool(crate::storage::PoolKind::Maintenance);
+    let reads_out = u64::from(pool.count);
     let nvme = crate::storage::AttachShape::expected_grant(crate::bind::DeviceKind::Nvme);
     let (long, short, unit) = (u64::from(pool.buffer_len), u64::from(nvme), IO_UNIT as u64);
     let recovery = plan.storage.volume().recovery;
@@ -5417,7 +5418,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (residents, tenure, read(residents).1)
     };
     let dark = |tenure: u64, commands: u64, answer_us: u64| {
-        let read = commands * answer_us / 2;
+        let read = commands * answer_us / reads_out;
         (read * 100, tenure + read)
     };
     let line = |workload: (u64, u64), owners: u64| {
@@ -5431,7 +5432,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
             grouped(residents),
             tenths(workload.1, owners),
             tenths(tenure, us),
-            tenths(3_600 * us, tenure + commands * 1_000 / 2),
+            tenths(3_600 * us, tenure + commands * 1_000 / reads_out),
             hundredths(fast.0, fast.1),
             hundredths(slow.0, slow.1)
         )
@@ -5452,17 +5453,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
             .find(under)
             .expect("a count of owners")
     };
-    assert_eq!(
-        (least(session, 1_000), least(feature, 1_000)),
-        (by_keys(session), by_keys(feature))
+    for answer_us in [1_000, 10_000] {
+        assert_eq!(
+            (least(session, answer_us), least(feature, answer_us)),
+            (by_keys(session), by_keys(feature)),
+            "{answer_us}"
+        );
+    }
+    page.states(
+        "Whether the device answers in 1 ms or in 10 ms, the count by keys answers nothing for under 1 in 100 of the \
+         time on both workloads.",
     );
-    page.states(&format!(
-        "Where the device answers in 1 ms the count by keys answers nothing for under 1 in 100 of the time on both \
-         workloads. Where it takes 10 ms a share under 1 in 100 takes {} owners for the session store and {} for \
-         the feature store.",
-        least(session, 10_000),
-        least(feature, 10_000)
-    ));
     let (ran, slot) = (773_u64, owner(session, by_keys(session)).2);
     assert!(
         slot < ran && ran <= slot + commands,
@@ -5480,8 +5481,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          owner of 219 ended each tenure at 240.06 s behind 2,193 changes and read 0.089 s, and 0.357 s at 1 ms a \
          command. No row refused a change. At 357 changes a second the owner of 28 refused none in six tenures of \
          45.79 s, each of which has the supervisor's second behind it by the rule above. In one tenure at 1,667 \
-         changes a second it refused 4,297 of 20,684.",
+         changes a second it refused 4,297 of 20,684. That build had two read commands out, so each of these reads \
+         took eight times what the rule gives.",
     );
+    assert_eq!(reads_out / 2, 8);
     page.states(&format!(
         "needs room for the new keys of one tenure beside the objects that live at once: {} keys.",
         grouped(ends)
