@@ -317,14 +317,19 @@ fn driven(client: &mut impl Client) -> String {
     String::from_utf8(file).expect("a samples file is text")
 }
 
+/// The whole number that the phase line `line` states under `name`, and `None` where the line
+/// holds no such member. A member that states anything but a whole number fails the case.
+fn numbered(line: &str, name: &str) -> Option<u64> {
+    let (_, behind) = line.split_once(&format!(",\"{name}\":"))?;
+    let end = behind.find([',', '}']).expect("a member ends");
+    let number = behind[..end].parse();
+    Some(number.unwrap_or_else(|_| panic!("{name} states {:?}", &behind[..end])))
+}
+
 /// The count of the poll's turns that each phase line of `file` states.
 fn turned(file: &str) -> Vec<Option<u64>> {
-    let turns = |line: &str| -> Option<u64> {
-        let (_, count) = line.split_once(",\"poll_turns\":")?;
-        count.strip_suffix('}')?.parse().ok()
-    };
     let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
-    bounds.map(turns).collect()
+    bounds.map(|line| numbered(line, "poll_turns")).collect()
 }
 
 /// An adapter over a double that serves the fixture's tape.
@@ -438,16 +443,11 @@ fn a_phase_line_states_the_runtime_s_count_of_the_poll_s_turns() {
 /// The polling thread's CPU time and its longest turn that each phase line of `file` states,
 /// each `None` where the line holds no such member.
 fn timed(file: &str) -> Vec<(Option<u64>, Option<u64>)> {
-    let reading = |line: &str, name: &str| -> Option<u64> {
-        let (_, behind) = line.split_once(&format!(",\"{name}\":"))?;
-        let digits = behind.bytes().take_while(u8::is_ascii_digit).count();
-        behind[..digits].parse().ok()
-    };
     let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
     let both = |line| {
         (
-            reading(line, "poll_cpu_us"),
-            reading(line, "poll_longest_us"),
+            numbered(line, "poll_cpu_us"),
+            numbered(line, "poll_longest_us"),
         )
     };
     bounds.map(both).collect()
@@ -461,7 +461,7 @@ fn timing() -> Double {
     let double = serving(&[Some(true)]);
     {
         let mut table = double.0.borrow_mut();
-        table.cpu_us = Some(|read| Some(5_000 + 70 * read));
+        table.cpu_us = Some(|read, _| Some(5_000 + 70 * read));
         table.turn_us = Some(|bound| 100 + bound);
     }
     double
@@ -488,6 +488,12 @@ fn a_phase_line_states_the_polling_thread_s_cpu_time_and_a_closing_line_its_long
         })
         .collect();
     assert_eq!(timed(&file), made);
+    let counted: Vec<Option<u64>> = (0..8).map(|call| Some(1_000_000 + 3 * call)).collect();
+    assert_eq!(
+        turned(&file),
+        counted,
+        "the count stands beside the two times"
+    );
     let opening = file.lines().find(|line| line.starts_with("{\"phase\":"));
     let opening = opening.expect("the load opens");
     assert!(

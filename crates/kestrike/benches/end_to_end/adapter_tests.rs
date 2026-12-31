@@ -669,7 +669,7 @@ fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
                 ..Snapshot::default()
             })
             .into();
-        table.cpu_us = Some(|read| Some(5_000 + 70 * read));
+        table.cpu_us = Some(|read, _| Some(5_000 + 70 * read));
     }
     let answered = adapter.bound(Phase::Steady, Bound::Begin);
     let taken = |call: &&Call| **call == Call::Snapshot;
@@ -688,7 +688,7 @@ fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
     double.0.borrow_mut().cpu_us = None;
     let answered = adapter.bound(Phase::Saturation, Bound::Begin);
     assert_eq!(read(&answered).cpu_us, None, "no reading is no zero");
-    double.0.borrow_mut().cpu_us = Some(|_| Some(0));
+    double.0.borrow_mut().cpu_us = Some(|_, _| Some(0));
     let answered = adapter.bound(Phase::Saturation, Bound::End);
     assert_eq!(read(&answered).cpu_us, Some(0), "a zero that was read");
 }
@@ -771,4 +771,119 @@ fn a_closing_bound_states_the_longest_turn_counted_in_its_own_phase() {
         snapshots() > before + 1,
         "the bound waited for the turn's return"
     );
+}
+
+/// A double whose clock steps 10 at each reading from 1,000, with `made` as its made turns,
+/// whose read of the polling thread's clock answers a thousand microseconds for each snapshot
+/// taken ahead of the read and seven for each read ahead of it.
+fn waited(made: &[Option<u64>]) -> (Adapter<Double>, Double) {
+    let (adapter, double) = rig(2, 8);
+    {
+        let mut table = double.0.borrow_mut();
+        (table.now_us, table.tick_us) = (1_000, 10);
+        table.made = Some(made.to_vec());
+        table.cpu_us = Some(|read, snapshots| Some(1_000 * snapshots + 7 * read));
+    }
+    (adapter, double)
+}
+
+/// A snapshot whose read of the port stands at `read_us` and counted `count` there.
+fn port_read(count: u64, read_us: u64) -> Snapshot {
+    Snapshot {
+        port: Port {
+            bw_in_allowance_exceeded: Some(count),
+            ..Port::default()
+        },
+        port_read_us: Some(read_us),
+        ..Snapshot::default()
+    }
+}
+
+/// NO BOUND'S WAIT IS IN A PHASE, at a closing bound: the bound waits through three snapshots
+/// whose read of the port is stale and takes the port's counts from the fourth, and each
+/// snapshot counts one more turn of the polling thread, ten microseconds longer than the one
+/// ahead of it. The answer states the thread's CPU time as read ahead of the bound's first
+/// snapshot, and the count and the longest turn of that first snapshot: four turns, of which
+/// three stand in the phase, and a longest turn of 10. An adapter that took the three from
+/// the bound's last snapshot and read the clock behind it states seven turns, a longest turn
+/// of 40 and a CPU time of 5,007, all of the wait for the port.
+#[test]
+fn a_closing_bound_states_the_thread_s_readings_from_ahead_of_its_wait_for_the_port() {
+    let (mut adapter, double) = waited(&[Some(20)]);
+    let opening = read(&adapter.bound(Phase::Load, Bound::Begin));
+    let opened = Readings {
+        turns: Some(1),
+        cpu_us: Some(1_000),
+        longest_us: None,
+    };
+    assert_eq!(opening, opened);
+    {
+        let mut table = double.0.borrow_mut();
+        table
+            .made
+            .as_mut()
+            .expect("made")
+            .extend([Some(3), Some(9)]);
+        table.turn_us = Some(|snapshot| 10 * snapshot);
+        // The closing bound reads the clock as 1,020.
+        let reads = [(1, 900), (2, 900), (3, 1_019), (4, 1_020)];
+        table.snapshots = reads.map(|(count, us)| port_read(count, us)).into();
+    }
+    let answered = adapter.bound(Phase::Load, Bound::End);
+    let taken = |call: &&Call| **call == Call::Snapshot;
+    let snapshots = double.0.borrow().calls.iter().filter(taken).count();
+    assert_eq!(
+        snapshots, 5,
+        "the premise: a closing bound of four snapshots"
+    );
+    assert_eq!(answered.port, port_read(4, 1_020).port);
+    let closed = Readings {
+        turns: Some(4),
+        cpu_us: Some(1_007),
+        longest_us: Some(10),
+    };
+    assert_eq!(read(&answered), closed);
+}
+
+/// NO BOUND'S WAIT IS IN A PHASE, at an opening bound: the bound takes a snapshot whose read
+/// of the port is stale and then one whose read reached it, and the second counts a turn of
+/// 500 microseconds that the polling thread took between the two. The phase opens at the
+/// last snapshot: the opening answer states its count of two turns and the CPU time read
+/// behind it, and the closing answer, behind turns of 3 and 9, states four turns and a longest
+/// turn of 9. An adapter whose span stood open from the bound's first snapshot states a
+/// longest turn of 500, and one that read the clock ahead of the snapshots states a CPU time
+/// of 0.
+#[test]
+fn an_opening_bound_of_several_snapshots_opens_its_phase_at_the_last() {
+    let (mut adapter, double) = waited(&[]);
+    {
+        let mut table = double.0.borrow_mut();
+        table.turn_us = Some(|snapshot| [20, 500][snapshot as usize]);
+        // The opening bound reads the clock as 1,010.
+        table.snapshots = [port_read(1, 900), port_read(2, 1_010)].into();
+    }
+    let answered = adapter.bound(Phase::Steady, Bound::Begin);
+    assert_eq!(answered.port, port_read(2, 1_010).port);
+    let opened = Readings {
+        turns: Some(2),
+        cpu_us: Some(2_000),
+        longest_us: None,
+    };
+    assert_eq!(read(&answered), opened);
+    {
+        let mut table = double.0.borrow_mut();
+        table
+            .made
+            .as_mut()
+            .expect("made")
+            .extend([Some(3), Some(9)]);
+        table.turn_us = None;
+        table.snapshots = [Snapshot::default()].into();
+    }
+    let closed = Readings {
+        turns: Some(4),
+        cpu_us: Some(2_007),
+        longest_us: Some(9),
+    };
+    assert_eq!(read(&adapter.bound(Phase::Steady, Bound::End)), closed);
 }

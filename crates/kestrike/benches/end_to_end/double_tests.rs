@@ -87,8 +87,9 @@ pub(super) struct Table {
     /// place among the snapshots.
     pub(super) turns: Option<fn(u64) -> Option<u64>>,
     /// The polling thread's CPU time that each read of its clock answers, by the read's place
-    /// among those reads, and no reading where this is `None`.
-    pub(super) cpu_us: Option<fn(u64) -> Option<u64>>,
+    /// among those reads and the count of the snapshots taken ahead of it, and no reading
+    /// where this is `None`.
+    pub(super) cpu_us: Option<fn(u64, u64) -> Option<u64>>,
     /// The count of the reads of the polling thread's clock.
     pub(super) cpu_reads: u64,
     /// The made turns of the polling thread, in the order of their count: each turn's length
@@ -381,8 +382,8 @@ impl Hosted for Double {
     /// call of a cache and stands in no log of the seam's calls.
     fn poll_cpu_us(&self) -> Option<u64> {
         let mut table = self.0.borrow_mut();
-        let read = table.cpu_reads;
+        let (read, snapshots) = (table.cpu_reads, table.snapshots());
         table.cpu_reads += 1;
-        table.cpu_us.and_then(|cpu_us| cpu_us(read))
+        table.cpu_us.and_then(|cpu_us| cpu_us(read, snapshots))
     }
 }
