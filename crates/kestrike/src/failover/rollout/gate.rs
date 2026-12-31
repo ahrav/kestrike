@@ -1625,10 +1625,11 @@ impl Started {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildError {
     Malformed(ExitOperation),
-    /// Two rows carry one identity and differ, a restart's first retry holds `saved` false under a parent that holds
-    /// it true, or the rebuild adds the first retry of a verified or abandoned parent ([`replaces`]). A rebuild that
-    /// takes a record also returns `Conflict` for the first log row that repeats no row of the record. Each of these
-    /// judges a log row inside the log's length bound that passed the checks that end `Malformed`.
+    /// A logged row does not repeat the row held at its identity ([`repeats`]), a restart's first retry holds `saved`
+    /// false under a parent that holds it true, or the rebuild adds the first retry of a verified or abandoned parent
+    /// ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that repeats no
+    /// row of the record. A log row is compared behind the checks that end `Malformed`. The two checks of a first
+    /// retry read the staged rows behind the whole log, a row that the gate held among them.
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     Release(u64),
