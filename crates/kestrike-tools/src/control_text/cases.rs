@@ -15,7 +15,7 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::classes::{SPACE, compiled, word_edges};
 use crate::rust_text::code;
 
-use super::declarations::{blank, inline_modules, visibility};
+use super::declarations::{VISIBLE, blank, inline_modules, visibility};
 use super::generated::{KEYWORDS, attributed, starts_item};
 use super::items::{identifier, listed_name};
 use super::roots::LIMIT;
@@ -23,11 +23,6 @@ use super::roots::LIMIT;
 /// The head of the table's declaration in masked code, through its name, in the one
 /// spelling the reader takes a table in. [`table`] counts the tables by their tokens.
 static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPACE}+CASES\b")));
-
-/// A visibility that ends a text of masked code: the one ahead of the table's `const`, with
-/// the blanks between the two as the lexer reads them.
-static VISIBLE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\b{}{}*\z", visibility(), blank())));
 
 /// A string literal that is the whole of a text: group 1 holds the marks of a raw literal, group
 /// 2 the literal's text and group 3 the marks behind its closing quote.

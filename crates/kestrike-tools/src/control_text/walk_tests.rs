@@ -1304,3 +1304,195 @@ fn a_walk_holds_a_module_file_to_its_checkout_as_the_file_its_open_found() {
     let told = refused.error().to_string();
     assert!(told.contains("the entry has no link left"), "{told}");
 }
+
+/// One build holds one module of a name, the last module of an id among them. A declaration
+/// of the last module that the gate passes and whose file is absent is one of the build's:
+/// beside it a lookup refuses the module as declared twice, with the file that holds the
+/// declarations, as the compiler refuses that text for the absent file and for the name
+/// defined twice. A lookup that drops the declaration with no file answers from the other
+/// one, which is no module of any build. A lone declaration with no file reaches no scope,
+/// and a twin that the build's gate leaves out is none.
+#[test]
+fn a_strict_walk_refuses_the_last_module_beside_a_twin_with_no_file() {
+    let holds = "mod a {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n";
+    let pathed = "#[path = \"absent.rs\"]\nmod a;\n";
+    let k = OsStr::new("k");
+    let roots = [
+        (Start::Library, "src/lib.rs"),
+        (Start::Target("cases"), "tests/cases.rs"),
+    ];
+    let rooted = |source: &str| {
+        let files = roots.map(|(_, root)| (format!("crates/k/{root}"), source));
+        let files = files.each_ref().map(|(root, source)| (&**root, *source));
+        planted("walk-twin-with-no-file", &files)
+    };
+    for twin in [
+        format!("{holds}mod a;\n"),
+        format!("mod a;\n{holds}"),
+        format!("{holds}{pathed}"),
+        format!("{pathed}{holds}"),
+        "mod a;\nmod a;\n".to_owned(),
+    ] {
+        let top = rooted(&twin);
+        let mut reader = Reader::new(&top.0);
+        for (start, file) in roots {
+            let refused = reader.declares_test_from("a::t", k, start).unwrap_err();
+            assert_eq!(refused.path(), top.0.join("crates/k").join(file), "{twin}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{twin}");
+            let told = refused.error().to_string();
+            let twice = "the module a that holds the test is declared more than once";
+            assert!(told.contains(twice), "{twin}: {told}");
+            assert!(told.contains("with no file"), "{twin}: {told}");
+            assert!(reader.control_text_from("a::t", k, start).is_err());
+        }
+    }
+    for once in [
+        holds.to_owned(),
+        format!("{holds}#[cfg(any())]\nmod a;\n"),
+        format!("#[cfg(false)]\n{pathed}{holds}"),
+    ] {
+        let top = rooted(&once);
+        let mut reader = Reader::new(&top.0);
+        for (start, _) in roots {
+            assert!(
+                reader.declares_test_from("a::t", k, start).unwrap(),
+                "{once}"
+            );
+            let text = reader.control_text_from("a::t", k, start).unwrap();
+            assert!(text.contains("live()"), "{once}: {text}");
+        }
+    }
+    let top = rooted("mod a;\n");
+    let mut reader = Reader::new(&top.0);
+    for (start, _) in roots {
+        assert!(!reader.declares_test_from("a::t", k, start).unwrap());
+        assert_eq!(reader.control_text_from("a::t", k, start).unwrap(), "");
+    }
+}
+
+/// A module's header stands wherever an item may start, and the lexer reads U+200E and U+200F
+/// as white space between `mod` and a name. The walk takes the headers that open a line with a
+/// space behind `mod`. Every other header of the name at the scope's outer depth is a
+/// declaration of the build from which it reads no scope: behind another item on its line,
+/// behind the brace that closes one, and parted from its name by such a mark. Beside one, a
+/// lookup and the listing walk refuse the module as declared twice, with the file that holds
+/// the declarations, as the compiler refuses the name defined twice. A walk that reads the
+/// headers of line starts alone answers from the declaration it sees, the last module of an
+/// id and a module on the way alike. One such header alone reaches no scope. A header
+/// inside a macro's definition or a function's body is none of the scope, and one behind
+/// a gate that no build holds is none of the build: the walk weighs the attributes ahead
+/// of such a header, read by their tokens.
+#[test]
+fn a_header_that_the_line_s_reader_does_not_take_counts_as_a_declaration() {
+    let last = "mod a {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n";
+    let way = "mod a {\n    mod b {\n        #[test]\n        fn t() {\n            live()\n        }\n    }\n}\n";
+    let k = OsStr::new("k");
+    let rooted = |root: &str| planted("walk-header-off-its-line", &[("crates/k/src/lib.rs", root)]);
+    let listed = |top: &Path, root: &str, names: &[&str]| {
+        let directory = top.join("crates/k/src");
+        let source = directory.join("lib.rs");
+        let first = Input::Body(root.to_owned(), directory, source);
+        gated_listing_walk(first, names, &mut Declared::default(), &mut constant_gate)
+    };
+    let ended = "the module a that holds the test is declared more than once";
+    let passed = "the module a on the way to the test is declared more than once";
+    for second in [
+        "fn f() {} mod a {}\n",
+        "mod c {\n} mod a {}\n",
+        "mod\u{200e}a {}\n",
+        "mod\u{200f}a;\n",
+        "pub(crate) mod\u{200e}a {}\n",
+        "fn f() {} #[allow(dead_code)] mod a {}\n",
+    ] {
+        for (first, id, names, words) in [
+            (last, "a::t", &["a"][..], ended),
+            (way, "a::b::t", &["a", "b"], passed),
+        ] {
+            for root in [format!("{first}{second}"), format!("{second}{first}")] {
+                let top = rooted(&root);
+                let file = top.0.join("crates/k/src/lib.rs");
+                let mut reader = Reader::new(&top.0);
+                let read = reader.declares_test_from(id, k, Start::Library);
+                let Err(refused) = read else {
+                    panic!("{root} is read: {read:?}");
+                };
+                let walked = listed(&top.0, &root, names).unwrap_err();
+                for fault in [refused, walked] {
+                    assert_eq!(fault.path(), file, "{root}");
+                    assert_eq!(fault.error().kind(), ErrorKind::InvalidData, "{root}");
+                    let told = fault.error().to_string();
+                    assert!(told.contains(words), "{root}: {told}");
+                }
+                assert!(reader.control_text_from(id, k, Start::Library).is_err());
+            }
+        }
+    }
+    for alone in [
+        "fn f() {} mod a {\n    #[test]\n    fn t() {}\n}\n",
+        "mod\u{200f}a {\n    #[test]\n    fn t() {}\n}\n",
+    ] {
+        let top = rooted(alone);
+        let mut reader = Reader::new(&top.0);
+        let declares = reader.declares_test_from("a::t", k, Start::Library);
+        assert!(!declares.unwrap(), "{alone}");
+        let unread = reader.unread_in("a::t", k, Start::Library, "", &mut constant_gate);
+        assert!(unread.unwrap(), "{alone}");
+        assert_eq!(listed(&top.0, alone, &["a"]).unwrap().0.len(), 0, "{alone}");
+    }
+    for apart in [
+        "macro_rules! m {\n    () => { mod a {} };\n}\n",
+        "fn f() {\n    mod a {}\n}\n",
+        "const A: u8 = 0; #[cfg(any())] pub(crate) mod a {}\n",
+        "fn f() {} #[cfg(false)] /* a note */ mod\u{200e}a {}\n",
+    ] {
+        let root = format!("{last}{apart}");
+        let top = rooted(&root);
+        let mut reader = Reader::new(&top.0);
+        let declares = reader.declares_test_from("a::t", k, Start::Library);
+        assert!(declares.unwrap(), "{root}");
+        assert_eq!(listed(&top.0, &root, &["a"]).unwrap().0.len(), 1, "{root}");
+    }
+}
+
+/// The fault of a module that one build declares twice names the file in which the second
+/// header stands, by the place of the header's own keyword. Where a sibling that ends in
+/// blanks with no line feed is spliced ahead of that header on its line, the header's line
+/// starts inside the sibling's text and the header stands in the root: the fault names the
+/// root. A walk that takes a header's place from the start of its line names the sibling,
+/// which holds no declaration. A second header that the sibling's own text holds is named
+/// by the sibling's file.
+#[test]
+fn a_twice_declared_module_s_fault_names_the_file_that_holds_the_second_header() {
+    let way = "mod a {\n    mod b {\n        #[test]\n        fn t() {}\n    }\n}\n";
+    let k = OsStr::new("k");
+    let inline = format!("{way}::core::include!(\"part.rs\"); mod a {{}}\n");
+    let plain = format!("{way}::core::include!(\"part.rs\");\n");
+    for (root, part, holder) in [
+        (&inline, "const PART: u8 = 0;\n    ", "lib.rs"),
+        (&inline, "  ", "lib.rs"),
+        (&inline, "const PART: u8 = 0;\n", "lib.rs"),
+        (&inline, "const PART: u8 = 0;", "lib.rs"),
+        (&plain, "mod a {}\n", "part.rs"),
+        (&plain, "const PART: u8 = 0;\n    mod a {}\n", "part.rs"),
+    ] {
+        let files = [
+            ("crates/k/src/lib.rs", &**root),
+            ("crates/k/src/part.rs", part),
+        ];
+        let top = planted("walk-fault-file", &files);
+        let mut reader = Reader::new(&top.0);
+        let refused = reader
+            .declares_test_from("a::b::t", k, Start::Library)
+            .unwrap_err();
+        let told = refused.error().to_string();
+        assert!(
+            told.contains("is declared more than once"),
+            "{part:?}: {told}"
+        );
+        assert_eq!(
+            refused.path(),
+            top.0.join("crates/k/src").join(holder),
+            "{part:?}"
+        );
+    }
+}

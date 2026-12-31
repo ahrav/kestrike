@@ -443,9 +443,10 @@ pub(super) fn marked(item: &str) -> bool {
 
 /// The count of the headers at the outer depth of `source` in which the keyword `word`, `fn` or
 /// `mod`, stands ahead of the name that libtest lists as `name`, wherever on its line and behind
-/// whatever qualifier. A raw identifier counts for its word. `code` is the masked code of `source`
-/// and `groups` its outermost delimiter groups. A count above the headers that a read of the scope
-/// takes says that one stands in a form the read does not see.
+/// whatever qualifier, by [`header_places`]. A raw identifier counts for its word. `code` is
+/// the masked code of `source` and `groups` its outermost delimiter groups. A count above the
+/// headers that a read of the scope takes says that one stands in a form the read does not
+/// see.
 pub(super) fn headers(
     source: &str,
     code: &str,
@@ -454,18 +455,32 @@ pub(super) fn headers(
     name: &str,
 ) -> usize {
     let bare = name.strip_prefix("r#").unwrap_or(name);
-    let named = |end: usize| {
-        let behind = code[end..].trim_start_matches(blanks).len();
-        identifier(&source[code.len() - behind..])
-            .is_some_and(|(_, written)| written.nfc().eq(bare.chars()))
-    };
+    let named = |_, written: &str| written.nfc().eq(bare.chars());
+    let places = header_places(source, code, word, named);
+    places.filter(|&at| outermost(groups, at)).count()
+}
+
+/// The offset of the keyword of each header of `source`, at any depth and in source order,
+/// in which the keyword `word`, `fn` or `mod`, stands ahead of a name that `named` takes,
+/// wherever on its line and behind whatever qualifier. The read is of tokens: the keyword
+/// is a word of its own, the blanks behind it are the lexer's, and the name is the
+/// identifier there, which `named` is asked with whether it is raw and with its word. `code`
+/// is the masked code of `source`.
+pub(super) fn header_places<'t>(
+    source: &'t str,
+    code: &'t str,
+    word: &'t str,
+    named: impl Fn(bool, &str) -> bool + 't,
+) -> impl Iterator<Item = usize> + 't {
     let found = code.match_indices(word).map(|(at, _)| at);
-    found
-        .filter(|&at| {
-            let end = at + word.len();
-            word_edges(code, at, end) && outermost(groups, at) && named(end)
-        })
-        .count()
+    found.filter(move |&at| {
+        let end = at + word.len();
+        word_edges(code, at, end) && {
+            let behind = code[end..].trim_start_matches(blanks).len();
+            let name = identifier(&source[code.len() - behind..]);
+            name.is_some_and(|(raw, written)| named(raw, written))
+        }
+    })
 }
 
 /// Whether the brace at `open` in masked `code` opens the input of a macro's call: behind

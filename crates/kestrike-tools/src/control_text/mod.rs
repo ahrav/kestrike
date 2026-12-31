@@ -36,7 +36,9 @@
 //! build; a root and a module file that resolve outside the checkout, by a `#[path]`
 //! attribute or by a link at the file's own place; a module with no path
 //! attribute for which both of its default files stand; a module on the way that the
-//! lookup's build declares twice; a module or a scope on the way
+//! lookup's build declares twice, and the last module of an id that it declares twice where one
+//! declaration gives no scope, for an absent file or for a header that the reader of a line's
+//! start does not take; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a module on the way that opens with an inner
 //! `path` attribute; a walk past its bounds of depth, of
 //! states or of bytes, and a lookup that takes its reader past the bound on the source it

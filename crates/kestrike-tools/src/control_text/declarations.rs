@@ -10,8 +10,9 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
+use super::expected::outer_attributes;
 use super::generated::starts_item;
-use super::items::{identifier, lists};
+use super::items::{header_places, identifier, lists};
 
 /// A blank between two tokens, for a pattern: a character of [`SPACE`], or U+200E or U+200F,
 /// which the Rust lexer reads as white space and [`SPACE`] does not hold, as [`blanks`] has
@@ -31,6 +32,11 @@ pub(super) fn visibility() -> String {
 
 /// `ATTRIBUTE` matches an attribute with up to two nested bracket levels inside `#[...]`.
 pub(crate) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
+
+/// A visibility that ends a text of masked code: the one ahead of an item's keyword, with
+/// the blanks between the two as the lexer reads them.
+pub(super) static VISIBLE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\b{}{}*\z", visibility(), blank())));
 
 /// The head of a module's header through its keyword. The blanks between a visibility and
 /// the keyword are the lexer's, so the header starts at its visibility in each spelling the
@@ -52,10 +58,13 @@ static MODULE_HEAD: LazyLock<Regex> = LazyLock::new(|| {
         header_prefix()
     ))
 });
+/// A module's header from its line's start: group 1 holds the run of attributes above the
+/// header and group 2 its keyword, behind which a character of [`SPACE`] stands.
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*((?:{ATTRIBUTE}{SPACE}*)*){}",
-        header_prefix()
+        r"(?m)^[ \t]*((?:{ATTRIBUTE}{SPACE}*)*)(?:{}{}+)?(mod){SPACE}",
+        visibility(),
+        blank()
     ))
 });
 
@@ -87,12 +96,20 @@ pub(super) enum Declaration<'a> {
     /// The header starts where no item may: an attribute stands ahead of it, outside the
     /// run of attributes the header owns, or a qualifier that the header's item starts at.
     Unowned,
+    /// A header that the reader of a line's start does not take: one that opens no line,
+    /// as behind another item or behind a closing brace, and one whose `mod` a character
+    /// outside [`SPACE`] parts from its name, U+200E or U+200F, which the lexer reads as
+    /// white space. The build holds the declaration where it compiles the outer attributes
+    /// ahead of the header, and a walk reads no scope from it: it counts among the
+    /// declarations of its module and answers for none.
+    Unseen,
     File(Option<&'a str>),
     Inline(&'a str, Option<&'a str>),
 }
 
 /// One declaration of a name with the run of attributes its header owns, as the source writes
-/// it: the text a walk's gate weighs ahead of following the declaration.
+/// it, which a walk's gate weighs ahead of following the declaration, and the offset of the
+/// header's keyword, which says in which file of a spliced text the header stands.
 pub(super) type Gated<'a> = (&'a str, usize, Declaration<'a>);
 
 pub(super) fn spaces(c: char) -> bool {
@@ -503,6 +520,19 @@ fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) 
     found
 }
 
+/// The run of outer attributes ahead of the header whose keyword stands at `keyword` in
+/// `code`, the masked code of `source`, for a header that the reader of a line's start does
+/// not take: the attributes that end at the header's first token, its visibility or its
+/// keyword, as [`outer_attributes`] reads them by their tokens, with the blanks and the
+/// comments between them and behind the last. Empty where no attribute stands there.
+fn unseen_run<'a>(source: &'a str, code: &str, keyword: usize) -> &'a str {
+    let ahead = &code[..keyword];
+    let item = VISIBLE.find(ahead).map_or(keyword, |seen| seen.start());
+    let run = outer_attributes(source, code, item);
+    let first = run.last().map_or(item, |attribute| attribute.start);
+    &source[first..item]
+}
+
 /// `scan` is the [`Scan`] of `source`. The walk follows the declaration whose name libtest
 /// lists as `name`: its NFC form, with `r#` kept ahead of a word every edition reserves alone,
 /// so `mod r#probe` is `probe`, and another spelling of the segment names no module. It reads
@@ -512,9 +542,18 @@ fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) 
 /// [`owned_path`], and a run that
 /// names `path` in a form that function does not read is [`Declaration::Unknown`], never another
 /// attribute's argument and never the default file.
+///
+/// The headers that are read so open their line, with a character of [`SPACE`] behind `mod`.
+/// The compiler reads a header wherever an item may start and across any white space of its
+/// lexer, so every other header of the name at the text's outer depth, as [`header_places`]
+/// finds them by their tokens, is a declaration too: [`Declaration::Unseen`], with the run
+/// of [`unseen_run`].
+/// The answer is in source order, each declaration at the offset of its header's keyword.
 pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<Gated<'a>> {
     let code = &scan.code;
     let mut result = Vec::new();
+    // The keyword of each header of the name that the read below takes, in source order.
+    let mut taken = Vec::new();
     let mut at = 0;
     while let Some(c) = HEADER.captures_at(code, at) {
         let header = c.get_match();
@@ -530,6 +569,8 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
         if !outermost(scan.groups(), header.start()) {
             continue;
         }
+        let keyword = c.get(2).expect("the header captures its keyword").start();
+        taken.push(keyword);
         let attrs = c.get(1).expect("the header captures its attributes");
         let run = &source[attrs.range()];
         let path = match owned_path(source, code, attrs.range(), header.start()) {
@@ -541,7 +582,7 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
                 } else {
                     Declaration::Unowned
                 };
-                result.push((run, header.start(), unread));
+                result.push((run, keyword, unread));
                 continue;
             }
         };
@@ -551,18 +592,25 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
                 .match_indices("path")
                 .any(|(i, _)| word_edges(attrs.as_str(), i, i + 4))
         {
-            result.push((run, header.start(), Declaration::Unknown));
+            result.push((run, keyword, Declaration::Unknown));
         } else if rest.starts_with(';') {
-            result.push((run, header.start(), Declaration::File(path)));
+            result.push((run, keyword, Declaration::File(path)));
         } else if let Some(body) = scan.braced(delimiter) {
             // The pattern of an inline module's span takes no decomposed name, so the module's
             // text is the group its brace opens.
-            result.push((
-                run,
-                header.start(),
-                Declaration::Inline(&source[body], path),
-            ));
+            result.push((run, keyword, Declaration::Inline(&source[body], path)));
         }
+    }
+    let read = result.len();
+    let listed = |raw, written: &str| lists(raw, written, name);
+    for place in header_places(source, code, "mod", listed) {
+        if taken.binary_search(&place).is_err() && outermost(scan.groups(), place) {
+            let run = unseen_run(source, code, place);
+            result.push((run, place, Declaration::Unseen));
+        }
+    }
+    if result.len() > read {
+        result.sort_by_key(|&(_, place, _)| place);
     }
     result
 }
