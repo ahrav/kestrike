@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -104,6 +104,7 @@ esac
 case "$1 $2" in
   "scripts/tool.sh --fresh-build")
     echo tools >> "$STUB_CALLS"
+    [ -z "${STUB_AT_BUILD:-}" ] || eval "$STUB_AT_BUILD"
     printf '%s\n' "$@"
     [ -n "$(ls -A "$3")" ] || echo empty
     [ "${STUB_BUILD:-}" != fails ] || exit 1
@@ -126,7 +127,7 @@ case "$1 $2" in
       -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
     [ -z "${STUB_SLOW:-}" ] || trap 'echo term >> "$STUB_CALLS"; sleep 1; exit 143' TERM
     [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
-    exit 0 ;;
+    exit "${STUB_RUNNER:-0}" ;;
 esac
 exec /bin/bash "$@"
 "#;
@@ -249,6 +250,73 @@ fn the_runner_takes_the_lanes_own_tools_build_and_declared_jar_over_inherited_on
             "{words:?}"
         );
         assert!(absent(&directory), "{words:?}: the lane removes its build");
+    }
+}
+
+/// What a case puts at `quint.txt` of the evidence, as the Bash line that makes it: a second name of
+/// the regular file `$STUB_OTHER`, a symbolic link to that file, and a FIFO.
+const CONSOLE_ENTRIES: [(&str, &str); 3] = [
+    ("second name", r#"ln "$STUB_OTHER" "$EVIDENCE/quint.txt""#),
+    ("link", r#"ln -s "$STUB_OTHER" "$EVIDENCE/quint.txt""#),
+    ("fifo", r#"mkfifo "$EVIDENCE/quint.txt""#),
+];
+
+/// `CONSOLE_BOUND` is shorter than [`LIMIT`], so a row fails here where its lane waits at the open
+/// of a FIFO, which no reader ends.
+const CONSOLE_BOUND: Duration = Duration::from_secs(30);
+
+/// The lane opens the runner's console file `quint.txt` anew: it unlinks a regular file, which
+/// keeps its bytes at its other name, and ends ahead of the runner at a link or a FIFO, which it
+/// neither writes through nor waits on. Each entry stands in an evidence directory that is used
+/// again, or appears behind the lane's removal of the earlier records, while the tools build runs.
+/// The runner's exit goes into `quint.exit` behind the open.
+#[test]
+fn the_runner_s_console_file_is_opened_anew_and_through_no_link_and_no_fifo() {
+    let refused = "the lane could not create quint.txt in the evidence, where an entry stands\n";
+    for (kind, plant) in CONSOLE_ENTRIES {
+        for appears in [false, true] {
+            let lane = Lane::new();
+            let root = rooted(&lane, true);
+            let other = lane.path("other");
+            written(&other, "kept\n");
+            let mut command = quint(&lane, &root, &["quint", "1"]);
+            command.env("STUB_OTHER", &other).env("STUB_RUNNER", "3");
+            if appears {
+                command.env("STUB_AT_BUILD", plant);
+            } else {
+                let mut standing = lane.command("bash");
+                standing.args(["-c", plant]).env("STUB_OTHER", &other);
+                let standing = lane.run(standing);
+                assert_eq!(standing.code, Some(0), "{kind}: {}", shown(&standing));
+            }
+            let step = lane.run_within(command, CONSOLE_BOUND);
+            let row = format!("{kind}, appears {appears}: {}", shown(&step));
+            assert_eq!(step.code, Some(1), "{row}");
+            assert_eq!(read(&other), "kept\n", "{row}");
+            let console = lane.path("evidence/quint.txt");
+            let entry = fs::symlink_metadata(&console).expect("the console file's entry");
+            if kind == "second name" {
+                assert_eq!(calls(&lane), REACHED, "{row}");
+                assert!(entry.is_file() && entry.nlink() == 1, "{row}");
+                assert!(read(&console).starts_with("replay tools: "), "{row}");
+                assert_eq!(lane.read("evidence/quint.exit"), "3\n", "{row}");
+                assert_eq!(
+                    lane.read("evidence/failure.txt"),
+                    "Quint shard 1's runner exited 3\n",
+                    "{row}"
+                );
+            } else {
+                assert_eq!(calls(&lane), "identity\ntools\n", "{row}");
+                let kept = entry.file_type();
+                assert_eq!(
+                    (kept.is_symlink(), kept.is_fifo()),
+                    (kind == "link", kind == "fifo"),
+                    "{row}"
+                );
+                assert_eq!(lane.read("evidence/failure.txt"), refused, "{row}");
+                assert!(absent(&lane.path("evidence/quint.exit")), "{row}");
+            }
+        }
     }
 }
 

@@ -3263,7 +3263,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
-  local kind=run
+  local kind=run console=
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
   local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=)
@@ -3381,7 +3381,20 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 600m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  # The console file takes the entry policy of `step`. The lane unlinks a regular file, which keeps its bytes at
+  # any other name, opens the name under `noclobber` where no entry stands and hands the runner that descriptor.
+  # A link or a special entry at the name ends the lane ahead of the runner: the lane writes through no link and
+  # waits on no FIFO.
+  [ -L "$EVIDENCE/quint.txt" ] || [ ! -f "$EVIDENCE/quint.txt" ] \
+    || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/quint.txt") 2> /dev/null || :
+  if [ ! -e "$EVIDENCE/quint.txt" ] && [ ! -L "$EVIDENCE/quint.txt" ]; then
+    set -C
+    { exec {console}> "$EVIDENCE/quint.txt"; } 2> /dev/null || console=
+    set +C
+  fi
+  [ -n "$console" ] || fail "the lane could not create quint.txt in the evidence, where an entry stands"
+  deadline 600m "${argv[@]}" >&"$console" 2>&1 {console}>&- || code=$?
+  exec {console}>&-
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
