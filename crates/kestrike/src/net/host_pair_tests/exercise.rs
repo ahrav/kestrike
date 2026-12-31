@@ -5865,7 +5865,9 @@ impl Retained<'_> {
         };
         let held = registered(registrant).filter(|(named, number, _)| own(named, *number));
         let holder = held.and(word("holder=")).filter(|holder| *holder != "none");
-        if holder.is_none() || holder != word("own=") {
+        // The holder is the child's own pair: the pair of its own record and of its local record.
+        let own_pair = holder == word("own=") && holder == word("local=");
+        if holder.is_none() || !own_pair {
             return Err(altered(format!(
                 "the reservation's holder is not the own pair of the child to be killed: {}",
                 text.trim_end()
@@ -8161,6 +8163,8 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let later = b"open volume=vol-0a incarnation=3 opened fresh tenure=1.2\n".to_vec();
     let elsewhere = b"open volume=vol-0b incarnation=2 opened fresh tenure=1.2\n".to_vec();
     let another = registrant(&digest("a"), &digest("b"));
+    // A holder that is the file's `own=` pair and not its local record's pair.
+    let foreign = registrant(&digest("b"), &digest("b"));
     let unheld = registrant(&digest("a"), "none");
     let unlisted = registrant("none", "none");
     let third = String::from_utf8(own.clone())
@@ -8230,6 +8234,13 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
             format!(
                 "{altered}{holder}{}",
                 String::from_utf8_lossy(&another).trim_end()
+            ),
+        ),
+        (
+            with_registrant(Some(&foreign)),
+            format!(
+                "{altered}{holder}{}",
+                String::from_utf8_lossy(&foreign).trim_end()
             ),
         ),
         (
