@@ -72,7 +72,6 @@ frozen_paths:
   - crates/kestrike/src/storage/store/client.rs
   - crates/kestrike/src/storage/store/watermark.rs
   - crates/kestrike/src/storage/store_crash_tests.rs
-  - crates/kestrike/src/storage/volume/authority.rs
   - crates/kestrike/src/storage/volume/authority_tests.rs
   - crates/kestrike/src/storage/volume/lifecycle_tests.rs
   - crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs
