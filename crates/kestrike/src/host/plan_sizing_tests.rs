@@ -122,10 +122,10 @@ fn a_plan_over_a_recorded_ebs_layout_rests_what_a_start_on_its_mapped_device_res
     let config = configured(GIB, 8192, 253_888, ENGINE_BYTES).unwrap();
     let start = Plan::recorded(&config, CpuSet::empty(), Some(&ebs), &new.layout);
     let start = rest(&start.expect("the start plans by the record").storage);
-    // By hand: a mapped `ebs` device with no stated rate keeps one part in 16 of so small a payload, and an object of
-    // 253,888 bytes takes 62 units and one of its metadata.
-    let payload = GIB / 4_096 - new.layout.units as u64;
-    let rests = (payload - payload / 16) / 63;
+    // By hand: 3,852 objects of 63 units rest where a plan keeps no unit for removals, as in the case above. A mapped
+    // `ebs` device with no stated rate keeps one part in 16 of so small a payload.
+    let kept = (GIB / 4_096 - new.layout.units) / 16;
+    let rests = 3_852 - kept.div_ceil(63);
     assert_eq!(start, Some(rests));
     assert!(new.rest > rests, "premise: the units bind");
     for kind in [None, Some(&ebs)] {
