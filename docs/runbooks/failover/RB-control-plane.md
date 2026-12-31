@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2365,7 +2365,7 @@ ahead of each start and starts nothing under a hold, so the two tickets of the s
 
 Take the zone out in this order:
 
-1. Drain the zone's hosts and retire none here. A host set `draining` returns to `active` by one edit of the
+1. Retire none of the zone's hosts here, and do not drain yet: item 2 drains them, under the lock that keeps its list of the active ones. A host set `draining` returns to `active` by one edit of the
    directory. A host set `retired` returns by none, and the line that admits its retirement does not say so: a host
    that leaves for good goes by [RB-host-replacement step 4](RB-host-replacement.md#step-4-retire-the-old-host), with
    that step's two persons.
