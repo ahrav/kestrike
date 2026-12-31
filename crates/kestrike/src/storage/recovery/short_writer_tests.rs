@@ -216,8 +216,7 @@ fn a_log_made_to_write_its_removals_short_does_and_admits_each_fill_as_wide_as_t
             assert_eq!(
                 log(write, short, 1).admits_fill(extents),
                 Err(SuffixRefusal::Reserved),
-                "{write:?}, short {short}: a log that asks for its short body, or for the room of a block with no tag \
-                 in its sectors, admits this FILL to one block"
+                "{write:?}, short {short}: the long body of this FILL takes two blocks, and one is reserved"
             );
         }
     }
