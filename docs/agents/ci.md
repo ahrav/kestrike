@@ -1314,7 +1314,9 @@ the run's. A filter behind the caller's `--` narrows no share, since libtest
 runs the tests that any of its filters names; where it is a test's whole name,
 each share runs that test and the judge refuses the run. A `--skip` word there
 leaves out only the test whose whole name it is, and the judge refuses that
-run too.
+run too. A share's names stand on one command line, within the kernel's bound
+on the words and the environment of a start; past it the tool ends 1, or
+Cargo's status above 0 is the stream's.
 
 A call that runs test programs finds them built by the build step where
 Cargo finds each unit of them fresh, which the tool does not check, and then

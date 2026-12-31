@@ -55,13 +55,14 @@
 //!    names, and under `--exact` a word names the test whose whole name it is. A filter of the caller's
 //!    behind `--` so narrows no share. Where it is a test's whole name, each share runs that test, and
 //!    where a `--skip` word is one, no share does: the judge refuses the run for either. A word that is
-//!    no test's name leaves the shares whole.
+//!    no test's name leaves the shares whole. A filter ahead of `--` narrows the listing that plans the
+//!    shares, and Cargo hands it to each share's call as well, where it does what one behind `--` does.
 //!
 //!    The names of a share are words of one command line, and the kernel bounds the words and the
-//!    environment of a start together: at a quarter of the stack limit, which is 2 MiB under a limit of
-//!    8 MiB. A share's names take under 0.2 MiB of it today. The tool does not measure them. Past the
-//!    bound its own start of Cargo is a fault, exit 1, and a start that Cargo or the runner's entry makes
-//!    ends that call above 0.
+//!    environment of a start together: at a quarter of the stack limit and at 6 MiB, so at 2 MiB under a
+//!    stack limit of 8 MiB. A share's names take under 0.2 MiB of it today. The tool does not measure
+//!    them. Past the bound its own start of Cargo is a fault, exit 1, and a start that Cargo or the
+//!    runner's entry makes ends that call above 0.
 //! 3. The two listings, `-- --list` and `-- --list --ignored`. Each is `cargo test SELECTION` with the
 //!    caller's words ahead of `--` and the listing's words behind it, once for each of the build step's
 //!    two selections, both calls into one file. Where the build step ended 0, a listing reads the builds

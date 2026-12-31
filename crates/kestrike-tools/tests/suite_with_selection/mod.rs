@@ -2002,6 +2002,7 @@ fn libtest_selects_each_listed_test_in_one_share_whatever_words_the_caller_gives
         (&["--", "--skip", "--exact"][..], true),
         (&["--", "--", "--exact"][..], true),
         (&["--", "--skip"][..], false),
+        (&["--", "--logfile"][..], false),
     ] {
         let case = Case::new();
         let mut planned = passing();
