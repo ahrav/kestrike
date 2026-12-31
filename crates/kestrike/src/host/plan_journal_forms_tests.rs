@@ -306,9 +306,14 @@ fn a_start_over_short_removals_misses_each_removed_key_and_serves_a_key_stored_a
     let (first, second) = history[..STEPS / 2 + 24].split_at(STEPS / 2);
     let mut lasts = vec![(None, false); KEYS as usize];
     let mut left = Vec::new();
-    for (tenure, (from, steps)) in [(0, first), (STEPS / 2, second), (STEPS / 2 + 24, &[][..])]
-        .into_iter()
-        .enumerate()
+    for (tenure, (from, steps)) in [
+        (0, first),
+        (STEPS / 2, &[][..]),
+        (STEPS / 2, second),
+        (STEPS / 2 + 24, &[][..]),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let role = if tenure == 0 {
             Role::Fresh
@@ -345,19 +350,22 @@ fn a_start_over_short_removals_misses_each_removed_key_and_serves_a_key_stored_a
             removed > 0 && again > 0 && evicted > 0,
             "premise: tenure {tenure}: {removed} removed, {again} stored again, {evicted} evicted"
         );
-        if tenure > 0 {
+        assert!(tenure == 0 || installed > 0, "tenure {tenure} started warm");
+        if steps.is_empty() {
             assert!(
                 shown.own > 0 && shown.again > 0,
-                "premise: the start reads short removals, and a key stored again behind one: {shown:?}"
+                "premise: tenure {tenure} reads short removals, and a key stored again behind one: {shown:?}"
             );
-            assert!(installed > 0, "tenure {tenure} started warm");
+            assert_eq!(
+                read, left,
+                "tenure {tenure}: each key answers as it did ahead of the stop"
+            );
         }
-        if tenure == 2 {
+        if tenure == 3 {
             assert!(
                 shown.earlier > 0,
                 "premise: some name an earlier session: {shown:?}"
             );
-            assert_eq!(read, left, "each key answers as it did ahead of the stop");
         }
         left = read;
     }
