@@ -205,6 +205,14 @@ impl Command {
         self.status.is_some_and(Raw::granted)
     }
 
+    /// Whether the record shows that the command changed nothing: the device answered it with a failure, or the driver did
+    /// not send it. A command with no terminal may have been granted, and so may one with a kernel's result, which is no
+    /// answer to a reservation command.
+    fn refused(&self) -> bool {
+        let answered = matches!(self.status, Some(Raw::Nvme(_) | Raw::Unsent));
+        answered && !self.granted()
+    }
+
     /// Whether the command is a Preempt-and-Abort of `own` under its own key that names the key of `named`. A restart's
     /// names its own.
     fn preempts(&self, own: &Issuer, named: &Issuer) -> bool {
@@ -318,13 +326,14 @@ impl Fence {
     /// `former` alone holding, and the last Report behind it showing `own` alone holding with no registration of `former`
     /// left. So the preempted key was a live registrant's, and that registrant's loss is on record. `own` was registered at
     /// the preempt: the Report ahead of it lists that pair, or a Register between the two laid its key. The device grants
-    /// a preempt to a registrant alone. No other command that can change the reservation was granted between the two
-    /// Reports: behind one, the hold and the loss that they show would not be this preempt's. Both pairs come from outside
+    /// a preempt to a registrant alone. Each other command between the two Reports that can change the reservation was
+    /// refused ([`Command::refused`]): behind one that was granted, or that may have been, the hold and the loss that they
+    /// show would not be this preempt's. Both pairs come from outside
     /// the record.
     ///
     /// # Errors
     ///
-    /// As [`preempted`](Self::preempted).
+    /// As [`preempted`](Self::preempted), and the other command by its kind and its status.
     pub(super) fn took(&self, own: Pair, former: &Issuer) -> Result<(), String> {
         let own = Issuer::from(own);
         let lacks = [
@@ -344,11 +353,15 @@ impl Fence {
             return Err(self.lacks("registration of the own pair ahead of its Preempt-and-Abort"));
         }
         let changes = |command: &&Command| {
-            command.kind != Kind::Report && command.granted() && !command.registers(&own)
+            command.kind != Kind::Report && !command.refused() && !command.registers(&own)
         };
         if let Some(other) = ahead.iter().chain(behind).find(changes) {
+            let ended = match other.granted() {
+                true => "a granted",
+                false => "an unanswered",
+            };
             return Err(format!(
-                "the fence of start {} holds a granted {:?} beside its Preempt-and-Abort between the two Reports",
+                "the fence of start {} holds {ended} {:?} beside its Preempt-and-Abort between the two Reports",
                 self.of.ordinal, other.kind
             ));
         }

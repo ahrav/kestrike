@@ -129,19 +129,20 @@ fn an_answer_with_no_ledger_ends_the_stream_s_reading_and_a_further_stream_takes
         lands(&mut disk, &inner, reads);
         assert_eq!(stated().1, Value::Null, "the stream's end");
     }
-    assert_ne!(firsts[0], firsts[1], "two streams");
+    assert_eq!(firsts[0], json!(1), "the first stream");
+    assert_ne!(firsts[1], json!(1), "a further stream");
     drop(disk.returned());
 }
 
 /// An end that does not add up is no evidence of a stream: a status with no write, more writes with no terminal than the
 /// four extents hold, and counts whose sum is not the submissions, one past the numbers among them. A rule that read the
-/// outstanding count alone would take the first row for a write that was on its way.
+/// outstanding count alone would take the first row for a write that was on its way. Nor is one with more writes that a
+/// status deposed or that have no terminal than the four extents hold: the stream submits nothing behind the first such
+/// status, so each of those was out at it.
 #[test]
 fn an_end_of_a_stream_that_does_not_add_up_is_no_evidence() {
     let ranges = ranges(67_108_864).unwrap();
-    let states = |submitted: u64, counts: &[u64], outstanding: u64| {
-        let row = |(at, count): (usize, &u64)| json!({"status": {"nvme": at << 1}, "count": count});
-        let terminals: Vec<_> = counts.iter().enumerate().map(row).collect();
+    let ends = |submitted: u64, terminals: Value, outstanding: u64| {
         let ended =
             json!({"submitted": submitted, "terminals": terminals, "outstanding": outstanding});
         let record = json!({
@@ -150,6 +151,14 @@ fn an_end_of_a_stream_that_does_not_add_up_is_no_evidence() {
         });
         let record: Pending = serde_json::from_value(record).unwrap();
         record.states(&ranges)
+    };
+    let states = |submitted: u64, counts: &[u64], outstanding: u64| {
+        let row = |(at, count): (usize, &u64)| json!({"status": {"nvme": at << 1}, "count": count});
+        ends(
+            submitted,
+            counts.iter().enumerate().map(row).collect(),
+            outstanding,
+        )
     };
     for (submitted, counts, outstanding, adds) in [
         (4, vec![4], 1, false),
@@ -165,6 +174,13 @@ fn an_end_of_a_stream_that_does_not_add_up_is_no_evidence() {
     ] {
         let given = states(submitted, &counts, outstanding);
         assert_eq!(given, adds, "{submitted}: {counts:?}, {outstanding}");
+    }
+    for (conflicts, outstanding, met) in [(4, 0, true), (1, 3, true), (4, 1, false), (8, 1, false)]
+    {
+        let of = |raw: u16, count: u64| json!({"status": {"nvme": raw << 1}, "count": count});
+        let terminals = json!([of(0, 5), of(0x83, conflicts)]);
+        let given = ends(5 + conflicts + outstanding, terminals, outstanding);
+        assert_eq!(given, met, "{conflicts} conflicts, {outstanding}");
     }
 }
 

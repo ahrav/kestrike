@@ -95,9 +95,9 @@ pub(super) fn own_ledger(exercise: &Exercise) -> Option<Ledger> {
 }
 
 impl Carried {
-    fn read(exercise: &Exercise) -> Result<Self, String> {
+    fn read(exercise: &Exercise, marked: Option<Record>) -> Result<Self, String> {
         let absent = |short: &str| format!("{} is not set", Reader::name(short));
-        let boundary = boundary::read(exercise)?.ok_or_else(|| absent(boundary::BOUNDARY))?;
+        let boundary = marked.ok_or_else(|| absent(boundary::BOUNDARY))?;
         let Excluded::Preempt(preempt) = boundary.excluded.clone() else {
             return Err("the boundary record names no preempt".to_owned());
         };
@@ -206,13 +206,21 @@ impl Carried {
 }
 
 impl Pairing {
-    pub(super) fn of(exercise: &Exercise, ordinal: u64, form: Form) -> Self {
+    /// `of` reads the former's records beside `marked`, the boundary record as the standing check read it: the verdict of that
+    /// check, the rules here and the report rest on one reading of it.
+    pub(super) fn of(
+        exercise: &Exercise,
+        ordinal: u64,
+        form: Form,
+        marked: Option<Record>,
+    ) -> Self {
         let (base, own) = (&exercise.base, issuing(form));
         let open = opening(&base.state, ordinal, base).and_then(|open| {
             open.ok_or_else(|| format!("{} does not stand", record_name("open", ordinal)))
         });
         let overtaken = open.and_then(|(open, _)| {
-            overtaken((&base.state, ordinal, &open), form, own).map_err(|(_, why)| why)
+            let held = overtaking::Record::held_beside;
+            overtaken((&base.state, ordinal, &open), held, form, own).map_err(|(_, why)| why)
         });
         Self {
             form,
@@ -224,7 +232,7 @@ impl Pairing {
                 Ok(_) => true,
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             },
-            carried: Carried::read(exercise),
+            carried: Carried::read(exercise, marked),
         }
     }
 
@@ -262,6 +270,7 @@ impl Pairing {
         let Preempt {
             ordinal,
             started,
+            launch,
             beside,
             ..
         } = &carried.preempt;
@@ -276,7 +285,7 @@ impl Pairing {
                 "the successor's record",
             ),
             (
-                !beside.another(*ordinal, *session),
+                !beside.another(*ordinal, *session, launch.as_deref()),
                 "the peer's open record",
             ),
             (streamed.is_none_or(streams), "the former's pending record"),

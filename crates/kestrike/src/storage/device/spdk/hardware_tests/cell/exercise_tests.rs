@@ -4996,7 +4996,11 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         lodge(line);
         assert_eq!(ending(dir, 1, base), Ok(Some((status, claimed))), "{line}");
         assert_eq!(end_status(dir, 1, base), Ok(Some(status)), "{line}");
-        assert_eq!(ended(dir, 1, base), Ok(Some((cause, written))), "{line}");
+        assert_eq!(
+            ended(dir, 1, base),
+            Ok(Some((cause, None, written))),
+            "{line}"
+        );
     }
     let longest = "c".repeat(256);
     let line = CAUSED.replace(lost, &longest);
@@ -5005,7 +5009,10 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         Some(&*line)
     );
     lodge(&line);
-    assert_eq!(ended(dir, 1, base), Ok(Some((Some(longest), written))));
+    assert_eq!(
+        ended(dir, 1, base),
+        Ok(Some((Some(longest), None, written)))
+    );
     assert_eq!(caused_end_record(base, 1, &"c".repeat(257)), None);
     assert_eq!(caused_end_record(base, 1, ""), None);
     let refused = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());

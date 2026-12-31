@@ -33,6 +33,8 @@ pub(crate) const CHANGED: &str =
     "the ledger's last whole row changed between its read and its rewrite";
 pub(crate) const MOVED: &str =
     "the ledger's length or tail changed between its read and its rewrite";
+pub(crate) const UNENDED: &str =
+    "the ledger's last row has no line feed, and its act may have been acknowledged";
 pub(crate) const RESIZED: &str =
     "the ledger's file is of another length than the book's rows left it";
 pub(crate) const LEFT: &str =
@@ -416,6 +418,20 @@ impl Book {
     ///
     /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `standing` on the locked descriptor and `dir.join(LEDGER)`, compares the file length in the metadata `standing` returns with `Streamed::taken`, rereads the last whole row, rereads the bytes behind it, and calls `standing` and compares the length again. A file length other than `Streamed::taken` at either comparison yields `MOVED`. So does a reread of the bytes behind the last whole row that reaches the end of the file before `Streamed::taken` or finds a line feed. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
+        Self::opened(dir, expected, true)
+    }
+
+    /// `whole` is [`Book::open`] for a command that judges the ledger's bytes: it cuts nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Book::open`], and `UNENDED` where bytes stand behind the last line feed, with the file as it stood. An appender that ended ahead of its row's line feed had its act acknowledged, and a cut would hide that row from the next reader.
+    #[cfg(test)]
+    pub(crate) fn whole(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
+        Self::opened(dir, expected, false)
+    }
+
+    fn opened(dir: &Path, expected: &Header, cuts: bool) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
             return Err("the ledger's header is of another form".to_owned());
@@ -468,6 +484,9 @@ impl Book {
             return Err(MOVED.to_owned());
         }
         if whole != taken {
+            if !cuts {
+                return Err(UNENDED.to_owned());
+            }
             cut(&file, whole).map_err(failed)?;
         }
         file.write_all_at(&row, last).map_err(failed)?;

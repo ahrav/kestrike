@@ -373,7 +373,8 @@ fn unprinted(error: &std::io::Error) -> Cut {
 
 /// `overtaken` is the former that the start `ordinal` of `dir` took the volume over from, by its pair and with the whole
 /// record: the start's successor record states it behind an accepted takeover on a made mark by `own`, this host's pair.
-/// `open` is that start's open.
+/// `open` is that start's open, which `held` holds the record to: the line of `successor` asks for a warm one, and the
+/// check, which judges a cold one, for either.
 ///
 /// # Errors
 ///
@@ -382,6 +383,7 @@ fn unprinted(error: &std::io::Error) -> Cut {
 /// a played mark, that names another pair as the successor's, or that states no pair of the former.
 pub(super) fn overtaken(
     (dir, ordinal, open): (&Path, u64, &Opening),
+    held: fn(&overtaking::Record, &Opening) -> Result<(), String>,
     form: Form,
     own: Pair,
 ) -> Result<(Issuer, overtaking::Record), Cut> {
@@ -390,7 +392,7 @@ pub(super) fn overtaken(
     let text = state::read(dir, &name).map_err(|error| named(format!("{:?}", error.kind())))?;
     let text = text.ok_or_else(|| (2, elsewhere(form)))?;
     let record = overtaking::Record::parse(&text).map_err(named)?;
-    record.held_to(open).map_err(named)?;
+    held(&record, open).map_err(named)?;
     let issuer = |(host_id, key)| Issuer { host_id, key };
     let made = record.made && record.ordinal == ordinal;
     let (former, successor) = record.hosts.clone();
@@ -471,7 +473,7 @@ pub(super) fn successor(
                     asked.ordinal,
                     &asked.open,
                 );
-                Some(overtaken(of, by.1, own)?.0)
+                Some(overtaken(of, overtaking::Record::held_to, by.1, own)?.0)
             }
             false => {
                 former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
