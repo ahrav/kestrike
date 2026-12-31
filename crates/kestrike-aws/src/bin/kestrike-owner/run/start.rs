@@ -8,15 +8,17 @@
 //!   every value with a
 //!   constructor of its own (`Plan::of`) are judged, in that order, ahead of the owner lock and of the first
 //!   device or port and of the store's first write, and a refusal of any of them ends the run with the status
-//!   of a refusal. The plan's layout is the store's: ahead of the plan the start opens the store the
+//!   of a refusal. The plan's layout is the store's: ahead of the plan the start of one owner opens the store the
 //!   configuration names and sends it one read of the volume's record (`lab_layout`), which writes nothing,
 //!   takes no lock and makes no client and no watermark. That read is the store's read of one key
 //!   (`Store::read`), which the table answers by a consistent read (`ConsistentRead` of its `GetItem`), so
 //!   a read that answers with no record says that the table held none at one point inside the call: it
 //!   misses no record whose create was acknowledged ahead of the call, and a seed that overlaps the call or
-//!   follows it is not seen. The two ends are told apart by what the read returned: a store that does not open, or a read
-//!   that does not answer, ends the run with one line and the status of a start that ended short, and a
-//!   read that answers with no record of the volume with one line and the status of a refusal. So is the
+//!   follows it is not seen. The three ends are told apart by what the read returned: a store that does not open, or a read
+//!   that does not answer, ends the run with one line and the status of a start that ended short; so does a
+//!   value under the volume's key that does not decode as a volume's record or that names another volume,
+//!   in the read's words; and a
+//!   read that answers with no record of the volume ends it with one line and the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
 //!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
 //!   words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
@@ -642,7 +644,8 @@ impl<S: Store + Send> Start<'_, S> {
     /// Returns the mapped NVMe binding, the plan built for that binding and the store the plan's layout
     /// was read from: the store is opened here, once a run, and sent one read of the volume's record
     /// (`lab_layout`). A store that does not open or answer ends the run with one line and the status of a
-    /// start that ended short, behind which a supervisor starts the next. A store that holds no record of
+    /// start that ended short, behind which a supervisor starts the next, and so does a value under the
+    /// volume's key that does not decode as a volume's record or that names another volume. A store that holds no record of
     /// the volume ends it with one line and the status of a refusal: the layout is a value the start is
     /// planned from, no restart writes it, and a supervisor starts no child behind it.
     pub(crate) fn plan(

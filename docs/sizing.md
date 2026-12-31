@@ -2703,7 +2703,7 @@ a new volume, which starts cold and fills anew.
 The region stands in the volume's record for the volume's life, and a start
 plans by it: it reads the layout of its volume's record ahead of its plan
 and plans the region that layout states. On every kind it plans a record of
-each of the three limits. Where no record stands the owner program's start ends refused ahead of its plan, and
+each of the three limits. Where no record stands the owner program's start of one owner ends refused ahead of its plan, and
 the seed of a lab build plans the new volume and records its layout. A
 record of another layout ends the start refused ahead of every write, with
 both layouts and the record's delta blocks in its words.

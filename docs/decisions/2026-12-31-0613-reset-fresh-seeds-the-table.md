@@ -31,6 +31,8 @@ Reason: the seed binds the own host's first attach to an instance, so a
 file copied from another host must not seed; and a refusal behind the
 reset leaves a host with its local records gone and nothing seeded, so
 each refusal the word can ask ahead of its reset is asked there, and the
-table's own, which only the open and the create show, stand behind it.
+table's own stand behind it. The word asks those of the open and of the
+create: two reads ahead of the reset would show the create's as well, and
+the word sends none.
 
 This replaces no decision.

@@ -1741,7 +1741,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
-    // A key file under the name of one of the supervisor's two record files, which the owner's list of its
+    // A key file under the name of one of the supervisor's record files, which the owner's list of its
     // state directory's names reserves.
     let record: &dyn Fn(&Path) -> PathBuf = &|state| state.join("supervisor");
     let opened: &dyn Fn(&Path) -> PathBuf = &|state| state.join("open");

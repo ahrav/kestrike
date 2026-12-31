@@ -7,9 +7,19 @@ host role's credentials, the table by `Table::open`, the kernel crate's
 `Dynamo` over it (`table.rs` of the owner program), and the store
 session's client under a file-backed watermark log, `watermark`, in the
 state directory. The one function that opens the session is the kernel
-crate's (`lab_store`, from `crates/kestrike/src/host/owner_store.rs`),
-generic over the store, compiled for tests and under the lab cfg and
-listed in the source rule.
+crate's (`opened`, in `crates/kestrike/src/host/owner_store.rs`), generic
+over the store and compiled for tests and under the lab cfg. A lab build
+reaches it through its door `lab_store`, which is compiled under the lab
+cfg alone and listed in the source rule.
+
+The four keys that the table needs, `table`, `region`, `host` with the
+own `host.<n>` line, and `store_request_deadline_us`, are keys of every
+owner's file. `kestrike-bind --owner-file` and `kestrike-inspect plan
+--config` load an owner's file in a default build and turn down a file
+without them, and a file of several owners states them though its run
+opens no table. Reason: the loader has one form of the file for every
+word that reads it. A loader that asked the keys by the word, or by the
+count of owners, would take a file for one word that the next refuses.
 
 A configuration of several owners of one drive keeps the file store, as
 the change that brought that form made it. Its `run` takes the road of

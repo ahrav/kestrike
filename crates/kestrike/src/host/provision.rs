@@ -1785,7 +1785,8 @@ impl LabProvision {
     }
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
-    /// the store's records, their watermark and the volume's local records go, the supervisor's record, the
+    /// the file store's records with their watermark, the store session's watermark log and the volume's
+    /// local records go, and no record of the table does, which the reset is sent no request for; the supervisor's record, the
     /// open file and the registrant file are emptied in place where they stand, the host's identity stays,
     /// no record of a store is seeded, as [`emptied_with`] states it, and last, where the configuration names one
     /// owner, the store session's watermark log takes its first record; over a store with no shard record whose next open is
@@ -1809,7 +1810,8 @@ impl LabProvision {
     /// the owner lock, so no owner process runs over the directory meanwhile, and holds it exclusively, so
     /// no client of the store that borrows this lock lives across the reset: the lab door's documentation
     /// holds that to a compile error. A reset ends the store cycle. The store ties a value read through a
-    /// client, and every witness built on such a value, to no cycle, and a record made behind a reset starts
+    /// client, and every witness built on such a value, to no cycle, and a record made behind a reset, and for
+    /// the table behind the cell's emptying of its records of the volume, which a reset does not do, starts
     /// again at its first version, so the caller discards every such value ahead of the reset and uses none
     /// behind it; no code holds a caller to that duty. Where the configuration names several owners the reset takes
     /// each owner's lock too and removes the local records of each `owner.<k>`. Returns the count of entries

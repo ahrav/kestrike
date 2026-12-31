@@ -17,13 +17,14 @@
 //!    then every value of the start that has a constructor of its own is built from the configuration
 //!    (`Plan::of`: the wire's ports and client addresses, the storage's sizing, the arena's pools, the capture
 //!    policy), with the storage and the endpoint's caps the plan gives over it. The plan's layout is the
-//!    one the store's record of the volume holds: ahead of the plan the run opens the table the
+//!    one the store's record of the volume holds: ahead of the plan the run of one owner opens the table the
 //!    configuration names (`table::opened`) and sends it one read of that record (`lab_layout`), which
 //!    writes nothing, takes no lock and makes no store client and no watermark. A refusal of the
 //!    configuration, of the key file, of the plan or of the caps ends the run with status 2 and the refusal,
 //!    and so does a table that holds no record of the volume, with one line that names the word that seeds
 //!    one: the layout is a value the start is planned from. A sample of the thread's CPUs that fails, ahead
-//!    of the plan, a table that does not open or answer and a storage the host does not initialize end it
+//!    of the plan, a table that does not open or answer, a value under the volume's key that is no record
+//!    of that volume, and a storage the host does not initialize end it
 //!    with status 1 and one line. Each stands ahead of the owner lock, of
 //!    the first device or port and of the store's first write.
 //!    `time_namespace::check` runs after `Plan::of` and before `plan.storage`.
@@ -64,8 +65,8 @@
 //! - The gates come from the lab constructors alone, over the qualification of the assignment that verified
 //!   under the locked state directory's host key; a default build compiles none of this module.
 //! - The admission of its places holds the state directory, and the file store's directory where an
-//!   earlier build left one, by a descriptor each and reads no entry of it. The store is the table the
-//!   configuration names, the one two owner hosts read, and the run opens it once, ahead of the plan. The
+//!   earlier build left one, by a descriptor each and reads no entry of it. The store of a run of one owner is the table the
+//!   configuration names, the one two owner hosts read, and that run opens it once, ahead of the plan. The
 //!   open of the store session's client (`lab_store`), behind the gates, sweeps the watermark log's staging
 //!   entries and loads the watermark itself, and sends the store no request: these stand ahead of the
 //!   client and of its tally, on a start that reaches no incarnation as well, and one that fails ends the

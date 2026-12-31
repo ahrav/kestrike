@@ -720,7 +720,7 @@ const SEALED_CASE: &str = "supervise_tests::a_supervision_seals_its_host_s_repor
 /// shell builds its agent under the lab build's gate and says no line of its own, and the report file
 /// holds a seal that the report's reader accepts under the key derived from the directory's host key.
 /// The report's writer is the configuration's own host, host 7 of the lab host's file, which a seed of the
-/// owner's store names the shard's owner, so the shell's host number is the lab holder's and not the file
+/// owner's store names the shard's owner, so the shell's host number is the seeded owner's and not the file
 /// store's constant 1. Over the second, whose host key was replaced behind `init`,
 /// the assignment does not verify: the shell says the refusal's class, supervises its child as over the
 /// first, and no report file stands.
@@ -775,7 +775,7 @@ fn sealed() {
 /// build's gate and seals its host's report, and one over a state directory whose assignment does not
 /// verify builds none and says so ([`sealed`]): the word hands the shell the configuration's attachment as
 /// its instance and the configuration's own host as its agent's. A word that named another instance would end the first supervision's read as `instance`
-/// and leave no report file, and a shell whose agent ran under another host number than the lab holder's
+/// and leave no report file, and a shell whose agent ran under another host number than the configuration's own host
 /// would seal a report of another writer.
 #[test]
 fn a_supervision_seals_its_host_s_report_where_the_state_directory_s_assignment_verifies_and_none_where_it_does_not()
