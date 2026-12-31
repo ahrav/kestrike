@@ -66,7 +66,7 @@ pub struct Source {
     pub views: Views,
 }
 
-/// `crate_source` reads `path` through [`bounded_text`] with the [`SOURCE_BYTES`] limit, removes
+/// `crate_source` reads `path` through [`bounded_text`] with the `SOURCE_BYTES` limit, 8 MiB, removes
 /// one leading U+FEFF and replaces each carriage return and line feed pair with a line feed, and
 /// returns the text with its [`rust_views`]. Offsets of the views index the returned text.
 ///
