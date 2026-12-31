@@ -2767,7 +2767,7 @@ impl WatermarkLog for Marks {
 }
 
 /// TABLE-STAYS. The control is a file the tenure can serve under, the fixture's with a request deadline the
-/// store client takes (`served`), which the reader judges as a start with no record does and admits. Six
+/// store client takes (`served`), which the reader judges as a start with no record does and admits. Seven
 /// files are refused, each the control with one value changed. Another `table` and another `region` are
 /// refused with a line that names the serving pair and neither value of the reread file. Another `host`,
 /// with its own `host.<n>` line so that the loader takes the file, is refused with a line that names the
@@ -2775,11 +2775,14 @@ impl WatermarkLog for Marks {
 /// that the loader takes the file, is refused with a line that names the serving instance; a second
 /// host's line beside the own one is admitted. Another `state` directory is refused with a line that names the serving one; the same
 /// directory written with a separator at its end is admitted, since the two paths are compared by their
-/// components and no file system is read. A request deadline at the store client's floor is refused in the
+/// components and no file system is read. Another clock source is refused each way, a file that names
+/// the segment under an owner that serves under the fixture and the control under an owner that serves
+/// under the segment, with a line that names neither. A request deadline at the store client's floor is refused in the
 /// words of the table's settings, which the next start's open of the table would end on. A reader that
-/// judged the reread file as a start with no record alone admits all six: its roll ends the tenure for a
+/// judged the reread file as a start with no record alone admits all seven: its roll ends the tenure for a
 /// start that finds no record of the volume in that table, that holds the volume under another host's
-/// number, that lists another instance in the host's place, that reads another directory's mappings, or that the table's open refuses. The tenure's reader
+/// number, that lists another instance in the host's place, that reads another directory's mappings, that
+/// reads the kept volume under another clock source, or that the table's open refuses. The tenure's reader
 /// is held to this judgment by the module's text, where it stands once, inside the reader's closure, over
 /// one load of the file and one plan; what a refused judgment does to a roll is the kernel crate's cases'.
 #[test]
@@ -2810,8 +2813,10 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
     );
     let floor = "the table kestrike-lab: the store client takes no request of 250000 us, which stands at \
                  or under its floor of 250000 us";
+    let reclocked = "the file names another clock source than the serving owner's: a change of the key \
+                     `clock` needs a stopped owner and a new cycle on a wiped volume";
     type Row<'a> = (&'a [(&'a str, &'a str)], Result<(), &'a str>);
-    let rows: [Row<'_>; 8] = [
+    let rows: [Row<'_>; 9] = [
         (
             &[("table=kestrike-lab\n", "table=kestrike-cell-2\n")],
             Err(moved),
@@ -2840,6 +2845,7 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
         ),
         (&[(stated.as_str(), elsewhere.as_str())], Err(&relocated)),
         (&[(stated.as_str(), slashed.as_str())], Ok(())),
+        (&[("host=7\n", "host=7\nclock=segment\n")], Err(reclocked)),
         (
             &[(
                 "store_request_deadline_us=300000\n",
@@ -2856,6 +2862,15 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
         std::fs::write(&path, other).expect("the configuration");
         assert_eq!(judged(), judgment.map_err(str::to_owned), "{lines:?}");
     }
+    // The other way: an owner that serves under the segment, and the control, whose file names the fixture
+    // by holding no `clock` line.
+    std::fs::write(&path, &text).expect("the configuration");
+    let segment = Config {
+        clock: ClockSource::Segment,
+        ..serving.clone()
+    };
+    let back = reread(&path, CpuSet::empty(), &mapped, &segment);
+    assert_eq!(back, Err(reclocked.to_owned()), "segment to fixture");
     let module = include_str!("tenure.rs");
     let call = "Ok(()) => reread(&file, cpus, &mapped, &serving),";
     assert_eq!(module.matches(call).count(), 1, "the reader's judgment");
