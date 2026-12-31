@@ -1,0 +1,3 @@
+# 2026-12-16. The hosted handle's lock has a timer seam of its own (`native::hosted::lock::Timer`) beside the watchdog's (`native::watchdog::Timer`).
+
+Both give a clock read and a timed wait on a condition that releases the caller's lock. They stay two traits because each names the type its mutex guards (the completion table here, the watchdog's state there), this one counts microseconds to an absolute deadline where the watchdog's takes a timeout, and this one is compiled against Loom's mutex and conditions under `cfg(loom)`, which the watchdog's is not: Loom 0.7.2's timed wait never times out, so the model's timer makes a deadline's arrival a choice of the search. One trait generic over the guarded type would serve both and waits for a third user.

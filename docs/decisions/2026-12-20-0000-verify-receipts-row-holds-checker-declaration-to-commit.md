@@ -1,0 +1,3 @@
+# 2026-12-20. `verify-receipts row` holds each file of a checker job's declaration that the admission reads to the judged commit, for a row of every lane, and refuses a judge whose record the catalog lacks or holds under another job ahead of the live judgment.
+
+Reason: the admission reads a checker's declaration by its path in the checkout for each job that a record names, so at a commit that lacked one a copy in the checkout supplied the admission of a row of another lane; and a stopped lane run names no record in its refusal, so a row that named no record of its lane ended as incomplete with a receipt.

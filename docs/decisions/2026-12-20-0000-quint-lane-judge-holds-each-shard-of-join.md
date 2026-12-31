@@ -1,0 +1,3 @@
+# 2026-12-20. The Quint lane's judge holds the results of each shard of a join, whatever the shard's ending and whether or not the judgment reached it, to the join's run, attempt and host start, follows no link under `shards`, bounds its second walk at sixteen entries, and reads a runner's exit 120 as a tool failure.
+
+Reason: a first-shard mismatch earns a row its receipt at exit 1, and results of another attempt in a directory named for this one could supply it; the walk read through a link and with no bound; and the runner names the case whose progress line it could not write as its failure, which is no refusal of that case.
