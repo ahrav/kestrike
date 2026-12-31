@@ -244,8 +244,9 @@
 //!
 //! The cycle's step `successor` has three parts, in this order. The two cases of the profile
 //! `owner-standby-takeover` run parts 1 and 2, as the module's last section states. Neither has run on a
-//! host, and the words of part 1 have run under no service manager. Part 1 has a second form with no
-//! signal, which the paragraph behind the three parts states, and the step a third form that stops
+//! host, and the words of part 1 have run under no service manager. Part 1 has a second, orderly form,
+//! in which the case and its word send no signal of their own, which the paragraph behind the three
+//! parts states, and the step a third form that stops
 //! nothing, which the paragraph behind that one states.
 //!
 //! 1. On the owner's host, as root, the hold and then the kill, with `<i>` the unit's instance as `start`
@@ -272,26 +273,39 @@
 //!    addresses and the takeover's carried files.
 //!
 //! The orderly form of part 1 is the owner's case of the profile `owner-standby-takeover-orderly`, for a
-//! pair of hosts on which no owner is sent a signal. `kestrike-owner stop-proven --config FILE` stops the
-//! unit by its own stop and ends at 0 only with the proof of an orderly end: the supervisor's record
-//! shows its newest child's end as an exit at status 0, and the unit reads as loaded, under the
+//! pair of hosts on which the exercise sends no owner a signal of its own: the unit's stop is the
+//! service manager's `SIGTERM` and, behind the unit's stop timeout, its `SIGKILL`, and a stop that the
+//! manager ended so gives no proof, is not counted, and holds the host for a boot.
+//! `kestrike-owner stop-proven --config FILE` stops the
+//! unit by its own stop and ends at 0 only with the proof of an orderly end: the child that the word
+//! held ahead of its request as the newest of the supervisor's record, with no end and a process that
+//! runs, is the record's newest still and shows its end as an exit at status 0, and the unit reads as
+//! loaded, under the
 //! invocation that the word read ahead of its request, as inactive with the result `success` and a main
-//! process that exited by its own code at status 0 with a stamp of that exit, and the kernel shows no
-//! process in the unit's control group. Ahead of its stop request the word names the unit under
+//! process that exited by its own code at status 0 with a stamp of that exit, and the kernel shows the
+//! unit's control group, which the word saw at its path with a process in it ahead of its request, as
+//! empty or gone. Ahead of its stop request the word names the unit under
 //! `multi-user.target` for the running boot (`systemctl add-wants --runtime`): the service manager
 //! unloads a stopped unit that no loaded unit names, and its results with it, and the proof would then
-//! read a unit loaded anew. The link lies under `/run`, enables nothing and ends with the boot, and no
+//! read a unit loaded anew. The link lies under `/run` and enables the unit for the running boot alone:
+//! the request starts nothing, and nothing stands for a later boot. No
 //! case removes it; a later start of that target's wants would start a unit that is stopped and not
-//! masked. Then `systemctl mask --runtime kestrike-owner@<i>.service` holds
-//! the unit down, and one read more holds it `inactive` with no process in its group. The proof stands
+//! masked. The case holds the proof's line to the child of its serving line, ahead of the mask. Then
+//! `systemctl mask --runtime kestrike-owner@<i>.service` holds
+//! the unit down, and one read more holds it `masked` and `inactive` with no process in the group the
+//! proof names, and holds the supervisor's record to the proof's child as its newest, ended at exit 0.
+//! The proof stands
 //! ahead of the mask, since a masked unit does not read as loaded. The service manager starts no process
 //! of a unit behind a stop that was asked for, so nothing starts the unit between the two; the kill form
-//! masks first, since behind a kill the unit's `Restart=always` starts the next supervisor. A start that
-//! slipped in between ends the case at the read behind the mask, with no readiness line. A stop with no
+//! masks first, since behind a kill the unit's `Restart=always` starts the next supervisor. A later
+//! child that started in between ends the case at the read behind the mask, with no readiness line; a
+//! supervisor that started and ended there with no child writes no line, and that read does not see
+//! it. A stop with no
 //! proof is no event of the exercise: the cycle is not counted, the host is held and it owes a boot.
 //! Parts 2 and 3 are the same in both forms, and so is the premise of the nomination: the former owner's
 //! processes have ended and its unit is held down, ahead of `nominate` and through the cycle's release.
-//! The client is started with both owners as peers. An orderly cycle shows nothing of a client behind an
+//! The exercise's client, which neither profile starts, is started with both owners as peers. An
+//! orderly cycle shows nothing of a client behind an
 //! owner that died, and its time to the first hit is a figure of an orderly change and of no abrupt one.
 //! It carries no former record: that record's newest end is the stopped child's, with the label
 //! `stopped`, which `check:former-owner` does not take.
@@ -447,7 +461,7 @@
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
 //! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset; a value
 //!   that is set and is no whole number, one that is no text among them, is refused by name. It is a
-//!   word of a run by hand: neither profile declares it, and the lane hands a case no `KESTRIKE_` word
+//!   word of a run by hand: no profile declares it, and the lane hands a case no `KESTRIKE_` word
 //!   that its profile does not declare, so a lane's run serves the 600 seconds. In the second case the
 //!   wait of `supervised-restart` can move the stop past that time.
 //!
@@ -469,15 +483,27 @@
 //! reading that each names the volume and the incarnation of the readiness line. Witnesses of another
 //! child's kill are printed by no run.
 //!
-//! The third case is the orderly restart, with no signal. Half its time behind its readiness line it
+//! The third case is the orderly restart, in which the case and its words send no signal of their own.
+//! Half its time behind its readiness line it
 //! runs `stop-proven`, which ends at 0 only with the proof of an orderly end as the section on the
 //! takeover states it, and then `start-kept`, which asks for the unit on the binding that stands, with
 //! no bind command and no reset, and ends at 0 once a child started behind that end serves. The case
 //! prints both words' lines as `observe:` lines behind its reading of them: the proof's line names the
-//! volume and the incarnation of the readiness line, and the restart's line a later child of that volume
-//! with the word `above=`, which `start-kept` prints only where the serving child's open line stands at
+//! volume and the incarnation of the readiness line, which the case holds ahead of `start-kept`, and
+//! the restart's line a later child of that volume
+//! behind the proof's child, `ended=N`, with a tenure that stands above its `above=` by its numbers,
+//! which `start-kept` prints only where the serving child's open line stands at
 //! a tenure above the stopped child's. The same-host restart bumps the shard's attempt counter ahead of
-//! service whatever ended the earlier incarnation, so the tenure rises with no reset. The case prints no
+//! service whatever ended the earlier incarnation, so the tenure rises with no reset. That start sends the
+//! device one Preempt-and-Abort that names the owner's own key as both keys, as each start of an owner on
+//! its own host does (step 7 of `failover::restart`), and no Register and no Acquire: an orderly restart
+//! is no evidence that nothing was aborted at the device. An end of the owner at status 0 shows of the
+//! device that the owner closed its admission, left its driver running for the terminals of its open
+//! commands for half a second at the most and then disabled its controller, a stop read from the
+//! controller's enable and ready bits (STOP-TAKES-TERMINALS of `host::serve`), with no record of its
+//! journal left pending. It does not show that every write the owner sent had completed: a command still
+//! out behind that wait ends with the disable, and the next start's ready wait and its preempt are where
+//! the code ends such a write (NoPredecessorEffectAfterFB of `failover::restart`). The case prints no
 //! second readiness line: a client's side reads the change as another owner boot nonce at a higher
 //! tenure, at the same endpoint, and no owner-side line holds that nonce. A stop with no proof ends the
 //! case ahead of `start-kept`: it is no event of the exercise, and the host is held and owes a boot. The
@@ -534,7 +560,11 @@
 //! is an earlier run's. One end ahead of the `start` is otherwise: the probe hands its program the words
 //! `start --config FILE --` and the bind program, so a program that did start there, which another
 //! status of the probe or a line on its standard output shows, may have bound; that end is restored as
-//! one from the `start` on. From its `start` on the volume can be bound and the unit started:
+//! one from the `start` on. The third case's end at a stop without the proof, `stop-proven` at status
+//! 6, has a branch of its own ahead of the next one: nothing more is started, stopped or released on
+//! that host, which is held until its next boot. An end of `stop-proven` at status 1, ahead of its stop
+//! request, is restored as one from the `start` on. From its `start` on the volume can be bound and the
+//! unit started:
 //! `kestrike-owner stop --config` stops the unit, and
 //! `kestrike-bind --release --state-dir` of the state directory restores the devices its mappings file
 //! records. Where the transcript holds a readiness line, that release names the line's volume as well,
@@ -3847,27 +3877,44 @@ fn one_child<'o>(serving: &str, note: &'o str, restart: &'o str) -> Option<(&'o 
     one.then_some((note, restart))
 }
 
-/// The two witnesses of an orderly restart where they name the children that the readiness line allows:
-/// the proof's line and the restart's line, each without its line feed. The proof's line is the one line
-/// of `proof`, the standard output of `stop-proven`, that opens with that word, and it holds the volume
-/// and the incarnation of `serving`, the readiness line, each as a whole word: the child that the stop
-/// ended is the one that served. The restart's line is the one line of `restart`, the standard output of
-/// `start-kept`, that opens with that word: it holds the volume, an incarnation that is another, since
-/// the child that serves started behind that end, and the word `above=`, the ended child's tenure, which
-/// `start-kept` prints only beside a tenure of the serving child that stands above it.
-fn one_stop<'o>(serving: &str, proof: &'o str, restart: &'o str) -> Option<(&'o str, &'o str)> {
+/// The proof's line where it names the child that the readiness line allows, without its line feed: the
+/// one line of `out`, the standard output of `stop-proven`, that opens with that word, where it holds
+/// the volume and the incarnation of `serving`, the readiness line, each as a whole word. The child that
+/// the stop ended is then the one that served; a proof of a later child of that volume, as one started
+/// behind a served child that died in its serve time, is none of it.
+fn proven<'o>(serving: &str, out: &'o str) -> Option<&'o str> {
     let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
     let volume = format!("volume={}", named("volume=")?);
     let child = format!("incarnation={}", named("incarnation=")?);
-    let (proof, restart) = (
-        opening_with(proof, "stop-proven")?,
-        opening_with(restart, "start-kept")?,
-    );
-    let holds = |line: &str, word: &str| line.split(' ').any(|held| held == word);
-    let risen = restart.split(' ').any(|word| word.starts_with("above="));
-    let one = holds(proof, &volume) && holds(proof, &child);
-    let next = holds(restart, &volume) && !holds(restart, &child) && risen;
-    (one && next).then_some((proof, restart))
+    let proof = opening_with(out, "stop-proven")?;
+    let holds = |word: &str| proof.split(' ').any(|held| held == word);
+    (holds(&volume) && holds(&child)).then_some(proof)
+}
+
+/// The word behind `key` in `line`, a line of words with one space between two.
+fn word_of<'l>(line: &'l str, key: &str) -> Option<&'l str> {
+    line.split(' ').find_map(|word| word.strip_prefix(key))
+}
+
+/// The restart's line where it is of a later child than the one of `proof`, a proof's line
+/// ([`proven`]), at a tenure above that child's, without its line feed. It is the one line of
+/// `restart`, the standard output of `start-kept`, that opens with that word. It holds the proof's
+/// volume as a whole word and names the proof's child as the one that had ended, `ended=N`: the tenure
+/// it stands above is then that child's and no other's. Its incarnation is greater than the proof's as
+/// a number, and its `tenure=G.A` stands above its `above=G.A`, each read as two numbers and compared
+/// by the first and then the second, as `start-kept` compares them.
+fn one_stop<'o>(proof: &str, restart: &'o str) -> Option<&'o str> {
+    let restart = opening_with(restart, "start-kept")?;
+    let volume = format!("volume={}", word_of(proof, "volume=")?);
+    let stopped = word_of(proof, "incarnation=")?;
+    let pair = |key: &str| {
+        let (g, a) = word_of(restart, key)?.split_once('.')?;
+        Some((g.parse::<u64>().ok()?, a.parse::<u32>().ok()?))
+    };
+    let later = word_of(restart, "incarnation=")?.parse::<u64>().ok()? > stopped.parse().ok()?;
+    let one = restart.split(' ').any(|word| word == volume)
+        && word_of(restart, "ended=") == Some(stopped);
+    (one && later && pair("tenure=")? > pair("above=")?).then_some(restart)
 }
 
 /// Whether `out`, the standard output of the bind tool's release, holds one verdict and that verdict is
@@ -3882,7 +3929,7 @@ fn released(out: &str) -> bool {
     verdicts.next() == Some("released") && verdicts.next().is_none()
 }
 
-/// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
+/// What one of the three owner-side cases does beside the start, the serve time, the stop and the release.
 #[derive(Clone, Copy)]
 enum Beside {
     /// Ahead of the start, it runs the default build that this word of the environment names, which
@@ -3929,7 +3976,7 @@ fn one_directory(config: &std::path::Path, state: &std::path::Path) -> Result<()
     Ok(())
 }
 
-/// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
+/// The owner side of an exercise on the owner host, as the module's text states it for the three cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
 fn supervised(beside: Beside) {
@@ -4004,12 +4051,16 @@ fn supervised(beside: Beside) {
         // A stop with no proof is no event of the exercise: nothing is started behind it, and the host
         // is held until its next boot, as the profile's text says.
         assert_eq!(status, Some(0), "stop-proven gave no proof: {proof}");
+        // Ahead of the start: a proof of another child than the one that served starts nothing.
+        let Some(proof) = proven(serving, &proof) else {
+            panic!("the proof names the child of the readiness line: {proof}");
+        };
         let (status, restart) = ran(&binary, &["start-kept", "--config", &config]);
         assert_eq!(status, Some(0), "start-kept: {restart}; the proof: {proof}");
-        let Some((proof, restart)) = one_stop(serving, &proof, &restart) else {
+        let Some(restart) = one_stop(proof, &restart) else {
             panic!(
-                "the proof names the child of the readiness line, and the restart a later child at a \
-                 tenure above it: {proof}{restart}"
+                "the restart names a later child than the proof's, behind that child's end and at a \
+                 tenure above it: {proof}\n{restart}"
             );
         };
         eprintln!("observe: {proof}");
@@ -4153,13 +4204,14 @@ enum Side {
     Beside,
 }
 
-/// One owner host's part of the step `successor`, as the module's text states it for the two cases of
-/// the profile `owner-standby-takeover`.
+/// One owner host's part of the step `successor`, as the module's text states it for the cases of the
+/// profiles `owner-standby-takeover` and `owner-standby-takeover-orderly`.
 fn succeeded(side: Side) {
     // Ahead of every act on the host: the two times read as numbers, each refused by its word's name,
-    // and the owner's hold for the owner's side alone.
+    // and the owner's hold for the owner's side of the three forms, the kill's, the orderly one's and
+    // the one with no stop. The standby's side reads no hold.
     let serve = Duration::from_secs(serve_seconds());
-    let hold = matches!(side, Side::Owner).then(|| {
+    let hold = matches!(side, Side::Owner | Side::Stopped | Side::Runs).then(|| {
         let hold = hold_seconds(&word);
         Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
     });
@@ -4171,12 +4223,6 @@ fn succeeded(side: Side) {
     // The configuration loads, and its state directory is the stated one.
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
-    // The hold of the two forms that send no signal, read ahead of every act on the host as the kill
-    // form's is.
-    let held = matches!(side, Side::Stopped | Side::Runs).then(|| {
-        let hold = hold_seconds(&self::word);
-        Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
-    });
     let bind: Vec<&str> = bind.split(' ').collect();
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -4249,14 +4295,15 @@ fn succeeded(side: Side) {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
             std::thread::sleep(serve);
-            eprintln!("{}", stopped_in_order(&binary, &config, &unit));
+            let stopped = stopped_in_order(&binary, &config, &unit, serving, &state);
+            eprintln!("{stopped}");
             // The unit stays masked, as in the kill form: the mask is the running boot's.
-            std::thread::sleep(held.expect("the orderly form's hold, read ahead of the start"));
+            std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
             serving
         }
         Side::Runs => {
             let serving = serving(&out).expect("start printed the child that serves");
-            let hold = held.expect("the hold of the form with no stop, read ahead of the start");
+            let hold = hold.expect("the owner's hold, read ahead of the start");
             let host = [
                 binary.as_str(),
                 config.as_str(),
@@ -4302,27 +4349,39 @@ fn the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_
     succeeded(Side::Owner);
 }
 
-/// The standby's side of the profile `owner-standby-takeover` (the module's text states the inputs and
-/// the lines).
+/// The standby's side of the profiles `owner-standby-takeover` and `owner-standby-takeover-orderly`
+/// (the module's text states the inputs and the lines): behind an owner that was killed in the first,
+/// and behind one that was stopped in order in the second.
 #[test]
-#[ignore = "needs the standby host of a lab pair of two owner hosts: root, the supervisor's unit installed, the standby's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text, and the pair's owner killed with its unit held stopped, or stopped in order with its unit held down"]
+#[ignore = "needs the standby host of a lab pair of two owner hosts: root, the supervisor's unit installed, the standby's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text, and the pair's owner ended and its unit held stopped"]
 fn the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume() {
     succeeded(Side::Standby);
 }
 
-/// Whether a unit is held down behind its mask, by one read more: `state`, the unit's active state as
-/// the service manager prints it, is `inactive`, and `events`, the read of the kernel's `cgroup.events`
-/// of the unit's control group, shows no process, by its line `populated 0`, or no such group.
+/// Whether a unit is held down behind its mask, by one read more: `shown`, the unit's `LoadState` and
+/// `ActiveState` as the service manager prints the two properties, reads `masked` and `inactive`, and
+/// `events`, the read of the kernel's `cgroup.events` of the control group that the proof names, shows
+/// no process, by its line `populated 0`, or no such group. The proof's word read that group with a
+/// process in it ahead of its stop request, so a group that is not found is one that was removed. A
+/// mask that ended at status 0 and left the unit `loaded` holds nothing down.
 ///
 /// # Errors
 ///
-/// What was read, for a unit that a start reached between its proof and its mask.
-fn held_down(state: &str, events: std::io::Result<String>) -> Result<(), String> {
-    if state.trim_end() != "inactive" {
-        return Err(format!(
-            "the unit reads {} behind its mask",
-            state.trim_end()
-        ));
+/// What was read, for a unit that is not masked or that a start reached between its proof and its mask,
+/// and the property that did not read, for a read that printed no value of it.
+fn held_down(shown: &str, events: std::io::Result<String>) -> Result<(), String> {
+    let read = |key: &str| {
+        let read = shown.lines().find_map(|line| line.strip_prefix(key));
+        let named = key.trim_end_matches('=');
+        (read.filter(|read| !read.is_empty()))
+            .ok_or_else(|| format!("the unit's {named} did not read behind its mask"))
+    };
+    let (load, state) = (read("LoadState=")?, read("ActiveState=")?);
+    if load != "masked" {
+        return Err(format!("the unit reads {load} behind its mask, not masked"));
+    }
+    if state != "inactive" {
+        return Err(format!("the unit reads {state} behind its mask"));
     }
     match events {
         Ok(events) if events.lines().any(|line| line == "populated 0") => Ok(()),
@@ -4332,22 +4391,57 @@ fn held_down(state: &str, events: std::io::Result<String>) -> Result<(), String>
     }
 }
 
+/// Whether `runs`, the children of the supervisor's record as read behind the mask, end with the child
+/// of `proof`, a proof's line ([`proven`]), at its exit 0. A child that started behind the proof shows
+/// in the record with its `start` line, whether it has ended by the read or not; a supervisor that
+/// started and ended there with no child writes no line, and this read does not see it.
+///
+/// # Errors
+///
+/// The record's newest child, for one that is not the proof's or does not end at exit 0.
+fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), String> {
+    use crate::bind::supervise::Waited;
+    let newest = runs
+        .last()
+        .ok_or("the supervisor's record shows no child behind the mask")?;
+    let (volume, child) = (newest.start.volume.as_str(), newest.start.incarnation.get());
+    let same = word_of(proof, "volume=") == Some(volume)
+        && word_of(proof, "incarnation=") == Some(child.to_string().as_str());
+    match &newest.end {
+        Some(end) if same && matches!(end.waited, Waited::Exit(0)) => Ok(()),
+        end => {
+            let end = end
+                .as_ref()
+                .map_or("no end".to_owned(), |end| end.waited.to_string());
+            Err(format!(
+                "the record's newest child behind the mask is incarnation {child} of {volume} with {end}"
+            ))
+        }
+    }
+}
+
 /// Part 1 of the step `successor` in its orderly form, on the owner's host: the stop of `unit` with the
-/// proof of an orderly end, the mask behind the proof, and one read more behind the mask. Returns the
-/// owner's readiness line, which names the proof.
+/// proof of an orderly end of the child that `serving`, the readiness line of the start, names
+/// ([`proven`]), the mask behind the proof, and one read more behind the mask, of the unit, of its group
+/// and of the supervisor's record in `state`. Returns the owner's readiness line, which names the proof.
 ///
 /// The proof stands ahead of the mask, since a masked unit does not read as loaded and the proof holds
 /// the unit to its own invocation. The service manager starts no process of a unit behind a stop that
 /// was asked for, so nothing starts the unit between the two; the kill form masks first, since behind a
-/// kill the unit's `Restart=always` starts the next supervisor. A start that slipped in between all the
-/// same is read behind the mask ([`held_down`]), and ends the case with no readiness line, so the
-/// standby's role does not start.
-fn stopped_in_order(binary: &str, config: &str, unit: &str) -> String {
+/// kill the unit's `Restart=always` starts the next supervisor. A later child that started between the
+/// two all the same is read behind the mask, in the record ([`ended_last`]) where it has ended by then
+/// and in the unit as well where it runs ([`held_down`]), and ends the case with no readiness line, so
+/// the standby's role does not start.
+fn stopped_in_order(binary: &str, config: &str, unit: &str, serving: &str, state: &str) -> String {
     let (status, out) = ran(binary, &["stop-proven", "--config", config]);
     // A stop with no proof is no event of the exercise: the host is held until its next boot.
     assert_eq!(status, Some(0), "stop-proven gave no proof: {out}");
-    let proof = opening_with(&out, "stop-proven").expect("stop-proven printed its proof");
-    let named = |key: &str| proof.split(' ').find_map(|word| word.strip_prefix(key));
+    // Ahead of the mask and the readiness line: a proof of another child than the one that served, as
+    // one started behind a served child that died, lets no standby start.
+    let Some(proof) = proven(serving, &out) else {
+        panic!("the proof names the child of the readiness line: {out}");
+    };
+    let named = |key: &str| word_of(proof, key);
     let (invocation, child) = (named("invocation="), named("incarnation="));
     let (invocation, child) = invocation
         .zip(child)
@@ -4355,11 +4449,15 @@ fn stopped_in_order(binary: &str, config: &str, unit: &str) -> String {
     let group = named("group=").expect("the proof names the unit's control group");
     let (status, out) = ran("systemctl", &["mask", "--runtime", unit]);
     assert_eq!(status, Some(0), "the mask of {unit}: {out}");
-    let show = ["show", "--property=ActiveState", "--value", unit];
-    let (status, state) = ran("systemctl", &show);
-    assert_eq!(status, Some(0), "the state of {unit}: {state}");
+    let show = ["show", "--property=LoadState,ActiveState", unit];
+    let (status, shown) = ran("systemctl", &show);
+    assert_eq!(status, Some(0), "the state of {unit}: {shown}");
     let events = std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.events"));
-    held_down(&state, events).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
+    held_down(&shown, events).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
+    let runs = crate::bind::supervise::recorded(std::path::Path::new(state));
+    let runs =
+        runs.unwrap_or_else(|error| panic!("the supervisor's record behind the mask: {error}"));
+    ended_last(&runs, proof).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
     format!(
         "owner stopped in order and its unit held down: unit={unit} invocation={invocation} \
          result=success stopped={child}"
@@ -4591,14 +4689,21 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
 }
 
 /// The owner's hold covers a standby's case that starts inside the start margin, and the owner's own
-/// case fits its deadline. The numbers are the manifest's, read from the two cases' lines of
+/// case fits its deadline, in both forms. The numbers are the manifest's, read by profile from the
+/// cases' lines of
 /// `scripts/hardware-profiles.json`: the standby's case may run its deadline of 2,400 s and its grace of
 /// 300 s from its own start, which may stand [`START_MARGIN_SECONDS`] behind the owner's readiness line,
 /// where the hold starts; and the owner's case serves 600 s, the serve time's value where its word is
 /// unset, waits up to [`UNIT_STATE_SECONDS`] for its unit's state behind the kill and holds, inside its
 /// deadline of 3,600 s, which leaves 120 s for its start, its mask, its kill and its release. A hold of
 /// 2,700 s, which a standby's case that started a second behind the readiness line could outlast, fails
-/// the first comparison, and one of an hour the second.
+/// the first comparison, and one of an hour the second. The orderly owner's deadline is the sum of its
+/// terms: the serve time, the stop timeout of the supervisor's unit, read from the unit file, inside
+/// which a stop can still prove, the hold, and the kill form's reserve of 120 s. A row left at the kill
+/// form's 3,600 s, under which the lane would end a case behind a slow stop that proved, masked and
+/// bound, fails that comparison, and so does a later change of one term. The orderly standby's row is
+/// read from its own profile and held to the kill form's two numbers, which the hold rests on: a read
+/// that took the first line that names the standby's case would read the kill profile's row twice.
 #[test]
 fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its_own_deadline() {
     let manifest = concat!(
@@ -4606,9 +4711,15 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         "/../../scripts/hardware-profiles.json"
     );
     let manifest = std::fs::read_to_string(manifest).expect("the hardware manifest");
-    let budget = |case: &str| {
-        let line = manifest.lines().find(|line| line.contains(case));
-        let line = line.unwrap_or_else(|| panic!("the manifest names {case}"));
+    // A profile's rows: the lines behind the one that opens it, as far as they stand deeper than it.
+    let budget = |profile: &str, case: &str| {
+        let opens = format!("    \"{profile}\": {{");
+        let rows = manifest
+            .lines()
+            .skip_while(|line| !line.starts_with(&opens));
+        let mut rows = rows.skip(1).take_while(|line| line.starts_with("      "));
+        let line = rows.find(|line| line.contains(case));
+        let line = line.unwrap_or_else(|| panic!("the profile {profile} names {case}"));
         let seconds = |word: &str| {
             let behind = line.split_once(word).expect("the case's budget").1;
             let digits = behind.split(|letter: char| !letter.is_ascii_digit());
@@ -4616,9 +4727,10 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         };
         (seconds("\"deadline\": "), seconds("\"grace\": "))
     };
-    let standby =
-        budget("the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume");
+    let waits = "the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume";
+    let standby = budget("owner-standby-takeover", waits);
     let owner = budget(
+        "owner-standby-takeover",
         "the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_volume",
     );
     assert_eq!((standby, owner), ((2_400, 300), (3_600, 300)));
@@ -4636,38 +4748,102 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         serve + UNIT_STATE_SECONDS + HOLD_SECONDS <= owner.0,
         "the serve time, the wait for the unit's state and the hold fit the deadline"
     );
+    // The orderly form: the standby's row of its own profile, and the owner's deadline by its terms.
+    let orderly = "owner-standby-takeover-orderly";
+    assert_eq!(budget(orderly, waits), standby);
+    let stopped = budget(
+        orderly,
+        "the_owner_of_a_takeover_serves_is_stopped_in_order_with_its_unit_held_and_releases_its_volume",
+    );
+    let unit = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kestrike-aws/kestrike-owner@.service"
+    );
+    let unit = std::fs::read_to_string(unit).expect("the supervisor's unit file");
+    let stop = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("TimeoutStopSec="));
+    let stop: u64 = stop
+        .and_then(|stop| stop.parse().ok())
+        .expect("the unit's stop timeout");
+    let reserve = owner.0 - (serve + UNIT_STATE_SECONDS + HOLD_SECONDS);
+    assert_eq!((stop, reserve), (150, 120));
+    assert_eq!(stopped, (serve + stop + HOLD_SECONDS + reserve, owner.1));
 }
 
-/// Behind its mask a unit is held down only where it reads `inactive` and the kernel shows no process in
-/// its control group, by `populated 0` or by no such group. A unit that reads `active`, one that reads
-/// `activating`, a group that holds a process and a group whose events do not read are each a start that
-/// slipped in between the proof and the mask, by the name of what was read: the owner's side then ends
-/// with no readiness line. A read that took the state alone would pass the group that holds a process.
+/// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows
+/// no process in its control group, by `populated 0` or by no such group. A unit that reads `loaded`
+/// behind a mask that ended at status 0, which a read of the state alone would pass, one that reads
+/// `active`, `activating`, `failed` or `deactivating`, each beside a group that is gone, where a read
+/// that refused the first two alone would pass the others, a group that holds a process and a group
+/// whose events do not read each end the owner's side with no readiness line, by the name of what was
+/// read. A property with no value, and a read with no such property, is named as a read that failed
+/// and not as a state. A read that took the state alone would pass the group that holds a process. The record read
+/// behind the mask must end with the proof's child at its exit 0: a later child that came and went at
+/// exit 0 between the proof and the mask, which the unit's state and its group do not show, one that
+/// runs, the proof's child under a signal's end, a child of that number of another volume and a record
+/// with no child are each refused by the name of the record's newest child.
 #[test]
 fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_group_holds_no_process()
 {
     let gone = || Err(std::io::ErrorKind::NotFound.into());
     let events = |text: &str| Ok(text.to_owned());
-    assert_eq!(held_down("inactive\n", gone()), Ok(()));
-    assert_eq!(
-        held_down("inactive\n", events("populated 0\nfrozen 0\n")),
-        Ok(())
-    );
-    for state in ["active", "activating"] {
+    let masked = "LoadState=masked\nActiveState=inactive\n";
+    assert_eq!(held_down(masked, gone()), Ok(()));
+    assert_eq!(held_down(masked, events("populated 0\nfrozen 0\n")), Ok(()));
+    let loaded = held_down(&masked.replace("masked", "loaded"), gone());
+    let unmasked = "the unit reads loaded behind its mask, not masked";
+    assert_eq!(loaded, Err(unmasked.to_owned()));
+    for state in ["active", "activating", "failed", "deactivating"] {
         let slipped = Err(format!("the unit reads {state} behind its mask"));
-        assert_eq!(held_down(&format!("{state}\n"), gone()), slipped);
+        let shown = masked.replace("inactive", state);
+        assert_eq!(held_down(&shown, gone()), slipped);
     }
+    let unread = Err("the unit's ActiveState did not read behind its mask".to_owned());
+    assert_eq!(held_down(&masked.replace("inactive", ""), gone()), unread);
+    assert_eq!(held_down("LoadState=masked\n", gone()), unread);
+    let unread = Err("the unit's LoadState did not read behind its mask".to_owned());
+    assert_eq!(held_down("inactive\n", gone()), unread);
     let held = Err("the unit's control group holds a process behind its mask".to_owned());
-    assert_eq!(
-        held_down("inactive\n", events("populated 1\nfrozen 0\n")),
-        held
-    );
+    assert_eq!(held_down(masked, events("populated 1\nfrozen 0\n")), held);
     let denied = Err(std::io::ErrorKind::PermissionDenied.into());
-    let unread = held_down("inactive\n", denied).expect_err("events that do not read");
+    let unread = held_down(masked, denied).expect_err("events that do not read");
     assert!(
         unread.starts_with("the events of the unit's control group: "),
         "{unread}"
     );
+    let proof = "stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200";
+    let served =
+        "start volume=vol-0a incarnation=2 at_us=1130 pid=43 started=12 command=owner run\n";
+    let stopped = "end volume=vol-0a incarnation=2 at_us=5200 exit=0 label=stopped\n";
+    let later =
+        "start volume=vol-0a incarnation=3 at_us=6000 pid=45 started=20 command=owner run\n";
+    let read = |record: String| ended_last(&crate::bind::supervise::runs(record.as_bytes()), proof);
+    assert_eq!(read(format!("{served}{stopped}")), Ok(()));
+    let newest = "the record's newest child behind the mask is incarnation";
+    let went = "end volume=vol-0a incarnation=3 at_us=6500 exit=0 label=stopped\n";
+    for (record, read_as) in [
+        (
+            format!("{served}{stopped}{later}{went}"),
+            "3 of vol-0a with exit=0",
+        ),
+        (
+            format!("{served}{stopped}{later}"),
+            "3 of vol-0a with no end",
+        ),
+        (
+            format!("{served}{}", stopped.replace("exit=0", "signal=15")),
+            "2 of vol-0a with signal=15",
+        ),
+        (
+            format!("{served}{stopped}").replace("vol-0a", "vol-0b"),
+            "2 of vol-0b with exit=0",
+        ),
+    ] {
+        assert_eq!(read(record), Err(format!("{newest} {read_as}")));
+    }
+    let none = Err("the supervisor's record shows no child behind the mask".to_owned());
+    assert_eq!(read(String::new()), none);
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
@@ -4784,42 +4960,71 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
 }
 
 /// An orderly restart's two lines are held as a kill's two are: the proof's line to the child of the
-/// readiness line, and the restart's line to a later child of that volume at a tenure above it. A proof
-/// of another child or of another volume, two proofs in one output, an output of `stop` alone, a
-/// restart's line that names the stopped child, one of another volume, one that reads `tenure=unread`
-/// and a readiness line that names no incarnation give no witness: a reading that took any line of
-/// `start-kept` would pass a restart whose tenure no open file held.
+/// readiness line, and the restart's line to a later child of that volume, behind the proof's child and
+/// at a tenure above it. A proof of another child, as one of a later child of that volume or of one
+/// whose number only begins with the served one's digits, or of another
+/// volume, also beside a second line of the output that names the served volume, two proofs in one
+/// output, an output of `stop` alone and a readiness line that names no
+/// incarnation give no proof's line: a reading that took any line of `stop-proven` would start the
+/// restart behind a child that did not serve, and one that joined the words of every line would take
+/// the volume from one line and the incarnation from the other. A restart's line of incarnation 21
+/// behind a proof of incarnation 2 is one of a later child. A restart's line gives no witness where it names the
+/// stopped child or an earlier one, another volume, another ended child than the proof's or none,
+/// `tenure=unread`, an empty `above=`, a tenure equal to the one it stands above, and one that fell
+/// under a higher second number: a reading that took the presence of `above=` and any other incarnation
+/// would pass each of the last six. A line of another volume beside a second line that names the served
+/// one, and two lines of `start-kept` in one output, give none.
 #[test]
 fn the_orderly_restart_s_witnesses_are_the_served_child_s_proof_and_a_later_child_at_a_tenure_above()
  {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
-    let line =
-        "stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200 result=success";
-    let proof = format!("stop unit=u state=inactive\n{line} group=/g kept=multi-user.target\n");
-    let restart = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=3.6 above=3.4\n";
-    let lines = (
-        format!("{line} group=/g kept=multi-user.target"),
-        restart.trim_end(),
-    );
-    let held = one_stop(serving, &proof, restart);
-    assert_eq!(held, Some((lines.0.as_str(), lines.1)));
+    let line = "stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200 \
+                result=success group=/g kept=multi-user.target";
+    let proof = format!("stop unit=u state=inactive\n{line}\n");
+    assert_eq!(proven(serving, &proof), Some(line));
     let another = proof.replace("incarnation=2", "incarnation=3");
+    let longer = proof.replace("incarnation=2", "incarnation=21");
     let elsewhere = proof.replace("volume=vol-0a", "volume=vol-0b");
+    let beside = format!("{elsewhere}status volume=vol-0a at_us=22\n");
     let twice = format!("{proof}{line}\n");
-    let same = restart.replace("incarnation=4", "incarnation=2");
-    let moved = restart.replace("volume=vol-0a", "volume=vol-0b");
-    let unread = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=unread\n";
-    for (serving, proof, restart) in [
-        (serving, another.as_str(), restart),
-        (serving, elsewhere.as_str(), restart),
-        (serving, twice.as_str(), restart),
-        (serving, "stop unit=u state=inactive\n", restart),
-        (serving, proof.as_str(), same.as_str()),
-        (serving, proof.as_str(), moved.as_str()),
-        (serving, proof.as_str(), unread),
-        ("start volume=vol-0a", proof.as_str(), restart),
+    for (serving, proof) in [
+        (serving, another.as_str()),
+        (serving, longer.as_str()),
+        (serving, elsewhere.as_str()),
+        (serving, beside.as_str()),
+        (serving, twice.as_str()),
+        (serving, "stop unit=u state=inactive\n"),
+        ("start volume=vol-0a", proof.as_str()),
     ] {
-        assert_eq!(one_stop(serving, proof, restart), None, "{proof}{restart}");
+        assert_eq!(proven(serving, proof), None, "{serving}: {proof}");
+    }
+    let restart =
+        "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=3.6 above=3.4 ended=2\n";
+    assert_eq!(one_stop(line, restart), Some(restart.trim_end()));
+    let rose = restart.replace("tenure=3.6 above=3.4", "tenure=10.0 above=9.7");
+    assert_eq!(one_stop(line, &rose), Some(rose.trim_end()));
+    let longer = restart.replace("incarnation=4", "incarnation=21");
+    assert_eq!(one_stop(line, &longer), Some(longer.trim_end()));
+    let moved = restart.replace("volume=vol-0a", "volume=vol-0b");
+    let joined = format!("{moved}status volume=vol-0a at_us=22\n");
+    let twice = format!("{restart}{restart}");
+    for restart in [joined, twice] {
+        assert_eq!(one_stop(line, &restart), None, "{restart}");
+    }
+    let unread = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=unread ended=2\n";
+    for (from, to) in [
+        ("incarnation=4", "incarnation=2"),
+        ("incarnation=4", "incarnation=1"),
+        ("volume=vol-0a", "volume=vol-0b"),
+        ("ended=2", "ended=3"),
+        (" ended=2", ""),
+        (restart, unread),
+        ("above=3.4", "above="),
+        ("tenure=3.6", "tenure=3.4"),
+        ("tenure=3.6", "tenure=2.8"),
+    ] {
+        let restart = restart.replace(from, to);
+        assert_eq!(one_stop(line, &restart), None, "{restart}");
     }
 }
 
