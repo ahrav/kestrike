@@ -1,5 +1,6 @@
-//! Every short history of one key across host loss, for the comparison of the
-//! retention check with its definition.
+//! Every short history of one key across host loss, and every history one edit
+//! away from a given one, for the comparison of the retention check with its
+//! definition.
 
 use super::retention_notation::{Act, Op, Said, Step, VisibilityEnd};
 
@@ -171,5 +172,71 @@ fn each_open(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
         open[at] = Step::Open(1, op);
         open.insert(at + 2, Step::Shut(1));
         visit(&open);
+    }
+}
+
+/// Visits each history that is one edit away from `steps`: one operation left
+/// out, one doubled, one step past its neighbour, one outcome or one witness
+/// turned. A capture moves and is neither left out nor doubled. An edit that
+/// leaves an activation ahead of every capture of its cut is passed over.
+pub(super) fn each_edit(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
+    let visit = &mut |edited: &[Step]| {
+        let recorded = edited.iter().enumerate().all(|(at, step)| {
+            let Step::Whole(op) = step else { return true };
+            let captures = |ahead: &Step| {
+                matches!(ahead, Step::Whole(other) if other.act == Act::Capture && other.cut == op.cut)
+            };
+            op.act != Act::Activate || edited[..at].iter().any(captures)
+        });
+        if recorded {
+            visit(edited);
+        }
+    };
+    for at in 0..steps.len() {
+        if at > 0 {
+            let mut moved = steps.to_vec();
+            moved.swap(at - 1, at);
+            visit(&moved);
+        }
+        let (Step::Whole(op) | Step::Open(_, op)) = steps[at] else {
+            continue;
+        };
+        let mut shut = at;
+        if let Step::Open(name, _) = steps[at] {
+            let end = steps.iter().position(|step| *step == Step::Shut(name));
+            shut = end.unwrap_or(steps.len() - 1);
+        }
+        if op.act != Act::Capture {
+            let mut out = steps.to_vec();
+            if shut > at {
+                out.remove(shut);
+            }
+            out.remove(at);
+            visit(&out);
+            let mut twice = steps.to_vec();
+            twice.insert(shut + 1, Step::Whole(op));
+            visit(&twice);
+        }
+        let publishes = matches!(op.act, Act::Publish | Act::Settle);
+        let mut turned = Vec::new();
+        if publishes {
+            let witness = !op.witness;
+            turned.push(Op { witness, ..op });
+        }
+        if publishes || matches!(op.act, Act::Cover | Act::CoverPresent) {
+            let said = match op.said {
+                Said::TimedOut => Said::Acknowledged,
+                Said::Acknowledged | Said::Refused => Said::TimedOut,
+            };
+            turned.push(Op { said, ..op });
+        }
+        for op in turned {
+            let mut other = steps.to_vec();
+            other[at] = match steps[at] {
+                Step::Open(name, _) => Step::Open(name, op),
+                _ => Step::Whole(op),
+            };
+            visit(&other);
+        }
     }
 }
