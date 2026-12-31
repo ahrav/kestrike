@@ -3796,11 +3796,10 @@ fn a_failed_listing_that_leaves_its_last_line_open_gets_a_line_feed_ahead_of_the
     assert!(printed.ends_with("error: the listing failed"));
     let behind = ended.err.strip_prefix(&format!("{printed}\n"));
     let behind = behind.unwrap_or_else(|| panic!("{}", ended.err));
-    let lines: Vec<&str> = behind
-        .split_inclusive('\n')
-        .filter(|line| !line.starts_with("select-tests: policy gap: "))
-        .collect();
-    assert_eq!(lines, [closing(7, [0, 7, 0, 0])]);
+    let mut lines: Vec<&str> = behind.split_inclusive('\n').collect();
+    assert_eq!(lines.pop(), Some(closing(7, [0, 7, 0, 0]).as_str()));
+    let gap = |line: &&str| line.starts_with("select-tests: policy gap: ");
+    assert!(lines.iter().all(gap), "{lines:?}");
 }
 
 /// A test filter that the caller gives ahead of `--` goes to every call: the build step's, the streams'

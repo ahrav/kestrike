@@ -37,7 +37,8 @@ fn a_text_that_fits_the_last_page_of_a_pipe_without_a_free_slot_waits_for_nothin
 
 /// [`put_all`] parts a text between two of its characters. The pipe is in packet mode, in which a read takes
 /// one write, and the text is one byte ahead of characters of two bytes, so `PIPE_BUF` bytes of it end
-/// inside a character: the first write is a byte shorter, and the second holds that character whole.
+/// inside a character: the first write is a byte shorter, and the second holds that character whole. No third
+/// one follows.
 #[test]
 fn a_text_longer_than_one_write_is_parted_between_two_characters() {
     let (mut reader, writer) = io::pipe().expect("the pipe is made");
@@ -48,11 +49,19 @@ fn a_text_longer_than_one_write_is_parted_between_two_characters() {
     let text = format!(".{}", "é".repeat(libc::PIPE_BUF / 2));
     let put = put_all(writer.as_fd(), Some(&second), text.as_bytes(), || Err(()));
     assert!(put.is_ok(), "the pipe has room for two packets");
-    // With no writer left, a read of a packet that was not written ends at once with 0 bytes.
+    // With no writer left, a read behind the last packet ends at once with 0 bytes.
     drop((writer, second));
+    let mut packets = Vec::new();
     let mut packet = vec![0; 2 * libc::PIPE_BUF];
-    let mut taken = || reader.read(&mut packet).expect("a packet is read");
-    assert_eq!([taken(), taken()], [libc::PIPE_BUF - 1, 2]);
+    loop {
+        match reader.read(&mut packet).expect("a packet is read") {
+            0 => break,
+            count => packets.push(packet[..count].to_vec()),
+        }
+    }
+    let (first, second) = text.as_bytes().split_at(libc::PIPE_BUF - 1);
+    let lengths: Vec<usize> = packets.iter().map(Vec::len).collect();
+    assert!(packets == [first, second], "{lengths:?}");
 }
 
 /// A stop that is recorded in the pause behind a refused write ends the text ahead of the next try, which would
