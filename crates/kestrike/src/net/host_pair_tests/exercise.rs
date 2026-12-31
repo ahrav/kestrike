@@ -2276,7 +2276,7 @@ fn check_the_keys<'e>(
             let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
             let (asked, burst) = asked_alone(who, (view, &releases), burst, &mut pump, load);
             kept.push(format!("FORMER {}", former_line(&asked)));
-            (asked.0, burst.into_port())
+            ([asked.0, asked.2], burst.into_port())
         }),
         None => (found, port),
     };
@@ -2296,18 +2296,18 @@ fn kept_ahead<T>(result: &mut Option<Checked>, found: Checked, stop: impl FnOnce
 }
 
 /// `found` as the one request to the former owner judges it ([`former_judged`]): `request` makes the
-/// request and gives its end and what it hands back. Ahead of the request `result` holds a failure,
+/// request and gives its end, the session's state and what it hands back. Ahead of the request `result` holds a failure,
 /// `check:former-unjudged` where `found` passed, so a request that unwinds leaves no passing result
 /// with the former owner unasked; the judged result is its caller's to keep behind it.
 fn judged_behind<T>(
     result: &mut Option<Checked>,
     found: Checked,
-    request: impl FnOnce() -> (&'static str, T),
+    request: impl FnOnce() -> ([&'static str; 2], T),
 ) -> (Checked, T) {
     let unjudged = Checked::failed(found.open, "former-unjudged", found.first_hit_us);
     let ahead = if found.ok { unjudged } else { found.clone() };
-    let (end, back) = kept_ahead(result, ahead, request);
-    (former_judged(end, found), back)
+    let ([end, session], back) = kept_ahead(result, ahead, request);
+    (former_judged(end, session, found), back)
 }
 
 /// The limit of the opening of the session that a check of the form with no stop asks of the former
@@ -2334,15 +2334,18 @@ fn former_line((end, status, session): &(&str, Option<String>, &str)) -> String 
 }
 
 /// `found`, or the failure `check:former-served:<end>` where `found` passed and the former owner
-/// answered the one GET with a hit, a miss, a mismatch or a part of an object, and the failure
+/// answered the one GET with a hit, a miss, a mismatch or a part of an object, the failure
 /// `check:former-unsent` where the client's own side refused the GET, which then asked that owner
-/// nothing. A refusal and silence
-/// pass, behind a session that opened as with none: the answer to a handshake is the transport's and
-/// serves no request. A check that failed another rule keeps that rule's fact.
-fn former_judged(end: &str, found: Checked) -> Checked {
-    let fact = match end {
-        "hit" | "miss" | "mismatch" | "part" => format!("former-served:{end}"),
-        "unsent" => "former-unsent".to_owned(),
+/// nothing, and the failure `check:former-session` where a session opened and the GET had a refusal or
+/// no answer. The owner takes a CONFIRM, and sends each reply of a handshake, only under a serving
+/// token that admits a reply, which it holds in `Serving` alone: a session that opened shows the
+/// former owner serving at that time. A refusal and silence with no session pass. A check that failed
+/// another rule keeps that rule's fact.
+fn former_judged(end: &str, session: &str, found: Checked) -> Checked {
+    let fact = match (end, session) {
+        ("hit" | "miss" | "mismatch" | "part", _) => format!("former-served:{end}"),
+        ("unsent", _) => "former-unsent".to_owned(),
+        (_, "opened") => "former-session".to_owned(),
         _ => return found,
     };
     match found.ok {
@@ -4129,10 +4132,11 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
 /// The one request to the former owner alone. Over the module's simulated owner `asked` reads key 0 as
 /// a hit where the owner holds the load's bytes, as a mismatch where it holds other bytes and as a miss
 /// where it holds none. The verdict fails a check that passed, with the end in its fact, for a hit, a
-/// miss, a mismatch and a part, and passes a refusal and silence, behind a session that opened as with
-/// none; a check that failed another rule keeps that rule's fact. A verdict that failed a hit alone
-/// passes the rows of the miss, the mismatch and the part, and one that failed an opened session
-/// fails the rows of the refusal and of the silence behind one. The line says in words what a session
+/// miss, a mismatch and a part. A refusal and silence fail it under `check:former-session` behind a
+/// session that opened, since the owner admits a handshake only while it serves, and pass with no
+/// session; a check that failed another rule keeps that rule's fact. A verdict that failed a hit alone
+/// passes the rows of the miss, the mismatch and the part, and one that passed an opened session
+/// passes the rows of the refusal and of the silence behind one. The line says in words what a session
 /// that opened with no answer shows, and nothing of it otherwise. `former_peer` takes the former owner
 /// out of the two owners, and refuses a word that is unset, one that names neither, and a check of one
 /// owner.
@@ -4177,7 +4181,7 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
     );
     for end in ["hit", "miss", "mismatch", "part"] {
         let failed = Checked::failed(passed.open, &format!("former-served:{end}"), None);
-        assert_eq!(former_judged(end, passed.clone()), failed);
+        assert_eq!(former_judged(end, "opened", passed.clone()), failed);
     }
     // A GET that the client's own side refused was never sent: it is no silence, and fails the check.
     simulated_over(1, &[], |mut client, pump| {
@@ -4190,9 +4194,9 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
         drop(client.close(pump.now_us()));
     });
     let unsent = Checked::failed(passed.open, "former-unsent", None);
-    assert_eq!(former_judged("unsent", passed.clone()), unsent);
+    assert_eq!(former_judged("unsent", "opened", passed.clone()), unsent);
     let other = Checked::failed(passed.open, "miss", None);
-    assert_eq!(former_judged("hit", other.clone()), other);
+    assert_eq!(former_judged("hit", "opened", other.clone()), other);
     let refused = Some("Contended".to_owned());
     let ends = [
         ("refused", refused, "opened"),
@@ -4200,7 +4204,9 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
         ("silent", None, "failed"),
     ];
     for (at, ended) in ends.into_iter().enumerate() {
-        assert_eq!(former_judged(ended.0, passed.clone()), passed);
+        let opened = Checked::failed(passed.open, "former-session", None);
+        let judged = [opened, passed.clone()][usize::from(at == 2)].clone();
+        assert_eq!(former_judged(ended.0, ended.2, passed.clone()), judged);
         let line: Value = serde_json::from_str(&former_line(&ended)).expect("an object");
         let handshake = (at < 2).then_some(HANDSHAKE);
         let (end, status, session) = ended;
@@ -4557,7 +4563,7 @@ fn what_check_found_stands_ahead_of_a_stop_that_unwinds() {
         let kept = result.as_ref().map(|kept| (kept.ok, &*kept.reason_code));
         assert_eq!(kept, Some((false, ahead)));
     }
-    let judged = judged_behind(&mut result, passed.clone(), || ("silent", 7));
+    let judged = judged_behind(&mut result, passed.clone(), || (["silent", "failed"], 7));
     assert_eq!(judged, (passed, 7));
 }
 
