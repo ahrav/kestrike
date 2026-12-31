@@ -378,3 +378,21 @@ fn a_disk_of_another_shape_is_refused_by_its_place_alone() {
         }
     }
 }
+
+/// A disk's `reach` must match `instance` or `attached` exactly.
+#[test]
+fn a_disk_s_reach_is_read_from_its_exact_word_alone() {
+    let scratch = Scratch::new("reach-words");
+    let words = "the reach of a disk of host 11: expected `instance` or `attached`";
+    for other in [
+        "local",
+        "Instance",
+        "ATTACHED",
+        "",
+        "instance ",
+        "attached ",
+    ] {
+        let disks = json!([disk(11, "vol-0a", other, 1)]);
+        assert_eq!(refused(&scratch, listing(disks)), words, "{other:?}");
+    }
+}
