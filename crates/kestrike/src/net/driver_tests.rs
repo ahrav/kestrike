@@ -166,7 +166,7 @@ pub(super) enum Plant {
     /// The driver suppresses WHO HOLDS transmissions.
     NoQuestion,
     HolderHeard,
-    /// The manifest a get's fragment lease gives the driver names allocation zero, as an authenticated START, DATA and COMPLETE can carry it.
+    /// The manifest a get's fragment lease gives the driver names allocation zero, as an authenticated DATA frame can carry it.
     ZeroAllocation,
     /// A withheld session keeps its sent invalidates pending.
     PurgeKeptAtTheRoute,
@@ -3561,7 +3561,7 @@ fn an_empty_objects_completion_carries_no_allocation_beside_one_that_does() {
     });
 }
 
-/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on START, DATA and COMPLETE and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The zero is planted where the driver reads the manifest of a fragment's lease.
+/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on DATA and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The zero is planted where the driver reads the manifest of a fragment's lease.
 #[test]
 fn a_get_whose_manifest_allocates_zero_ends_failed_and_a_positive_allocation_is_carried_exactly() {
     let stored = payload(100, 5);
