@@ -6780,9 +6780,37 @@ fn limit_descriptors() -> io::Result<()> {
 /// eighth descriptor and ends 1 there, with no program started.
 #[test]
 fn the_entry_s_open_for_appending_starts_its_program_with_four_descriptors_left() {
+    let started = (Some(0), String::new(), true, String::new());
+    assert_eq!(entry_with_seven_descriptors(""), started);
+}
+
+/// The entry's read of its file's last line needs one descriptor more than the read asks, since the crate's
+/// reopen of a held file keeps its look at that file open through its open for data. At a limit of seven
+/// descriptors a start over a file that holds one whole line ends 1 behind the entry's line, with no program
+/// started and the file as it was. Over an empty file, which the entry does not read, the program starts at
+/// the same limit. A reopen that closes its look first starts the program in both rows: the decision that
+/// keeps the limit then goes, and this case with it.
+#[test]
+fn the_entry_s_read_of_its_last_line_starts_no_program_with_four_descriptors_left() {
+    let refusal = "suite-with-selection: cannot open FILE for the standard error of touch: its last line \
+                   cannot be ended: Too many open files (os error 24)\n";
+    let rows = [
+        ("a line\n", (Some(1), refusal, false)),
+        ("", (Some(0), "", true)),
+    ];
+    for (held, (code, said, started)) in rows {
+        let expected = (code, said.to_owned(), started, held.to_owned());
+        assert_eq!(entry_with_seven_descriptors(held), expected, "{held:?}");
+    }
+}
+
+/// Starts the entry with its three streams and a limit of seven open descriptors, over a file with `held` as
+/// its bytes. It returns the exit code, standard error with `FILE` for the file's path, whether the program
+/// started, and the bytes of the file behind the end.
+fn entry_with_seven_descriptors(held: &str) -> (Option<i32>, String, bool, String) {
     let case = Case::new();
     let file = case.dir.join("stream.err");
-    fs::write(&file, "").expect("the stream's file is made");
+    fs::write(&file, held).expect("the stream's file is made");
     let started = case.dir.join("started");
     let mut command = Command::new(BINARY);
     command
@@ -6795,14 +6823,13 @@ fn the_entry_s_open_for_appending_starts_its_program_with_four_descriptors_left(
     // the parent shares.
     unsafe { command.pre_exec(limit_descriptors) };
     let (status, printed, errors) = ran(command, "the entry did not end");
-    assert_eq!(
-        (status.code(), printed.as_str(), errors.as_str()),
-        (Some(0), "", ""),
-        "{status:?}"
-    );
-    assert!(started.exists(), "the program did not start");
-    let held = fs::read(&file).expect("the stream's file is read");
-    assert_eq!(held, b"");
+    assert_eq!(printed, "", "{status:?}");
+    (
+        status.code(),
+        errors.replace(file.to_str().expect("a UTF-8 path"), "FILE"),
+        started.exists(),
+        fs::read_to_string(&file).expect("the stream's file is read"),
+    )
 }
 
 /// The tool makes each work file once, under a name that holds no entry, and an entry at such a name is
