@@ -188,10 +188,10 @@ fn a_warm_start_of_a_whole_device_sends_the_hand_worked_commands_on_each_kind_an
             (144, 16),
             (160, 32),
             (192, 8),
+            (72, 8),
             (144, 16),
             (160, 32),
             (192, 8),
-            (72, 8),
             (320, record),
         ];
         let reads = reads.map(|(first, count)| ("read", first, count, 0));
