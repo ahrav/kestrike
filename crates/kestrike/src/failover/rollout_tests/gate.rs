@@ -402,7 +402,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 5)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
+    assert_eq!((shard.reads, shard.writes), ((2, 8), (2, 7)));
     assert_eq!(
         (
             records::WIDE_SHARD_VERSION,
@@ -411,6 +411,11 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
         ),
         (5, 6, 7),
         "one wide version for each record length, each inside the declared reads and the declared writes"
+    );
+    assert_eq!(
+        records::ACCOUNT_VERSION,
+        8,
+        "the version of a record with an account, inside the declared reads and past the declared writes"
     );
     assert_eq!(
         (
@@ -587,15 +592,53 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
     assert_eq!(
         current.versions(Family::ShardRecord),
         Versions {
-            reads: (2, 7),
+            reads: (2, 8),
             writes: (2, 7)
         },
         "this build declares each wide version it writes"
     );
     let reader = with_shard((2, 7), (2, 4));
+    let landed = with_shard((2, 7), (2, 7));
+    let accounting = with_shard((2, 8), (2, 8));
     let unread = Family::ShardRecord;
     let mut cases = vec![
         ("this build beside itself", current, current, Ok(())),
+        (
+            "this build over a build that reads and writes 2 to 7",
+            landed,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to a build that reads and writes 2 to 7",
+            current,
+            landed,
+            Ok(()),
+        ),
+        (
+            "a build that writes format 8 over this build",
+            current,
+            accounting,
+            Ok(()),
+        ),
+        (
+            "a build that writes format 8 rolled back to this build",
+            accounting,
+            current,
+            Ok(()),
+        ),
+        (
+            "a build that writes format 8 over a build whose reads end at 7",
+            landed,
+            accounting,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "a build that writes format 8 rolled back to a build whose reads end at 7",
+            accounting,
+            landed,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
         (
             "this build over a build that reads 2 to 7 and writes 2 to 4",
             reader,
@@ -1939,6 +1982,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
         let reads = match family {
+            Family::ShardRecord => (range.0, records::ACCOUNT_VERSION.into()),
             Family::CoveragePage => (records::PREFIX_PAGE_VERSION.into(), range.1),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
