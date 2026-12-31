@@ -3746,7 +3746,13 @@ check at each read of it.
 `run`, `cycle` and `ordinal` of its record with the word, the target and the device range that it is about to write.
 The attempt stays, behind a step that ended well too. No later step of the cycle runs beside it, whatever its word:
 the device can hold a damage that no record shows. A step that failed behind its attempt, or was cut there, so ends
-the cycle with no result: wipe it and begin again.
+the cycle with no result: wipe it to its end and begin again.
+
+A wipe takes the entries of the state directory in no known order, so one that did not end can take the attempt and
+leave all that a step asks for. The step therefore marks the cycle ahead of its write a second time, by one line in
+`cell-lifecycle.lock`, a file that a wipe keeps: `struck` and the SHA-256 of `cell-start.1`. It refuses a cycle that
+its mark names, a history that lacks a start below the last, and a store that counts more tenures than the history has
+starts. A mark of an earlier cycle of the directory names another first start and binds none.
 
 **The showing.** Behind its write the step reads the slot and the suffixes once more, and the root pair no second
 time. It ends with a record only where the target reads the damaged bytes, the cache's decode of that one read fails
@@ -3762,7 +3768,8 @@ It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}
 the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a
 held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a
 cycle with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open of
-the gated owner, one in which a step ran ahead of the next start already, and one that holds an attempt; for a store
+the gated owner, one in which a step ran ahead of the next start already, one that holds an attempt and one that a wipe
+left in part; for a store
 that names another volume active than the cycle's device; and for a store or a state directory that it cannot take. It
 exits 1 with no record where the units do not list, where the
 attempt does not stand and where a step on the device failed. It exits 1 as well where the record or the line cannot

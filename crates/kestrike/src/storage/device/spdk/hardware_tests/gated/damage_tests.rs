@@ -205,14 +205,19 @@ impl<'a> Cell<'a> {
 
     /// Gives the one suffix of the shard record the certified end `certified`, past the client's rule that none falls.
     fn certified_to(&self, certified: u64) {
+        self.restated(|record| {
+            let [last] = record.ancestry.as_slice() else {
+                panic!("the record names one suffix: {record:?}");
+            };
+            record.ancestry = Ancestry::new(&[Suffix { certified, ..*last }]).unwrap();
+        });
+    }
+
+    /// Writes the shard record as `change` leaves it, past the client's rules.
+    fn restated(&self, change: impl FnOnce(&mut ShardRecord)) {
         let read = shard_read(&self.cycle.setup);
-        let [last] = read.value().ancestry.as_slice() else {
-            panic!("the record names one suffix: {:?}", read.value());
-        };
-        let next = ShardRecord {
-            ancestry: Ancestry::new(&[Suffix { certified, ..*last }]).unwrap(),
-            ..*read.value()
-        };
+        let mut next = *read.value();
+        change(&mut next);
         let (lock, key) = (&self.cycle.setup.lock, Key::Shard(next.shard));
         crate::soak::planted(lock, key, read.version(), next.encode());
     }
@@ -1869,6 +1874,7 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
         assert!(cell.device() == written, "{later:?}");
     }
     std::fs::remove_file(&attempt).unwrap();
+    relaunched(&cell.cycle);
     cell.rig.media.borrow_mut().copy_from_slice(&pristine);
     let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
     let failing = cell.freed(|cell| cell.stepped(word, idle(), device));
@@ -1896,6 +1902,75 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
         read.damage.map(|damage| damage.target),
         Some(Target::Lsn(0)),
         "control"
+    );
+}
+
+/// Gives the first start of `cycle` the record of another launch, as a start behind a whole wipe leaves one.
+fn relaunched(cycle: &Cycle) {
+    let place = cycle.dir().join(record_name("start", 1));
+    let text = std::fs::read_to_string(&place).unwrap();
+    let later = edited(&text, |start| {
+        let clock = start["monotonic_us"].as_u64().unwrap();
+        start["monotonic_us"] = (clock + 1).into();
+    });
+    std::fs::write(place, later.unwrap()).unwrap();
+}
+
+/// A step that failed behind its write leaves the cycle to no later step also where a wipe did not end: it takes the
+/// entries of the state directory in no known order, so it can take the attempt and leave the accepted start, the
+/// store, the pattern and the ledger. Restarts and refills can then leave another eligible target on the device. The
+/// file of the lifecycle lock keeps the cycle's mark through a wipe, a history that lacks its first start is no cycle's,
+/// and neither is a store that counts more tenures than the history. A mark of another cycle binds none.
+///
+/// Rejects a step whose one fence is the attempt.
+#[test]
+fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
+    let arena = Left::Suffix.arena();
+    let mut cell = Cell::filled(&arena, Left::Suffix);
+    let (dir, pristine) = (cell.cycle.dir().to_path_buf(), cell.device());
+    let attempt = dir.join("cell-struck.2");
+    let word = Word::JournalCertified;
+    let stepped =
+        |cell: &mut Cell<'_>| cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), over_the_rig));
+    cell.rig.stop_refuses = true;
+    assert_eq!(stepped(&mut cell), (1, String::new()));
+    cell.rig.stop_refuses = false;
+    assert!(attempt.exists() && cell.device() != pristine, "premise");
+    std::fs::remove_file(&attempt).unwrap();
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    let refused = |cell: &mut Cell<'_>, taken: &str| {
+        assert_eq!(stepped(cell), (2, String::new()), "{taken}");
+        assert!(cell.device() == pristine, "{taken}");
+    };
+    refused(&mut cell, "the attempt");
+
+    let names = |kind: &str| [1, 2].map(|ordinal| dir.join(record_name(kind, ordinal)));
+    for kind in ["start", "open"] {
+        let [first, second] = names(kind);
+        let text = std::fs::read_to_string(&first).unwrap();
+        std::fs::write(second, text.replacen("\"ordinal\":1", "\"ordinal\":2", 1)).unwrap();
+    }
+    let [first, _] = names("start");
+    let text = std::fs::read_to_string(&first).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    refused(&mut cell, "the attempt and the first start");
+
+    std::fs::write(&first, text).unwrap();
+    for kind in ["start", "open"] {
+        std::fs::remove_file(&names(kind)[1]).unwrap();
+    }
+    relaunched(&cell.cycle);
+    let word = Word::JournalCertified;
+    let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
+    let reached = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
+    assert_eq!(
+        reached.0, 1,
+        "control: over a mark of an earlier cycle the step reaches the device"
+    );
+    cell.restated(|record| record.attempts = 2);
+    refused(
+        &mut cell,
+        "the attempt and every start, and a new first start over the store",
     );
 }
 
