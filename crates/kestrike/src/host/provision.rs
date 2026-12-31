@@ -203,6 +203,7 @@ use crate::failover::assignment::{ASSIGNMENT_BYTES, Assignment, AssignmentError,
 use crate::failover::identity::{Generation, Incarnation, Split};
 use crate::net::KEY_LEN;
 use crate::soak::store::{STORE_DIR, emptied_with};
+use crate::storage::AttachShape;
 
 /// The label [`lab_key`] hashes ahead of the principal.
 const KEY_LABEL: &[u8] = b"kestrike-lab-principal-key-v1";
@@ -1185,6 +1186,46 @@ impl Provision {
         }
     }
 
+    /// Whether the root that `lock` holds has an entry at an owner's name beyond the owners this provision
+    /// holds: `owner.<k>` from their count up to the most that one drive takes, each read through the lock's
+    /// descriptor with no link followed. A reset removes the local records of the owners that its configuration
+    /// counts and empties the one store, which held every owner's shard: a directory that stood beyond the count,
+    /// as behind a count that was lowered, would keep a local record that names a tenure of the ended cycle. So
+    /// the reset refuses such a root ahead of every owner's lock and removes nothing; the operator raises the
+    /// count or takes the entries away. An entry of any type at such a name refuses, since the look opens none
+    /// of them.
+    ///
+    /// # Errors
+    ///
+    /// As a line for the operator, with nothing removed: the names that stand, and a name whose entry cannot be
+    /// read.
+    fn uncounted(&self, lock: &OwnerLock) -> Result<(), String> {
+        let counted = self.owners.len();
+        let mut beyond = Vec::new();
+        for owner in counted..usize::from(AttachShape::NVME_OWNERS) {
+            let name = format!("owner.{owner}");
+            match lock.directory().link_metadata(OsStr::new(&name)) {
+                Ok(_) => beyond.push(name),
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "owners beyond the configuration's: the entry {name} of the state directory cannot be \
+                         read, and nothing is removed: {error}"
+                    ));
+                }
+            }
+        }
+        if beyond.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "owners beyond the configuration's: the state directory holds {}, and the configuration counts \
+             {counted} below it; a reset would leave their local records beside the store it empties, so raise \
+             the count of owners or take them away; nothing is removed",
+            beyond.join(", ")
+        ))
+    }
+
     /// The files a reset keeps, each held by a descriptor with its device and inode numbers as that
     /// descriptor reads them and the words a refusal names it by: the configuration, opened by its path,
     /// and the key file, each with links followed. The key file is held twice, where both stand: the file
@@ -1270,6 +1311,7 @@ impl Provision {
     fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
+        self.uncounted(lock)?;
         let mut owners = Vec::with_capacity(self.owners.len());
         for (owner, state) in self.owners.iter().enumerate() {
             let own = own_lock(lock, state, swept);

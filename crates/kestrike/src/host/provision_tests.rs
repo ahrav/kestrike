@@ -3259,6 +3259,57 @@ fn a_reset_of_a_root_whose_owner_s_directory_stands_on_another_mount_removes_no_
     assert_eq!(ended, Ok(records.len()), "the same root with no mount");
 }
 
+/// A reset refuses a root that holds an entry at an owner's name beyond the owners its configuration counts, as
+/// behind a count that was lowered. Its line names each such entry, and nothing is removed: every record of the
+/// counted owners and a staged file of one stand, and the directories of `owner.2` and `owner.3` hold what they
+/// held, with no lock file made in either. With the count raised to cover them the reset ends well and removes
+/// their records with the others. Rejects a reset that cleans the owners its configuration counts and leaves the
+/// others' records beside the store it emptied.
+#[test]
+fn a_reset_of_a_root_that_holds_owners_beyond_its_configuration_s_count_removes_nothing() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    let mut records = vec![
+        rig.state.path("authority"),
+        rig.owner(0, "authority"),
+        rig.owner(1, "authority"),
+    ];
+    for beyond in [2, 3] {
+        private_dir(&rig.owner(beyond, ""));
+        records.push(rig.owner(beyond, "authority"));
+    }
+    for record in &records {
+        fs::write(record, b"a local record").unwrap();
+    }
+    let staged = rig.owner(0, "mappings.tmp");
+    fs::write(&staged, b"").unwrap();
+    let uncounted = || [2, 3].map(|owner| listed(&rig.owner(owner, "")));
+    let (before, beyond) = (rig.all(), uncounted());
+    // Each reset is asked once, behind the case's own wait for the two owners' locks that it is to find free.
+    let reset = || {
+        owners_unheld(&rig);
+        rig.provision().0.reset(&mut rig.free(""))
+    };
+    let refused = "owners beyond the configuration's: the state directory holds owner.2, owner.3, and the \
+                   configuration counts 2 below it; a reset would leave their local records beside the store it \
+                   empties, so raise the count of owners or take them away; nothing is removed";
+    assert_eq!(reset(), Err(refused.to_owned()));
+    assert_eq!(rig.all(), before, "each record and the staged file");
+    assert_eq!(
+        uncounted(),
+        beyond,
+        "the directories beyond the count, with no lock file made"
+    );
+
+    let text = rig.text(&rig.files.path("principals.1"), &[]);
+    fs::write(rig.files.path("owner.conf"), format!("{text}owners=4\n")).unwrap();
+    assert_eq!(reset(), Ok(records.len()), "the count covers every owner");
+    for record in &records {
+        assert!(!fs::exists(record).unwrap(), "{}", record.display());
+    }
+    assert!(!fs::exists(&staged).unwrap(), "the staged file is swept");
+}
+
 /// A root that is not bound for the count of owners that the configuration names gets no file: an owner's directory
 /// that is absent, held or not bound, one that records a volume, a count above the kind's and a drive whose name
 /// takes no range.
