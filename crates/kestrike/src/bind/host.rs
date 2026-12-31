@@ -180,7 +180,7 @@ pub trait Kernel {
     /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
     /// are built on it, so an implementation that judges a listing run, or
     /// answers one itself, does so here and in none of the three. The
-    /// two programs of a capture that list routes and rules, a
+    /// three programs of a capture that list routes and rules, a
     /// replay's route read and the proxy listing of a neighbor read start
     /// through
     /// [`start_settled_listing`](Self::start_settled_listing) instead. An
@@ -325,7 +325,7 @@ pub trait Kernel {
     /// flags no such listing as interrupted, so `ip` prints nothing on its
     /// standard error and a plain listing run reads the listing as whole. A
     /// read of routes or of rules is therefore a settled listing run: the
-    /// two programs of a capture that list routes and rules and a
+    /// three programs of a capture that list routes and rules and a
     /// replay's route read. The kernel answers a listing of proxy neighbor
     /// entries the same way, resumes it within a bucket by a count and
     /// flags none, so the proxy listing of a neighbor read is a settled
