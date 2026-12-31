@@ -678,12 +678,17 @@ fn a_record_that_turns_local_ahead_of_the_launch_is_invalid_and_starts_no_case()
 /// INVALID with its status at NOT_STARTED, no start is asked of the plane, and the episode holds no
 /// case, no launch identity and no case log. Each scene ends with the check's own sentence:
 /// `unexpected targets` for the other volume, the record rule's for the empty file, and the read's
-/// for the absent file, where `<mappings>` stands for the file's path. The observer log of
+/// for the absent file, which names the file as the program writes it: `'<d>/mappings'` stands for
+/// the representation of that path under the scene's directory, with the quotation marks the
+/// representation takes. In the window of the role `apostrophe`, whose temporary directory is
+/// named `it's`, the scene of the absent file also holds its sentence's end to the path between
+/// double quotation marks, written out. The observer log of
 /// the last refused scene holds a line that is no event, which a read of the frontier would return
 /// as the run's error. In the control the file's own bytes are written again at that moment, and
 /// the case starts.
 #[test]
 fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case() {
+    let apostrophe = crate::fis_support::window::role().as_deref() == Some("apostrophe");
     let slow = || {
         describe(
             Some(crate::fis_support::episode::described(&[volume(&[])])),
@@ -713,19 +718,13 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
             "no file",
             |_| Post::Remove,
             Some(b"[1]\n"),
-            "the mappings file cannot be read: [Errno 2] No such file or directory: '<mappings>'",
+            "the mappings file cannot be read: [Errno 2] No such file or directory: '<d>/mappings'",
         ),
     ];
     for (change, post, observed, sentence) in changes {
         let mut scene = Scene::new("mapping-changed-ahead-of-launch", "fis-read-latency");
         let own = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
-        let sentence = sentence.replace(
-            "<mappings>",
-            scene
-                .path("mappings")
-                .to_str()
-                .expect("the scratch path is UTF-8"),
-        );
+        let sentence = scene.scratch.filled(sentence);
         if let Some(line) = observed {
             crate::fis_support::clock::append(&scene.log(), line)
                 .expect("the observer log takes a line that is no event");
@@ -743,9 +742,17 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
         );
         assert_eq!(
             ran.verdict(),
-            ("INVALID".to_owned(), sentence),
+            ("INVALID".to_owned(), sentence.clone()),
             "{change}: the check's own sentence"
         );
+        if apostrophe && change == "no file" {
+            let directory = scene.scratch.path().file_name().and_then(OsStr::to_str);
+            let directory = directory.expect("the scene's directory has a name that is text");
+            assert!(
+                sentence.ends_with(&format!("/it's/{directory}/mappings\"")),
+                "a path with an apostrophe stands between double quotation marks: {sentence}"
+            );
+        }
         assert_eq!(
             (ran.started, scene.plane.starts.log.len()),
             (false, 0),
@@ -832,6 +839,24 @@ fn a_record_published_during_the_first_check_is_the_one_the_launch_identity_name
         facts.get("sha256"),
         Some(&Value::String(Text::from(digest))),
         "the identity holds the digest of the record published during the first check"
+    );
+}
+
+/// The refusal of an absent mappings file names the path as the program writes it, also where the
+/// path holds an apostrophe: the program then writes it between double quotation marks, with the
+/// apostrophe as it stands. The window runs the scenes of the changed mappings file under a
+/// temporary directory named `it's`, where each scene's own directory lies below that name.
+#[test]
+fn the_refusal_of_an_absent_mappings_file_holds_under_a_directory_named_with_an_apostrophe() {
+    use crate::fis_support::window::{passed, window};
+    let scratch = crate::fis_support::Folder::new("run-apostrophe");
+    let parent = scratch.path().join("it's");
+    crate::paths::tests::private_dir(&parent).expect("the directory is made");
+    let name = "fis_controller::run::a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case";
+    let tmpdir = parent.to_str().expect("the scratch path is UTF-8");
+    passed(
+        name,
+        &window(name, "apostrophe", &[], &[("TMPDIR", tmpdir)]),
     );
 }
 
