@@ -990,9 +990,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   named it: where no read showed the transfer write's own outcome, the write is not attributable
   (Expected invariant). This step verifies the target, with the missing exit recorded as missing. A report of
   schema 9 shows the exit only where a seal read the exiting process's last status, so a handoff with no fault
-  can leave none: where the gate read no `withdrawn` or `waiting` of it either, the action never verifies (condition 2) and stands unreleased until an approved `Abandon`
-  ([RB-wave](RB-wave.md) step 7) ends it, on the one proof that the paragraph below condition 6 names while the
-  former owner's host is live. That gap stands for a former owner whose agent seals schema 9. An agent that seals
+  can leave none: where the gate read no `withdrawn` or `waiting` of it either, condition 2 stays unproved and the action never verifies; the paragraph below
+  condition 6 has the way on. That gap stands for a former owner whose agent seals schema 9. An agent that seals
   schema 10 closes it, since it seals the exit as `entries.ended_exit` in each entry of a later process of the
   volume (condition 2), except where the gate's reading
   of the target (condition 6) came from a report of schema 9: beside that reading the gate counts

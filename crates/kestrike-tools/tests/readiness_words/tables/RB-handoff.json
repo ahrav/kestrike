@@ -1112,7 +1112,7 @@
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Precondition"}],
-   "in": ["A report of schema 9 shows the exit only where a seal read the exiting process's last status, so a handoff with no fault can leave none: where the gate read no `withdrawn` or `waiting` of it either, the action never verifies (condition 2) and stands unreleased until an approved `Abandon` ([RB-wave](RB-wave.md) step 7) ends it, on the one proof that the paragraph below condition 6 names while the former owner's host is live."]},
+   "in": ["A report of schema 9 shows the exit only where a seal read the exiting process's last status, so a handoff with no fault can leave none: where the gate read no `withdrawn` or `waiting` of it either, condition 2 stays unproved and the action never verifies; the paragraph below condition 6 has the way on."]},
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Expected invariant"}],

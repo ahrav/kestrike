@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). The third and the fourth do not stop it for a shard whose own record reads and names an owner whose host is gone. No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -284,7 +284,7 @@ shard, and hears nothing of it while its clock stands still.
 ### Step 3: Read a volume record that names another shard
 
 - **Effect:** READ-ONLY
-- **Precondition:** the row's blocker reads `ForeignVolume`, or step 2 read another shard's name in the volume's record.
+- **Precondition:** the row's blocker reads `ForeignVolume`, or step 2 or the guide that sent the reader here read another shard's name in the volume's record.
 - **Target proof:** the shard record's `active:` line names the volume, and the volume record's `shard:` line names
   another shard.
 - **Action:** decode three records ([reading a store record](README.md#reading-a-store-record)): the shard record

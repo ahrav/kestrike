@@ -352,7 +352,7 @@
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging zone whose census cap is fixed for the run, named in the filled package: TBD - BLOCKS EXECUTION",
-    "what the operator's read tools need where its runbooks' steps use them, as the runbook README names them: the file that holds a host's report, which `kestrike-reconciler report` shows, the age that the serving check admits for a report with a read that bounds it, and the site's sudo rule for each command line of `kestrike-reconciler report` and of `kestrike-reconciler sealed`, which shows the sealed status: TBD - BLOCKS EXECUTION"
+    "what the operator's read tools need where its runbooks' steps use them, as the runbook README names them: the file that holds a host's report, which `kestrike-reconciler report` shows, the age that the serving check admits for a report with a read that bounds it, and the site's sudo rule for each command line of `kestrike-reconciler report` and of `kestrike-reconciler sealed`, which shows the sealed status, and for RB-census the bound on the time from each judged entry's sample to the decision, with its read: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-census"],
    "items": ["census-full-staging"],
