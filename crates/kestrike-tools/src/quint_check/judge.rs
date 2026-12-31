@@ -1,6 +1,6 @@
 //! A Quint case's judgment: the facts of a run whose log and exit status pass the checks of its
 //! command, or the class and sentence of its refusal. The judgment is a function of its arguments: the
-//! dispatch, the case, the log, the status and the session model of one load.
+//! dispatch, the case, the log, the status and the session model's lists from one text.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -45,7 +45,7 @@ pub enum Refused {
     Key(String),
 }
 
-/// The session model's values a judgment reads, taken from the text of one load.
+/// The session model's values a judgment reads, taken from one text.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionModel {
     actions: Vec<String>,
@@ -72,7 +72,9 @@ impl SessionModel {
     }
 
     /// `new` takes the actions and witness names from `text`, the session model's text with normalized
-    /// line endings, from the same load that lists the cases. `path` names that model in a refusal of a list.
+    /// line endings. For the runner's judgment of the session replay that is the copy staged in the case's
+    /// directory, which the replay's test read. For every other judgment it is the text of the load that
+    /// lists the cases. `path` names that model in a refusal of a list.
     ///
     /// # Errors
     ///
