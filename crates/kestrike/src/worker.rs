@@ -21,9 +21,11 @@
 //! store lane a case starts run their jobs on the worker thread, so the
 //! process stays on one thread between stopped boundaries.
 //!
-//! The module tree's tests and their fixtures compile here without the
-//! harness that runs them, so the worker allows the dead code and unused
-//! imports and macros they leave; its own cases keep those lints.
+//! A module of the tree's tests compiles here without the harness that runs
+//! them, by its plain `mod` or, where `test_module!` declares it, because the
+//! worker's root macros pass its tokens through. So the worker allows the
+//! dead code and unused imports and macros that the fixtures leave; its own
+//! cases keep those lints.
 
 #![allow(
     dead_code,
