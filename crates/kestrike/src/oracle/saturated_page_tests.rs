@@ -623,6 +623,14 @@ fn a_row_with_no_count_takes_nothing_from_a_row_with_one() {
             "{counts:?}"
         );
     }
+
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let mut s = Script::new();
+    let first = activated_on_saturated_pages(&mut s);
+    for left_out in [2, 1] {
+        s.load_ended(RECOVERED, (T1, CUT), left_out);
+    }
+    assert_lost(&s.finish(), lost, first, "the smallest count");
 }
 
 /// A load reads no payload, so it leaves a member with a damaged payload out for its page like any other, and that
