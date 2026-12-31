@@ -1122,20 +1122,22 @@ fn a_number_another_file_took_behind_its_link_s_read_is_a_ring_that_left_it() {
     );
 }
 
-/// A ring that a pass saw at a number and read no table of is a sign of a
-/// move at every pass that finds it so. The ring here holds the namespace
-/// registered and stands at one of two numbers, with another file at the
-/// other. Behind each read of its number's link as a ring's, ahead of the
-/// open of the number's record, the ring leaves for the other number and
-/// the file takes the number it left: the record the reader opens is the
-/// file's, which shows no table at every read, and the number's link
-/// names no ring behind those reads. At the next read of a link the ring
-/// stands at a number again and leaves it the same way. Every pass sees
-/// the ring and reads no table of it, so the passes go on to their bound
-/// of sixteen and the reading refuses under the rings' passes label. A
-/// reading that took such a number for a sign the first time alone would
-/// settle on two passes that name the same numbers and answer without the
-/// namespace, which the ring holds throughout.
+/// A number whose record showed no table at every read, and whose link
+/// then names no ring, is a sign of a move at every pass that finds it so:
+/// the pass saw a ring there and read no table of it. The ring here holds
+/// the namespace registered and stands at one of two numbers, with another
+/// file at the other. Behind each read of its number's link as a ring's,
+/// ahead of the open of the number's record, the ring leaves for the other
+/// number and the file takes the number it left: the record the reader
+/// opens is the file's, which shows no table at every read, and the
+/// number's link names no ring behind those reads. At the next read of a
+/// link the ring stands at a number again and leaves it the same way.
+/// Every pass meets that pair, reads that showed no table and then a link
+/// that names no ring, so the passes go on to their bound of sixteen and
+/// the reading refuses under the rings' passes label. A reading that took
+/// such a number for a sign the first time alone would settle on two
+/// passes that name the same numbers and answer without the namespace,
+/// which the ring holds throughout.
 #[test]
 fn a_ring_that_leaves_its_number_behind_each_read_of_its_link_refuses_under_the_passes_label() {
     exact_child::run(

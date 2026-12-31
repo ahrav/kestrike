@@ -125,7 +125,13 @@
 //! that names no ring so is a sign of a move at every pass that finds it
 //! so: the pass saw a ring there and read no table of it, and a ring that
 //! leaves its number between the read of its link and the open of its
-//! record in every pass ends the reading at its bound of passes. Two
+//! record in every pass ends the reading at its bound of passes. The ring
+//! that the pass saw there stays unread, and the reading answers without
+//! it where no later pass meets it: a ring whose last descriptor closed,
+//! and a ring that stands under a link at its number again and has left
+//! it by the open of its record, with another ring's whole table there.
+//! These are the two limits stated above, of a ring with no descriptor
+//! and of a ring that two passes cannot tell from another. Two
 //! processes can hold one ring, as a parent and the child it forked do,
 //! and two readers of a round would read it at one time, each shown no
 //! table while the kernel prints the record for the other. The readers of
@@ -688,9 +694,12 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// showed no table, at every pass that finds it so; a ring whose
     /// `fdinfo` is missing while its number's link still reads as a
     /// ring's; or rings at other numbers than the pass before found them
-    /// at. A number whose link vanishes again, or names no ring again
-    /// behind a missing record, is no sign, so a process that opens and
-    /// closes files at the same numbers throughout does not fail the pass.
+    /// at. A number whose link vanishes again at its first read, or
+    /// vanishes or names no ring again behind a missing record, is no
+    /// sign, so a process that opens and closes files at the same numbers
+    /// throughout does not fail the pass. Behind reads that showed no
+    /// table the number is a sign each time, whether its link vanished or
+    /// names no ring, and does not join the numbers found vanished.
     /// A ring's
     /// missing `fdinfo` under a link that stands is a sign at every pass
     /// that meets it: the ring's table is unread there, so the passes go
@@ -721,7 +730,9 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// Lists the descriptor table of the task whose procfs directory is
     /// `task` once, through one open of its `fd` directory, adds to the
     /// reader's names the registered files of every ring it lists, and adds
-    /// to `gone` each number whose link had vanished. Each link is read as
+    /// to `gone` each number whose link had vanished, but for one whose
+    /// link vanished behind reads of its record that showed no table. Each
+    /// link is read as
     /// the listing returns its name, relative to the open directory. `None`
     /// when the table itself vanished.
     ///
@@ -738,20 +749,26 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// with no slot line, which no later read shows otherwise, as
     /// [`READS`] states.
     ///
-    /// A link that has vanished, or that names no ring any more, is a ring
-    /// that left the number: the record was opened by its path behind the
-    /// first read of the link, so it can be missing, or be that of a file
-    /// that took the number since, which holds no table. Behind a missing
-    /// record the number joins `gone` and is a sign the first time it is
-    /// found so, by the rule [`files`](Self::files) states for a number
-    /// whose link vanished. Behind reads that showed no table the pass
-    /// counts as moved at every pass that finds the number so, whatever
-    /// `gone` holds: the pass saw a ring there and read no table of it. A
-    /// ring that left its number so in every pass, for a number the
-    /// listing had passed, and stood at a number again by the next listing
-    /// would otherwise settle two passes that name the same numbers and be
-    /// answered without; it ends the reading at its bound of passes, and a
-    /// number that another file took once settles on the passes behind it.
+    /// The second read tells what the number names then, and not whose
+    /// record the reads opened: the record was opened by its path behind
+    /// the first read of the link, so a number can name a ring again
+    /// behind reads of the record of a file that held it meanwhile, and
+    /// name none behind reads of the ring's own record that showed no
+    /// table. The pass goes by what the link names then. A link that has
+    /// vanished, or that names no ring, is taken for a ring that left the
+    /// number. Behind a missing record the number joins `gone` and is a
+    /// sign the first time it is found so, by the rule
+    /// [`files`](Self::files) states for a number whose link vanished.
+    /// Behind reads that showed no table the pass counts as moved at every
+    /// pass that finds the number so, a vanished link as one that names no
+    /// ring, and the number does not join `gone`: the pass saw a ring
+    /// there and read no table of it. A ring that left its number so in
+    /// every pass, for a number the listing had passed, and stood at a
+    /// number again by the next listing would otherwise settle two passes
+    /// that name the same numbers and be answered without; it ends the
+    /// reading at its bound of passes, and a number that another file took
+    /// once settles on the passes behind it. The ring the pass saw stays
+    /// unread, under the limits the module's documentation states.
     ///
     /// # Errors
     ///
@@ -855,8 +872,8 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// that shows no table then met a holder of the ring's lock outside
     /// the round, read a table the kernel lists short with no holder, as
     /// [`READS`] states, or read the record of a file that took the ring's
-    /// number, which [`pass`](Self::pass) tells from the other two by the
-    /// number's link.
+    /// number. The reads do not say which: [`pass`](Self::pass) goes by
+    /// what the number's link names behind them.
     ///
     /// # Errors
     ///

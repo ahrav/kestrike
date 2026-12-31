@@ -38,9 +38,10 @@ reader's share. The listing of tables, the reads of links and the
 listing of threads stay on every reader, and a host with no ring pays
 nothing. A closing pass has one reader and takes the lock uncontended.
 The caller's `matches` runs under the lock: while it runs, no other
-reader of the call reads a record, so it waits for no other reader's
-read of a record, and the time it takes is part of the serial reads of
-the records, which are the cost.
+reader of the call reads a record, so `matches` must not wait for
+another reader of the call to read one, since that reader waits on the
+lock. The time it takes is part of the serial reads of the records,
+which are the cost.
 
 Forms not taken. A lock for each reader, a lock around the reads made
 again alone, and a pause between two reads each leave a reader's first

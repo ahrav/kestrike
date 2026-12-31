@@ -1156,8 +1156,9 @@ What the read does not see:
     readers of one bind's reading end it under the reads label for no read of their own: they read the records
     of rings one at a time (`rings_of` in `bind/rings.rs`), so none meets another's read of a ring that two
     processes hold, and a number that another file took behind the tool's read of its link is a ring that left
-    its number, which the tool's passes read on behind and which ends a reading, under the passes label, only
-    where a ring leaves its number so in every pass. From Linux 6.14 a whole printing of a ring whose
+    its number: it is a sign of a move at each pass that finds it so, the tool's passes read on behind it, and
+    a reading whose every pass shows a sign ends under the passes label. From Linux 6.14 a whole printing of a
+    ring whose
     registered files are empty slots alone and whose table of registered buffers holds no slot shows a count of
     registered files above zero with no slot line behind it. The tool takes that record for a listing that may
     be short, and refuses each run under the reads label while the ring stands, on a host whose release
