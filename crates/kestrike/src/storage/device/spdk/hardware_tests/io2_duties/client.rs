@@ -16,9 +16,10 @@
 //!   one-to-one function of the version. A class of fewer bytes starts no flight.
 //! - DECIDED: each flight ends once, at the latest in the first turn that opens the owner's longest wait behind the
 //!   flight's own start or later and that no cut ends ahead of it. Each turn whose poll finds the link failed is a cut, and
-//!   so is each turn behind an opening of the session that failed. So is each turn up to the deadline of a request that the
 //!   client refuses for good. A turn that a cut of its caller's or an unread clock ends leaves the ends that it had not
 //!   handed out to the next one. The product's client expires a get that is undecided at the reading that opens a turn, so
+//!   so is each turn behind an opening of the session that failed: no such turn polls, so an answer of the owner that comes
+//!   late opens no session. So is each turn up to the deadline of a request that the
 //!   a get that it read whole in a turn opened ahead of the deadline is a hit, also where that turn's poll returned behind
 //!   the deadline or a later turn hands the get out. A fill is held to the reading that ends its sample: at its deadline
 //!   or behind it the fill ends as an error, though the owner can have published it. So does a request that the client
@@ -451,6 +452,19 @@ impl<'m> TapeClient<'m> {
         self.client.state() == SessionState::Active
     }
 
+    /// Holds a turn to an opening that has not failed, ahead of its poll and behind it. The product's client takes the
+    /// owner's answer to its last HELLO also behind a failed opening, and would go on to a session.
+    ///
+    /// # Errors
+    ///
+    /// The cut says that there is no session.
+    fn unfailed(&self) -> Result<(), Cut> {
+        match self.client.state() {
+            SessionState::Failed => Err(Cut::new("client: no session")),
+            _ => Ok(()),
+        }
+    }
+
     /// The flights that stand: requests started whose end no turn has handed out.
     pub(super) fn in_flight(&self) -> usize {
         self.flights.len()
@@ -548,6 +562,7 @@ impl<'m> TapeClient<'m> {
         ended: &mut dyn FnMut(Flight, Outcome, u64) -> Result<(), Cut>,
     ) -> Result<(), Cut> {
         let now_us = self.read(clock)?;
+        self.unfailed()?;
         let client = &mut self.client;
         if client.state() == SessionState::Idle {
             client.session(now_us);
@@ -563,9 +578,7 @@ impl<'m> TapeClient<'m> {
         if let Some(error) = client.poll(now_us).failed {
             return Err(Cut::new(format!("client: the link failed, {error:?}")));
         }
-        if client.state() == SessionState::Failed {
-            return Err(Cut::new("client: no session"));
-        }
+        self.unfailed()?;
         let end_us = self.read(clock)?;
         let mut at = 0;
         while let Some(flight) = self.flights.get_mut(at) {

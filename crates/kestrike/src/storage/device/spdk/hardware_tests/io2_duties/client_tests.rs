@@ -420,21 +420,43 @@ fn a_turn_over_a_link_that_failed_is_a_cut() {
 }
 
 /// The opening of a session that the owner answers nothing sends its first frame 51 times, 20 ms apart, and has failed 20 ms
-/// behind the last one. Each turn from there on is a cut.
+/// behind the last one. Each turn from there on is a cut, also once the owner's answer to the last of those frames stands in
+/// the link: no such turn takes the answer, sends a CONFIRM or opens the session.
 #[test]
 fn a_session_that_does_not_open_is_a_cut_behind_its_fiftieth_resend() {
+    let mut begun = None;
     watched(&mixed(4), &mut |turn| {
         let client = &mut *turn.client.borrow_mut();
-        let at = now_us();
-        for sent in 0..53 {
-            let end = &mut |_, _, _| Ok(());
-            let turned = client.turn(&mut || Some(at + sent * 20_000), end);
-            let failed = Err(Cut::new("client: no session"));
-            assert_eq!(turned, if sent > 50 { failed } else { Ok(()) }, "{sent}");
+        let failed = Err(Cut::new("client: no session"));
+        let end = &mut |_, _, _| Ok(());
+        let Some((at, last)) = begun else {
+            let at = now_us();
+            for sent in 0..53 {
+                let turned = client.turn(&mut || Some(at + sent * 20_000), end);
+                let expected = if sent > 50 { failed.clone() } else { Ok(()) };
+                assert_eq!(turned, expected, "{sent}");
+            }
+            let sent = frames(&client.net, 1);
+            let hellos = sent.iter().filter(|frame| frame.kind == Kind::Hello);
+            assert_eq!((hellos.count(), sent.len()), (51, 51));
+            begun = Some((at, sent[50].sequence));
+            return false;
+        };
+        // An answer holds the sequence of the frame that it answers.
+        let answers = frames(&client.net, 0);
+        if answers.last().is_none_or(|frame| frame.sequence != last) {
+            return false;
         }
-        let sent = frames(&client.net, 1);
-        let hellos = sent.iter().filter(|frame| frame.kind == Kind::Hello);
-        assert_eq!((hellos.count(), sent.len()), (51, 51));
+        assert!(answers.iter().all(|frame| frame.kind == Kind::Challenge));
+        for turn in 53..56 {
+            let turned = client.turn(&mut || Some(at + turn * 20_000), end);
+            assert_eq!(
+                turned, failed,
+                "a turn with the owner's answers in the link"
+            );
+        }
+        let stand = (frames(&client.net, 0).len(), frames(&client.net, 1).len());
+        assert_eq!(stand, (answers.len(), 0), "an answer taken, a frame sent");
         assert!(!client.ready());
         true
     });
