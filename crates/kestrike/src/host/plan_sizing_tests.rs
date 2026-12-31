@@ -1512,8 +1512,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          sizes, the 99th percentile of a put was 548 microseconds with every large put in four and 480 with every one \
          in eight. With puts alone at that rate, on a second such volume, it was 703 in four and 1,253 in eight",
     );
-    let few =
-        AttachShape::facts(DeviceKind::Ebs).few_cut(fast.shape.read_ahead, fast.shape.buffer_bytes);
+    let few = AttachShape::facts(DeviceKind::Ebs).few_cut(
+        fast.shape.read_ahead,
+        fast.shape.buffer_bytes,
+        fast.read_buffer_bytes,
+    );
     let few = few.expect("a fast volume takes the word");
     assert_eq!(few.parts, 8);
     page.states(&format!(

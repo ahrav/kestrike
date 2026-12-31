@@ -656,12 +656,12 @@ impl KindFacts {
         holds.then_some((from, windows * self.write_parts / self.read_parts))
     }
 
-    /// `few_writes` of a volume whose read holds `few_writes.parts` commands, as its two stated rates afford, and whose write command carries a whole transfer. `read_ahead` is that of a grant of one extent (`HostGrant::extents`), which the owner's plan states.
-    pub(crate) fn few_cut(&self, read_ahead: u8, write: u32) -> Option<FewWrites> {
+    /// `few_writes` of a volume whose read holds `few_writes.parts` commands, as its two stated rates afford, whose write command carries a whole transfer, and whose write part of `part` bytes, which its read commands meet, holds a command of the few. A fill opens at that command's length ahead of the count, so a shorter part would leave bytes of the fill in no command. Both are powers of two, so the edges of a read command stand on those of the few. `read_ahead` is that of a grant of one extent (`HostGrant::extents`), which the owner's plan states.
+    pub(crate) fn few_cut(&self, read_ahead: u8, write: u32, part: u32) -> Option<FewWrites> {
         let holds = |few: &FewWrites| u32::from(read_ahead) + 1 == few.parts;
         self.few_writes
             .filter(holds)
-            .filter(|_| write == self.transfer)
+            .filter(|few| write == self.transfer && write / few.parts <= part)
     }
 }
 
