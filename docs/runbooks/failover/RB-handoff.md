@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 133 |
+| Revision | 134 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
 | Entry conditions | The shard record names a standby on another host; the standby's pair is enrolled for its live attach of the active volume; no emergency stop of the zone waits at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4); each client process of the shard has a holder for step C1, or lists the standby in its slot, or a second client process of the same service stands ready toward the standby (step C1); that holder has read each of step C1's five needs for that standby ahead of step 2, for a client process whose slot lists the standby as for one that is started toward it: such a client took the next hop for the standby's address from its host's `mappings` file at its own start, and the standby's configuration holds the client's line at the standby's start (needs 4 and 5), since the transfer write cannot be taken back and a client line that the standby's files lack takes a restart of that process: ahead of step 2 it is a waiting standby, and behind the transfer it is the shard's one owner. |
 | Global abort | A step would name a replacement standby, create a volume, or act on an unknown transfer outcome before a record read issued after it. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{report_viewer}`; `{store_read_role}`; for step 1's Deviation on a target that runs the owner program, read access to `{owner_config}` on the owner's host and on the target's, as the owner's user or as root, the two paths from `{owner_inventory}`; for step 4's Deviation on a stopped outgoing instance, `{ec2_read_role}` for the volume's row and the zone's instance control `{instance_control}` for the start. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{report_viewer}`; `{store_read_role}`; for step 1's Deviation on a target whose pair states no limits, read access to `{owner_config}` on the owner's host and on the target's, as the owner's user or as root, the two paths from `{owner_inventory}`; for step 4's Deviation on a stopped outgoing instance, `{ec2_read_role}` for the volume's row and the zone's instance control `{instance_control}` for the start. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 4's bind, in the two cases that the header of RB-bind-volume names; step 2's reopen of the deploy phase over a gate with no halt, and an abandon that its `halted` deviation reaches, both HIGH-BLAST-RADIUS and TWO-PERSON-REQUIRED under RB-wave; and, behind a transfer whose target refuses its load, the cold fallback's write: it clears the checkpoint, and no later step returns what the cold start gives up); the transfer of ownership is otherwise REVERSIBLE by a second handoff, which requires the target to serve as owner and the former owner to be named standby, and one that must reach the former owner is blocked (step 2); refusals include busy and owner-not-serving; non-serving target, step 4; the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
@@ -57,22 +57,30 @@
 - A standby states the limits of its present process in its pair. It states them as it enrolls. Over a pair that
   is already enrolled it states them in the first view period whose role read shows the pair with other limits or
   with none: one write of the volume record, then the write-back of the shard record (`stand_by`,
-  `VolumeRecord::enroll_stating`). Its vetting step runs ahead of that write, as ahead of an enrollment: a step
+  `state_standby`). Its vetting step runs ahead of that write, as ahead of an enrollment: a step
   that refuses the records writes the same limits with `admitted` `false`, which holds no owner's set, and ends
-  the process with the step's fault. The owner program hands that wait the limits of its plan's storage on
-  an `ebs` volume (`Plan::inputs`). From a standby's restart until that write the record states
+  the process with the step's fault. From a standby's restart until that write the record states
   the limits of the process before it, and the owner compares those.
-  A process enrolls and states only where its wait reaches a role read, in a composition whose park waits out
+  A process enrolls and states so only where its wait reaches a role read, in a composition whose park waits out
   the view period. The owner program ends the wait of a standby and of an unnamed role at its first view period,
-  ahead of the role read (STANDBY-ENDS in the program's run): under it no restart enrolls a pair or writes
-  limits, and a pair states what its enrollment stated.
+  ahead of the role read (STANDBY-ENDS in the program's run). Behind that end the start of a host that the records
+  name standby makes the same statement by one call of its own (`state_limits`): the limits of its plan's storage on
+  an `ebs` volume (`Plan::inputs`), over a pair that is enrolled. It enrolls no pair and takes no shard over. A start
+  whose pair states its limits already writes neither record. A start whose statement falls short says so in one
+  line on standard error and ends with status 7 all the same, and one whose store request ended unknown or
+  unavailable ends with status 9.
+- The write-back of a statement moves the version of the shard record, so a transfer that compared the earlier
+  limits loses its write. The drain's Publish, its certify and the transfer each write the shard record at the
+  version last read. A target that starts with other limits beside a drain therefore costs the owner that handoff,
+  and a target that starts again with the same limits costs it nothing.
 - The withdrawal and the transfer write are one turn. The transfer write is an exact-version compare-and-swap that
   names the standby owner at `E + 1`, clears the standby and keeps the generation, the volume and the spare; it
   takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). Ahead of that
   write the transfer job reads the active volume's record and compares the limits the target's pair states
   there with the owner's: limits that cannot hold the owner's set refuse the write, and the owner restarts once
-  on its own tenure (`admits_transfer`). A statement that commits between that read and the write is compared by
-  neither. From
+  on its own tenure (`admits_transfer`). A transfer that commits between the two writes of a statement lands with
+  no comparison of the new limits: the target's own load is the judge there, it refuses a checkpoint that its limits
+  cannot hold, and the shard then serves none of the objects the owner held and no wrong byte. From
   `withdrawn` the owner leaves only by an exit or one restart (WITHDRAWN-EXITS-ONLY-TO-CLOSED). **The transfer
   write is the point of no return.**
 - The target activates only through its own restart's acknowledged bump, at `E + 2`, and serves warm. The
@@ -210,9 +218,12 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   code does). A target whose limits cannot hold the owner's set then takes the shard, its warm load refuses the
   owner's checkpoint, and it serves none of the objects the owner held, where its start holds as where its cold
   fallback drops the checkpoint. So have the target's pair state its limits ahead of step 2.
-  A target whose process runs a standby's wait writes them in its first view period (What the code does): wait out
-  that period behind its start and read the line again.
-  A target that runs the owner program writes none at any restart: compare the `volume_bytes`, `keys_max`,
+  Start the target and read its pair's line ahead of the request, never beside a drain: a start that states other
+  limits costs the owner the handoff that runs (What the code does). A target whose process runs a standby's wait
+  writes them in its first view period. A target that runs the owner program writes them at its start, once the
+  records name it standby, and ends with status 7: read the line behind that end.
+  Where the line of such a target still holds no word `limits`, its start said why on standard error. Until the line
+  states them, compare the `volume_bytes`, `keys_max`,
   `object_bytes`, `owners` and `clock` of its owner file with the owner's: the three keys that size a plan's storage
   (`SIZING` of the owner's plan), the count of the owners that share the volume and the clock that dates a fill's life. Send nothing while one
   differs, and record that no comparison of the code held this handoff.
@@ -702,7 +713,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   Read the target's limits on its pair's line of the active volume's record in `kestrike-record`, behind the word `limits`, beside the owner's own.
   A `largest_units` below the owner's is an `object_bytes` in the target's owner file below the owner's. An `admitted` of `false` is a target whose vetting step refused the records as it stated its limits; its exit names what the step refused.
   A target whose process runs a standby's wait (What the code does) writes its pair in its first view period: set the target's `object_bytes` to the owner's value or above, or repair what its vetting step refused, restart the target's process, wait for its pair to state the new limits with `admitted` `true`, and start again at step 1.
-  A target that runs the owner program writes no pair at any restart, so wait for none: its pair states limits again only at an enrollment for a new attach of its host, by a process whose wait runs. The handoff toward that target stays refused: escalate to `{escalation_owner}` with both pairs' lines, and follow [RB-wave](RB-wave.md) step 5 for the retry's `resumed-twice` halt.
+  A target that runs the owner program writes its pair at its next start: make the same repair in its owner file, start it, and read the pair's line behind its end with status 7. Where the line still states the earlier limits, that start's line on standard error says why: escalate to `{escalation_owner}` with it and with both pairs' lines, and follow [RB-wave](RB-wave.md) step 5 for the retry's `resumed-twice` halt.
   A target that restarted with limits that hold the set is refused on the limits of the process before it from that restart until the write of its first view period.
   A statement that the target writes behind the owner's last comparison meets the transfer job's own comparison (What the code does): the exit then reads `restarting-transfer-refused`, above.
   The gate keeps the action and admits its one retry by itself, with no further

@@ -291,8 +291,8 @@ use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, SuccessorRule, VolumeId,
-    VolumeRecord, VolumeState, attachment_key,
+    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, StatedLimits, SuccessorRule,
+    VolumeId, VolumeRecord, VolumeState, attachment_key,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -942,7 +942,7 @@ pub struct Binding<'a> {
 pub(crate) struct SurveyedReceipt(pub(crate) Option<Version>);
 
 /// STANDBY-GATE: a `StandbyGate` authorizes the automated writes [`Reconciler::record_standby`],
-/// [`enroll_standby`], [`Reconciler::reserve`], [`Reconciler::release`], [`Reconciler::designate`],
+/// [`enroll_standby`], [`state_standby`], [`Reconciler::reserve`], [`Reconciler::release`], [`Reconciler::designate`],
 /// [`Reconciler::end_attach`], [`Reconciler::release_attach`], [`Reconciler::replacement`],
 /// [`Reconciler::create_replacement`], [`Reconciler::create_attempt`], [`Reconciler::latch`],
 /// [`Reconciler::abandon`], `Reconciler::flip` and [`Reconciler::flip_to`], and the owner's planned transfer
@@ -1039,7 +1039,7 @@ pub enum StandbyRefusal {
 }
 
 /// [`enroll_standby`] records any supplied `StatedLimits` in the pair it adds for the holder.
-pub struct Enrolling<'h>(&'h Holder, Option<crate::failover::records::StatedLimits>);
+pub struct Enrolling<'h>(&'h Holder, Option<StatedLimits>);
 
 impl<'h> From<&'h Holder> for Enrolling<'h> {
     fn from(holder: &'h Holder) -> Self {
@@ -1047,8 +1047,8 @@ impl<'h> From<&'h Holder> for Enrolling<'h> {
     }
 }
 
-impl<'h> From<(&'h Holder, crate::failover::records::StatedLimits)> for Enrolling<'h> {
-    fn from((holder, limits): (&'h Holder, crate::failover::records::StatedLimits)) -> Self {
+impl<'h> From<(&'h Holder, StatedLimits)> for Enrolling<'h> {
+    fn from((holder, limits): (&'h Holder, StatedLimits)) -> Self {
         Self(holder, Some(limits))
     }
 }
@@ -1137,6 +1137,71 @@ pub fn enroll_standby<'h, S: Store, L: WatermarkLog>(
         return Err(StandbyRefusal::Tenure);
     }
     Ok(pair)
+}
+
+/// [`Statement`] records the shard outcome once the recorded pair states the caller's limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Statement {
+    /// The recorded limits already matched, or [`state_standby`] completed both writes.
+    Settled,
+    /// [`state_standby`] wrote the new limits, but another writer changed the shard version before the write-back.
+    Moved,
+}
+
+/// Changes the limits of the holder's recorded pair to `limits` by one exact-version write of the volume record.
+/// The holder's live attach must have a recorded pair. A pair that states `limits` already keeps both records as read.
+///
+/// After the volume write, `state_standby` writes the shard record back at the version it read. A planned transfer
+/// that compared the earlier limits then fails its version condition. The volume write comes first, so a transfer that
+/// reads the moved shard record compares the new limits.
+///
+/// # Errors
+///
+/// In check order: `Records`, `Tenure` for records that refuse the holder as a standby, `Enrollment(Unattached)` for a
+/// host without a recorded pair, `Binding` for an attach entry of another instance, `Persist`, `Binding` for a
+/// persisted record of another instance or volume, `Enrollment(Altered)` for a persisted pair other than the recorded
+/// one, `Write` for either write.
+pub fn state_standby<S: Store, L: WatermarkLog>(
+    _gate: &StandbyGate,
+    shard: Shard,
+    (holder, limits): (&Holder, StatedLimits),
+    bounds: &Bounds,
+    client: &mut Client<S, L>,
+    persist: impl FnOnce(ReservationKey) -> Result<LocalRecord, AdmissionError>,
+) -> Result<Statement, StandbyRefusal> {
+    let read = client
+        .read::<VolumeRecord>(Key::Volume(holder.volume))
+        .map_err(StandbyRefusal::Records)?;
+    let held = read.value();
+    let tenure =
+        (client.read::<ShardRecord>(Key::Shard(shard))).map_err(StandbyRefusal::Records)?;
+    if !records_admit_standby(tenure.value(), held, holder.host) {
+        return Err(StandbyRefusal::Tenure);
+    }
+    let recorded =
+        (held.enrolled(holder.host)).ok_or(StandbyRefusal::Enrollment(Enrollment::Unattached))?;
+    let bound = (held.live(holder.host))
+        .and_then(|live| held.event(live))
+        .and_then(|entry| entry.instance);
+    if bound.is_some_and(|bound| bound != holder.instance) {
+        return Err(StandbyRefusal::Binding);
+    }
+    let record = persist(recorded.key).map_err(StandbyRefusal::Persist)?;
+    if !holder.binds(record.binding()) {
+        return Err(StandbyRefusal::Binding);
+    }
+    let stated = held
+        .enroll_stating(holder.host, record.pair(), Some(limits), bounds)
+        .map_err(StandbyRefusal::Enrollment)?;
+    let Some(next) = stated else {
+        return Ok(Statement::Settled);
+    };
+    client.replace(&read, next).map_err(StandbyRefusal::Write)?;
+    match client.replace(&tenure, *tenure.value()) {
+        Ok(_) => Ok(Statement::Settled),
+        Err(StoreError::Refused(Refusal::Condition)) => Ok(Statement::Moved),
+        Err(error) => Err(StandbyRefusal::Write(error)),
+    }
 }
 
 /// The volume record of `volume` shows it retired or deleted, and the shard record names it in no role and never

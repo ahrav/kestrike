@@ -25,13 +25,16 @@
 //! are held by the code of their files, read as tokens, and the line under `fixture` also by each run of a
 //! case that passes its place.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
+use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -43,9 +46,18 @@ use kestrike::bind::{
     Seating,
 };
 use kestrike::failover::assignment::Content;
-use kestrike::failover::records::{CoveragePage, Layout, NamedCheckpoint, Namespace, VolumeId};
+use kestrike::failover::attachments::InstanceId;
+use kestrike::failover::evidence::Pair;
+use kestrike::failover::identity::Exhid;
+use kestrike::failover::poll::Holder;
+use kestrike::failover::record::{Binding, LocalRecord};
+use kestrike::failover::records::{
+    self, Ancestry, CoveragePage, CreationSource, ERA, EventKind, Layout, Lineage, NamedCheckpoint,
+    Namespace, Reach, RecordedPair, ShardRecord, StatedLimits, VolumeId, VolumeRecord, VolumeState,
+    attachment_key,
+};
 use kestrike::failover::report::Ended as Label;
-use kestrike::failover::restart::Check;
+use kestrike::failover::restart::{Check, LocalSource};
 use kestrike::failover::retire::Target;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::cycle::CycleEnd;
@@ -55,7 +67,7 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
-use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
+use kestrike::host::{BuiltHere, Exit, Inputs, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, DmaPolicy, Ended, EnvError, Held, OpenRoad, OpenRoads,
     PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
@@ -64,10 +76,12 @@ use kestrike::native::{
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{Reading, Trust, Untrusted};
 use kestrike::storage::store::{
-    Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
+    Client, Item, Key, Outcome as Written, Refusal as StoreRefusal, Store, StoreError, Unavailable,
+    Version, Watermark, WatermarkLog, Write as StoreWrite,
 };
 use kestrike::storage::{
-    BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, RunBounds, ServingClock,
+    BufferConfigError, CpuSet, LinuxPlatform, OsCode, Region, RetainedMapping, RunBounds,
+    ServingClock,
 };
 
 use super::clock::{Clocks, clocks};
@@ -80,9 +94,9 @@ use super::lines::{
 use super::relayed::relayed;
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
-    left, mapped, on, over, permits_format, settled,
+    left, mapped, on, over, permits_format, qualified, settled,
 };
-use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading, stated, waited};
 use crate::lab_tests::{
     identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
     verified,
@@ -2819,6 +2833,264 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
         assert_eq!(cycle.get(), Some(end));
         assert!(failed.is_some(), "the client stays in its place");
     }
+}
+
+#[derive(Clone, Default)]
+struct Records {
+    items: Rc<RefCell<BTreeMap<Vec<u8>, Item>>>,
+    writes: Rc<Cell<u32>>,
+    lost: Rc<Cell<bool>>,
+}
+
+impl Store for Records {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        Ok(self.items.borrow().get(&named(key)).cloned())
+    }
+
+    fn write(&mut self, key: &Key, write: &StoreWrite) -> Written {
+        self.writes.set(self.writes.get() + 1);
+        if self.lost.get() {
+            return Written::Unknown;
+        }
+        let mut items = self.items.borrow_mut();
+        let stands = items.get(&named(key)).map(|item| item.version);
+        let (version, value) = match (write, stands) {
+            (StoreWrite::Create(value), None) => (Version::FIRST, value),
+            (StoreWrite::Exact { expect, value }, Some(version)) if *expect == version => {
+                let next = Version::new(version.get() + 1).expect("a version");
+                (next, value)
+            }
+            _ => return Written::NotCommitted(StoreRefusal::Condition),
+        };
+        let value = value.clone();
+        items.insert(named(key), Item { version, value });
+        Written::Committed(version)
+    }
+
+    fn namespace(&self) -> Namespace {
+        Namespace::new([7; 16]).expect("a namespace")
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
+}
+
+fn named(key: &Key) -> Vec<u8> {
+    format!("{key:?}").into_bytes()
+}
+
+struct Local(LocalRecord);
+
+impl LocalSource for Local {
+    fn local(&self) -> Result<LocalRecord, kestrike::failover::restart::Local> {
+        Ok(self.0.clone())
+    }
+}
+
+fn host_of(number: u64) -> records::Host {
+    records::Host::new(number).expect("a host")
+}
+
+fn waiting_volume(layout: Layout, volume: VolumeId, hosts: [records::Host; 2]) -> VolumeRecord {
+    let mut record = VolumeRecord {
+        volume,
+        state: VolumeState::Active,
+        source: CreationSource::Provisioned,
+        lineage: Lineage::None,
+        modification: None,
+        layout,
+        next: 0,
+        forced: false,
+        fence: 0,
+        pairs: Vec::new(),
+        events: Vec::new(),
+        shard: Shard::new(1),
+    };
+    for (host, tag) in hosts.into_iter().zip(1..) {
+        let attach = record
+            .push(EventKind::Attach, host, ERA)
+            .expect("an attach");
+        record.pairs.push(RecordedPair {
+            host,
+            pair: Pair {
+                exhid: Exhid::new([tag; 16]).expect("a host ID"),
+                key: attachment_key(attach).expect("a key"),
+            },
+            attach,
+            limits: None,
+        });
+    }
+    record
+}
+
+fn tenure_of(volume: VolumeId, owner: records::Host, standby: records::Host) -> ShardRecord {
+    ShardRecord {
+        shard: Shard::new(1).expect("a shard"),
+        generation: ShardGeneration::new(1).expect("a generation"),
+        active: volume,
+        owner,
+        attempts: 1,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: NonZeroU16::MIN,
+        page_cap: NonZeroU32::new(4096).expect("a page cap"),
+        namespace: Namespace::new([7; 16]).expect("a namespace"),
+        ancestry: Ancestry::default(),
+        standby: Some(standby),
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    }
+}
+
+type StandbyEnd = (u8, String, Option<String>, Option<StatedLimits>, u32);
+
+struct Waiting {
+    dirs: [PathBuf; 2],
+    config: Config,
+    plan: Plan,
+    inputs: Inputs,
+}
+
+impl Waiting {
+    fn on(row: &str) -> Self {
+        let (files, state, config) = lab_host(row, None);
+        let config = Config::load(&config).expect("the lab configuration loads");
+        let recovery = CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width");
+        let mapped = mapping(DeviceKind::Ebs, 0x8061);
+        let plan = Plan::of(&config, recovery, Some(&mapped));
+        let plan = plan.unwrap_or_else(|refused| panic!("the plan: {refused}"));
+        let storage = plan.storage(LinuxPlatform).expect("the plan's storage");
+        let holder = Holder {
+            volume: VolumeId::new(&mapped.volume).expect("the volume's name"),
+            host: host_of(13),
+            instance: InstanceId::new("i-0123456789abcdef0").expect("an instance"),
+        };
+        let shard = Shard::new(1).expect("a shard");
+        let inputs = plan.inputs(shard, holder, (&storage, Some(&mapped)));
+        Self {
+            dirs: [files, state],
+            config,
+            plan,
+            inputs: inputs.expect("the limits agree with the bounds"),
+        }
+    }
+
+    fn named(&self) -> Role {
+        let holder = self.inputs.holder();
+        Role::Standby {
+            target: Target::of(&tenure_of(holder.volume, host_of(12), holder.host)),
+        }
+    }
+
+    fn starts(&self, layout: Layout, role: Role, lost: bool) -> [StandbyEnd; 2] {
+        let (_, _, gate) = qualified(&verified(), BuiltHere::no_device());
+        let (shard, holder) = (self.inputs.shard(), *self.inputs.holder());
+        let store = Records::default();
+        let hosts = [host_of(12), holder.host];
+        let held = waiting_volume(layout, holder.volume, hosts);
+        let pair = held.enrolled(holder.host).expect("the standby's pair");
+        let binding = Binding {
+            instance: holder.instance.as_str().to_owned(),
+            volume: holder.volume.as_str().to_owned(),
+            attachment: "attach".to_owned(),
+        };
+        let draw = || Some(pair.exhid.bytes());
+        let local = Local(LocalRecord::fresh(binding, pair.key, draw).expect("a record"));
+        let mut writer = Client::open(store.clone(), Marks).expect("a client");
+        let written = writer.create(Key::Volume(holder.volume), held);
+        written.expect("the volume record");
+        let tenure = tenure_of(holder.volume, hosts[0], hosts[1]);
+        let written = writer.create(Key::Shard(shard), tenure);
+        written.expect("the shard record");
+        let start = || {
+            store.writes.set(0);
+            store.lost.set(lost);
+            let mut client = Client::open(store.clone(), Marks).expect("a client");
+            let places = (&self.plan, self.config.state.as_path(), &self.inputs);
+            let said = stated(&gate, places, Some(role), &mut client, &local);
+            let tallied = Some(CycleEnd::of(&client.outcomes()));
+            let ended = Outcome::Ended {
+                exit: Exit::Stopped,
+                left: None,
+                cycle: Cycle::read(None, tallied, &Exit::Stopped, None, false),
+                install: None,
+                late: None,
+            };
+            let (end, line) = closed(waited(Parking::Standby, Some(role), ended));
+            store.lost.set(false);
+            let mut reader = Client::open(store.clone(), Marks).expect("a client");
+            let record = reader.read_volume(holder.volume);
+            let record = record.expect("the volume record");
+            let limits = record.value().stated(holder.host);
+            (end.status(), line, said, limits, store.writes.get())
+        };
+        [start(), start()]
+    }
+}
+
+const STANDBY: &str = "the records name this host standby; this build runs no standby's wait, and no \
+                       recovery ran";
+
+#[test]
+fn a_named_standby_s_start_leaves_the_limits_of_its_plan_in_its_pair_and_ends_as_a_waiting_role() {
+    let tenure = tokens(include_str!("tenure.rs"));
+    let call = "&& let Some(line) = stated(&stating, (plan, &config.state, &inputs), role, client, &local)";
+    assert_eq!(stands(&tenure, call), 1);
+
+    let waiting = Waiting::on("run-standby");
+    let layout = waiting.plan.layout();
+    let limits = waiting.inputs.stated();
+    let limits = limits.expect("a plan on `ebs` states its limits");
+    let admitted = StatedLimits {
+        admitted: true,
+        ..limits
+    };
+    let stated = |writes| (7, STANDBY.to_owned(), None, Some(admitted), writes);
+    let ends = waiting.starts(layout, waiting.named(), false);
+    assert_eq!(ends, [stated(2), stated(0)], "a start and the next one");
+
+    let unnamed = "the records name this host in no role (Unnamed); no recovery ran";
+    let silent = (7, unnamed.to_owned(), None, None, 0);
+    let ends = waiting.starts(layout, Role::Unnamed, false);
+    assert_eq!(ends, [silent.clone(), silent], "an unnamed role");
+
+    let other = Layout {
+        entries: layout.entries - 1,
+        ..layout
+    };
+    let ends = waiting.starts(other, waiting.named(), false);
+    for ((status, line, said, stated, writes), due) in ends.into_iter().zip([2, 0]) {
+        assert_eq!((status, line.as_str()), (7, STANDBY), "a refused plan");
+        assert_eq!((stated, writes), (Some(limits), due), "a refused plan");
+        let said = said.expect("the refusal's line");
+        assert!(
+            said.contains("takes no statement that admits a handoff"),
+            "{said}"
+        );
+    }
+    removed(waiting.dirs);
+}
+
+#[test]
+fn a_standby_whose_store_cycle_did_not_end_whole_reports_no_waiting_role() {
+    let tenure = tokens(include_str!("tenure.rs"));
+    let call = "let outcome = waited(parking.get(), role, ended);";
+    assert_eq!(stands(&tenure, call), 1);
+
+    let waiting = Waiting::on("run-standby-cycle");
+    let [first, _] = waiting.starts(waiting.plan.layout(), waiting.named(), true);
+    let (status, line, said, stated, _) = first;
+    let words = "ended stopped: Stopped; cycle: a store request ended unknown: the next start follows a \
+                 reset";
+    assert_eq!((status, line.as_str(), stated), (9, words, None));
+    assert!(
+        said.expect("the lost write's line")
+            .contains("Write(Unknown)")
+    );
+    removed(waiting.dirs);
 }
 
 /// How long a case's end waits for each drain thread, and a waiting sink for its event: far beyond what a

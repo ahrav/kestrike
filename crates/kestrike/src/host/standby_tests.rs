@@ -9,7 +9,7 @@ use super::fencer_tests::{
 use super::incarnation::UNVETTED;
 use super::plan::Plan;
 use super::plan::tests::{configured, cpus};
-use super::recover::{Role, Signals, stand_by};
+use super::recover::{Role, Signals, Unstated, stand_by, state_limits};
 use super::recover_reach_tests::mapped;
 use super::recover_tests::{UnwindsAfterSubmit, own_holds, reads_of, two_reads};
 use super::wait_tests::keyed;
@@ -21,10 +21,10 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::fresh::tests::store as store_with_spare;
 use crate::failover::identity::Key as ReservationKey;
-use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
+use crate::failover::reconcile::{Binding, Reconciler, StandbyGate, StandbyRefusal, Statement};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    ERA, Host, Reach, ShardRecord, StatedLimits, VolumeId, VolumeRecord,
+    ERA, Enrollment, Host, Reach, ShardRecord, StatedLimits, VolumeId, VolumeRecord,
 };
 use crate::failover::report::{Phase, Recovery, RecoveryCheck, RecoveryNext};
 use crate::failover::restart;
@@ -43,7 +43,7 @@ use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, ZeroClock, arena_with, bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
-use crate::storage::store::{Client, Key};
+use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::{Dropped, ServingClock};
 
@@ -652,7 +652,7 @@ fn a_standby_started_again_inside_the_fence_takes_over_at_its_first_role_read_of
         for period in 1..first {
             let reads = match period {
                 1 => [two_reads().as_slice(), &write_back()].concat(),
-                _ => two_reads().to_vec(),
+                _ => two_reads(),
             };
             assert_eq!(again.period(period), reads, "period {period}");
         }
@@ -5603,13 +5603,8 @@ fn persist_b(key: ReservationKey) -> Result<LocalRecord, AdmissionError> {
 }
 
 fn renewal() -> Vec<(bool, Key)> {
-    [
-        two_reads().as_slice(),
-        &precondition(),
-        &[(true, Key::Volume(volume_id()))],
-        &written_back(),
-    ]
-    .concat()
+    let written = [Key::Volume(volume_id()), Key::Shard(shard())].map(|key| (true, key));
+    [two_reads(), two_reads(), written.to_vec()].concat()
 }
 
 #[test]
@@ -5624,7 +5619,7 @@ fn an_enrolled_standby_whose_pair_states_other_limits_writes_those_of_its_proces
         ),
         ("a process started with a larger one", Some(small), large),
     ] {
-        for named in [false, true] {
+        for (named, starts) in [(false, false), (true, false), (true, true)] {
             let store = store(shard_record(), with_c_and_b());
             fence_page_zero(&store);
             state_b(&store, recorded.map(admitted));
@@ -5636,6 +5631,7 @@ fn an_enrolled_standby_whose_pair_states_other_limits_writes_those_of_its_proces
                 &store,
                 &Standby {
                     stated: Some(stated),
+                    starts,
                     ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
                 },
                 &mut |period, stop| {
@@ -5647,7 +5643,8 @@ fn an_enrolled_standby_whose_pair_states_other_limits_writes_those_of_its_proces
             assert_eq!(stood.exit, Some(Exit::Stopped), "{what}, named {named}");
             let now_stated = volume_now(&store).stated(b_host());
             assert_eq!(now_stated, Some(admitted(stated)), "{what}, named {named}");
-            assert_eq!(stood.period(1), renewal(), "{what}, named {named}");
+            let case = format!("{what}, named {named}, starts {starts}");
+            assert_eq!(stood.period(1), renewal(), "{case}");
             for period in 2..=3 {
                 assert_eq!(
                     stood.period(period),
@@ -5719,14 +5716,12 @@ fn a_renewal_that_loses_its_version_condition_is_written_at_the_next_role_read_b
         },
     );
     assert_eq!(stood.exit, Some(Exit::Stopped));
-    let lost = [
-        two_reads().as_slice(),
-        &precondition(),
-        &[(true, Key::Volume(volume_id()))],
-    ]
-    .concat();
-    assert_eq!(stood.period(1), lost, "the refused write ends the call");
-    assert_eq!(stood.period(2), renewal(), "the next role read's renewal");
+    let renewal = renewal();
+    let [reads @ .., _] = &renewal[..] else {
+        panic!("a renewal's requests")
+    };
+    assert_eq!(stood.period(1), reads, "the refused write ends the call");
+    assert_eq!(stood.period(2), renewal, "the next role read's renewal");
     assert_eq!(stood.period(3), two_reads());
     let record = volume_now(&store);
     assert_eq!(record.stated(b_host()), Some(admitted(small)));
@@ -5811,6 +5806,265 @@ fn a_renewal_whose_vetting_step_refuses_writes_its_limits_unadmitted_once_and_en
             "{case}: an owner of the process's limits reads a target that holds"
         );
     }
+}
+
+const SETTLED: Result<Statement, Unstated> = Ok(Statement::Settled);
+
+struct Door<'d> {
+    vet: &'d dyn Fn(&VolumeRecord, &ShardRecord) -> Result<(), String>,
+    stated: Option<StatedLimits>,
+    local: restart::tests::Stored,
+}
+
+fn door<'d>(limits: StatedLimits) -> Door<'d> {
+    Door {
+        vet: &|_, _| Ok(()),
+        stated: Some(limits),
+        local: stored_b(),
+    }
+}
+
+fn stated_through(
+    store: &Shared,
+    door: &Door<'_>,
+) -> (Result<Statement, Unstated>, Vec<(bool, Key)>) {
+    let recorder = Recorder::new(store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    let holder = holder_on(volume_id(), b_host(), instance_of(b_host()));
+    let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
+    let inputs = door.stated.map_or(inputs, |limits| inputs.stating(limits));
+    let mut vet = |_: &mut Client<_, _>, _, volume: &VolumeRecord, shard: &ShardRecord| {
+        (door.vet)(volume, shard)
+    };
+    let gate = StandbyGate::qualified();
+    let stated = state_limits(&gate, (&inputs, &mut vet), &mut client, &door.local);
+    (stated, keyed(&recorder))
+}
+
+fn named_b(recorded: Option<StatedLimits>) -> Shared {
+    let store = store(shard_record(), with_c_and_b());
+    fence_page_zero(&store);
+    state_b(&store, recorded);
+    designate(&store, Some(b_host()));
+    store
+}
+
+fn kept(store: &Shared) -> [Option<crate::storage::store::Item>; 2] {
+    let store = store.0.borrow();
+    [Key::Volume(volume_id()), Key::Shard(shard())].map(|key| store.current(&key).cloned())
+}
+
+#[test]
+fn a_named_standby_s_statement_changes_the_limits_of_its_pair_and_no_other_field_once() {
+    let (small, large) = (limits_of(17), limits_of(62));
+    for recorded in [None, Some(admitted(large)), Some(small)] {
+        let store = named_b(recorded);
+        let (before, tenure) = (volume_now(&store), shard_now(&store));
+        assert_eq!(
+            stated_through(&store, &door(small)),
+            (SETTLED, renewal()),
+            "{recorded:?}"
+        );
+        let mut expected = before;
+        let own = |pair: &&mut crate::failover::records::RecordedPair| pair.host == b_host();
+        expected.pairs.iter_mut().find(own).unwrap().limits = Some(admitted(small));
+        assert_eq!(volume_now(&store), expected, "{recorded:?}");
+        let after = kept(&store);
+        assert_eq!(shard_now(&store), tenure, "{recorded:?}");
+        assert_eq!(
+            stated_through(&store, &door(small)),
+            (SETTLED, two_reads()),
+            "{recorded:?}: the next start"
+        );
+        assert_eq!(kept(&store), after, "{recorded:?}: the next start");
+    }
+}
+
+#[test]
+fn a_statement_writes_nothing_over_records_that_give_the_host_no_named_enrolled_pair_or_a_process_that_states_none()
+ {
+    use crate::failover::records::EventKind;
+    let unenroll = |volume: &mut VolumeRecord| volume.pairs.retain(|pair| pair.host != b_host());
+    let reattach = |volume: &mut VolumeRecord| {
+        let seq = volume.live(b_host()).unwrap();
+        let entry = (volume.events.iter_mut()).find(|event| event.seq == seq);
+        let entry = entry.unwrap();
+        (entry.kind, entry.instance) = (EventKind::Ended, Some(instance_of(b_host())));
+        volume.push(EventKind::Attach, b_host(), ERA).unwrap();
+    };
+    let unchanged = |_: &mut VolumeRecord| {};
+    type Edit<'e> = &'e dyn Fn(&mut VolumeRecord);
+    let rows: [(&str, Edit<'_>, Option<Host>); 4] = [
+        ("a live attach with no pair", &unenroll, Some(b_host())),
+        ("a pair of an earlier attach", &reattach, Some(b_host())),
+        ("another named standby", &unchanged, Some(c_host())),
+        ("no named standby", &unchanged, None),
+    ];
+    for (what, edit, standby) in rows {
+        let store = named_b(None);
+        rewrite_volume(&store, |volume| edit(volume));
+        designate(&store, standby);
+        let before = kept(&store);
+        assert_eq!(
+            stated_through(&store, &door(limits_of(17))),
+            (SETTLED, two_reads()),
+            "{what}"
+        );
+        assert_eq!(kept(&store), before, "{what}");
+    }
+    let store = named_b(None);
+    let silent = Door {
+        stated: None,
+        ..door(limits_of(17))
+    };
+    assert_eq!(stated_through(&store, &silent), (SETTLED, Vec::new()));
+}
+
+#[test]
+fn over_a_deposed_owner_s_mark_the_wait_s_first_act_takes_the_shard_over_and_a_statement_writes_nothing()
+ {
+    let deposed = || {
+        let store = store(shard_record(), marked(with_c()));
+        fence_page_zero(&store);
+        store
+    };
+    let store = deposed();
+    let (registry, now) = (own_holds(), Cell::new(999));
+    let acted = stood(
+        &store,
+        &Standby {
+            stated: Some(limits_of(17)),
+            window_us: 0,
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |_, _| None,
+        &no_persist,
+    );
+    assert_eq!((acted.exit, acted.periods), (None, 1), "the wait's act");
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    assert!(!commands(&registry).is_empty(), "the act connects");
+
+    let store = deposed();
+    let before = kept(&store);
+    let recorder = Recorder::new(&store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    let holder = holder_on(volume_id(), c_host(), instance_of(c_host()));
+    let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
+    let inputs = inputs.stating(limits_of(17));
+    assert_eq!(
+        state_limits(
+            &StandbyGate::qualified(),
+            (&inputs, &mut |_, _, _, _| Ok(())),
+            &mut client,
+            &stored_c(),
+        ),
+        SETTLED
+    );
+    assert_eq!(keyed(&recorder), two_reads());
+    assert_eq!(kept(&store), before);
+}
+
+#[test]
+fn a_statement_whose_vetting_step_refuses_clears_the_admission_byte_once_and_one_that_unwinds_keeps_the_pair()
+ {
+    let (small, large) = (limits_of(17), limits_of(62));
+    let store = named_b(Some(admitted(small)));
+    let refusing = Door {
+        vet: &|_, _| Err("the step refuses".to_owned()),
+        ..door(large)
+    };
+    let unwinding = Door {
+        vet: &|_, _| panic!("the vetting step unwinds"),
+        ..door(large)
+    };
+    let fault = Unstated::Ended(Exit::Fault(format!("{UNVETTED}: the step refuses")));
+    let unwound = Unstated::Ended(Exit::Rerun(Rerun::Unwound));
+    for (what, door, ended, calls, pair) in [
+        (
+            "an unwind",
+            unwinding,
+            unwound,
+            two_reads(),
+            admitted(small),
+        ),
+        ("a refusal", refusing, fault.clone(), renewal(), large),
+    ] {
+        assert_eq!(stated_through(&store, &door), (Err(ended), calls), "{what}");
+        let stated = volume_now(&store).stated(b_host());
+        assert_eq!(stated, Some(pair), "{what}");
+        assert!(!pair.holds(&admitted(large)), "{what}");
+    }
+    let again = Door {
+        vet: &|_, _| Err("the step refuses".to_owned()),
+        ..door(large)
+    };
+    assert_eq!(
+        stated_through(&store, &again),
+        (Err(fault), two_reads()),
+        "the next start"
+    );
+}
+
+#[test]
+fn a_statement_held_by_its_local_record_a_dropped_pair_or_the_store_names_the_cause_and_enrolls_none()
+ {
+    let small = limits_of(17);
+    let volume = Key::Volume(volume_id());
+    for (local, refusal) in [
+        (Err(restart::Local::Absent), restart::Local::Absent),
+        (stored_c().0, restart::Local::Binding),
+    ] {
+        let store = named_b(None);
+        let local = restart::tests::Stored(local);
+        let door = Door {
+            local,
+            ..door(small)
+        };
+        let held = (Err(Unstated::Local(refusal)), two_reads());
+        assert_eq!(stated_through(&store, &door), held);
+        assert_eq!(volume_now(&store).stated(b_host()), None);
+    }
+
+    let store = named_b(None);
+    let drops = |_: &VolumeRecord, _: &ShardRecord| {
+        rewrite_volume(&store, |volume| {
+            volume.pairs.retain(|pair| pair.host != b_host());
+        });
+        Ok(())
+    };
+    let dropping = Door {
+        vet: &drops,
+        ..door(small)
+    };
+    let gone = StandbyRefusal::Enrollment(Enrollment::Unattached);
+    let read = [two_reads(), two_reads()].concat();
+    assert_eq!(
+        stated_through(&store, &dropping),
+        (Err(Unstated::Refused(gone)), read.clone())
+    );
+    assert_eq!(volume_now(&store).enrolled(b_host()), None);
+
+    let store = named_b(None);
+    store.schedule(Arm::Unavailable);
+    let unread = Unstated::Records(StoreError::Unavailable);
+    assert_eq!(
+        stated_through(&store, &door(small)),
+        (Err(unread), vec![(false, volume)])
+    );
+    for arm in [Arm::Pass; 4] {
+        store.schedule(arm);
+    }
+    store.schedule(Arm::Timeout { commit: true });
+    let unknown = Unstated::Refused(StandbyRefusal::Write(StoreError::Unknown));
+    assert_eq!(
+        stated_through(&store, &door(small)),
+        (Err(unknown), [read, vec![(true, volume)]].concat())
+    );
+    assert_eq!(
+        stated_through(&store, &door(small)),
+        (SETTLED, two_reads()),
+        "the next start reads the write that committed"
+    );
 }
 
 #[path = "standby_listing_tests.rs"]

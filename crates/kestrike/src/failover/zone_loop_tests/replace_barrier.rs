@@ -4,12 +4,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::failover::attachments::{InstanceId, Peer};
+use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
     Binding, Displacement, Fence, Flip, ReconcileError, Reconciler, Settle, StandbyGate,
-    StandbyRefusal,
+    StandbyRefusal, Statement, state_standby,
 };
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    EventKind, Host, Namespace, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, Namespace, ShardRecord, StatedLimits, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
@@ -4894,4 +4896,89 @@ fn a_fresh_mixed_listing_read_behind_the_span_writes_the_barrier_again() {
     turn(&mut cell);
     cell.call_us = 0;
     assert_eq!(shard_commits(&cell), before + 1);
+}
+
+fn standby_states(cell: &Cell, lost: &Lost, stated: Stated) -> Box<dyn FnOnce()> {
+    let standby = lost.standby.expect("the lost zone names a standby");
+    let (store, active) = (cell.store().clone(), lost.active);
+    let bounds = *cell.bounds.bounds();
+    Box::new(move || {
+        let held: VolumeRecord = stored(&store, Key::Volume(active));
+        let pair = held.enrolled(standby).expect("the standby's pair");
+        let own = instance(standby.get());
+        let binding = crate::failover::record::Binding {
+            instance: own.as_str().to_owned(),
+            volume: active.as_str().to_owned(),
+            attachment: "attach".to_owned(),
+        };
+        let draw = || Some(pair.exhid.bytes());
+        let local = LocalRecord::fresh(binding, pair.key, draw).unwrap();
+        let holder = Holder {
+            volume: active,
+            host: standby,
+            instance: own,
+        };
+        let mut client = Client::open(store, MemLog::default()).unwrap();
+        let gate = StandbyGate::qualified();
+        let own = |_| Ok(local);
+        stated.set(Some(state_standby(
+            &gate,
+            shard(1),
+            (&holder, smaller()),
+            &bounds,
+            &mut client,
+            own,
+        )));
+    })
+}
+
+type Stated = Rc<std::cell::Cell<Option<Result<Statement, StandbyRefusal>>>>;
+
+fn smaller() -> StatedLimits {
+    use core::num::{NonZeroU32, NonZeroU64};
+    StatedLimits {
+        slots: NonZeroU64::new(64).unwrap(),
+        payload_units: NonZeroU64::new(4096).unwrap(),
+        reserve_units: NonZeroU64::new(1).unwrap(),
+        chunk_len: NonZeroU32::new(65_536).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::MIN,
+        admitted: true,
+    }
+}
+
+#[test]
+fn a_statement_behind_the_flip_s_read_of_the_displaced_record_refuses_that_flip_and_a_later_one_lands_on_the_spare()
+ {
+    let (mut cell, lost) = flip_tick_beside_a_live_standby();
+    let standby = lost.standby.unwrap();
+    let before = cell.shard(1);
+    let (spare, onto) = before.spare.expect("the flip's spare");
+    let stated = Stated::default();
+    let states = standby_states(&cell, &lost, stated.clone());
+    *cell.hook.borrow_mut() = Some((Key::Volume(lost.active), states));
+    let refused = turn(&mut cell);
+    assert!(cell.hook.borrow().is_none(), "the displaced write ran");
+    let stated = stated.take();
+    assert_eq!(
+        stated,
+        Some(Ok(Statement::Settled)),
+        "the statement commits first"
+    );
+    assert_ne!(
+        refused.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(cell.shard(1), before, "the refused flip moves no shard");
+    let held = record_of(&cell, lost.active);
+    assert_eq!(held.stated(standby), Some(smaller()));
+
+    turns_to_flip(&mut cell, &lost);
+    flipped_once(&cell, &lost);
+    let after = cell.shard(1);
+    assert_eq!((after.active, after.owner), (spare, onto));
+    assert_eq!((after.checkpoint, after.attempts), (None, 0));
+    let landed = record_of(&cell, spare);
+    assert!(landed.pairs.iter().all(|pair| pair.limits.is_none()));
 }

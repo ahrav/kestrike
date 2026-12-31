@@ -13360,7 +13360,7 @@ What the model does not say of two steps the code takes:
 - An enrollment of a pair that the volume record already holds makes no
   volume write (`enrollChecks`). The code writes the volume record again
   where the standby's stated limits changed, and then writes the shard
-  record back (`enroll_standby` with `VolumeRecord::enroll_stating`). That
+  record back (`state_standby` with `VolumeRecord::enroll_stating`). That
   write adds no pair and raises the volume record's version, which refuses
   a write that read the earlier version.
 

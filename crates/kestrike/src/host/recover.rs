@@ -6,6 +6,7 @@
 //! or a hold when the sequence succeeded and the fencer still held a command.
 //! [`stand_by`] holds a standby or unnamed host through its wait, publishes the wait's status to the host agent,
 //! enrolls an attached host's pair and runs the takeover a nomination starts.
+//! [`state_limits`] states a standby's limits in its enrolled pair for a process that runs no wait.
 //!
 //! Invariants:
 //!
@@ -108,7 +109,10 @@ use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{Enrolling, StandbyGate, enroll_standby, records_admit_standby};
+use crate::failover::reconcile::{
+    Enrolling, StandbyGate, StandbyRefusal, Statement, enroll_standby, records_admit_standby,
+    state_standby,
+};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
@@ -1157,16 +1161,6 @@ where
             && volume.enrolled(holder.host).is_none()
             && records_admit_standby(shard, volume, holder.host)
     };
-    let stated = inputs.stated().map(|limits| StatedLimits {
-        admitted: true,
-        ..limits
-    });
-    let restates = |volume: &VolumeRecord, shard: &ShardRecord| {
-        stated.is_some()
-            && volume.enrolled(holder.host).is_some()
-            && volume.stated(holder.host) != stated
-            && records_admit_standby(shard, volume, holder.host)
-    };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
@@ -1213,10 +1207,9 @@ where
             _ => None,
         };
         let renews = match &read {
-            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
-                if restates(volume, shard) =>
-            {
-                Some((*role, volume.clone(), *shard))
+            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard)) => {
+                owed_limits(inputs, volume, shard)
+                    .map(|admitted| (admitted, *role, volume.clone(), *shard))
             }
             _ => None,
         };
@@ -1253,7 +1246,7 @@ where
                 }
                 // When `inputs.stated()` supplies limits, `enroll_standby` records them with `admitted: true` in the
                 // pair it adds.
-                let enrolling = match stated {
+                let enrolling = match admitted_limits(inputs) {
                     Some(admitted) => Enrolling::from((&holder, admitted)),
                     None => Enrolling::from(&holder),
                 };
@@ -1385,33 +1378,16 @@ where
                 ended
             }
         })();
-        if let (None, Some((role, volume, shard)), Some(admitted)) = (&ended, &renews, stated) {
-            let refused = vetted(&mut *vet, client, *role, (volume, shard)).err();
-            let unadmitted = StatedLimits {
-                admitted: false,
-                ..admitted
-            };
-            let limits = match &refused {
-                None => Some(admitted),
-                Some(Exit::Fault(_)) => {
-                    Some(unadmitted).filter(|limits| volume.stated(holder.host) != Some(*limits))
-                }
-                Some(_) => None,
-            };
-            if let Some(limits) = limits {
-                let enrolling = Enrolling::from((&holder, limits));
-                let bounds = inputs.bounds();
-                let renewed = enroll_standby(
-                    standby,
-                    inputs.shard(),
-                    enrolling,
-                    &bounds,
-                    client,
-                    &mut persist,
-                );
-                if let Ok(pair) = renewed {
-                    recovery.settle(pair, Barrier::Settled);
-                }
+        if let (None, Some((admitted, role, volume, shard))) = (&ended, &renews) {
+            let (written, refused) = restate(
+                (standby, inputs, &mut *vet),
+                client,
+                (*role, volume, shard),
+                *admitted,
+                &mut persist,
+            );
+            if let (Some(Ok(Statement::Settled)), Some(pair)) = (written, owed) {
+                recovery.settle(pair, Barrier::Settled);
             }
             if let Some(exit) = refused {
                 return Some(Err(exit));
@@ -1475,6 +1451,118 @@ where
 
 /// `LOCAL_REFUSALS` sets the threshold for reporting a refused local check.
 pub(crate) const LOCAL_REFUSALS: u32 = 3;
+
+/// The limits `inputs` states ([`Inputs::stating`]), with the admission byte set.
+fn admitted_limits(inputs: &Inputs) -> Option<StatedLimits> {
+    inputs.stated().map(|limits| StatedLimits {
+        admitted: true,
+        ..limits
+    })
+}
+
+/// Returns [`admitted_limits`] when the holder's enrolled pair in `volume` states different limits or none and both
+/// records admit the holder as a standby.
+fn owed_limits(
+    inputs: &Inputs,
+    volume: &VolumeRecord,
+    shard: &ShardRecord,
+) -> Option<StatedLimits> {
+    let host = inputs.holder().host;
+    admitted_limits(inputs).filter(|admitted| {
+        volume.enrolled(host).is_some()
+            && volume.stated(host) != Some(*admitted)
+            && records_admit_standby(shard, volume, host)
+    })
+}
+
+/// Calls `vet` over the role read `(role, volume, shard)`, then states `admitted` in the holder's enrolled pair
+/// ([`state_standby`]). A refusal of `vet` clears the admission byte of the statement, and an unwind of `vet` skips it.
+///
+/// Returns the statement's result, `None` for a skipped statement or a pair that already states a refusal's limits,
+/// and the exit of a `vet` that refused or unwound.
+fn restate<S: Store, L: WatermarkLog>(
+    (standby, inputs, vet): (&StandbyGate, &Inputs, Vet<'_, S, L>),
+    client: &mut Client<S, L>,
+    (role, volume, shard): (Role, &VolumeRecord, &ShardRecord),
+    admitted: StatedLimits,
+    persist: impl FnOnce(ReservationKey) -> Result<LocalRecord, AdmissionError>,
+) -> (Option<Result<Statement, StandbyRefusal>>, Option<Exit>) {
+    let holder = inputs.holder();
+    let refused = vetted(vet, client, role, (volume, shard)).err();
+    let limits = match &refused {
+        None => Some(admitted),
+        Some(Exit::Fault(_)) => Some(StatedLimits {
+            admitted: false,
+            ..admitted
+        })
+        .filter(|limits| volume.stated(holder.host) != Some(*limits)),
+        Some(_) => None,
+    };
+    let (shard, bounds) = (inputs.shard(), inputs.bounds());
+    let written = limits
+        .map(|limits| state_standby(standby, shard, (holder, limits), &bounds, client, persist));
+    (written, refused)
+}
+
+/// Why [`state_limits`] ended short of a statement with the admission byte set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unstated {
+    /// The role read failed.
+    Records(StoreError),
+    /// The local record fails the checks of a restart against the role read's volume record.
+    Local(Local),
+    /// The vetting step refused the records, or caller code or a store call unwound.
+    Ended(Exit),
+    /// [`state_standby`] refused. A write of unknown outcome may have committed.
+    Refused(StandbyRefusal),
+}
+
+/// `state_limits` writes the limits of `inputs` ([`Inputs::stating`]) into a named standby's enrolled pair. A process
+/// calls it to publish the limits independently of the standby wait. `local` holds the durable record of that pair.
+///
+/// # Errors
+///
+/// The call returns the first [`Unstated`] error it encounters. If caller code or a store call unwinds, the call
+/// returns `Ended(Exit::Rerun(Rerun::Unwound))`.
+pub fn state_limits<S: Store, L: WatermarkLog>(
+    standby: &StandbyGate,
+    (inputs, vet): (&Inputs, Vet<'_, S, L>),
+    client: &mut Client<S, L>,
+    local: &impl LocalSource,
+) -> Result<Statement, Unstated> {
+    if inputs.stated().is_none() {
+        return Ok(Statement::Settled);
+    }
+    let (shard, holder) = (inputs.shard(), inputs.holder());
+    contain(|| {
+        let (role, volume, record) = survey(client, shard, holder).map_err(Unstated::Records)?;
+        let owed = owed_limits(inputs, &volume, &record);
+        let (Role::Standby { .. }, Some(admitted)) = (role, owed) else {
+            return Ok(Statement::Settled);
+        };
+        if volume.deposed(record.owner).is_some() {
+            return Ok(Statement::Settled);
+        }
+        let own = restart::bound_record(holder, local, &volume).map_err(Unstated::Local)?;
+        let (written, refused) = restate(
+            (standby, inputs, vet),
+            client,
+            (role, &volume, &record),
+            admitted,
+            |key| match own.pair().key == key {
+                true => Ok(own),
+                false => Err(AdmissionError::Key),
+            },
+        );
+        match (refused, written) {
+            (Some(exit), _) => Err(Unstated::Ended(exit)),
+            (None, Some(Err(refusal))) => Err(Unstated::Refused(refusal)),
+            (None, Some(Ok(statement))) => Ok(statement),
+            (None, None) => Ok(Statement::Settled),
+        }
+    })
+    .unwrap_or(Err(Unstated::Ended(Exit::Rerun(Rerun::Unwound))))
+}
 
 fn local_check(
     holder: &Holder,

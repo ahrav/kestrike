@@ -1116,6 +1116,7 @@ impl Start<'_> {
                     let parts = Parts {
                         gate: &gate,
                         standby,
+                        stating: StandbyGate::lab(&qualification),
                         config,
                         path: words.config.as_path(),
                         plan,

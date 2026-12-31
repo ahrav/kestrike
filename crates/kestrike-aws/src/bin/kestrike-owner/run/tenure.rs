@@ -104,7 +104,7 @@ use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
-use kestrike::failover::reconcile::StandbyGate;
+use kestrike::failover::reconcile::{StandbyGate, Statement};
 use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
@@ -122,7 +122,7 @@ use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Hosted, Plan};
-use kestrike::host::recover::Role;
+use kestrike::host::recover::{Role, state_limits};
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
 use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
@@ -166,6 +166,7 @@ const PARK_US: u64 = 1_000_000;
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
+    pub(crate) stating: StandbyGate,
     pub(crate) config: &'p Config,
     /// The reader rereads the configuration from `path`.
     pub(crate) path: &'p Path,
@@ -390,6 +391,48 @@ pub(crate) fn park(
     }
 }
 
+pub(crate) fn stated<S: Store, L: WatermarkLog>(
+    gate: &StandbyGate,
+    (plan, state, inputs): (&Plan, &Path, &Inputs),
+    role: Option<Role>,
+    client: &mut Client<S, L>,
+    local: &impl LocalSource,
+) -> Option<String> {
+    let Some(Role::Standby { .. }) = role else {
+        return None;
+    };
+    let mut vet =
+        |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
+            kestrike::host::ranges::vet(plan, client, (named, state), volume, shard)
+        };
+    match state_limits(gate, (inputs, &mut vet), client, local) {
+        Ok(Statement::Settled) => None,
+        Ok(Statement::Moved) => Some(
+            "the pair of this standby states its limits, and another writer moved the shard record \
+             ahead of the write-back"
+                .to_owned(),
+        ),
+        Err(unstated) => Some(format!(
+            "the pair of this standby takes no statement that admits a handoff: {unstated:?}"
+        )),
+    }
+}
+
+pub(crate) fn waited(parking: Parking, role: Option<Role>, ended: Outcome) -> Outcome {
+    match (parking, role, &ended) {
+        (Parking::Standby, Some(Role::Unnamed), _) => Outcome::Waits(Role::Unnamed),
+        (
+            Parking::Standby,
+            _,
+            Outcome::Ended {
+                cycle: Cycle::Whole,
+                ..
+            },
+        ) => Outcome::Standby,
+        _ => ended,
+    }
+}
+
 /// Runs one incarnation over `dataplane` to its one exit and returns the port for the release beside the
 /// outcome: the transport as the incarnation returned it, or the port its stop took and stopped
 /// (ONE-COMPOSITION, STOP-ORDER).
@@ -509,6 +552,7 @@ where
     let Parts {
         gate,
         standby,
+        stating,
         config,
         path,
         plan,
@@ -851,6 +895,18 @@ where
         });
         said(err, counted);
     }
+    let mut client = client;
+    if let (Parking::Standby, Some(client)) = (parking.get(), client.as_mut())
+        && let Some(line) = stated(
+            &stating,
+            (plan, &config.state, &inputs),
+            role,
+            client,
+            &local,
+        )
+    {
+        said(err, line);
+    }
     // The tally of the client's whole life names an end that the serving turns' gain did not
     // show: a request of the role read, of the sequence or of the park.
     let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));
@@ -860,17 +916,14 @@ where
         Stopped::Custody(Err(never)) => match never {},
     };
     let (exit, left) = turns.ended(exit, left);
-    let outcome = match (parking.get(), role) {
-        (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
-        (Parking::Standby, _) => Outcome::Standby,
-        (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
-            cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
-            exit,
-            left,
-            install,
-            late,
-        },
+    let ended = Outcome::Ended {
+        cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
+        exit,
+        left,
+        install,
+        late,
     };
+    let outcome = waited(parking.get(), role, ended);
     let returned = match (returned, stopped_port.take()) {
         (Some(transport), _) => Returned::Transport(transport),
         (None, Some(port)) => Returned::Port(port),
