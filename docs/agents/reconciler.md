@@ -703,7 +703,14 @@ configuration, and no command ends by that signal.
   SHA-256 of `/proc/<pid>/exe`, the file that the unit's main process
   executes at the read, between the two replies. For a unit whose main
   process is the program itself, as the shipped unit's is, that file is
-  the one the service was started from. Where the main process executed
+  the one the service was started from. The shipped unit is `Type=exec`:
+  the service manager reads it `activating` until the process's `execve`
+  of the program has succeeded (`systemd.service(5)`), and the word
+  prints a digest for an `active` unit alone. A unit of `Type=simple`
+  reads `active` from the manager's fork on, so in the instant ahead of
+  the `execve` its main process can still execute the service manager's
+  own file, and the word then prints that file's digest at exit 0. Where
+  the main process executed
   another file under the same invocation the line states that file, and
   where it is a wrapper that runs the program as its child the line
   states the wrapper's file, or its interpreter's. It prints one line for
@@ -6375,7 +6382,8 @@ the way back below, since without it the run stands under the service
 manager's default limit. Behind the reload,
 `systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
 `LimitCORE=1` and `LimitCORESoft=1`; restart or start the unit only where
-it does.
+it does. A kept unit file of a build earlier than the unit's `Type=exec`
+holds `Type=simple`, and the type goes back with it.
 Where the two builds read different formats of the
 configuration file, the former build's file goes back with the kept
 executable, in the order of the next paragraph: the kept executable alone
@@ -6502,7 +6510,12 @@ behind its last line alone. A block that prints no `started` ended early,
 at a command whose own line says why or at a test, which prints none: read
 `systemctl is-active kestrike-reconciler` and the format of the file at
 the unit's path, and a unit that stands stopped on the renamed file with
-the unit file in place ended at the clock's test. Behind the start the order
+the unit file in place, behind a block whose last line printed nothing,
+ended at the clock's test. A block that ended at the start itself printed
+the service manager's line of a failed job, since the unit is `Type=exec`
+(the paragraph on its restarts below): start nothing further, record
+that line and escalate as the start rule of step 3 of that runbook states
+for a start command that exits above 0. Behind the start the order
 above goes on, from the read of the new run. The shell holds the lock
 until `exec 8<&-` or its end, also behind a block that ended early. Behind
 the start, or behind an ended block once the unit stands as this order
@@ -6635,7 +6648,17 @@ which need an operator: a configuration or state directory to repair, a
 withdrawn store client to diagnose, or an executable built for another CPU
 than the host's, which needs another host or another build. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
-([Status output](#status-output)). Ahead of the first restart of the unit
+([Status output](#status-output)). The unit is `Type=exec`: the service
+manager counts a start as made once the process's `execve` of the program
+has succeeded, and reads the unit `activating` until then
+(`systemd.service(5)`). So `running-file` names the program for a unit that
+reads `active` ([Commands](#commands)), and `systemctl start`,
+`systemctl restart` and `enable --now` exit above 0, with the service
+manager's line of a failed job, where it did not count the start as made:
+the file at the unit's path could not be executed, or the program ended
+with a failing status before the service manager had read its `execve`.
+The restart rule holds behind such a start as behind every other exit.
+Ahead of the first restart of the unit
 on a new executable, run that executable's `verdict` over the
 configuration file that its start reads, the installed one or, in an
 upgrade that changes the file, the new one at its own name, as the
