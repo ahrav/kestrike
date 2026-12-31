@@ -756,7 +756,8 @@ pub(super) fn damages(
                 && read_unit(row, |(row_unit, _)| row_unit)
         });
     }
-    // Whether a restore in `lookup`'s tenure alone can have supplied its answer, from `unit`.
+    // Whether a restore in `lookup`'s tenure alone can have supplied its answer, from `unit`. A publication of the
+    // key and label that began there ahead of the answer can have supplied it as well, from a unit no row names.
     let answered_from_unit = |lookup: &Row| {
         let in_tenure = |row: &Row| log.tag(row) == log.tag(lookup);
         let supplied = rows.iter().any(|row| {
