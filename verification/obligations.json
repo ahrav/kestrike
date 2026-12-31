@@ -7367,6 +7367,40 @@
       "reference": "Four fixed 4096-byte images, including a marked entry and the high bits of a view. Thirty-two blocks cross the boundary of two directories: the two leaves and directories precede their common parent. A store that cannot resolve the complete immutable page for an ID must refuse the read; a self-consistent page alone does not establish freshness."
     },
     {
+      "id": "block-member-transport-frame",
+      "property": "Member frame extent, fields and fixed-phase slot starts",
+      "transition": "Format::extent and Format::check over a whole frame of each family, every proper prefix of one, a length over the limit, and frames with one field off at a time under a right seal or with one bit off under the old one; Slots::take ahead of, at and late behind a deadline",
+      "invariant": "A frame has the 47 bytes of the hand layout ahead of its body and is whole at its last byte. A failed seal is named before a field refusal on a frame within the configured extent. An ask or answer with a body or serial zero is refused. A late slot start is given once and leaves the phase.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::link::frame_tests::each_family_has_the_bytes_of_the_layout",
+        "block_volume::link::frame_tests::a_frame_is_whole_with_its_last_byte_and_a_length_over_the_limit_with_its_fourth",
+        "block_volume::link::frame_tests::a_frame_that_does_not_fit_is_refused_by_the_field",
+        "block_volume::link::frame_tests::a_frame_that_fits_gives_its_name_and_a_beat_or_an_ask_its_question",
+        "block_volume::slots_tests::a_late_start_keeps_the_phase_and_makes_up_no_slot"
+      ],
+      "controls": [],
+      "no_control": "The wrong builds leave the body out of the seal, let a control carry a body and move the phase by the lateness. No other frame or schedule is compiled into the library.",
+      "reference": "header bytes laid out by the test with a bitwise CRC-32C of its own; LIMITS: a seal authenticates nobody, and a run in a frame is no evidence of the sender's present life"
+    },
+    {
+      "id": "block-member-transport-queues",
+      "property": "promise S6, in the storage of one peer connection: receive and send storage is fixed at the open",
+      "transition": "Receive::fill with 0, 1, 2 and more places than there are frames, at a cutoff and behind it, and with a limit below the bank's length; Receive::exchange with the front of a frame on one side and a held frame on the other; SendQueue over its end; Control with an ask and an answer under short and blocked writes",
+      "invariant": "A receive bank brings at most its granted number of frames; at the cutoff it withholds a whole frame until a later pass. A read ends at the bank's limit, and neither a read nor a push allocates. The ring keeps order and bytes around its end. A half-written control ends before another; no ask is answered twice. The caller owns admission and the grant shared by banks.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::link::queue_tests::a_read_lets_no_more_frames_come_whole_than_have_a_place",
+        "block_volume::link::queue_tests::a_read_observed_at_the_cutoff_waits_for_a_later_one_and_closes_the_stream_to_reads",
+        "block_volume::link::queue_tests::two_banks_trade_their_bytes_and_the_held_part_goes_with_them",
+        "block_volume::link::queue_tests::a_queue_keeps_its_order_and_its_bytes_around_its_end",
+        "block_volume::link::queue_tests::a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered_twice"
+      ],
+      "controls": [],
+      "no_control": "The wrong builds give a read one place more, hand out a read behind the cutoff, replace a half-written answer, start an ask inside one, read past the bank's limit and allocate for a send. None is compiled into the library.",
+      "reference": "byte counts worked by hand from the 47 bytes of a header, and the hand frames of the case above"
+    },
+    {
       "id": "block-member-words",
       "property": "metadata and payload check words over their declared inputs",
       "transition": "CellKey::word over a lineage, an address, a writing index and a block, by the processor's carry-less multiply and by the plain sums; close and sealed over steps of 4 and 8 KiB",
