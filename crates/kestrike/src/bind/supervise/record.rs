@@ -28,6 +28,15 @@
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
+//! - `cause`: `text=`, the text by which the child of the `end` line directly ahead of it stated the cause
+//!   of its exit, to the line's end. The line carries the volume, the incarnation and the time of that
+//!   `end` line, and it stands directly behind that line's line feed or not at all: the two lines are one
+//!   end, and a `cause` line behind any other line names no end. The text is what stood behind [`CAUSE`]
+//!   on the last line under that tag that the shell took whole from that child's standard output, each
+//!   carriage return written as a space. The line that holds the wait is the `end` line alone, and the
+//!   text stands on no `end` line: a reader that takes an `end` line only where nothing stands behind its
+//!   label reads every end of a record that holds `cause` lines, and passes over each `cause` line as
+//!   over each line of a kind it does not read.
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
 //!   the line's end, as the shell took it: the line's first 4,096 bytes, with each carriage return written
 //!   as a space. The record does not tell a line that was cut there from one of that length.
@@ -116,6 +125,10 @@ use crate::version::DIGEST;
 pub const RECORD_NAME: &str = "supervisor";
 /// The name of the open file in the state directory.
 pub const OPEN_NAME: &str = "open";
+/// The tag of the line by which a child states the cause of its exit on its standard output, the last line
+/// it offers there. The supervisor's shell holds what stands behind the tag on the last such line it took
+/// whole from a child and writes it as the `cause` line behind that child's `end` line.
+pub const CAUSE: &str = "cause ";
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
 /// an unlabeled end, and the ten labels of the closed set (ONE-SPELLING).
@@ -378,6 +391,25 @@ impl Record {
     ) -> io::Result<()> {
         let fields = format!("{waited} label={}", word(label));
         self.append("end", incarnation, at_us, fields.as_bytes())
+    }
+
+    /// The `cause` line of the child of `incarnation` whose `end` line this record's last append wrote
+    /// whole at `at_us`: `text`, the cause of its exit as that child stated it. The caller appends it
+    /// directly behind that `end` line and behind no other line, since a reader takes the line for the end
+    /// ahead of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`append`](Self::append).
+    pub(super) fn caused(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        text: &[u8],
+    ) -> io::Result<()> {
+        let mut fields = b"text=".to_vec();
+        fields.extend_from_slice(text);
+        self.append("cause", incarnation, at_us, &fields)
     }
 
     /// The `line` line of `text`, a line of the standard output of the child of `incarnation` that is no open

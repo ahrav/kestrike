@@ -15,7 +15,9 @@
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
-//!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
+//!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]),
+//!   and from the two record files every end with the cause its child stated and the newest open line
+//!   ([`ends`]).
 //! - `keyed` is the shell's one read of its host's key and verified assignment, under the owner lock of the
 //!   state directory ahead of the first start, and the class of its refusal, which the shell says in one
 //!   line. The lock's acquisition writes in the state directory what ONE-READ of `keyed` lists, as every
@@ -70,10 +72,10 @@ mod volumes_tests;
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
 pub use reader::{
-    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
-    recorded, runs,
+    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, Unshown, ends,
+    newest, read, recorded, runs,
 };
-pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
+pub use record::{CAUSE, LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use report::REPORT_NAME;
 pub use shell::{

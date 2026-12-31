@@ -1,5 +1,5 @@
 //! The reader of the supervisor's record: what an operator's `status` and a starter's check take from the
-//! lines the shell wrote (`record`).
+//! lines the shell wrote (`record`), and what an operator's `ends` takes from them and from the open file.
 //!
 //! Invariants owned by this module:
 //!
@@ -48,20 +48,32 @@
 //!   time and no two incarnations, as NEWEST-BY-ORDER states, so the child behind another in the list is
 //!   the next whose `start` line reads, whatever boot wrote either line: a `start` line that does not
 //!   read can stand between the two.
+//! - ENDS-BY-ORDER: [`ends`] gives every `end` line of a record in the record's order, from the record's
+//!   first byte to the length the record had at its open, as the line stands in the record, with no start
+//!   asked for it and no time or incarnation compared between two of them. It reads the record as a stream
+//!   and holds one line of it at a time, so a record of any length is read whole.
+//! - CAUSE-BY-PLACE: a `cause` line is the text of the `end` line directly ahead of it, and of that line
+//!   alone: the two stand with no line between them, a line the reader passes over among them, and state
+//!   the same volume, incarnation and time. [`ends`] prints the text behind that end. A whole `end` line
+//!   that does not read as the record's writer writes it, a whole `cause` line that does not, and a whole
+//!   `cause` line that stands behind no such `end` line are refused with the byte they begin at: [`ends`]
+//!   passes over none of them, where [`read`] and [`runs`] pass over each line they do not read.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::binder::{Trusted, escaped_path, owned};
 use super::super::held_directory::HeldDirectory;
-use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
+use super::child::LINE_BYTES;
+use super::record::{LABELS, OPEN_NAME, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
+use crate::host::incarnation::OPEN;
 use crate::host::link::Incarnation;
 use crate::version::{DIGEST, digest};
 
@@ -656,4 +668,197 @@ fn last(mut record: File, bound: u64) -> io::Result<Vec<u8>> {
         tail.drain(..first.map_or(tail.len(), |feed| feed + 1));
     }
     Ok(tail)
+}
+
+/// The longest line of a record, with its line feed, that [`ends`] reads as an `end` line or as a `cause`
+/// line: twice the bound of a line the shell takes from a child. The record's writer writes no longer one:
+/// a cause's text is shorter than that bound, and the fields ahead of it are a volume's name and two
+/// numbers.
+const END_BYTES: usize = 2 * LINE_BYTES;
+
+/// Why [`ends`] ended short of its last line. Its text names what was not read or not written: the
+/// supervisor's record, the open file or the stream.
+#[derive(Debug)]
+pub enum Unshown {
+    /// The state directory or the supervisor's record did not open or did not read, or the record holds a
+    /// whole line that [`ends`] refuses (CAUSE-BY-PLACE).
+    Record(io::Error),
+    /// The open file did not open or did not read, or it does not hold one whole open line.
+    Open(io::Error),
+    /// The caller's stream refused a line. It can hold the lines ahead of that one.
+    Output(io::Error),
+}
+
+impl fmt::Display for Unshown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Record(error) => write!(f, "the supervisor's record: {error}"),
+            Self::Open(error) => write!(f, "the open file: {error}"),
+            Self::Output(error) => write!(f, "standard output: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Unshown {}
+
+/// Writes to `out` every `end` line of the supervisor's record in the state directory `state`, in the
+/// record's order and as the record holds it, with ` cause=` and the text of the `cause` line directly
+/// behind it where one stands there (ENDS-BY-ORDER, CAUSE-BY-PLACE), and behind them the open file's one
+/// line: the newest open line that a child of the state directory printed, whichever child printed it and
+/// whether its open was refused. A record with no `end` line gives none. A line of another kind, a line
+/// that ends in a carriage return and the part behind the record's last line feed are passed over
+/// (WHOLE-LINES-ONLY).
+///
+/// The call takes no lock and makes no entry. It holds the state directory by one descriptor and opens the
+/// two entries in it for reading, each pinned and regular with no link followed
+/// (`HeldDirectory::regular`), whatever the directory's path names by then. Both opens and the read of the
+/// open file stand ahead of the first write to `out`, and the record is read behind them, to the length it
+/// had at its open. The two are two reads and no one reading of the directory: a supervisor that runs
+/// beside the call can have written an end or replaced the open file between them.
+///
+/// # Errors
+///
+/// [`Unshown`], which names the record, the open file or the stream. Behind [`Unshown::Open`] the call
+/// wrote nothing; behind the other two `out` can hold the ends ahead of the fault.
+pub fn ends(state: &Path, out: &mut dyn Write) -> Result<(), Unshown> {
+    let held = HeldDirectory::open(state).map_err(Unshown::Record)?;
+    let record = held.regular(OsStr::new(RECORD_NAME), false);
+    let record = record.map_err(Unshown::Record)?;
+    let open = held.regular(OsStr::new(OPEN_NAME), false).and_then(opened);
+    let open = open.map_err(Unshown::Open)?;
+    let length = record.metadata().map_err(Unshown::Record)?.len();
+    let mut record = io::BufReader::new(record.take(length));
+    // The `end` line that the next line can be the cause of, without its line feed, and its three fields.
+    let mut last: Option<(Vec<u8>, Head)> = None;
+    let (mut line, mut at) = (Vec::new(), 0_u64);
+    loop {
+        let began = at;
+        let (took, longer) = taken(&mut record, &mut line).map_err(Unshown::Record)?;
+        if took == 0 {
+            break;
+        }
+        at += took;
+        let refused = |what: &str| {
+            let refused = format!("its line at byte {began} {what}");
+            Unshown::Record(io::Error::new(io::ErrorKind::InvalidData, refused))
+        };
+        let unwritten = "does not read as the record's writer writes one";
+        let read = match longer {
+            None => whole(&line).next(),
+            // A longer line counts where a shorter one does, and reads as no line of the writer's.
+            Some([before, feed]) => (feed == b'\n' && before != b'\r').then(|| {
+                let kind = line.split(|byte| *byte == b' ').next().unwrap_or_default();
+                (kind, None, &[][..])
+            }),
+        };
+        let ahead = last.take();
+        match read {
+            Some((b"end", head, own)) => {
+                shown(out, ahead.as_ref(), None)?;
+                let read = head.filter(|head| finished(head, own).is_some());
+                let head =
+                    read.ok_or_else(|| refused(&format!("is an `end` line and {unwritten}")))?;
+                last = Some((line[..line.len() - 1].to_vec(), head));
+            }
+            Some((b"cause", head, own)) => {
+                let text = own.strip_prefix(b"text=").filter(|text| !text.is_empty());
+                let fields = |head: &Head| (head.volume, head.incarnation, head.at_us);
+                let placed = match (&head, &ahead) {
+                    (Some(head), Some((_, end))) => fields(end) == fields(head),
+                    _ => false,
+                };
+                // The end ahead of a refused line is written as it stands, ahead of the refusal.
+                shown(out, ahead.as_ref(), text.filter(|_| placed))?;
+                if head.is_none() || text.is_none() {
+                    return Err(refused(&format!("is a `cause` line and {unwritten}")));
+                }
+                if !placed {
+                    let unplaced = "is a `cause` line directly behind no `end` line of its volume, its \
+                                    incarnation and its time";
+                    return Err(refused(unplaced));
+                }
+            }
+            _ => shown(out, ahead.as_ref(), None)?,
+        }
+    }
+    shown(out, last.as_ref(), None)?;
+    out.write_all(&open).map_err(Unshown::Output)
+}
+
+/// Writes the `end` line `end`, which stands without its line feed, where there is one: with ` cause=` and
+/// `cause` behind it where it has one, and its line feed.
+fn shown(
+    out: &mut dyn Write,
+    end: Option<&(Vec<u8>, Head)>,
+    cause: Option<&[u8]>,
+) -> Result<(), Unshown> {
+    let Some((end, _)) = end else {
+        return Ok(());
+    };
+    let mut line = end.clone();
+    if let Some(text) = cause {
+        line.extend_from_slice(b" cause=");
+        line.extend_from_slice(text);
+    }
+    line.push(b'\n');
+    out.write_all(&line).map_err(Unshown::Output)
+}
+
+/// Takes the next line of `record` into `line`, with its line feed: its first [`END_BYTES`] bytes at the
+/// most, with the rest of a longer line read and dropped. Returns the bytes the line took of the stream, 0
+/// at the stream's end, and for a longer line its last two bytes.
+fn taken(record: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<(u64, Option<[u8; 2]>)> {
+    line.clear();
+    let bound = u64::try_from(END_BYTES).unwrap_or(u64::MAX);
+    record.by_ref().take(bound).read_until(b'\n', line)?;
+    let mut took = u64::try_from(line.len()).unwrap_or(u64::MAX);
+    if line.ends_with(b"\n") || line.len() < END_BYTES {
+        return Ok((took, None));
+    }
+    let mut ends = [line[END_BYTES - 2], line[END_BYTES - 1]];
+    loop {
+        let rest = record.fill_buf()?;
+        let feed = rest.iter().position(|byte| *byte == b'\n');
+        let dropped = feed.map_or(rest.len(), |feed| feed + 1);
+        for byte in &rest[..dropped] {
+            ends = [ends[1], *byte];
+        }
+        record.consume(dropped);
+        took += u64::try_from(dropped).unwrap_or(u64::MAX);
+        if feed.is_some() || dropped == 0 {
+            return Ok((took, Some(ends)));
+        }
+    }
+}
+
+/// The open file's bytes, where they are one whole open line as the record's writer puts it there
+/// (OPEN-WHOLE of `record`): the open's tag, the volume and the incarnation as the incarnation's driver
+/// writes them, text behind them, and one line feed as the file's last byte, inside the bound of a line
+/// the shell takes.
+///
+/// # Errors
+///
+/// The read's error, and `InvalidData` for every other content, a file of no bytes among them.
+fn opened(file: File) -> io::Result<Vec<u8>> {
+    let mut whole = Vec::new();
+    let bound = u64::try_from(LINE_BYTES + 2).unwrap_or(u64::MAX);
+    file.take(bound).read_to_end(&mut whole)?;
+    let line = whole.strip_suffix(b"\n");
+    let line = line.filter(|line| line.len() <= LINE_BYTES && !line.contains(&b'\n'));
+    let own = line.and_then(|line| line.strip_prefix(OPEN.as_bytes()));
+    let formed = own.is_some_and(|own| {
+        let mut words = own.splitn(3, |byte| *byte == b' ');
+        let volume = value(&mut words, "volume=").and_then(VolumeId::new);
+        let incarnation = value(&mut words, "incarnation=").and_then(|number| number.parse().ok());
+        let incarnation = incarnation.and_then(Incarnation::new);
+        let stated = words.next().is_some_and(|rest| !rest.is_empty());
+        volume.is_some() && incarnation.is_some() && stated
+    });
+    match formed {
+        true => Ok(whole),
+        false => {
+            let unformed = "it does not hold one whole open line";
+            Err(io::Error::new(io::ErrorKind::InvalidData, unformed))
+        }
+    }
 }

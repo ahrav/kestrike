@@ -1,5 +1,6 @@
 //! The two line handoffs of a run: the one in front of standard output, which takes the incarnation's open
-//! line, and the one in front of standard error, which takes its recovery line, its clock line, the line of
+//! line and, last, the line of its exit's cause ([`caused`]), and the one in front of standard error, which
+//! takes its recovery line, its clock line, the line of
 //! its connect's wait, the lines of each reset log its port's driver writes and the run's own last lines.
 //!
 //! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
@@ -23,6 +24,9 @@ use std::os::fd::AsFd;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use kestrike::bind::supervise::CAUSE;
+use kestrike::host::Exit;
+use kestrike::host::cause::Cause;
 use kestrike::host::duties::{NamedVersion, PassEnd};
 use kestrike::native::{Handoff, Tally};
 use kestrike::storage::RunBounds;
@@ -156,6 +160,20 @@ pub(super) fn said(mut err: &Handoff, line: impl std::fmt::Display) {
 pub(crate) fn offered(mut out: &Handoff, line: impl std::fmt::Display) -> bool {
     let line = format!("kestrike-owner: run: {line}\n");
     out.write(line.as_bytes()).is_ok()
+}
+
+/// Offers the cause of `exit`, the one exit of the run's incarnation, to `out`, the handoff in front of
+/// standard output, as the run's last line there: the tag of a cause's line (`CAUSE` of the supervisor's
+/// module) and the text that `Cause::Exit` prints for the exit, with each line feed and carriage return of
+/// it written as a space, as an open's line writes those of a refusal's cause. A supervisor that takes the
+/// line whole records the text behind the end of this run. The line is offered once: one that the handoff
+/// refuses is counted there, as each line it refuses, and the supervisor then records the end alone. The
+/// line is shorter than the run's last line on standard error, which states the same exit, so the handoff
+/// refuses it for its length only where it refuses that line.
+pub(crate) fn caused(mut out: &Handoff, exit: &Exit) {
+    let cause = Cause::Exit(exit.clone()).to_string();
+    let cause = cause.replace(['\n', '\r'], " ");
+    let _ = out.write(format!("{CAUSE}{cause}\n").as_bytes());
 }
 
 /// The line of what an owner runs its volume under: the bounds read from that volume, the threads that check

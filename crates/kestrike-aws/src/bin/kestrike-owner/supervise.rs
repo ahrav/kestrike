@@ -1,10 +1,12 @@
-//! The lab build's words `supervise`, `status`, `launch` and `page`: the supervisor of one volume's owner, the
-//! read of its record, the read of three executables' digests beside that record, and the ask for one reading
-//! of the volume's statistics page. The first three are thin callers of the
+//! The lab build's words `supervise`, `status`, `launch`, `page` and `ends`: the supervisor of one volume's
+//! owner, the read of its record, the read of three executables' digests beside that record, the ask for
+//! one reading of the volume's statistics page, and the read of every end of that record with the newest
+//! open line. The first three and the last are thin callers of the
 //! supervisor's shell and of its reader (`kestrike::bind::supervise`), and `page` of the page exchange in
 //! that module's tree (`kestrike::bind::supervise::page`).
-//! `supervise` opens no device and starts `run` as its child; `status` and `launch` read the supervisor's
-//! record and open no device; `page` opens no device and reads no record. `status` and `launch` take no
+//! `supervise` opens no device and starts `run` as its child; `status`, `launch` and `ends` read the
+//! supervisor's record and open no device; `page` opens no device and reads no record. `status`, `launch`
+//! and `ends` take no
 //! lock. `page` takes no owner lock; the writer of its request takes the lock of the request's staging
 //! file, as the private record writer does for each file it installs. `supervise` takes the owner lock
 //! through the shell alone, once and ahead of its first child, for the shell's one read of the host key and
@@ -135,6 +137,33 @@
 //!   `EDGE` and `RUN` calls the word as `kestrike-owner page --config FILE --run "$2" --at "$1"`. The
 //!   word takes no gate, no owner lock and no device, so it answers beside the supervisor and the owner
 //!   it asks.
+//! - `ends --config FILE`: it loads the configuration as `status` does and prints, from the supervisor's
+//!   record, every end in the record's order, each as its `end` line holds it: the volume, the incarnation,
+//!   the time, the wait's `exit=` or `signal=` and the `label=`. Where the child of an end stated the cause
+//!   of its exit, the printed line ends ` cause=` and that text. A child `run` states it as the last line
+//!   of its standard output, the text that `Cause::Exit` prints for its incarnation's one exit
+//!   (`lines::caused` of `run`), and the supervisor that took the line whole wrote the text on a line of
+//!   its own directly behind the `end` line. An end with no such line is printed as it stands: the word
+//!   states no cause that it or the supervisor made of a wait, and a child that a signal ended ahead of
+//!   its line has none. Behind the ends the word prints the open file's one line, the newest open line
+//!   that a child of the state directory printed, whichever child printed it and whether its open was
+//!   refused. It sorts nothing and compares no time and no incarnation: the record outlives a boot and
+//!   holds no mark between two boots' lines, and neither file states the boot or the host report of a
+//!   line. The record is read from its first byte to the length it had at its open, whatever that length
+//!   is. The open file is read first and the record behind it, so the two are two reads: a supervisor that
+//!   runs beside the word can write an end or replace the open file between them.
+//!
+//!   The word takes no lock and no gate, opens no device and makes no entry. It holds the state directory
+//!   by one descriptor and opens the two entries through it for reading, each pinned and regular with no
+//!   link followed, and it writes to its two inherited streams alone, so it leaves both files as they
+//!   stood where neither stream is directed into one of them. A record with no end gives no end's line.
+//!   The word ends short, and says so in one line on standard error that names the supervisor's record,
+//!   the open file or standard output, at a file that is absent or cannot be read; at a whole `end` line
+//!   or `cause` line of the record that does not read as the record's writer writes it; at a whole `cause`
+//!   line that stands directly behind no `end` line of its volume, incarnation and time; at an open file
+//!   that does not hold one whole open line; and where its standard output refuses a line. It passes over
+//!   each line of another kind and each part of a line that a write left, as `status` does, and takes no
+//!   `cause` line for an end across one.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
@@ -159,7 +188,10 @@
 //! earlier one came; or the withdrawal failed otherwise, with its error. Where the boot clock gave no
 //! reading at a look for the answer the line says that, and not that the wait passed. `page` ends with
 //! [`REFUSED`] for a command line of another form, a run of another form among them, and as `supervise`
-//! does for a configuration.
+//! does for a configuration. `ends` ends with [`STOPPED`] only where it read both files and its standard
+//! output took every line; with [`FAILED`] where it ended short, behind which standard output holds
+//! nothing for a fault of the open file and can hold the ends ahead of any other fault; and with
+//! [`REFUSED`] as `supervise` does. A caller uses its standard output behind status 0 alone.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:
@@ -218,7 +250,7 @@ use std::time::Duration;
 
 use kestrike::bind::supervise::page::{Edge, Request, Unanswered, Withdrawn, asked};
 use kestrike::bind::supervise::{
-    Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, supervise,
+    Failed, POLICY, Program, Stopped, Supervision, Unshown, file_sha256, newest, supervise,
 };
 use kestrike::bind::{Host, Mappings, escaped_path};
 use kestrike::failover::records::VolumeId;
@@ -235,7 +267,7 @@ use crate::run::{Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
 /// were handed to standard output; for `launch`, the three digests were read and printed; for `page`, an
-/// answer came and was printed.
+/// answer came and was printed; for `ends`, both files were read and every line was printed.
 pub(crate) const STOPPED: u8 = 0;
 /// The command ended short behind a configuration it accepted.
 pub(crate) const FAILED: u8 = 1;
@@ -245,10 +277,11 @@ pub(crate) const REFUSED: u8 = 2;
 /// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
 pub(crate) const CYCLE: u8 = 9;
 
-/// The four command lines this module answers.
+/// The five command lines this module answers.
 const USAGE: &str = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
                      kestrike-owner launch --config FILE\n       \
-                     kestrike-owner page --config FILE --run NAME --at open|close";
+                     kestrike-owner page --config FILE --run NAME --at open|close\n       \
+                     kestrike-owner ends --config FILE";
 
 /// Lines the handoff in front of standard error holds at a time: the shell says a line where a record
 /// write, a start or a forward fails, and the word one line at its end.
@@ -265,10 +298,12 @@ pub(crate) fn said(err: &mut dyn Write, line: impl std::fmt::Display) {
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `supervise`, of
-/// `status`, of `launch` or of `page`, or `None` where the first word is none of them. The binary's entry
+/// `status`, of `launch`, of `page` or of `ends`, or `None` where the first word is none of them. The
+/// binary's entry
 /// has set the
 /// write signals ignored
-/// ahead of it, so a write of the record at the file size limit fails as a write. `launch` and `page` print
+/// ahead of it, so a write of the record at the file size limit fails as a write. `launch`, `page` and
+/// `ends` print
 /// through a
 /// duplicate of the standard output's descriptor, whose write returns the error that the process's own
 /// handle hides for a descriptor open for reading alone.
@@ -287,6 +322,10 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         "page" => {
             let out = out.as_fd().try_clone_to_owned().map(File::from);
             Some(page(rest, out, &mut err))
+        }
+        "ends" => {
+            let out = out.as_fd().try_clone_to_owned().map(File::from);
+            Some(ends(rest, out, &mut err))
         }
         _ => None,
     }
@@ -585,6 +624,35 @@ pub(crate) fn launch(
     match (answering, recorded, next) {
         (Ok(_), Ok(_), Ok(_)) => STOPPED,
         _ => FAILED,
+    }
+}
+
+/// The word `ends`: on `out`, the standard output's duplicate, every end of the supervisor's record in the
+/// configuration's state directory, in the record's order and as its `end` line holds it, with ` cause=`
+/// and the text that its child stated where the record holds that text directly behind the end, and behind
+/// the ends the open file's one line (the reader's `ends`). The word takes no lock and no gate, opens no
+/// device and makes no entry, and it writes its lines to `out` and its refusals to `err` alone.
+///
+/// The status is [`STOPPED`] only where both files were read and `out` took every line, its last buffered
+/// bytes among them, and [`FAILED`] where the read ended short or `out` refused a line, with the line on
+/// `err` that names the supervisor's record, the open file or standard output. Behind [`FAILED`] `out` can
+/// hold the ends ahead of the fault.
+pub(crate) fn ends(words: &[OsString], out: io::Result<File>, err: &mut dyn Write) -> u8 {
+    let (_, config) = match configured("ends", words, err) {
+        Ok(configured) => configured,
+        Err(status) => return status,
+    };
+    let shown = out.map_err(Unshown::Output).and_then(|out| {
+        let mut out = io::BufWriter::new(out);
+        kestrike::bind::supervise::ends(&config.state, &mut out)?;
+        out.flush().map_err(Unshown::Output)
+    });
+    match shown {
+        Ok(()) => STOPPED,
+        Err(unshown) => {
+            said(err, format_args!("ends: {unshown}"));
+            FAILED
+        }
     }
 }
 

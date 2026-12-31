@@ -68,7 +68,10 @@
 //!   not open, the re-initialization's lines are such lines too, and the reset log is empty. The ENA
 //!   driver's watchdog runs inside the port's service on that thread, outside the capture, and its
 //!   `Keep alive timeout` and `Trigger reset is on` lines go the same way, so a write of one waits on no
-//!   reader. The body formats no open line: the library writes each open's one line.
+//!   reader. The body formats no open line: the library writes each open's one line. Behind the
+//!   incarnation's return the body offers one line more to the handoff in front of standard output, the
+//!   cause of the incarnation's one exit (`lines::caused`), for an end that has such an exit: a host in a
+//!   waiting role ends with none.
 //! - COUNT-APART: the thread that rereads the configuration ahead of a planned restart also makes each read of
 //!   the network card's count of packets past the bandwidth allowance, for which the card's driver holds the
 //!   calling thread. The body lends it the port's read ahead of the incarnation, so no turn of the owner makes
@@ -162,7 +165,7 @@ use kestrike::storage::{
 
 use super::clock::Clocks;
 use super::hold::Unproven;
-use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
+use super::lines::{Counted, Last, Under, caused, offered, said, tell, tell_passes};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -1074,13 +1077,18 @@ where
     let outcome = match (parking.get(), role) {
         (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
         (Parking::Standby, _) => Outcome::Standby,
-        (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
-            cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
-            exit,
-            left,
-            install,
-            late,
-        },
+        (Parking::Unstopped | Parking::Stopped, _) => {
+            // LINES-NEVER-WAIT: the run's last line on standard output states the exit that the run's last
+            // line on standard error names, and a waiting role's end has no such exit.
+            caused(out, &exit);
+            Outcome::Ended {
+                cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
+                exit,
+                left,
+                install,
+                late,
+            }
+        }
     };
     let returned = match (returned, stopped_port.take()) {
         (Some(transport), _) => Returned::Transport(transport),

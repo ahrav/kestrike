@@ -70,7 +70,10 @@
 //!   record names the provider that wrote a deadline, and no code checks it.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
-//!   journal of the process's standard output holds one line for each open.
+//!   journal of the process's standard output holds one line for each open. Behind its
+//!   incarnation's return the binary offers that handoff one line more, the cause of the incarnation's one
+//!   exit under the tag of a cause's line (`lines::caused`), which a supervisor records behind the run's
+//!   end; a run that ends in a waiting role or ahead of its incarnation offers none.
 //! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
 //!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
 //!   that says so; a host in no role the incarnation function runs ends with the same status.

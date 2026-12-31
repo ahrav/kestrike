@@ -100,6 +100,11 @@ pub(super) struct Child {
     /// status the cell took is in the cell, and an earlier one is not kept behind a later one.
     pub(super) unpublished: Option<Box<Status>>,
     pub(super) versioned: bool,
+    /// What stood behind the tag of the last line under the cause's tag (`CAUSE` of `record`) that the
+    /// shell took whole from the child's standard output, for the `cause` line behind the child's `end`
+    /// line; `None` for a child with no such line, behind a later line under the tag that may be cut, and
+    /// behind a take at the child's end that left the stream open.
+    pub(super) cause: Option<Vec<u8>>,
     /// The part of a line of standard output read so far.
     line: Lines,
 }
@@ -179,6 +184,7 @@ pub(super) fn launch(
             words,
             unpublished: None,
             versioned: false,
+            cause: None,
             line: Lines::default(),
         }),
         Err(error) => Launch::Partial { pid, error },

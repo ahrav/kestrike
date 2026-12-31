@@ -149,6 +149,19 @@
 //!   keeps its start's label. The core reads the label of the caller's table, so its backoff, its kept
 //!   takeover and the record's `end` line follow that table, and a label `takeover` that the core keeps
 //!   stands in the words.
+//! - CAUSE-OF-ITS-CHILD: the record's `cause` line states a text that its child printed, and nothing that
+//!   the shell made of a wait. The shell holds, for the running child alone, what stood behind the cause's
+//!   tag (`CAUSE` of `record`) on the last line under that tag that it took whole from that child's
+//!   standard output. A line of [`LINE_BYTES`] bytes may be a longer one that was cut there: such a line,
+//!   and one with nothing behind its tag, drops what was held and goes into the record as every other
+//!   line does. The shell keeps the held text only where it read the child's standard output to its end:
+//!   a take behind the child's end that leaves the stream open, because its count ended it or because a
+//!   process that outlived the child holds the stream's other end, drops what was held, since a later
+//!   line can stand unread behind it. The shell writes the held text as
+//!   the `cause` line directly behind the child's `end` line, with that line's incarnation and time, only
+//!   where that line's append took it whole: behind an `end` line that was refused or cut it writes none,
+//!   so no text stands behind another child's end. The hold adds no read and no wait, and changes no
+//!   label, no status the core is given and no start.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -168,7 +181,7 @@ use super::super::walk::leader_start_tick;
 use super::agent::Sealer;
 use super::child::{Child, LINE_BYTES, Launch, image, launch};
 use super::keyed;
-use super::record::{Record, Waited};
+use super::record::{CAUSE, Record, Waited};
 use super::volumes::Volumes;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
@@ -823,6 +836,11 @@ impl Shell<'_> {
             let written = self.record.cut(child.incarnation, at_us, bound);
             self.noted(written, "cut");
         }
+        // CAUSE-OF-ITS-CHILD: behind a stream that still stands open a later line can stand unread, so the
+        // held text is not known to be the child's last.
+        if child.out.is_some() {
+            child.cause = None;
+        }
         Ok(self.ended(child, status, ended_us))
     }
 
@@ -889,12 +907,14 @@ impl Shell<'_> {
     }
 
     /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line
-    /// replaces the open file, and any other line goes into the record, each as [`Child::lines`] gives it,
+    /// replaces the open file, a whole line under the cause's tag is held for the child's end
+    /// (CAUSE-OF-ITS-CHILD), and any other line goes into the record, each as [`Child::lines`] gives it,
     /// which is cut at [`LINE_BYTES`]. Returns what [`Child::lines`] does: whether that count ended the take
     /// with the stream still open.
     fn heard(&mut self, child: &mut Child, reads: usize) -> bool {
         let incarnation = child.incarnation;
-        child.lines(reads, |line| {
+        let mut cause = child.cause.take();
+        let cut = child.lines(reads, |line| {
             if line.starts_with(OPEN.as_bytes()) {
                 // The error may be that of the sync behind the rename, with the new line already in place.
                 if let Err(error) = self.record.opened(line) {
@@ -902,16 +922,26 @@ impl Shell<'_> {
                         "the open file's replacement did not complete: {error}"
                     ));
                 }
-            } else {
-                let at_us = self.now_us();
-                let written = self.record.line(incarnation, at_us, line);
-                self.noted(written, "line");
+                return;
             }
-        })
+            if let Some(stated) = line.strip_prefix(CAUSE.as_bytes()) {
+                let whole = !stated.is_empty() && line.len() < LINE_BYTES;
+                cause = whole.then(|| stated.to_vec());
+                if whole {
+                    return;
+                }
+            }
+            let at_us = self.now_us();
+            let written = self.record.line(incarnation, at_us, line);
+            self.noted(written, "line");
+        });
+        child.cause = cause;
+        cut
     }
 
     /// Reads the end `status` of `child`, which the wait through its descriptor returned at `now_us`, writes
-    /// the record's `end` line and gives the core the end. An exit code names the label the caller's table
+    /// the record's `end` line, behind it the `cause` line of a text the child stated (CAUSE-OF-ITS-CHILD),
+    /// and gives the core the end. An exit code names the label the caller's table
     /// gives it and leaves the child's newest status as its final one where the cell refused that status
     /// and its phase ends an incarnation's publications; a death by signal names no label and leaves no
     /// status (HAND-OVER-BY-THE-KEEPER). What the next start's words show is UNPLANNED-END-SHOWS-FAULT's.
@@ -949,7 +979,12 @@ impl Shell<'_> {
         let written = self
             .record
             .ended(child.incarnation, now_us, waited, ended.0);
+        let whole = written.is_ok();
         self.noted(written, "end");
+        if let Some(text) = child.cause.take().filter(|_| whole) {
+            let written = self.record.caused(child.incarnation, now_us, &text);
+            self.noted(written, "cause");
+        }
         self.forward = false;
         self.end(child.incarnation, now_us, ended, unpublished)
     }
