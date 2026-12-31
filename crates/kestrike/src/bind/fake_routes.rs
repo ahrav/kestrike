@@ -254,7 +254,8 @@ pub(super) fn json(routes: &[Route]) -> String {
     format!("[{}]\n", routes.join(","))
 }
 
-/// One rule of an IPv6 rule listing.
+/// One rule of a JSON rule listing, of either family: the tool's writer
+/// prints an IPv4 rule and an IPv6 rule by the same members.
 #[derive(Debug, Clone)]
 pub(super) struct Rule {
     priority: u32,
@@ -408,9 +409,21 @@ pub(super) fn host_rules() -> Vec<Rule> {
     ]
 }
 
-/// What `ip -6 -json -details -N rule show` prints for `rules`: one array
-/// and a newline.
+/// What `ip -json -details -N rule show` prints for `rules` under `-6`
+/// or `-4`: one array and a newline.
 pub(super) fn rules_json(rules: &[Rule]) -> String {
     let rules: Vec<String> = rules.iter().map(Rule::object).collect();
     format!("[{}]\n", rules.join(","))
 }
+
+/// The command lines of a capture's program of the links and the IPv4
+/// rules, on a host with IPv6 and on one without: the host's links and
+/// the host's IPv4 rules.
+pub(super) const READ4: [&str; 2] = [
+    "ip -4 -json -details -N link show",
+    "ip -4 -json -details -N rule show",
+];
+
+/// The command line of a capture's printed listing of the IPv4 rules. The
+/// text a case scripts for it is the host's table of IPv4 rules.
+pub(super) const RULES4_PRINTED: &str = "ip -4 -o rule show";

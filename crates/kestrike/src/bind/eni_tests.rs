@@ -1525,6 +1525,9 @@ fn a_link_s_alias_and_group_leave_the_captured_state_unchanged() {
     link.group = "7".to_owned();
     fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
     assert_eq!(fixture.host.net_state(&kernel, "ens6").unwrap(), plain);
+    // The word `eniB` of the alias is no name of the ENI. The host holds a device of that name,
+    // which the rule selects by: a rule by a name that no link holds refuses the capture.
+    fixture.netdev("eniB", "0000:00:09.0", "0a:00:00:00:00:09", 0x1003);
     set(
         "ip -4 -o rule show",
         "32765:\tfrom all iif eniB lookup 7\n".into(),
@@ -1683,14 +1686,18 @@ fn the_capture_feeds_each_program_before_it_finishes_any() {
         events: std::cell::RefCell::default(),
     };
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
+    // Two of the four programs start with `-4` and are noted alike: the printed IPv4 listings,
+    // fed and finished first, and the JSON listing of the links and the IPv4 rules, third.
     assert_eq!(
         *kernel.events.borrow(),
         [
             "feed -4",
             "feed -6",
+            "feed -4",
             "feed -json",
             "finish -4",
             "finish -6",
+            "finish -4",
             "finish -json"
         ]
     );
@@ -1727,14 +1734,17 @@ fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_
     );
 }
 
-/// A kernel whose three `ip` programs are live tools under the binder's
+/// A kernel whose four `ip` programs are live tools under the binder's
 /// runner. Each tool is `cat`, fed the listing the fake kernel prints for
 /// the program's commands, so the runner reads that listing from a tool and
-/// records each wait and signal it gives the tool. The tool of the family
-/// `failing` reads its input and exits 1.
+/// records each wait and signal it gives the tool. The tool of the program
+/// whose arguments open with the two words of `failing` reads its input
+/// and exits 1: `-4 -o` is the program of the printed IPv4 listings,
+/// `-6 -json` the IPv6 program, `-4 -json` the program of the links and
+/// the IPv4 rules, and `-json -details` the address listing.
 struct Relayed<'k> {
     kernel: &'k FakeKernel,
-    failing: Option<&'static str>,
+    failing: Option<[&'static str; 2]>,
 }
 
 /// One program of [`Relayed`]: the fake kernel's program, which prints the
@@ -1762,7 +1772,7 @@ impl Kernel for Relayed<'_> {
 
     fn start<'k>(&'k self, _: &str, _: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
         unreachable!(
-            "a capture starts two of its programs as settled listing runs and one as a plain one"
+            "a capture starts three of its programs as settled listing runs and one as a plain one"
         )
     }
 
@@ -1785,7 +1795,7 @@ impl Kernel for Relayed<'_> {
         args: &[&str],
         census: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
-        let script = if self.failing == Some(args[0]) {
+        let script = if (self.failing).is_some_and(|failing| args.starts_with(&failing)) {
             "cat >/dev/null; exit 1"
         } else {
             "exec cat"
@@ -1841,7 +1851,7 @@ impl Kernel for Relayed<'_> {
 /// any listing, so a capture that refuses returns with no program
 /// left to its drop, which signals the tool and reaps it in a wait with no
 /// bound, but the fed first run of its IPv6 program where the route
-/// census's reading at that run's feed failed, which no row scripts. Each row runs the capture over three live tools and counts, in the
+/// census's reading at that run's feed failed, which no row scripts. Each row runs the capture over four live tools and counts, in the
 /// runner's record of its waits and signals, the exits a wait that does
 /// not block returned, which a finished run makes, and the signals and
 /// blocking waits, which the drop of an unfinished runner makes. The rows:
@@ -1851,7 +1861,11 @@ impl Kernel for Relayed<'_> {
 /// answers the listing's refusal, since the IPv6 run's failure is judged
 /// behind the judgment of each route line of the IPv4 listing; an IPv6
 /// program that exits 1 beside the admitted IPv4 listing; a JSON program
-/// that exits 1; and the refused IPv4 listing beside such a JSON program.
+/// that exits 1; the refused IPv4 listing beside such a JSON program; a
+/// program of the links and the IPv4 rules that exits 1; and the refused
+/// IPv4 listing beside such a program, which answers the listing's
+/// refusal, since that program's failure is judged behind the words of
+/// the IPv4 rules' printed lines.
 #[test]
 fn a_capture_finishes_each_fed_program_and_a_refusal_leaves_none_to_its_drop() {
     crate::exact_child::run(
@@ -1871,7 +1885,7 @@ fn a_capture_finishes_each_fed_program_and_a_refusal_leaves_none_to_its_drop() {
                 "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
             );
             let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
-            let captured = |annotated: bool, failing: Option<&'static str>| {
+            let captured = |annotated: bool, failing: Option<[&'static str; 2]>| {
                 let before = annotated.then(|| {
                     kernel.outputs.borrow_mut().insert(
                         COMPLETE.to_owned(),
@@ -1910,25 +1924,30 @@ fn a_capture_finishes_each_fed_program_and_a_refusal_leaves_none_to_its_drop() {
                 [
                     captured(false, None),
                     captured(true, None),
-                    captured(false, Some("-4")),
-                    captured(true, Some("-6")),
-                    captured(false, Some("-6")),
-                    captured(false, Some("-json")),
-                    captured(true, Some("-json")),
+                    captured(false, Some(["-4", "-o"])),
+                    captured(true, Some(["-6", "-json"])),
+                    captured(false, Some(["-6", "-json"])),
+                    captured(false, Some(["-json", "-details"])),
+                    captured(true, Some(["-json", "-details"])),
+                    captured(false, Some(["-4", "-json"])),
+                    captured(true, Some(["-4", "-json"])),
                 ],
                 [
-                    (Ok(true), 3, 0),
-                    (refused("routes"), 3, 0),
-                    (refused("ip"), 3, 0),
-                    (refused("routes"), 3, 0),
-                    (refused("ip"), 3, 0),
-                    (refused("ip"), 3, 0),
-                    (refused("ip"), 3, 0),
+                    (Ok(true), 4, 0),
+                    (refused("routes"), 4, 0),
+                    (refused("ip"), 4, 0),
+                    (refused("routes"), 4, 0),
+                    (refused("ip"), 4, 0),
+                    (refused("ip"), 4, 0),
+                    (refused("ip"), 4, 0),
+                    (refused("ip"), 4, 0),
+                    (refused("routes"), 4, 0),
                 ],
                 "(the capture's answer, the exits its runs' waits returned, the signals and blocking waits of \
                  a drop) for: the fixture's listings, a refused IPv4 listing, a failed IPv4 program, a refused \
                  IPv4 listing beside a failed IPv6 program, a failed IPv6 program, a failed JSON program, a \
-                 refused IPv4 listing beside a failed JSON program"
+                 refused IPv4 listing beside a failed JSON program, a failed program of the links and the \
+                 IPv4 rules, a refused IPv4 listing beside such a program"
             );
         },
     );
@@ -5080,6 +5099,21 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
             Some(Text::Label) => address = address.label("ens6\nnat 1 table 1"),
             Some(Text::Rule) => {
                 outputs.insert(format!("ip -4 -o {RULES}"), Some(SELECTED.to_owned()));
+                // The printed line of that rule cannot be cut into its members. Its JSON
+                // listing holds the device's name as one string, and the fixture's other
+                // device holds that name, as the device a rule selects by does.
+                let name = "x\nthrow 10.9.0.0/16 table 7";
+                let own = |priority, table| Rule::lookup(priority, table).protocol(2);
+                let rule = Rule::lookup(100, 9).protocol(0).iif(name);
+                let listed = [own(0, 255), rule, own(32766, 254), own(32767, 253)];
+                let listed = fake_routes::rules_json(&listed);
+                outputs.insert(fake_routes::READ4[1].to_owned(), Some(listed));
+                let links = [
+                    fake_links::Link::ether(5, "ens5", "0a:00:00:00:00:01").altname(name),
+                    fake_links::ens6(),
+                ];
+                let links = fake_links::json_numeric(&links);
+                outputs.insert(fake_routes::READ4[0].to_owned(), Some(links));
             }
             None => {}
         }

@@ -1,0 +1,507 @@
+//! What a capture reads of its JSON listing of the host's links and IPv4
+//! rules: the device each IPv4 rule is attached to.
+//!
+//! The kernel resolves the name a rule selects by, its `iif` or `oif`,
+//! to a device's index when the rule is made, matches by that index from
+//! then on, and marks the rule as detached where no device holds the
+//! name. A rule made by an alternative name of a device therefore still
+//! selects the device once the name is taken off it, and lists with no
+//! mark. A run on Linux 6.1.193 with iproute2 6.10.0 shows it for an
+//! IPv4 rule: the printed line and the JSON object are the same with the
+//! name on the device and with the name taken off, no link holds the
+//! name, and a route lookup by the device still takes the rule's table.
+//! The capture refuses such a rule with `rules`, whichever device it
+//! was made for: the bind would detach the rule, and no release attaches
+//! it again.
+//!
+//! Each case captures the fixture's ENI, `ens6` at the interface index 6,
+//! through `Host::net_state` on the fixture's two hosts: one without
+//! IPv6, whose network namespace holds no `if_inet6`, and one with IPv6.
+//! `ens5` at the index 5 is the fixture's other device. A case scripts
+//! the host's IPv4 rules as the printed listing shows them, and the
+//! fixture's kernel prints the same rules as JSON beside the host's
+//! links for the capture's program of the links and the IPv4 rules
+//! (`READ4`). A case whose rule selects by a name that a printed line
+//! cannot carry, or whose link listing is not the host's own, scripts
+//! those listings itself.
+
+use super::eni::{EniClass, EniError, NetState};
+use super::eni_classes_tests::{set, with_ipv6};
+use super::fake_links::{self, Link};
+use super::fake_routes::{READ4, RULES4_PRINTED, Rule, rules_json};
+use super::fixture::{ENI_MAC, FakeKernel, Fixture};
+use super::host::Kernel;
+
+/// What a capture answers on the host without IPv6 and on the host with
+/// IPv6, in that order.
+type Captured = [Result<NetState, EniError>; 2];
+
+/// A rule above the kernel's own that looks the table 7 up, and the
+/// priority it stands at.
+const PRIORITY: u32 = 32765;
+
+/// The fixture's two hosts: one whose network namespace holds no
+/// `if_inet6`, and one with IPv6 whose ENI holds its link-local address.
+fn hosts() -> [(Fixture, FakeKernel); 2] {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    [(fixture, kernel), with_ipv6()]
+}
+
+/// What a capture answers on each of the two hosts once `script` has
+/// scripted the host's kernel.
+fn captured(script: impl Fn(&FakeKernel)) -> Captured {
+    hosts().map(|(fixture, kernel)| {
+        script(&kernel);
+        fixture.host.net_state(&kernel, "ens6")
+    })
+}
+
+/// The class of rules a capture's listings give on each of the two hosts
+/// once `script` has scripted the host's kernel.
+fn classed(script: impl Fn(&FakeKernel)) -> [EniClass; 2] {
+    hosts().map(|(fixture, kernel)| {
+        script(&kernel);
+        let (_, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+        kept.classes().rules
+    })
+}
+
+/// The printed IPv4 rule listing of a host that holds `rule`, one line
+/// with no line feed, above the kernel's main and default rules.
+fn printed(rule: &str) -> String {
+    format!(
+        "0:\tfrom all lookup local\n{rule}\n32766:\tfrom all lookup main\n\
+         32767:\tfrom all lookup default\n"
+    )
+}
+
+/// Scripts `kernel` to hold `rule` in its printed IPv4 rule listing.
+fn hold(kernel: &FakeKernel, rule: &str) {
+    set(kernel, RULES4_PRINTED, Some(printed(rule)));
+}
+
+/// The JSON IPv4 rule listing of a host that holds `rule` among the
+/// kernel's three, as `ip -4 -json -details -N rule show` prints it.
+fn listed(rule: Rule) -> String {
+    let own = |priority, table| Rule::lookup(priority, table).protocol(2);
+    rules_json(&[own(0, 255), rule, own(32766, 254), own(32767, 253)])
+}
+
+/// A rule at [`PRIORITY`] that looks the table 7 up, as a caller adds it
+/// with no protocol.
+fn rule() -> Rule {
+    Rule::lookup(PRIORITY, 7).protocol(0)
+}
+
+/// Scripts `kernel` to list `links` for the capture's program of the
+/// links and the IPv4 rules.
+fn link(kernel: &FakeKernel, links: &[Link]) {
+    set(kernel, READ4[0], Some(fake_links::json_numeric(links)));
+}
+
+/// A further Ethernet device of the host at the interface index `index`.
+fn other(index: u32, name: &str) -> Link {
+    Link::ether(index, name, "0a:00:00:00:00:09")
+}
+
+/// The fixture's two devices as a link listing shows them.
+fn own_links() -> [Link; 2] {
+    [
+        Link::ether(5, "ens5", "0a:00:00:00:00:01"),
+        Link::ether(6, "ens6", ENI_MAC),
+    ]
+}
+
+fn refused(detail: &'static str) -> Captured {
+    [(); 2].map(|()| Err(EniError::Unverifiable(detail)))
+}
+
+/// An IPv4 rule whose `iif` or `oif` no link holds, and which the kernel
+/// does not mark as detached, refuses the capture with `rules`, on a host
+/// with IPv6 and on one without, and stands in the class of rules by its
+/// members. The printed lines are those a real kernel listed for a rule
+/// made by the alternative name `uplink0` once the name was taken off
+/// its device.
+///
+/// The first two rows hold such a rule, by `iif` and by `oif`. A capture
+/// that held an IPv4 rule's words against the ENI's names and addresses
+/// alone passes both, a hold of `iif` alone passes the second, and a hold
+/// that rests on the IPv6 program's link listing passes both on the host
+/// without IPv6. The controls: the same two rules with the kernel's mark,
+/// which select no device, where a hold that read no mark would refuse;
+/// a rule whose name the fixture's other device holds as its name; and
+/// one whose name that device holds as an alternative name, where a hold
+/// against a link's name alone would refuse.
+#[test]
+fn an_ipv4_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
+    let alone = captured(|_| {});
+    assert!(
+        alone.iter().all(Result::is_ok),
+        "premise: the fixture's ENI is captured on both hosts: {alone:?}"
+    );
+    let beside = |rule: &'static str| captured(move |kernel| hold(kernel, rule));
+    assert_eq!(
+        [
+            beside("32765:\tfrom all iif uplink0 lookup 7"),
+            beside("32765:\tfrom all oif uplink0 lookup 7"),
+        ],
+        [refused("rules"), refused("rules")],
+        "(a rule attached to a name no link holds, by `iif` and by `oif`)"
+    );
+    assert_eq!(
+        [
+            beside("32765:\tfrom all iif uplink0 [detached] lookup 7"),
+            beside("32765:\tfrom all oif uplink0 [detached] lookup 7"),
+            beside("32765:\tfrom all iif ens5 lookup 7"),
+            beside("32765:\tfrom all oif ens5 lookup 7"),
+        ],
+        [alone.clone(), alone.clone(), alone.clone(), alone.clone()],
+        "(the two with the kernel's mark of a detached name; a rule whose name the fixture's \
+         other device holds, by `iif` and by `oif`)"
+    );
+    let [ens5, ens6] = own_links();
+    let renamed = [ens5.altname("uplink0"), ens6];
+    for selector in ["iif", "oif"] {
+        let line = format!("32765:\tfrom all {selector} uplink0 lookup 7");
+        let held = captured(|kernel| {
+            hold(kernel, &line);
+            link(kernel, &renamed);
+        });
+        assert_eq!(
+            held, alone,
+            "{selector}: the other device holds the name as an alternative name"
+        );
+    }
+    let listed = classed(|kernel| hold(kernel, "32765:\tfrom all iif uplink0 lookup 7"));
+    let expected = EniClass {
+        listed: vec!["priority 32765 src all iif uplink0 table 7 protocol 0".to_owned()],
+        whole: true,
+    };
+    assert_eq!(listed, [expected.clone(), expected]);
+}
+
+/// The name a rule selects by is one member of its JSON object, held
+/// whole, and the kernel's mark is a member of its own. The kernel takes
+/// an alternative name with white space in it, and the tool prints the
+/// name as it stands in a rule's line, so a reader of the line's words
+/// takes `up link` for the name `up`, and takes the name `x [detached]`
+/// for the name `x` with the kernel's mark.
+///
+/// A rule by the name `up link` that no link holds refuses with `rules`;
+/// it is captured where a link holds `up link`, and refuses where one
+/// link is named `up` and another `link`, which a hold by words passes.
+/// A rule by the name `x [detached]` with no mark refuses with `rules`,
+/// and the rule by the name `x` with the mark, whose printed line is the
+/// same line word for word, is captured: a reader that took the mark
+/// from the line's text would answer alike for both.
+#[test]
+fn a_name_an_ipv4_rule_selects_by_is_held_whole_and_its_mark_is_a_member() {
+    let alone = captured(|_| {});
+    let [ens5, ens6] = own_links();
+    let beside = |line: &'static str, rule: Rule, links: Vec<Link>| {
+        captured(move |kernel| {
+            hold(kernel, line);
+            set(kernel, READ4[1], Some(listed(rule.clone())));
+            link(kernel, &links);
+        })
+    };
+    let spaced = "32765:\tfrom all iif up link lookup 7";
+    let own = || vec![ens5.clone(), ens6.clone()];
+    assert_eq!(
+        [
+            beside(spaced, rule().iif("up link"), own()),
+            beside(
+                spaced,
+                rule().iif("up link"),
+                vec![ens5.clone().altname("up link"), ens6.clone()],
+            ),
+            beside(
+                spaced,
+                rule().iif("up link"),
+                vec![ens5.clone(), ens6.clone(), other(8, "up"), other(9, "link")],
+            ),
+        ],
+        [refused("rules"), alone.clone(), refused("rules")],
+        "(a rule by the name `up link` that no link holds; where a link holds the name whole; \
+         where one link is named `up` and another `link`)"
+    );
+    let marked = "32765:\tfrom all oif x [detached] lookup 7";
+    assert_eq!(
+        [
+            beside(marked, rule().oif("x [detached]"), own()),
+            beside(marked, rule().oif("x").detached(), own()),
+        ],
+        [refused("rules"), alone],
+        "(a rule by the name `x [detached]` with no mark; the rule by the name `x` with the \
+         kernel's mark, which prints the same line)"
+    );
+}
+
+/// An IPv4 rule that selects by a name of the ENI's link in the rules'
+/// own listing refuses the capture with `rules`, also where the ENI's
+/// address listing lacks the name. The two listings are two processes: a
+/// name the ENI gains between them stands in the later one alone. Here
+/// the link listing of the rules' own process shows `uplink0` among the
+/// ENI's alternative names and the address listing shows none. A capture
+/// that held a JSON rule against the address listing's names alone finds
+/// the name on a link, so the rule is attached to a name that is held,
+/// finds no name of the ENI in the rule, and returns the record of a
+/// device the rule selects. The control: the same listings with the name
+/// on the fixture's other device.
+#[test]
+fn an_ipv4_rule_by_a_name_of_the_eni_s_link_in_the_rules_own_listing_refuses_the_capture() {
+    let alone = captured(|_| {});
+    let [ens5, ens6] = own_links();
+    let gained = [ens5.clone(), ens6.clone().altname("uplink0")];
+    let elsewhere = [ens5.altname("uplink0"), ens6];
+    for selector in ["iif", "oif"] {
+        let line = format!("32765:\tfrom all {selector} uplink0 lookup 7");
+        let beside = |links: &[Link]| {
+            captured(|kernel| {
+                hold(kernel, &line);
+                link(kernel, links);
+            })
+        };
+        assert_eq!(beside(&gained), refused("rules"), "{selector}");
+        assert_eq!(beside(&elsewhere), alone, "{selector}: the control");
+    }
+    let listed = classed(|kernel| {
+        hold(kernel, "32765:\tfrom all iif uplink0 lookup 7");
+        link(kernel, &gained);
+    });
+    let expected = EniClass {
+        listed: vec!["priority 32765 src all iif uplink0 table 7 protocol 0".to_owned()],
+        whole: true,
+    };
+    assert_eq!(listed, [expected.clone(), expected]);
+}
+
+/// The listing of the links and the IPv4 rules is held to the closed
+/// form ahead of any judgment, and each link and rule to its row. A run
+/// of the program that fails, an output that is no JSON, one array where
+/// two are asked, a link whose `ifindex` is a string and a link listing
+/// with no link at the ENI's index each refuse the capture with `ip`; a
+/// rule whose `iif` is a number, and one whose mark of a detached name
+/// holds `false`, refuse with `rules`, the second also where a link
+/// holds its name. A capture that passed over what it could not read
+/// returns the record in each row. The control: the host's own listings.
+#[test]
+fn a_listing_of_the_links_and_the_ipv4_rules_outside_its_form_refuses_the_capture() {
+    let alone = captured(|_| {});
+    assert!(alone.iter().all(Result::is_ok), "{alone:?}");
+    let [ens5, _] = own_links();
+    let scripted = |at: usize, output: Option<&str>| {
+        let output = output.map(str::to_owned);
+        captured(move |kernel| set(kernel, READ4[at], output.clone()))
+    };
+    let unindexed = "[{\"ifindex\":\"6\",\"ifname\":\"ens6\"}]\n";
+    let without_the_eni = fake_links::json_numeric(&[ens5]);
+    let twice = format!("{}{}", listed(rule()), listed(rule()));
+    assert_eq!(
+        [
+            scripted(0, None),
+            scripted(1, None),
+            scripted(1, Some("0:\tfrom all lookup local\n")),
+            scripted(1, Some("")),
+            scripted(1, Some(&twice)),
+            scripted(0, Some(unindexed)),
+            scripted(0, Some(&without_the_eni)),
+        ],
+        [(); 7].map(|()| refused("ip")),
+        "(a failed link listing; a failed rule listing; a rule listing of printed lines; no \
+         rule array; two rule arrays; a link whose `ifindex` is a string; a link listing \
+         with no link at the ENI's index)"
+    );
+    let numbered = "[{\"priority\":32765,\"src\":\"all\",\"iif\":7,\"table\":\"7\"}]\n";
+    let unmarked = listed(rule().iif("ens5").marked("false"));
+    assert_eq!(
+        [scripted(1, Some(numbered)), scripted(1, Some(&unmarked)),],
+        [refused("rules"), refused("rules")],
+        "(a rule whose `iif` is a number; a rule whose mark holds `false` on a name a link \
+         holds)"
+    );
+}
+
+/// On a host with IPv6 and on one without, a capture reads the host's
+/// links and its IPv4 rules as two JSON arrays of one `ip -4` process
+/// that takes its commands as a batch, the links ahead of the rules, and
+/// reads the printed rule listing of its IPv4 program beside them. A
+/// capture that listed the links in another process than the rules would
+/// start a second program for them, and one that took its link listing
+/// from the IPv6 program would start none on the host without IPv6.
+#[test]
+fn a_capture_reads_the_links_and_the_ipv4_rules_as_two_json_arrays_of_one_process() {
+    for (fixture, kernel) in hosts() {
+        let state = fixture.host.net_state(&kernel, "ens6");
+        assert!(state.is_ok(), "{state:?}");
+        let starts = kernel.starts.borrow();
+        let started: Vec<&String> = (starts.iter())
+            .filter(|start| start.starts_with("ip -4 -json"))
+            .collect();
+        assert_eq!(started, ["ip -4 -json -details -N -batch -"]);
+        let runs = kernel.runs.borrow();
+        let listed: Vec<usize> = (runs.iter().enumerate())
+            .filter(|(_, run)| run.starts_with("ip -4 -json"))
+            .map(|(at, _)| at)
+            .collect();
+        let first = *listed
+            .first()
+            .expect("the capture's listing of links and rules");
+        assert_eq!(listed, [first, first + 1], "{runs:?}");
+        assert_eq!(runs[first..first + 2], READ4);
+        // A process is noted by the count of commands run ahead of it: one began at the link
+        // listing and none at the rule listing.
+        let processes = kernel.processes.borrow();
+        assert!(
+            processes.contains(&first) && !processes.contains(&(first + 1)),
+            "one process read the two listings: {processes:?}"
+        );
+        let printed = runs.iter().filter(|run| *run == RULES4_PRINTED).count();
+        assert_eq!(printed, 1, "the printed rule listing is read as before");
+    }
+}
+
+/// The arguments of the capture's program of the links and the IPv4
+/// rules.
+const PROGRAM: [&str; 6] = ["-4", "-json", "-details", "-N", "-batch", "-"];
+
+/// The fixture's kernel prints the IPv4 rules of a case's printed listing
+/// as JSON as a real kernel printed them. Each row is one state of a
+/// network namespace on Linux 6.1.193 with iproute2 6.10.0: what
+/// `ip -4 -o rule show` printed there, and the array that
+/// `ip -4 -json -details -N rule show` printed for the same rules, member
+/// for member. The states: two rules made by the alternative name
+/// `uplink0` of a device, one by `iif` and one by `oif`, and a third by
+/// `iif`, with the name on the device and with the name taken off, which
+/// print alike; the first two with the name on another device; and the
+/// first two once the device was renamed, which detached them. The
+/// kernel's own three rules print their tables as numbers and the
+/// protocol 2, a rule added with no protocol prints the protocol 0, and
+/// the mark of a detached name stands directly behind the name.
+///
+/// The fixture's batch prints two arrays, each on a line of its own, the
+/// links ahead of the rules, and its link array is the one its IPv6
+/// program prints on the same host. A fixture that printed another form
+/// for a rule than the tool does would hold the capture's cases to that
+/// form.
+#[test]
+fn the_fixture_prints_the_ipv4_rules_as_json_as_a_real_kernel_printed_them() {
+    const OWN: [&str; 3] = [
+        "{\"priority\":0,\"src\":\"all\",\"table\":\"255\",\"protocol\":\"2\"}",
+        "{\"priority\":32766,\"src\":\"all\",\"table\":\"254\",\"protocol\":\"2\"}",
+        "{\"priority\":32767,\"src\":\"all\",\"table\":\"253\",\"protocol\":\"2\"}",
+    ];
+    let rows: [(&str, &[&str], &[&str]); 3] = [
+        (
+            "the name on its device, and the name taken off",
+            &[
+                "100:\tfrom all iif uplink0 lookup 7",
+                "101:\tfrom all oif uplink0 lookup 8",
+                "102:\tfrom all iif uplink0 lookup 9",
+            ],
+            &[
+                "{\"priority\":100,\"src\":\"all\",\"iif\":\"uplink0\",\"table\":\"7\",\"protocol\":\"0\"}",
+                "{\"priority\":101,\"src\":\"all\",\"oif\":\"uplink0\",\"table\":\"8\",\"protocol\":\"0\"}",
+                "{\"priority\":102,\"src\":\"all\",\"iif\":\"uplink0\",\"table\":\"9\",\"protocol\":\"0\"}",
+            ],
+        ),
+        (
+            "the name on another device",
+            &[
+                "100:\tfrom all iif uplink0 lookup 7",
+                "101:\tfrom all oif uplink0 lookup 8",
+            ],
+            &[
+                "{\"priority\":100,\"src\":\"all\",\"iif\":\"uplink0\",\"table\":\"7\",\"protocol\":\"0\"}",
+                "{\"priority\":101,\"src\":\"all\",\"oif\":\"uplink0\",\"table\":\"8\",\"protocol\":\"0\"}",
+            ],
+        ),
+        (
+            "the device renamed",
+            &[
+                "100:\tfrom all iif uplink0 [detached] lookup 7",
+                "101:\tfrom all oif uplink0 [detached] lookup 8",
+            ],
+            &[
+                "{\"priority\":100,\"src\":\"all\",\"iif\":\"uplink0\",\"iif_detached\":null,\"table\":\"7\",\"protocol\":\"0\"}",
+                "{\"priority\":101,\"src\":\"all\",\"oif\":\"uplink0\",\"oif_detached\":null,\"table\":\"8\",\"protocol\":\"0\"}",
+            ],
+        ),
+    ];
+    for (state, lines, objects) in rows {
+        for (_, kernel) in hosts() {
+            let printed = format!(
+                "0:\tfrom all lookup local\n{}\n32766:\tfrom all lookup main\n\
+                 32767:\tfrom all lookup default\n",
+                lines.join("\n")
+            );
+            set(&kernel, RULES4_PRINTED, Some(printed));
+            let listed = (kernel.run("ip", &PROGRAM, "link show\nrule show\n"))
+                .expect("the fixture's kernel runs the program");
+            let expected = [&OWN[..1], objects, &OWN[1..]].concat().join(",");
+            let links = (kernel.run(
+                "ip",
+                &["-6", "-json", "-details", "-N", "-batch", "-"],
+                "link show\n",
+            ))
+            .expect("the fixture's kernel lists its links");
+            assert_eq!(listed, format!("{links}[{expected}]\n"), "{state}");
+        }
+    }
+}
+
+/// The two arrays of the program of the links and the IPv4 rules come
+/// from one process and share the megabyte a tool's run may print, on the
+/// fixture's kernel as on the system's. A host whose rule array ends
+/// inside the bound by itself, and passes it together with the link
+/// array, refuses the capture with `ip`; the control, the same host with
+/// so many rules fewer that both arrays end inside the bound, is
+/// captured. A fixture that gave each array a bound of its own, as it
+/// gives each listing of the program that takes one command a process,
+/// would capture both.
+#[test]
+fn the_links_and_the_ipv4_rules_share_the_bound_of_one_tool_run() {
+    /// What the tool runner captures of a tool's standard output.
+    const BOUND: usize = 1 << 20;
+    // Rules of one length in both forms: priorities of five digits that look the table 7 up.
+    let filler = |count: usize| -> String {
+        let rules = (0..count).map(|at| format!("{}:\tfrom all lookup 7\n", 10_000 + at));
+        let rules: String = rules.collect();
+        format!(
+            "0:\tfrom all lookup local\n{rules}32766:\tfrom all lookup main\n\
+             32767:\tfrom all lookup default\n"
+        )
+    };
+    let read = |count: usize| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        set(&kernel, RULES4_PRINTED, Some(filler(count)));
+        let printed = |command: &str| {
+            let listed = kernel.run("ip", &PROGRAM[..4], command);
+            listed.expect("the fixture's kernel lists").len()
+        };
+        let lengths = (printed("link show\n"), printed("rule show\n"));
+        (lengths, fixture.host.net_state(&kernel, "ens6").map(drop))
+    };
+    // One rule's object and its comma.
+    let ((links, few), _) = read(2);
+    let ((_, one), _) = read(1);
+    let object = few - one;
+    let within = (BOUND - one) / object;
+    let ((links_at, rules_at), refused) = read(within);
+    assert!(
+        rules_at <= BOUND && links_at + rules_at > BOUND && links_at == links,
+        "premise: the rule array ends inside the bound by itself and passes it beside the link \
+         array: {rules_at} beside {links_at}"
+    );
+    assert_eq!(refused, Err(EniError::Unverifiable("ip")));
+    let fewer = within - links.div_ceil(object) - 1;
+    let ((links_at, rules_at), control) = read(fewer);
+    assert!(
+        links_at + rules_at <= BOUND,
+        "premise: the control's two arrays end inside the bound together: {rules_at} beside \
+         {links_at}"
+    );
+    assert_eq!(control, Ok(()));
+}

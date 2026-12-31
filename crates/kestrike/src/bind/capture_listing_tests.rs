@@ -8,7 +8,7 @@
 
 use super::eni::EniError;
 use super::fake_links::{self, Address, Link};
-use super::fake_routes::Route;
+use super::fake_routes::{READ4, Route, Rule, rules_json};
 use super::fixture::{FakeKernel, Fixture};
 
 /// The command line of the capture's IPv4 rule listing.
@@ -40,12 +40,46 @@ fn an_alias_with_a_newline_leaves_the_capture_its_state() {
 /// Whether a capture of the fixture's ENI, whose link is `link`, gives its
 /// state on a host whose IPv4 rule listing prints `rules`.
 fn captured_beside(link: &Link, rules: &str) -> Result<(), EniError> {
+    captured_on(link, rules, |_, _| {})
+}
+
+/// As [`captured_beside`], on a host that `host` scripts further: a
+/// device a rule selects by, or the JSON listing of a rule whose printed
+/// line the fixture's kernel cannot cut.
+fn captured_on(
+    link: &Link,
+    rules: &str,
+    host: impl FnOnce(&Fixture, &FakeKernel),
+) -> Result<(), EniError> {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
     let rules = Some(rules.to_owned());
     kernel.outputs.borrow_mut().insert(RULES.into(), rules);
+    host(&fixture, &kernel);
     fixture.host.net_state(&kernel, "ens6").map(drop)
+}
+
+/// Scripts `kernel` to print `rule` among the kernel's three rules in its
+/// JSON listing of the IPv4 rules, for a rule whose printed line the
+/// fixture's kernel cannot cut into the rule's members.
+fn list(kernel: &FakeKernel, rule: Rule) {
+    let own = |priority, table| Rule::lookup(priority, table).protocol(2);
+    let listed = rules_json(&[own(0, 255), rule, own(32766, 254), own(32767, 253)]);
+    (kernel.outputs.borrow_mut()).insert(READ4[1].to_owned(), Some(listed));
+}
+
+/// Scripts `kernel` to list the fixture's two devices for the capture's
+/// program of the links and the IPv4 rules, its other device `ens5` with
+/// the alternative name `name`: a holder of a name that a control's rule
+/// selects by.
+fn hold(kernel: &FakeKernel, name: &str) {
+    let links = [
+        Link::ether(5, "ens5", "0a:00:00:00:00:01").altname(name),
+        fake_links::ens6(),
+    ];
+    let listed = Some(fake_links::json_numeric(&links));
+    (kernel.outputs.borrow_mut()).insert(READ4[0].to_owned(), listed);
 }
 
 /// The capture takes the ENI's alternative names from the member
@@ -53,18 +87,24 @@ fn captured_beside(link: &Link, rules: &str) -> Result<(), EniError> {
 /// alternative name: beside a rule that selects by a device `eth9` the
 /// capture gives its state, as with no alias. With `eth9` among the link's
 /// alternative names the rule names the ENI, and the capture refuses with
-/// `rules`.
+/// `rules`. In the first two rows the host holds a device `eth9`, which
+/// the rule selects by: a rule by a name that no link holds refuses the
+/// capture whatever the alias says.
 #[test]
 fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
-    let read = |link: Link| captured_beside(&link, RULES_NAMING_ETH9);
+    let read = |link: Link| {
+        captured_on(&link, RULES_NAMING_ETH9, |fixture, _| {
+            fixture.netdev("eth9", "0000:00:09.0", "0a:00:00:00:00:09", 0x1003);
+        })
+    };
     assert_eq!(
         read(fake_links::ens6()),
         Ok(()),
-        "premise: the rule names no name of a link without an alias"
+        "premise: the rule names no name of the ENI's link without an alias"
     );
     assert_eq!(read(fake_links::ens6().alias("altname eth9")), Ok(()));
     assert_eq!(
-        read(fake_links::ens6().altname("eth9")),
+        captured_beside(&fake_links::ens6().altname("eth9"), RULES_NAMING_ETH9),
         Err(EniError::Unverifiable("rules")),
         "the control: `eth9` among the link's alternative names"
     );
@@ -77,17 +117,28 @@ fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
 /// a rule that holds the name's later word alone, `iif link`: the capture
 /// holds a rule's line against each word of each alternative name. The
 /// control: beside a link with no such name the same rules name no name
-/// of the ENI, and the capture gives its state.
+/// of the ENI, and the capture gives its state, where the host's other
+/// device holds the name each rule selects by. The rule's name stands
+/// whole in its JSON listing, which each row scripts: the printed line
+/// of the name `up link` shows no reader where the name ends.
 #[test]
 fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture() {
     let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif up link lookup 100\n\
                  32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
     let later = rules.replace("iif up link", "iif link");
     assert_ne!(later, rules);
-    for rules in [rules, later.as_str()] {
-        assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+    for (rules, name) in [(rules, "up link"), (later.as_str(), "link")] {
+        let beside = |link: &Link, held: bool| {
+            captured_on(link, rules, |_, kernel| {
+                list(kernel, Rule::lookup(32765, 100).protocol(0).iif(name));
+                if held {
+                    hold(kernel, name);
+                }
+            })
+        };
+        assert_eq!(beside(&fake_links::ens6(), true), Ok(()));
         assert_eq!(
-            captured_beside(&fake_links::ens6().altname("up link"), rules),
+            beside(&fake_links::ens6().altname("up link"), false),
             Err(EniError::Unverifiable("rules")),
             "{rules}"
         );
@@ -103,15 +154,24 @@ fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture()
 /// an alternative name of the address listing holds a line feed, and its
 /// three classes read as not whole. The control: beside a link with no
 /// such name the same rule listing names no name of the ENI, and the
-/// capture gives its state.
+/// capture gives its state, where the host's other device holds the
+/// name. Each row scripts the rule's JSON listing, in which the name is
+/// one string.
 #[test]
 fn an_alternative_name_with_a_line_feed_refuses_the_capture_with_text() {
     let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif \n7: lookup 100\n\
                  32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
-    assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+    let named = |kernel: &FakeKernel| {
+        list(kernel, Rule::lookup(32765, 100).protocol(0).iif("\n7:"));
+    };
+    let control = captured_on(&fake_links::ens6(), rules, |_, kernel| {
+        named(kernel);
+        hold(kernel, "\n7:");
+    });
+    assert_eq!(control, Ok(()));
     let link = fake_links::ens6().altname("\n7:");
     assert_eq!(
-        captured_beside(&link, rules),
+        captured_on(&link, rules, |_, kernel| named(kernel)),
         Err(EniError::Unverifiable("text"))
     );
     let fixture = Fixture::new(512);
@@ -119,6 +179,7 @@ fn an_alternative_name_with_a_line_feed_refuses_the_capture_with_text() {
     fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
     let listed = Some(rules.to_owned());
     kernel.outputs.borrow_mut().insert(RULES.into(), listed);
+    named(&kernel);
     let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
     assert_eq!(state.map(drop), Err(EniError::Unverifiable("text")));
     let classes = kept.classes();
@@ -175,32 +236,47 @@ fn an_alternative_name_with_a_word_of_a_kernel_s_own_rule_refuses_the_capture_wi
 /// address listing holds no word, a name of two spaces, of one tab and of
 /// no byte alike, and its three classes read as not whole. The control:
 /// beside a link with no such name the same rule listing names no name of
-/// the ENI, the capture gives its state and each class reads whole. A
+/// the ENI, the capture gives its state and each class reads whole, where
+/// the host's other device holds the name of two spaces. A
 /// capture that took such a
-/// name would give its state beside the rule that selects by it.
+/// name would give its state beside the rule that selects by it. Each
+/// row scripts the rule's JSON listing, in which the name of two spaces
+/// is one string.
 #[test]
 fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
     let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif    lookup 7\n\
                  32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
-    assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+    let named = |kernel: &FakeKernel| list(kernel, Rule::lookup(32765, 7).protocol(0).iif("  "));
+    let control = captured_on(&fake_links::ens6(), rules, |_, kernel| {
+        named(kernel);
+        hold(kernel, "  ");
+    });
+    assert_eq!(control, Ok(()));
     for name in ["  ", "\t", ""] {
         assert_eq!(
-            captured_beside(&fake_links::ens6().altname(name), rules),
+            captured_on(&fake_links::ens6().altname(name), rules, |_, kernel| named(
+                kernel
+            )),
             Err(EniError::Unverifiable("text")),
             "{name:?}"
         );
     }
-    // The capture's answer and the classes its listings give, for the ENI's link `link`.
-    let read = |link: &Link| {
+    // The capture's answer and the classes its listings give, for the ENI's link `link`, on a
+    // host whose other device holds the rule's name where `held` says so.
+    let read = |link: &Link, held: bool| {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
         let listed = Some(rules.to_owned());
         kernel.outputs.borrow_mut().insert(RULES.into(), listed);
+        named(&kernel);
+        if held {
+            hold(&kernel, "  ");
+        }
         let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
         (state.map(drop), kept.classes())
     };
-    let (state, classes) = read(&fake_links::ens6());
+    let (state, classes) = read(&fake_links::ens6(), true);
     assert_eq!(state, Ok(()));
     for class in [&classes.defaults, &classes.tables, &classes.rules] {
         assert!(
@@ -208,7 +284,7 @@ fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
             "the control: beside a link with no such name each class reads whole: {classes:?}"
         );
     }
-    let (state, classes) = read(&fake_links::ens6().altname("  "));
+    let (state, classes) = read(&fake_links::ens6().altname("  "), false);
     assert_eq!(state, Err(EniError::Unverifiable("text")));
     for class in [&classes.defaults, &classes.tables, &classes.rules] {
         assert!(
