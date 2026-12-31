@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use super::supervise::{Supervised, Timed, output, supervise, timed};
 use super::{Package, REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::process::Interrupt;
 use crate::python::truthy;
@@ -544,17 +545,18 @@ impl<'a> Run<'a> {
 /// # Errors
 ///
 /// `probe` propagates the refusals and faults of [`supervise()`], and returns a fault before
-/// [`Run::open`] and for a file it cannot read.
+/// [`Run::open`] and for a file it cannot read: one that is no regular file, and one longer than
+/// [`OUTPUT_BYTES`].
 pub fn probe(run: &Run<'_>, name: &str, argv: &[OsString]) -> Result<Text, Stop> {
     let (supervised, out, err) = started(run, name, argv)?;
     if let Supervised::Unstarted(error) = supervised {
         return Ok(text!("unavailable: ", error.to_string()));
     }
-    let stdout = decoded(&read("probe", &out)?);
+    let stdout = decoded(&read("probe", &out, OUTPUT_BYTES)?);
     if !stdout.is_empty() {
         return Ok(stdout.strip());
     }
-    Ok(decoded(&read("probe", &err)?).strip())
+    Ok(decoded(&read("probe", &err, OUTPUT_BYTES)?).strip())
 }
 
 fn started(
@@ -573,10 +575,44 @@ pub(super) fn decoded(bytes: &[u8]) -> Text {
     Text::from(newlines(String::from_utf8_lossy(bytes).into_owned()))
 }
 
-/// The caller supplies a trusted `path`. If `fs::read(path)` fails, `read` returns a fault containing
-/// `step`, `path`, and the I/O error.
-pub(super) fn read(step: &str, path: &Path) -> Result<Vec<u8>, Stop> {
-    fs::read(path).map_err(|error| Stop::Fault(text!(step, ": ", path, ": ", error.to_string())))
+/// The most bytes the run reads of one output of a step: a probe's standard output or standard
+/// error, `metadata.stdout`, `build.stdout` and an attempt's standard output. Each is the
+/// transcript of one supervised child, and the number is the one the hardware lane reads of a
+/// case's transcript. It is a guard of the run's memory, which holds an output and its decoded
+/// text together, and no model of a run: a probe prints some lines, `cargo metadata` one JSON
+/// document of the workspace's packages, and the build one JSON line for each unit and each
+/// diagnostic.
+pub(super) const OUTPUT_BYTES: usize = 64 << 20;
+
+/// The bytes of the output file at `path`, which a step of the run named `step` wrote, where the
+/// file holds at most `most` bytes. The open goes through the crate's opener,
+/// [`open_regular`], so it waits for no writer of a FIFO and gives a regular file alone, and the
+/// read stops one byte past `most`: no part of a longer file is returned.
+///
+/// # Errors
+///
+/// `read` returns a fault containing `step`, `path` and the cause: the sentence of a missing
+/// file where no entry stands at `path`, `the entry is no regular file`, the opener's or the
+/// read's own error, and `longer than <most> bytes`.
+pub(super) fn read(step: &str, path: &Path, most: usize) -> Result<Vec<u8>, Stop> {
+    let fault = |cause: &dyn std::fmt::Display| {
+        Stop::Fault(text!(step, ": ", path, ": ", cause.to_string()))
+    };
+    let file = match open_regular(path) {
+        Ok(Opened::File(file)) => file,
+        Ok(Opened::Absent) => return Err(fault(&io::Error::from_raw_os_error(libc::ENOENT))),
+        Ok(Opened::Other) => return Err(fault(&"the entry is no regular file")),
+        Err(error) => return Err(fault(error.error())),
+    };
+    let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(past)
+        .read_to_end(&mut bytes)
+        .map_err(|error| fault(&error))?;
+    if bytes.len() > most {
+        return Err(fault(&format!("longer than {most} bytes")));
+    }
+    Ok(bytes)
 }
 
 fn words(words: &[&str]) -> Vec<OsString> {

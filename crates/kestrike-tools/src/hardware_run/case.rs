@@ -88,16 +88,8 @@ use crate::ownership::{Opened, open_regular};
 use crate::process::Interrupt;
 use crate::python::{repr, truthy};
 use crate::selector::parse_summaries;
-use crate::test_run::{Supervised, supervise};
+use crate::test_run::{LISTING_BYTES, Supervised, supervise};
 use crate::text::{Text, text};
-
-/// The most bytes of a listing the lane reads. A listing is what the test executable prints for
-/// `--list --exact <id>`: one line of the id and seven bytes more for each test of that name, and
-/// libtest's count line. The whole listing of the longest id of the committed manifest is under
-/// 200 bytes. 1 MiB stands some five thousand times above that, so no listing of a manifest's
-/// case meets it, and it holds the lane's read of a listing to that size whatever the executable
-/// prints.
-const LISTING_BYTES: usize = 1 << 20;
 
 /// The variable under which a case gets the SHA-256 the lane recorded of its mappings file ahead
 /// of its start, as 64 lowercase hexadecimal digits. The hardware release case reads it under this

@@ -56,7 +56,13 @@ two outputs of each child, without a wait, as a regular file under that name.
 A FIFO at such a name, a link there and any other entry that is no regular
 file end the run as rejected input, by `the artifact directory refused PATH:
 ERROR` for an output and by the record's `save: PATH: ERROR`; a regular file
-that stands there is truncated.
+that stands there is truncated. The run reads the outputs it judges the same
+way, without a wait and as regular files alone, and within a bound: 64 MiB
+of a probe's output, of `cargo metadata`'s, of the build's and of an
+attempt's standard output, and 1 MiB of a listing. An output that is no
+regular file when the run reads it, and one longer than its bound, end the
+run as rejected input by `STEP: PATH: the entry is no regular file` and
+`STEP: PATH: longer than N bytes`; no part of a longer output is judged.
 
 The build is of the one package: Cargo gives NAME and its dependencies the
 features that NAME asks of them, and none that another package of the

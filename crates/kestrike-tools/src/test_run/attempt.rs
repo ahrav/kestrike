@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::run::{Run, decoded, read, within};
+use super::run::{OUTPUT_BYTES, Run, decoded, read, within};
 use super::select::{encoded, package_root, spelling};
 use super::{CRASH, REJECTED, REPRODUCED, Stop, WATCHDOG};
 use crate::json::{Integer, Object, Value};
@@ -128,7 +128,7 @@ fn judged(
     status: i32,
     out: &Path,
 ) -> Result<(), Stop> {
-    let output = decoded(&read(step, out)?);
+    let output = decoded(&read(step, out, OUTPUT_BYTES)?);
     let summary: Vec<Text> = summaries(&output)
         .into_iter()
         .filter(|line| opening(line.as_bytes(), test.as_bytes()).is_none())

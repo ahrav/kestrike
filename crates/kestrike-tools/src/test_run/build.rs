@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::run::{Run, decoded, exited, read};
+use super::run::{OUTPUT_BYTES, Run, decoded, exited, read};
 use super::select::spelling;
 use super::{BUILD_FAILURE, REJECTED, Stop};
 use crate::json::{self, Integer, Object, Value};
@@ -92,7 +92,7 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
         ));
     }
     let target = run.target().clone();
-    let listed = decoded(&read("build", &out)?);
+    let listed = decoded(&read("build", &out, OUTPUT_BYTES)?);
     let executables = named(&listed, &target, run.is_binary(), package.as_ref())?;
     let listed = Value::Array(executables.clone());
     let refused = || {
