@@ -19,7 +19,7 @@ use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::pattern::Pattern;
-use super::super::super::cell::rules::{Arm, Opening};
+use super::super::super::cell::rules::{Arm, OPENED_COLD, Opening};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::hex;
 
@@ -292,6 +292,20 @@ fn a_restart_of_the_former_s_own_host_is_no_successor_of_the_form_joined() {
     assert_eq!((check.0, &check.1), (1, &None), "{check:?}");
 }
 
+/// `opened_cold` runs `act` while the open and the takeover's record of start 2 agree that it opened cold.
+fn opened_cold<T>(dir: &Path, act: impl FnOnce() -> T) -> T {
+    let cold = |text: &str| {
+        let mut record: Value = serde_json::from_str(text).unwrap();
+        (record["open"], record["reason_code"]) = ("cold".into(), OPENED_COLD.into());
+        if let Some(peak) = record.get_mut("warm_reads_peak") {
+            *peak = Value::Null;
+        }
+        Some(format!("{record}\n"))
+    };
+    let beside = || without(dir, ("successor", 2), &cold, act);
+    without(dir, ("open", 2), &cold, beside)
+}
+
 /// `lacking` runs `act` while the entry `name` of `dir` is gone, and puts it back behind it.
 fn lacking<T>(dir: &Path, name: &str, act: impl FnOnce() -> T) -> T {
     let stood = std::fs::read(dir.join(name)).unwrap();
@@ -364,8 +378,9 @@ fn missing(exercise: &Exercise, arm: Arm, key: u64) -> (Option<Value>, Value) {
 /// One verdict holds the two hosts' halves. The second host's half: with no fence record, with a fence that names no
 /// preempt or whose first Report does not show the former's pair holding, and with no reuse record behind the hold's range
 /// the cycle has none, whatever the former's records show. It has none with no reuse record behind a hold that names no
-/// range, and none under the arm `control`. The first host's half: a fill that the former acknowledged and owed at its
-/// kill, and that the second host misses, fails the same verdict behind a good fence, also where the arm withholds a pass.
+/// range, none behind a second host that opened cold, and none under the arm `control`. The first host's half: a fill that
+/// the former acknowledged and owed at its kill, and that the second host misses, fails the same verdict behind a good
+/// fence, also where the arm withholds a pass.
 #[test]
 fn one_verdict_holds_the_killed_former_and_the_second_host() {
     let (step, (halves, whole, misses)) = joined(Instant::PayloadWrite, |exercise| {
@@ -398,6 +413,7 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
             unread(),
             without(dir, ("instant", 1), &unranged, unread),
             checked(exercise, Arm::Control, Some(FORM), 2),
+            opened_cold(dir, judges),
         ];
         let misses = [Arm::Event, Arm::Control].map(|arm| missing(exercise, arm, key));
         (halves, judged(exercise), misses)
@@ -409,6 +425,7 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
         "the reuse covers 0 of the 1 ranges",
         "cell-reuse.2 does not stand",
         "KESTRIKE_CELL_ARM is control",
+        "the open record says cold: a successor's start opens warm",
     ];
     for ((exit, result, report), reason) in halves.iter().zip(reasons) {
         assert_eq!((*exit, result), (1, &None), "{reason}: {report}");
@@ -434,8 +451,8 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
 /// former: with no instant record, with one that answers an ask, with one of another session than the former's open or of
 /// another instant than the former was armed with, beside no armed record and beside no record of the form, and beside an
 /// end record that reads a clean stop. It exits 2 for each. A hold and an open that agree on another session than the
-/// takeover's record names, a takeover's record of a made mark, and one whose first Report shows no holder, are exit 1. With
-/// the carried records whole it prints its line.
+/// takeover's record names, a takeover's record of a made mark, one whose first Report shows no holder, and a second host
+/// that opened cold, are exit 1. With the carried records whole it prints its line.
 #[test]
 fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
     let (step, (refused, others, whole)) = joined(Instant::PayloadWrite, |exercise| {
@@ -503,6 +520,7 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
             }),
             without(dir, ("successor", 2), &made, ask),
             without(dir, ("successor", 2), &unheld, ask),
+            opened_cold(dir, ask),
         ];
         (refused, others, asked(exercise))
     });
@@ -510,7 +528,7 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
     for (row, refused) in refused.into_iter().enumerate() {
         assert_eq!(refused, silent(2), "row {row}");
     }
-    assert_eq!(others, [silent(1), silent(1), silent(1)]);
+    assert_eq!(others, [1; 4].map(silent));
     let fence = standing(step.hosts[1].dir(), "fence", 2);
     assert_eq!((whole.0, tagged(&whole.1, "SUCCESSOR")), (0, fence));
 }
