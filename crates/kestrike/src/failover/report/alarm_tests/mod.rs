@@ -2137,7 +2137,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 113);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 114);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -3788,6 +3788,48 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
         let byte = firing_times(&unguarded, &past).0;
         assert_eq!(byte, received[1..], "schema {schema}");
     }
+}
+
+/// What the catalog's standing form of a delta row over one report gives `command-unanswered`, on accepted bytes.
+/// The counts 0, 1 and 2 of one tenure fire once, on the 1: the rise on the next report raises nothing more
+/// while that firing stands. The saturated value on two reports fires on both, the first of them included, since
+/// a count that stands there cannot show a rise. A tenure at 5 and then a later tenure whose first count reads 1
+/// fires on that 1, which counts from zero behind a report that held no entry of its tenure; a later tenure
+/// whose first count reads 0 fires nothing. The counts 0 and 1 of one tenure and then, on the next report, a
+/// later tenure whose first count reads 1 fire once, on the first 1: the successor's count is a rise from zero,
+/// and it raises nothing more behind a report that rose, since a run of rises is the series' of the host, the
+/// shard and the volume and no tenure's. Two reports whose entries state no count fire nothing. A row that fired
+/// on every rise, one that read the saturated value as a count that stands, one that stayed silent on every first
+/// count of a successor, an evaluator that keyed a run of rises by the tenure as well, and an evaluator that read
+/// a missing count as a rise each fail here.
+#[test]
+fn the_row_of_unanswered_commands_fires_on_the_first_rise_of_a_run_whatever_the_tenure_and_on_each_saturated_report()
+ {
+    let row = row(&catalog(), "command-unanswered");
+    let counted = |count: u32, epoch: u32| {
+        let mut entry = unknown_count(0, epoch);
+        entry.unanswered = Some(count);
+        report(entry)
+    };
+    let (on, times) = firing_times(&row, &[counted(0, 2), counted(1, 2), counted(2, 2)]);
+    assert_eq!(on, [times[1]], "0, 1 and 2 of one tenure");
+    let most = 4_294_967_294;
+    let (on, times) = firing_times(&row, &[counted(most, 2), counted(most, 2)]);
+    assert_eq!(on, times, "the saturated value twice");
+    let (on, times) = firing_times(&row, &[counted(5, 2), counted(1, 4)]);
+    assert_eq!(on, [times[1]], "a tenure at 5, then a later tenure at 1");
+    let (on, _) = firing_times(&row, &[counted(5, 2), counted(0, 4)]);
+    assert_eq!(on, [0; 0], "a tenure at 5, then a later tenure at 0");
+    let (on, times) = firing_times(&row, &[counted(0, 2), counted(1, 2), counted(1, 4)]);
+    assert_eq!(
+        on,
+        [times[1]],
+        "0 and 1 of one tenure, then a later tenure at 1"
+    );
+    let unknown = unknown_count(0, 2);
+    assert_eq!(unknown.unanswered, None);
+    let (on, _) = firing_times(&row, &[report(unknown), report(unknown)]);
+    assert_eq!(on, [0; 0], "no count on two reports");
 }
 
 /// A count of 5 in tenure A, then 0 and 3 in tenure B, fires a `delta >= 3` row: tenure B's series is its own, its
