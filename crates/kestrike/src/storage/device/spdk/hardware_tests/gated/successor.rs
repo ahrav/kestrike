@@ -1493,10 +1493,11 @@ fn taken(var: Var<'_>, takes: bool) -> Result<Option<Words>, String> {
     }
 }
 
-/// `worded` reads the takeover's word at a command of this host, whose successor takes over on a made mark for the forms
-/// that take one ([`Form::made`]). `takes` is whether the command takes the volume over: a restart takes no form. The
-/// word arms a start here as it arms the former's, and the rule on one form a cycle holds it to this host's own starts
-/// alone: this directory holds no record of the former's form.
+/// `worded` reads the takeover's word at a command of this host, whose successor takes over for the forms that name the
+/// second host's ([`Form::crosses`]), on a made mark for those that take one ([`Form::made`]). `takes` is whether the
+/// command takes the volume over: a restart takes no form. The word arms a start here as it arms the former's, and the
+/// rule on one form a cycle holds it to the starts that this directory records: this host's own, and in the form `joined`
+/// the former's, whose records the caller laid here.
 ///
 /// # Errors
 ///
@@ -1504,7 +1505,7 @@ fn taken(var: Var<'_>, takes: bool) -> Result<Option<Words>, String> {
 pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> {
     let form = match Form::read(var)? {
         None => return Ok(None),
-        Some(form) if takes && form.made() => return unjoined(var, form).map(|()| Some(form)),
+        Some(form) if takes && form.crosses() => return unjoined(var, form).map(|()| Some(form)),
         Some(form) => form,
     };
     let rule = match takes {
@@ -1515,9 +1516,10 @@ pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> 
 }
 
 /// `unjoined` refuses beside `form`, at a command of the second host, a held instant and the instant `late`. A start that
-/// took a held one would hold a tenure of its own, and its record would state a former that served up to the fence. No
-/// start of a form runs under `late`, whose cycle has no takeover. The rule reads this command's own words and nothing of
-/// the former's run: that the former was armed with no instant is the caller's to check. The crash's reader takes the
+/// took a held one would hold a tenure of its own, and the record of a made mark would state a former that served up to the
+/// fence. No start of a form runs under `late`, whose cycle has no takeover. The rule reads this command's own words and
+/// nothing of the former's run: that the former of a made mark was armed with no instant is the caller's to check, and the
+/// form `joined` reads its former's instant from the carried records ([`takeover::witnessed`]). The crash's reader takes the
 /// instant's word or the point's under either arm, and the writes record's reader takes a state of the write path under
 /// the event arm alone, so a word that arms no hold passes.
 ///
@@ -1608,6 +1610,21 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
     })
 }
 
+/// `behind` is the last start of `base`'s directory, behind which a start of the form `form` is about to be launched.
+///
+/// # Errors
+///
+/// A start history that does not read, and in the form `joined` a directory that shows no hold of a former
+/// ([`takeover::witnessed`]): the second host takes no volume over there.
+pub(super) fn behind(base: &Base, form: Option<Form>) -> Result<u64, String> {
+    let before = last_start(&base.state);
+    let before = before.map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    if form == Some(Form::Joined) {
+        takeover::witnessed(base, before.saturating_add(1))?;
+    }
+    Ok(before)
+}
+
 pub(super) fn start_over<U: Units>(
     var: Var<'_>,
     takes: bool,
@@ -1645,11 +1662,9 @@ pub(super) fn start_over<U: Units>(
                 case,
                 passed,
             };
-            let before = match last_start(&pinned(held)) {
+            let before = match behind(&exercise.base, form) {
                 Ok(before) => before,
-                Err(error) => {
-                    return usage(&format!("the start history: {:?}", error.kind()));
-                }
+                Err(why) => return usage(&why),
             };
             match launch(exercise, held, manifest, units, &binder, workload_sha256) {
                 0 => recorded_as(&pinned(held), (takes, form), before),

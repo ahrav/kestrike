@@ -30,30 +30,40 @@ pub(crate) enum Form {
     /// The second host preempts the former, which then writes once more to each named extent.
     #[serde(rename = "refused")]
     Refused,
+    /// The second host preempts the registration that a former left which was killed at a held instant and then detached
+    /// by the provider.
+    #[serde(rename = "joined")]
+    Joined,
 }
 
 impl Form {
-    const ALL: [Self; 3] = [Self::Own, Self::Foreign, Self::Refused];
+    const ALL: [Self; 4] = [Self::Own, Self::Foreign, Self::Refused, Self::Joined];
 
     pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Own => "self",
             Self::Foreign => "foreign",
             Self::Refused => "refused",
+            Self::Joined => "joined",
         }
     }
 
-    /// Whether the successor of this form is the second host's, which takes over from a former that stays attached: no
-    /// detach stands behind the mark that it starts from, so the exercise makes that mark.
+    /// Whether the successor of this form takes over from a former that stays attached: no detach stands behind the mark
+    /// that it starts from, so the exercise makes that mark. The form `joined` starts from the provider's own readings.
     pub(crate) fn made(self) -> bool {
         matches!(self, Self::Foreign | Self::Refused)
+    }
+
+    /// Whether the successor of this form is the second host's.
+    pub(crate) fn crosses(self) -> bool {
+        self.made() || self == Self::Joined
     }
 
     /// `read` takes the form that `var` names. An unset and an empty variable arm nothing.
     ///
     /// # Errors
     ///
-    /// The variable with its value and the three words, for any other value in UTF-8, and [`Reader::set`]'s error for
+    /// The variable with its value and the four words, for any other value in UTF-8, and [`Reader::set`]'s error for
     /// a value in another encoding.
     pub(crate) fn read(var: Var<'_>) -> Result<Option<Self>, String> {
         let Some(word) = Reader(var).set(TAKEOVER)?.filter(|word| !word.is_empty()) else {

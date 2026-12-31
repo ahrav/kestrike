@@ -36,13 +36,19 @@
 //! acknowledgment of the former behind the boundary would else go untold in a cycle whose readback began early. A check
 //! of the event `successor` in the arm `control` is held to all of this too, and no verdict of it holds: with that word
 //! the standing rules ask the former for nothing, so a pass would show no preempt.
+//!
+//! In the form `joined` the former is the interrupted start whose records the caller laid into this directory, so the
+//! crash's rules judge it as this cell's own. The prerequisites are the carried record of its hold and a fence that shows
+//! the second host's preempt of it ([`joined::displaced`]). The former ran no stream, so no pending record and no readback
+//! is asked: the held write stands in the place of the stream. The arm `control` gives no verdict that holds, and a failing
+//! verdict stands ahead of each reason that withholds a pass, as in the two forms above.
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::super::super::cell::commands::told;
 use super::super::super::cell::exercise::{Exercise, opening, ordinals, record_name};
-use super::super::super::cell::inputs::Base;
+use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::{Arm, Event};
 use super::super::super::cell::state;
@@ -52,9 +58,10 @@ use super::super::instants::{self, recorded};
 use super::super::reading::launched;
 use super::super::successor as overtaking;
 use super::block::ranges;
-use super::commands::former;
-use super::fence::Fence;
+use super::commands::{former, issuing};
+use super::fence::{Fence, Issuer};
 use super::form::Form;
+use super::joined;
 use super::pairing::Pairing;
 use super::records::{Answer, Of, Overwrite, Pending, Readback, Reread};
 use crate::failover::evidence::Pair;
@@ -77,12 +84,14 @@ pub(crate) struct Taking {
 /// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
 /// `former` the start that it took over on its own host. `pairing` holds the former of the other host, in the forms that
 /// have one, and is `None` for the arm `control` of another event than `successor`: that is the check of one tenure.
+/// `joined` is the pair of the killed former in the form `joined`, and `None` where `pairing` would be.
 pub(crate) struct Taken {
     taking: Taking,
     arm: Arm,
     ordinal: u64,
     former: Result<u64, String>,
     pairing: Option<Pairing>,
+    joined: Option<Result<Issuer, String>>,
     fence: Result<Option<Fence>, String>,
     pending: Listed<Pending>,
     overwrite: Listed<Overwrite>,
@@ -162,13 +171,16 @@ impl Taken {
         let fence: Result<Option<Fence>, String> = taken(base, ordinal, bound);
         let displaced = matches!(&fence, Ok(Some(fence)) if fence.displaces());
         let alone = exercise.arm == Arm::Control && exercise.event != Event::Successor;
-        let paired = taking.form.made() && !(alone && matches!(took, Ok(None)) && !displaced);
+        let form = taking.form;
+        let crossed = form.crosses() && !(alone && matches!(took, Ok(None)) && !displaced);
+        let killed = || joined::displaced(base, ordinal, issuing(form)).map_err(|(_, why)| why);
         Self {
             taking,
             arm: exercise.arm,
             ordinal,
             former: former(base, ordinal),
-            pairing: paired.then(|| Pairing::of(exercise, ordinal, taking.form)),
+            pairing: (crossed && form.made()).then(|| Pairing::of(exercise, ordinal, form)),
+            joined: (crossed && form == Form::Joined).then(killed),
             fence,
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),
@@ -219,7 +231,8 @@ impl Taken {
             return (report, verdict);
         };
         // Behind a takeover that the fence shows or in the arm `event` the takeover's own rules withhold too.
-        let ruled = self.arm == Arm::Event || self.pairing.is_some();
+        let crossed = self.pairing.is_some() || self.joined.is_some();
+        let ruled = self.arm == Arm::Event || crossed;
         let withheld = |mut report: Value, why: String| {
             (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
             if let Some(members) = report.as_object_mut() {
@@ -232,6 +245,7 @@ impl Taken {
         }
         let unplaced = self.placed().err().filter(|_| ruled);
         let pairing = self.pairing.as_ref().filter(|_| unplaced.is_none());
+        let crossed = crossed && unplaced.is_none();
         if let Some(pairing) = pairing {
             pairing.judged(&mut result);
             report["result"] = result.clone();
@@ -246,6 +260,7 @@ impl Taken {
             pairing
                 .and_then(|pairing| pairing.unmet(&result, self.reads()))
                 .or_else(|| pairing.and_then(|_| self.unformed()))
+                .or_else(|| self.uncontrolled())
                 .or_else(|| {
                     refusal(&self.overwrite)
                         .or(refusal(&self.readback))
@@ -260,9 +275,8 @@ impl Taken {
         let Some(why) = unmet.or_else(untried) else {
             return (report, Ok((result, clock)));
         };
-        let found = failed.is_some()
-            || stood(&result).is_some()
-            || (pairing.is_some() && result["ok"] == false);
+        let found =
+            failed.is_some() || stood(&result).is_some() || (crossed && result["ok"] == false);
         if !found {
             return withheld(report, why);
         }
@@ -281,7 +295,8 @@ impl Taken {
     }
 
     /// Whether the records show the takeover that the exercise is about. In a form whose former is on the other host the
-    /// fence alone shows it ([`Pairing::fenced`]). A pending record of the former counts only where
+    /// fence alone shows it ([`Pairing::fenced`]), in the form `joined` beside the carried record of the former's hold. A
+    /// pending record of the former counts only where
     /// its stream had an accepted write out on each named extent together at one pick, and a write on its way at its
     /// end ([`Pending::in_flight`]): the disk leaves a closing record for a stream that never had the first as well, and
     /// one for a stream that its own tenure's `overwrite` ended with every write landed.
@@ -289,7 +304,7 @@ impl Taken {
     /// # Errors
     ///
     /// The refusal of the fence or of a pending record, [`Fence::preempted`]'s error, the record that does not stand,
-    /// and [`former`]'s error.
+    /// [`former`]'s error, and in the form `joined` [`joined::displaced`]'s and [`Fence::took`]'s.
     fn placed(&self) -> Result<(), String> {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
@@ -298,6 +313,10 @@ impl Taken {
             .ok_or_else(|| absent(Fence::KIND, ordinal, "successor"))?;
         if let Some(pairing) = &self.pairing {
             return pairing.fenced(fence);
+        }
+        if let Some(joined) = &self.joined {
+            let killed = joined.as_ref().map_err(String::clone)?;
+            return fence.took(issuing(self.taking.form), killed);
         }
         fence.preempted(self.taking.own)?;
         let former = *self.former.as_ref().map_err(String::clone)?;
@@ -324,11 +343,24 @@ impl Taken {
     }
 
     /// The refusal where the judged start left no readback record: nothing then shows that its named extents were read
-    /// again. A readback that stands is held to its overwrite by [`Taken::unpaired`].
+    /// again. A readback that stands is held to its overwrite by [`Taken::unpaired`]. A killed former wrote no named extent,
+    /// so behind one none is asked.
     fn unread(&self) -> Option<String> {
         let mut readbacks = self.readback.iter().flatten().flatten();
         let own = readbacks.any(|readback| readback.of.ordinal == self.ordinal);
-        (!own).then(|| absent(Readback::KIND, self.ordinal, "readback"))
+        (!own && self.joined.is_none()).then(|| absent(Readback::KIND, self.ordinal, "readback"))
+    }
+
+    /// Why the arm `control` gives no verdict of a cycle of the form `joined` that holds: it is the arm of one tenure.
+    fn uncontrolled(&self) -> Option<String> {
+        let judged = self.joined.is_some() && self.arm == Arm::Control;
+        judged.then(|| {
+            format!(
+                "{} is control: that arm judges no former of the form {}",
+                Reader::name("ARM"),
+                self.taking.form.word()
+            )
+        })
     }
 
     /// The refusal of the first readback, of any start, that began ahead of its asked wait ([`Readback::early`]).

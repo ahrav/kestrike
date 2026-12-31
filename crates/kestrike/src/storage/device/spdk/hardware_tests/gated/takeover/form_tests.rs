@@ -24,10 +24,10 @@ use super::super::{check, crash, hold, successor};
 use super::form::{Form, UNIT, lodged, matched, next, same, shortened};
 use crate::bind::authority_tests::{Placement, owner_setup};
 
-/// The words of the three forms are the ticks of the gate command's variable: an unset and an empty variable arm
-/// nothing, and any other word is refused with the value and the three words.
+/// The words of the four forms are the ticks of the gate command's variable: an unset and an empty variable arm
+/// nothing, and any other word is refused with the value and the four words.
 #[test]
-fn each_word_names_its_form_and_another_word_is_refused_with_the_three() {
+fn each_word_names_its_form_and_another_word_is_refused_with_the_four() {
     let read = |word: Option<&'static str>| {
         Form::read(&move |name: &str| {
             let set = word.filter(|_| name == "KESTRIKE_CELL_TAKEOVER");
@@ -43,7 +43,8 @@ fn each_word_names_its_form_and_another_word_is_refused_with_the_three() {
             Some(""),
             Some("self"),
             Some("foreign"),
-            Some("refused")
+            Some("refused"),
+            Some("joined")
         ]),
         [
             Ok(None),
@@ -51,10 +52,12 @@ fn each_word_names_its_form_and_another_word_is_refused_with_the_three() {
             Ok(Some(Form::Own)),
             Ok(Some(Form::Foreign)),
             Ok(Some(Form::Refused)),
+            Ok(Some(Form::Joined)),
         ]
     );
     for word in ["Self", "self ", "own", "1"] {
-        let refused = format!("KESTRIKE_CELL_TAKEOVER: {word}: one of self, foreign, refused");
+        let refused =
+            format!("KESTRIKE_CELL_TAKEOVER: {word}: one of self, foreign, refused, joined");
         assert_eq!(read(&[Some(word)]), [Err(refused)]);
     }
 }
@@ -69,7 +72,7 @@ fn an_armed_shape_ends_four_units_below_the_owner_s_bytes() {
         shortened(shape, given).map(|shape| shape.bytes)
     };
     assert_eq!(bytes(None, 67_108_864), Ok(67_108_864));
-    for form in [Form::Own, Form::Foreign, Form::Refused] {
+    for form in [Form::Own, Form::Foreign, Form::Refused, Form::Joined] {
         assert_eq!(bytes(Some(form), 67_108_864), Ok(67_092_480), "{form:?}");
     }
     let full = "the takeover: the named extents fill the owner's bytes".to_owned();
@@ -126,11 +129,12 @@ fn admitted(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(), String
     own
 }
 
-const FORMS: [Option<Form>; 4] = [
+const FORMS: [Option<Form>; 5] = [
     None,
     Some(Form::Own),
     Some(Form::Foreign),
     Some(Form::Refused),
+    Some(Form::Joined),
 ];
 
 fn worded(form: Option<Form>) -> &'static str {
@@ -346,6 +350,7 @@ fn a_form_s_record_is_one_line_that_a_start_of_another_form_or_of_none_does_not_
             Form::Own => line("self"),
             Form::Foreign => line("foreign"),
             Form::Refused => line("refused"),
+            Form::Joined => line("joined"),
         });
         let read = || state::read(&base.state, "cell-takeover.1").unwrap();
         assert_eq!(read(), expected);
@@ -468,7 +473,7 @@ fn each_command_of_the_exercise_ends_at_a_word_of_no_form_ahead_of_its_own_varia
     for (at, command) in commands.into_iter().enumerate() {
         let read = vec!["KESTRIKE_CELL_TAKEOVER".to_owned()];
         assert_eq!(told(command, "selff"), (2, read), "command {at}");
-        for word in ["", "self", "foreign", "refused"] {
+        for word in ["", "self", "foreign", "refused", "joined"] {
             let (exit, read) = told(command, word);
             // The last one, the check behind no crash, judges no cycle of a takeover and refuses each form at the word.
             let refused = at == 4 && !word.is_empty();
@@ -483,7 +488,7 @@ fn each_command_of_the_exercise_ends_at_a_word_of_no_form_ahead_of_its_own_varia
 /// The commands of the second host refuse each word that gives none of their starts a mark: `self` and a word of none
 /// at a start that takes the volume over, and every word at a restart. The word is then the last variable each reads,
 /// behind the start's one reading of the values it passes to its unit: ahead of the takeover's five words, the launch,
-/// the entry and the form's record. For `foreign` and `refused` the start and its owner go on to the words of a held
+/// the entry and the form's record. For the three words of a second host the start and its owner go on to the words of a held
 /// instant with their arm and to those five words, which are unset here, and an unset or empty word leaves each command as
 /// it was.
 #[test]
@@ -496,13 +501,13 @@ fn the_second_host_s_commands_refuse_a_word_with_no_mark_ahead_of_their_other_va
         (successor::restart_owner_command, false),
     ];
     for (at, (command, takes)) in commands.into_iter().enumerate() {
-        for word in ["self", "foreign", "refused", "selff"] {
+        for word in ["self", "foreign", "refused", "joined", "selff"] {
             let (exit, read) = told(command, word);
             let at_word = read
                 .iter()
                 .position(|name| name == "KESTRIKE_CELL_TAKEOVER");
             let behind = &read[at_word.unwrap() + 1..];
-            let goes_on = takes && matches!(word, "foreign" | "refused");
+            let goes_on = takes && matches!(word, "foreign" | "refused" | "joined");
             assert_eq!((exit, behind.is_empty()), (2, !goes_on), "{at}, {word}");
             let arm = vec!["KESTRIKE_CELL_ARM".to_owned()];
             let words = [successor::Words::names(), Given::names(), arm].concat();

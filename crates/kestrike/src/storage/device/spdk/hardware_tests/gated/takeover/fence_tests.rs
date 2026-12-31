@@ -774,7 +774,12 @@ fn given_by(form: Form) -> Taking {
 /// `checked` runs the gated check of start `ordinal` in `arm` and returns its exit, the `RESULT` it printed and the
 /// report that stands behind it. A verdict is one `RESULT` line with one `CLOCK` line behind it, and a check with none
 /// prints nothing.
-fn checked(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) -> Checked {
+pub(super) fn checked(
+    exercise: &Exercise,
+    arm: Arm,
+    taking: Option<Form>,
+    ordinal: u64,
+) -> Checked {
     reaching(exercise, arm, taking, ordinal).0
 }
 
@@ -814,7 +819,7 @@ fn reaching(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) -
     ((exit, result, report), reached.get())
 }
 
-type Checked = (i32, Option<Value>, Value);
+pub(super) type Checked = (i32, Option<Value>, Value);
 
 pub(super) fn standing(dir: &Path, kind: &str, ordinal: u64) -> Option<Value> {
     let text = state::read(dir, &record_name(kind, ordinal)).unwrap();

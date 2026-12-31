@@ -33,10 +33,14 @@ use super::records::{Answer, Ended, Pending};
 use super::verdict::taken;
 use crate::failover::evidence::Pair;
 
-/// `worded` refuses a form that has no second host, and each word of a detach: this form's cycle has none.
+/// `worded` refuses a form whose former serves on no other host than its successor or serves no more, and each word of a
+/// detach: the cycle of the forms that it takes has none.
 fn worded(var: Var<'_>, form: Form) -> Result<(String, String), String> {
     if !form.made() {
-        let rule = "the former's own host takes over, so no second host bounds its acknowledgments";
+        let rule = match form {
+            Form::Joined => "a killed former acknowledges nothing that a boundary would bound",
+            _ => "the former's own host takes over, so no second host bounds its acknowledgments",
+        };
         return Err(Reader::refused(TAKEOVER, form.word(), rule));
     }
     for short in [ASKED, DETACHED, LISTED[0], LISTED[1]] {

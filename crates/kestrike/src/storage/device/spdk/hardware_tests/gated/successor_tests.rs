@@ -2442,9 +2442,9 @@ fn an_armed_start_takes_the_record_of_a_made_mark_behind_its_launch_and_hands_it
     }
 }
 
-/// The owner's command takes the mark from the word: `foreign` and `refused` give the made one and no word the played
-/// one. The word `self` fits neither pairing, since that form's successor is the former's own host, and a restart takes
-/// no word. Each refusal stands ahead of the takeover's five words.
+/// The owner's command takes the mark from the word: `foreign` and `refused` give the made one, and `joined` and no word
+/// the played one. The word `self` fits neither pairing, since that form's successor is the former's own host, and a restart
+/// takes no word. Each refusal stands ahead of the takeover's five words.
 #[test]
 fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_restart_s_word() {
     let read = |word: &'static str, takes: bool| {
@@ -2454,7 +2454,7 @@ fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_resta
                 return Some(std::ffi::OsString::from(word));
             }
             assert!(
-                matches!(word, "" | "foreign" | "refused") && takes,
+                matches!(word, "" | "foreign" | "refused" | "joined") && takes,
                 "{word}: a refusal reads {short}"
             );
             let held = STATED.iter().find(|(name, _)| *name == short)?;
@@ -2467,10 +2467,11 @@ fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_resta
     assert_eq!(read("", true), Ok(false));
     assert_eq!(read("foreign", true), Ok(true));
     assert_eq!(read("refused", true), Ok(true));
+    assert_eq!(read("joined", true), Ok(false));
     assert_eq!(read("", false), Ok(false));
     let own = "KESTRIKE_CELL_TAKEOVER: self: the successor of this form is the former's own host";
     assert_eq!(read("self", true), Err(own.to_owned()));
-    for word in ["self", "foreign", "refused"] {
+    for word in ["self", "foreign", "refused", "joined"] {
         let restart = format!(
             "KESTRIKE_CELL_TAKEOVER: {word}: the second host's restart takes no form of a takeover"
         );
@@ -2478,9 +2479,9 @@ fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_resta
     }
 }
 
-/// The second host's start, its owner and `successor` take no made mark beside an instant that either of its two readers
-/// would hold, whichever variable names it: a start that took both would hold its own tenure and state a former that
-/// served. A state of the write path is held under the event arm alone, the default, and a point and a crash's instant,
+/// The second host's start, its owner and `successor` take no form beside an instant that either of its two readers
+/// would hold, whichever variable names it: a start that took both would hold its own tenure, and behind a made mark it
+/// would state a former that served. A state of the write path is held under the event arm alone, the default, and a point and a crash's instant,
 /// of a write or of a capture pass, under each arm. The instant `late` is no held one, and no start of a form runs under
 /// it, so it is refused with them. A stream arms no hold and passes. The start and
 /// `successor` end with 2 there and ask for no word beyond the
@@ -2531,7 +2532,7 @@ fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
     ];
     let crashes = crashes.map(|word| ("INSTANT", word));
     let (event, control) = (("ARM", "event"), ("ARM", "control"));
-    for form in FORMS {
+    for form in FORMS.into_iter().chain([Form::Joined]) {
         let word = form.word();
         let why = format!(
             "KESTRIKE_CELL_TAKEOVER: {word}: the second host's takeover stands beside no held instant and not beside late"

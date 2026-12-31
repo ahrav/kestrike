@@ -10,7 +10,8 @@
 //! behind either of their records, and behind one of this tenure that a named extent failed; a readback where it has no
 //! overwrite to stand behind or came ahead of its wait; `pending` in a form of a made mark whose record states no whole
 //! listing of the store; and `successor` where the restart took no interrupted start over, the second host's record states
-//! no takeover on a made mark, or the fence shows no takeover. `late`, which asks the disk for nothing and prints what it
+//! no takeover on the mark of its form, or the fence shows no takeover. In the form `joined` `successor` exits 2 with no ask
+//! where the directory shows no hold of the former ([`displaced`]). `late`, which asks the disk for nothing and prints what it
 //! left at the tenure's end, ends so where that record does not come inside the limit or is no late attempt. A command
 //! exits 1 with its line where a named extent is not equal to its verified block, by a failed command or by another byte,
 //! and `late` where the device accepted a late write or read.
@@ -44,6 +45,7 @@ use super::block::{Ranges, ranges};
 use super::desk::PATIENCE_US;
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
+use super::joined::displaced;
 use super::late::Late;
 use super::pairing::own_ledger;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
@@ -372,14 +374,14 @@ fn unprinted(error: &std::io::Error) -> Cut {
 }
 
 /// `overtaken` is the former that the start `ordinal` of `dir` took the volume over from, by its pair and with the whole
-/// record: the start's successor record states it behind an accepted takeover on a made mark by `own`, this host's pair.
-/// `open` is that start's open.
+/// record: the start's successor record states it behind an accepted takeover by `own`, this host's pair, on the mark that
+/// `form` takes ([`Form::made`]). `open` is that start's open.
 ///
 /// # Errors
 ///
 /// 2 with the refusal of the form where no such record stands: this directory is then the former's, whose start took
 /// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
-/// a played mark, that names another pair as the successor's, or that states no pair of the former.
+/// the other mark, that names another pair as the successor's, or that states no pair of the former.
 pub(super) fn overtaken(
     (dir, ordinal, open): (&Path, u64, &Opening),
     form: Form,
@@ -392,11 +394,15 @@ pub(super) fn overtaken(
     let record = overtaking::Record::parse(&text).map_err(named)?;
     record.held_to(open).map_err(named)?;
     let issuer = |(host_id, key)| Issuer { host_id, key };
-    let made = record.made && record.ordinal == ordinal;
+    let marked = record.made == form.made() && record.ordinal == ordinal;
     let (former, successor) = record.hosts.clone();
-    let ours = made && successor.map(issuer) == Some(own.into());
-    let none =
-        || named("it states no takeover of this start by this host on a made mark".to_owned());
+    let ours = marked && successor.map(issuer) == Some(own.into());
+    let mark = if form.made() { "made" } else { "played" };
+    let none = || {
+        named(format!(
+            "it states no takeover of this start by this host on a {mark} mark"
+        ))
+    };
     let former = former.filter(|_| ours).map(issuer).ok_or_else(none)?;
     Ok((former, record))
 }
@@ -454,8 +460,9 @@ pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
 /// `successor` asks for the fence of the start that took the volume over, and is no result unless that fence shows the
 /// takeover by `own`, the pair of the host that the successor of the form runs on ([`issuing`]). In the form `self` that
 /// start is a restart that the cycle made behind an interrupted one ([`former`]), and it preempted its own host's
-/// registration ([`Fence::preempted`]). In the two other forms it is the second host's, and it preempted the pair that the
-/// carried records state for the former ([`overtaken`], [`Fence::took`]).
+/// registration ([`Fence::preempted`]). In the other forms it is the second host's, and it preempted the pair that the
+/// carried records state for the former ([`overtaken`], [`Fence::took`]), in the form `joined` beside the carried record of
+/// the former's hold ([`displaced`]).
 pub(super) fn successor(
     exercise: &Exercise,
     by: (u32, Form),
@@ -464,17 +471,15 @@ pub(super) fn successor(
     out: &mut impl Write,
 ) -> i32 {
     let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
-        let overtaken = match by.1.made() {
-            true => {
-                let of = (
-                    asked.exercise.base.state.as_path(),
-                    asked.ordinal,
-                    &asked.open,
-                );
+        let base = &asked.exercise.base;
+        let overtaken = match by.1 {
+            Form::Foreign | Form::Refused => {
+                let of = (base.state.as_path(), asked.ordinal, &asked.open);
                 Some(overtaken(of, by.1, own)?.0)
             }
-            false => {
-                former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
+            Form::Joined => Some(displaced(base, asked.ordinal, own)?),
+            Form::Own => {
+                former(base, asked.ordinal).map_err(unmet)?;
                 None
             }
         };
@@ -491,7 +496,7 @@ pub(super) fn successor(
 /// The pair that the successor of a takeover of `form` issues its commands as: the second host's fixed one, or in the
 /// form `self` the first host's.
 pub(super) fn issuing(form: Form) -> Pair {
-    match form.made() {
+    match form.crosses() {
         true => overtaking::pair(),
         false => demanded(),
     }
@@ -574,7 +579,7 @@ pub(super) fn readback(
 
 /// `late` prints what the disk of a displaced owner tried on the named extents below `bound` behind the loss of its
 /// registration. In the form `refused` that is the record of the former's start, whose owner issued its commands as
-/// `own` ([`Asked::late`]). In the two other forms a disk tries nothing there: the line reads `LATE none`, and an entry at
+/// `own` ([`Asked::late`]). In the other forms a disk tries nothing there: the line reads `LATE none`, and an entry at
 /// the record's name contradicts the form and is exit 1 with no line.
 pub(super) fn late(
     exercise: &Exercise,
@@ -585,7 +590,7 @@ pub(super) fn late(
 ) -> i32 {
     let asked = Asked::of(exercise, by, 0).and_then(|asked| match by.1 {
         Form::Refused => asked.late(own, &named(bound)?, timing).map(Some),
-        Form::Own | Form::Foreign => {
+        Form::Own | Form::Foreign | Form::Joined => {
             untried(&asked.exercise.base, asked.ordinal, by.1).map(|()| None)
         }
     });
@@ -649,12 +654,13 @@ pub(crate) fn pending_command(var: Var<'_>) -> i32 {
     })
 }
 
-/// `successor_command` refuses a held instant beside a made mark ([`overtaking::unjoined`]) ahead of the exercise's words,
-/// as the second host's start does.
+/// `successor_command` refuses a held instant beside a form of the second host ([`overtaking::unjoined`]) ahead of the
+/// exercise's words, as the second host's start does.
 pub(crate) fn successor_command(var: Var<'_>) -> i32 {
     let var: Var<'_> = &once(var, Reader::name(TAKEOVER));
-    let made = Form::read(var).map(|form| form.filter(|form| form.made()));
-    let joined = made.and_then(|form| form.map_or(Ok(()), |form| overtaking::unjoined(var, form)));
+    let crossing = Form::read(var).map(|form| form.filter(|form| form.crosses()));
+    let joined =
+        crossing.and_then(|form| form.map_or(Ok(()), |form| overtaking::unjoined(var, form)));
     if let Err(why) = joined {
         return usage(&why);
     }

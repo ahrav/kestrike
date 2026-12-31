@@ -1,0 +1,548 @@
+//! The form `joined` over two simulated rigs and one medium: the first host's owner is killed at a held instant with a
+//! device write outstanding, the caller lays its store and its records into the second host's directory, and that host
+//! takes the volume over from there. Ahead of the second host's tenure each record of the first is removed from its own
+//! directory, so nothing that a case reads can come from it.
+//!
+//! The listings are the case's constants and no provider's.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use super::super::super::cell::channel::{Call, Replied, Reply};
+use super::super::super::cell::commands::{self, PATTERN, Seen, own_euid};
+use super::super::super::cell::exercise::{Ended, Exercise, end_record, opening, record_name};
+use super::super::super::cell::ledger::{Book, LEDGER, Ledger};
+use super::super::super::cell::measure::{Stopped, clock_us};
+use super::super::super::cell::ops::{Op, Request};
+use super::super::super::cell::owner::Opened;
+use super::super::super::cell::pattern::Pattern;
+use super::super::super::cell::rules::{Arm, Opening};
+use super::super::super::cell::state;
+
+use super::super::crash::{Reused, checking, reusing};
+use super::super::crash_tests::{
+    Changing, Cycle, Hosting, driven, held_record, tagged, tenure_as, tenure_over, untouched,
+};
+use super::super::instants::{Armed, Given, Instant, Record, recorded};
+use super::super::owner::Tenured;
+use super::super::owner_tests::{Doubled, shape};
+use super::super::successor;
+use super::super::successor_tests::{
+    copied, laid, outcomes, played, successor_record, taking, words,
+};
+use super::commands::{issuing, successor as shown};
+use super::disk_tests::roomy;
+use super::fence_tests::{Checked, Run, checked, ran, standing, without};
+use super::form::Form;
+use super::form_tests::{accepted, enters};
+use super::records::ASK;
+use super::verdict::Taking;
+use crate::failover::fresh::tests::own as issued;
+use crate::storage::owner_fixture::TestPlatform;
+
+const FORM: Form = Form::Joined;
+const HELD: [Instant; 2] = [Instant::PayloadWrite, Instant::SuffixWrite];
+
+fn given(instant: Option<Instant>) -> Given {
+    Given {
+        instant,
+        takeover: Some(FORM),
+        ..Given::default()
+    }
+}
+
+/// The names in `dir` of the records that start 1 left, with its ledger and its pattern record.
+fn records(dir: &Path) -> BTreeSet<String> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let of_the_start = |name: &str| name.starts_with("cell-") && name.ends_with(".1");
+    names
+        .filter(|name| of_the_start(name) || [LEDGER, PATTERN].contains(&name.as_str()))
+        .collect()
+}
+
+/// The names that the guide's act of the copy lists, for start 1.
+fn listed() -> BTreeSet<String> {
+    let guide = include_str!("../guide.md");
+    let (_, act) = guide
+        .split_once("That is each entry `cell-<kind>.<start>`: ")
+        .unwrap();
+    let (act, _) = act.split_once("Each host's own entries stay").unwrap();
+    let named = act.split('`').skip(1).step_by(2);
+    let named = named.filter(|name| name.starts_with("cell-") || *name == LEDGER);
+    named.map(|name| name.replace("<start>", "1")).collect()
+}
+
+/// `carried` lays the former's store and records from `from` into `to` by the guide's list, and removes the records from
+/// `from`. A record that the list forgets would stay there, and the case fails.
+fn carried(from: &Path, to: &Path) {
+    copied(from, to);
+    for name in listed().intersection(&records(from)) {
+        std::fs::copy(from.join(name), to.join(name)).unwrap();
+        std::fs::remove_file(from.join(name)).unwrap();
+    }
+    assert_eq!(records(from), BTreeSet::new(), "the guide's list");
+}
+
+struct Step {
+    hosts: [Cycle; 2],
+    tenures: [Tenured; 2],
+    held: Record,
+}
+
+fn joined<T: Send>(instant: Instant, commands: impl FnOnce(&Exercise) -> T + Send) -> (Step, T) {
+    joined_behind(instant, |_| {}, commands)
+}
+
+/// `joined_behind` runs the first host to its kill at `instant`, has `between` change what the device keeps, and runs
+/// `commands` beside the second host's tenure.
+fn joined_behind<T: Send>(
+    instant: Instant,
+    between: impl FnOnce(&Doubled),
+    commands: impl FnOnce(&Exercise) -> T + Send,
+) -> (Step, T) {
+    let (former, mut second) = (Cycle::new(), Cycle::new());
+    let record = laid(&mut second.setup, successor::pair());
+    let arenas = [0, 1].map(|_| shape().arena(TestPlatform::heap(4096)));
+    let (mut rig, mut doubled) = (roomy(&arenas[0]), Doubled::new());
+    let armed = given(Some(instant));
+    let rigs = (&mut rig, &mut doubled);
+    let fills = |kill: &_| driven(&former.exercise, &armed, kill);
+    let (killed, ((exit, out), live), parks) =
+        tenure_over(&former, rigs, (1, &armed), untouched(), fills);
+    assert_eq!((exit, live, parks), (0, true, 1), "{out}");
+    let held = former.record(1).expect("the record of the hold");
+
+    carried(former.dir(), second.dir());
+
+    let (open, _) = opening(second.dir(), 1, second.base()).unwrap().unwrap();
+    let taking = taking(Some(words(open.session.unwrap()))).armed(Some(FORM));
+    let hosting = Hosting {
+        taking: Some((&taking, &record)),
+        ..Hosting::OWN
+    };
+    let mut other = roomy(&arenas[1]);
+    other.media = Rc::clone(&rig.media);
+    between(&doubled);
+    let rigs = (&mut other, &mut doubled);
+    let start = (2, &given(None));
+    let asks = |_: &_| commands(&second.exercise);
+    let (took, done, _) = tenure_as(&second, rigs, start, untouched(), &hosting, asks);
+    let step = Step {
+        hosts: [former, second],
+        tenures: [killed, took],
+        held,
+    };
+    (step, done)
+}
+
+fn ledger(exercise: &Exercise) -> Ledger {
+    let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
+    held.expect("the carried ledger").0
+}
+
+fn asked(exercise: &Exercise) -> Run {
+    let by = (own_euid(), FORM);
+    ran(|timing, out| shown(exercise, by, issuing(FORM), timing, out))
+}
+
+fn reused(exercise: &Exercise) -> i32 {
+    reusing(exercise, own_euid(), commands::remote, &mut clock_us)
+}
+
+fn judged(exercise: &Exercise) -> Checked {
+    checked(exercise, Arm::Event, Some(FORM), 2)
+}
+
+fn passes(judged: &Checked) -> bool {
+    let (exit, result, _) = judged;
+    *exit == 0 && result.as_ref().is_some_and(|result| result["ok"] == true)
+}
+
+/// At each held instant of a device write: the former's owner was killed as it held, with a write out, and drained
+/// nothing. The second host opens warm behind it, and `successor` prints that host's fence, whose first Report shows the
+/// dead owner's kept registration alone holding and whose last shows the second host's alone. The takeover's record states
+/// the played mark's two sentences and no member `detach`. `reuse` covers the ranges of the hold, and the check passes with
+/// no pending record and no readback.
+#[test]
+fn the_second_host_takes_over_behind_a_kill_of_the_former_at_each_held_instant() {
+    for instant in HELD {
+        let word = instant.word();
+        let (step, (line, reuse, check)) = joined(instant, |exercise| {
+            (asked(exercise), reused(exercise), judged(exercise))
+        });
+        let [killed, took] = &step.tenures;
+        let second = &step.hosts[1];
+        assert!(matches!(killed.stopped, Stopped::Unproven(_)), "{killed:?}");
+        let out = &step.held.outstanding;
+        let writes = match instant {
+            Instant::PayloadWrite => out.payload_writes,
+            _ => out.metadata_commands,
+        };
+        assert!(writes > 0 && step.held.ask.is_none(), "{:?}", step.held);
+        assert_eq!(
+            (took.open, &took.stopped, took.ended.as_deref()),
+            (Opened::Warm, &Stopped::Clean, None),
+            "{word}: {took:?}"
+        );
+
+        assert_eq!((line.0, reuse), (0, 0), "{word}: {line:?}");
+        let fence = tagged(&line.1, "SUCCESSOR").unwrap();
+        assert_eq!(Some(&fence), standing(second.dir(), "fence", 2).as_ref());
+        let told = fence["commands"].as_array().unwrap().iter().map(|command| {
+            let rows = command["report"]["rows"].as_array();
+            let holds = |row: &&Value| row["holder"] == true;
+            let holder = rows.and_then(|rows| rows.iter().find(holds));
+            let holder = holder.map(|row| row["key"].clone());
+            json!([command["kind"], command["next"], holder])
+        });
+        let [own, theirs] = [successor::pair(), issued()].map(|pair| pair.key.encode());
+        assert_eq!(
+            told.collect::<Vec<_>>(),
+            [
+                json!(["report", null, theirs]),
+                json!(["register", own, null]),
+                json!(["preempt-and-abort", theirs, null]),
+                json!(["report", null, own]),
+            ],
+            "{fence}"
+        );
+        let last = &fence["commands"][3]["report"]["rows"];
+        assert_eq!(last.as_array().unwrap().len(), 1, "{last}");
+
+        let (value, record) = successor_record(&second.setup, 2);
+        let (open, _) = opening(second.dir(), 2, second.base()).unwrap().unwrap();
+        record.held_to(&open).unwrap();
+        assert_eq!(
+            (record.made, record.former, outcomes(&record)),
+            (false, Some(step.held.session), played(6)),
+            "{value}"
+        );
+        let sentences = (value["zone_loop"].as_str(), value["writers"].as_str());
+        let landed = (Some(successor::PLAYED), Some(successor::WRITERS));
+        assert_eq!((sentences, value.get("detach")), (landed, None));
+
+        let tally: Reused = recorded(second.dir(), "reuse", 2, second.base())
+            .unwrap()
+            .unwrap();
+        let ranges = step.held.ranges.len() as u64;
+        assert_eq!(
+            (tally.earlier, tally.ranges, tally.covered),
+            (Some(1), ranges, ranges),
+            "{word}: {tally:?}"
+        );
+        assert!(passes(&check), "{word}: {check:?}");
+        let report = &check.2;
+        let judged = ["interrupted", "instant", "ranges", "covered"].map(|name| &report[name]);
+        let expected = [json!(1), json!(word), json!(ranges), json!(ranges)];
+        assert_eq!(judged, expected.each_ref(), "{report}");
+        let takeover = &report["takeover"];
+        assert_eq!(
+            (&takeover["form"], &takeover["fence"]),
+            (&json!("joined"), &fence)
+        );
+        for kind in ["pending", "overwrite", "readback"] {
+            assert_eq!(takeover[kind], json!([]), "{kind}");
+        }
+    }
+}
+
+/// The control of the case above. The successor of this form is the second host's: a restart of the former's own host
+/// behind the same kill serves, and its fence is an own preempt, but `successor` exits 2 there with no line and no ask,
+/// whichever pair the command is given, and the check gives no result.
+#[test]
+fn a_restart_of_the_former_s_own_host_is_no_successor_of_the_form_joined() {
+    let former = Cycle::new();
+    let arenas = [0, 1].map(|_| shape().arena(TestPlatform::heap(4096)));
+    let (mut rig, mut doubled) = (roomy(&arenas[0]), Doubled::new());
+    let armed = given(Some(Instant::PayloadWrite));
+    let rigs = (&mut rig, &mut doubled);
+    let fills = |kill: &_| driven(&former.exercise, &armed, kill);
+    let (_, ((exit, out), _), _) = tenure_over(&former, rigs, (1, &armed), untouched(), fills);
+    assert_eq!(exit, 0, "{out}");
+    assert_eq!(
+        asked(&former.exercise),
+        (2, String::new()),
+        "no start behind"
+    );
+
+    let mut other = roomy(&arenas[1]);
+    other.media = Rc::clone(&rig.media);
+    let rigs = (&mut other, &mut doubled);
+    let (exercise, dir) = (&former.exercise, former.dir());
+    let (took, lines, _) = tenure_over(&former, rigs, (2, &given(None)), untouched(), |_| {
+        let by = (own_euid(), FORM);
+        let lines = [issuing(FORM), issued()]
+            .map(|own| ran(|timing, out| shown(exercise, by, own, timing, out)));
+        let asks = ["fence", ASK].map(|kind| standing(dir, kind, 2));
+        assert_eq!(asks, [None, None]);
+        assert_eq!(reused(exercise), 0);
+        (lines, judged(exercise))
+    });
+    assert_eq!(took.open, Opened::Warm, "{took:?}");
+    let (lines, check) = lines;
+    assert_eq!(lines, [(2, String::new()), (2, String::new())]);
+    assert_eq!((check.0, &check.1), (1, &None), "{check:?}");
+}
+
+/// `lacking` runs `act` while the entry `name` of `dir` is gone, and puts it back behind it.
+fn lacking<T>(dir: &Path, name: &str, act: impl FnOnce() -> T) -> T {
+    let stood = std::fs::read(dir.join(name)).unwrap();
+    std::fs::remove_file(dir.join(name)).unwrap();
+    let done = act();
+    state::publish(dir, name, &stood).unwrap();
+    done
+}
+
+/// The cycle is judged by the former's records in the second host's directory. The former's own directory holds none of
+/// them by then, so a judge that read there would find nothing. A carry that dropped any one of them gives no pass: the
+/// check prints no line, and behind a lost ledger it fails each hit as one of bytes that nobody issued. With each back in
+/// its place the same tenure passes.
+#[test]
+fn the_judged_cycle_reads_the_interrupted_start_from_the_carried_records() {
+    let (_, (dropped, whole)) = joined(Instant::PayloadWrite, |exercise| {
+        let dir = exercise.base.state.as_path();
+        assert_eq!((asked(exercise).0, reused(exercise)), (0, 0));
+        let kinds = ["start", "tenure", "open", "armed", "takeover", "instant"];
+        let names = kinds.map(|kind| record_name(kind, 1));
+        let names = names.iter().map(String::as_str).chain([LEDGER, PATTERN]);
+        let check = |name: &str| {
+            let judged = lacking(dir, name, || judged(exercise));
+            (name.to_owned(), judged)
+        };
+        (names.map(check).collect::<Vec<_>>(), judged(exercise))
+    });
+    for (name, judged) in dropped {
+        let told = judged.1.map(|result| result["reason_code"].clone());
+        let expected = (name == LEDGER).then(|| json!("check:1"));
+        assert_eq!(told, expected, "{name}: {}", judged.2);
+    }
+    assert!(passes(&whole), "{whole:?}");
+}
+
+/// `missing` is the check in `arm` over a connection that answers a miss to each read of `key`.
+fn missing(exercise: &Exercise, arm: Arm, key: u64) -> (Option<Value>, Value) {
+    let exercise = Exercise {
+        arm,
+        ..exercise.clone()
+    };
+    let dir = exercise.base.state.clone();
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        let call = commands::remote(exercise, pattern, opening)?;
+        let miss = Some(key);
+        Ok(Changing {
+            call,
+            miss,
+            other: None,
+            sent: None,
+        })
+    };
+    let taking = Taking {
+        form: FORM,
+        bound: shape().bytes,
+        own: issued(),
+    };
+    let by = (own_euid(), Some(taking));
+    let seams = (commands::answering, connect);
+    let mut out = Vec::new();
+    checking(exercise, by, &seen, seams, &mut clock_us, &mut out);
+    let result = tagged(&String::from_utf8(out).unwrap(), "RESULT");
+    (result, standing(&dir, "check", 2).unwrap())
+}
+
+/// One verdict holds the two hosts' halves. The second host's half: with no fence record, with a fence that names no
+/// preempt and with no reuse record behind the hold's range the cycle has none, whatever the former's records show, and
+/// under the arm `control` it has none either. The first host's half: a fill that the former acknowledged and owed at its
+/// kill, and that the second host misses, fails the same verdict behind a good fence, also where the arm withholds a pass.
+#[test]
+fn one_verdict_holds_the_killed_former_and_the_second_host() {
+    let (step, (halves, whole, misses)) = joined(Instant::PayloadWrite, |exercise| {
+        let dir = exercise.base.state.as_path();
+        let key = ledger(exercise).lines[0].key;
+        assert_eq!((asked(exercise).0, reused(exercise)), (0, 0));
+        let judges = || judged(exercise);
+        let unfenced = |text: &str| {
+            let mut fence: Value = serde_json::from_str(text).unwrap();
+            fence["commands"].as_array_mut().unwrap().remove(2);
+            Some(format!("{fence}\n"))
+        };
+        let halves = [
+            without(dir, ("fence", 2), &|_| None, judges),
+            without(dir, ("fence", 2), &unfenced, judges),
+            without(dir, ("reuse", 2), &|_| None, judges),
+            checked(exercise, Arm::Control, Some(FORM), 2),
+        ];
+        let misses = [Arm::Event, Arm::Control].map(|arm| missing(exercise, arm, key));
+        (halves, judged(exercise), misses)
+    });
+    let reasons = [
+        "cell-fence.2 does not stand",
+        "cell-fence.2 is no record",
+        "the reuse covers 0 of the 1 ranges",
+        "KESTRIKE_CELL_ARM is control",
+    ];
+    for ((exit, result, report), reason) in halves.iter().zip(reasons) {
+        assert_eq!((*exit, result), (1, &None), "{reason}: {report}");
+        let why = report["no_result"].as_str().unwrap();
+        assert!(why.contains(reason), "{reason}: {why}");
+    }
+    assert!(passes(&whole), "{whole:?}");
+    assert!(step.held.owed > 0, "{:?}", step.held);
+    let [event, control] = misses;
+    for (result, report) in [&event, &control] {
+        let result = result.as_ref().expect("a verdict");
+        assert_eq!(
+            (&result["ok"], &result["reason_code"]),
+            (&json!(false), &json!("check:missed-fill")),
+            "{report}"
+        );
+    }
+    let refused = control.1["refused"].as_str().unwrap();
+    assert!(refused.contains(reasons[3]), "{refused}");
+}
+
+/// `successor` prints no line and leaves neither an ask nor a fence record where the carried records show no hold of the
+/// former: with no instant record, with one that answers an ask, with one of another session than the former's open, of
+/// another instant than the former was armed with, or beside no armed record, no record of the form, and beside an end record
+/// that reads a clean stop. It exits 2 for each. A hold and an open that agree on another session than the takeover's record
+/// names, and a takeover's record of a made mark, are exit 1. With the carried records whole it prints its line.
+#[test]
+fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
+    let (step, (refused, others, whole)) = joined(Instant::PayloadWrite, |exercise| {
+        let dir = exercise.base.state.as_path();
+        let changed = |member: &'static str, value: Value| {
+            move |text: &str| {
+                let mut record: Record = serde_json::from_str(text).unwrap();
+                match member {
+                    "ask" => record.ask = value.as_u64(),
+                    "session" => record.session = value.as_u64().unwrap(),
+                    _ => record.instant = value.as_str().unwrap().to_owned(),
+                }
+                Some(super::super::instants::line(&record))
+            }
+        };
+        let session = ledger(exercise).lines[0].session;
+        let ask = || {
+            (
+                asked(exercise),
+                [ASK, "fence"].map(|kind| standing(dir, kind, 2)),
+            )
+        };
+        let instant = ("instant", 1);
+        let later = changed("session", json!(session + 2));
+        let mut refused = vec![
+            without(dir, instant, &|_| None, ask),
+            without(dir, instant, &changed("ask", json!(1)), ask),
+            without(dir, instant, &later, ask),
+            without(
+                dir,
+                instant,
+                &changed("instant", json!("suffix-write-outstanding")),
+                ask,
+            ),
+            without(dir, ("armed", 1), &|_| None, ask),
+            without(dir, ("takeover", 1), &|_| None, ask),
+        ];
+        let end = record_name("end", 1);
+        let clean = end_record(&exercise.base, 1, Ended::Clean);
+        state::publish(dir, &end, clean.as_bytes()).unwrap();
+        refused.push(ask());
+        assert_eq!(judged(exercise).1, None, "a former that stopped clean");
+        std::fs::remove_file(dir.join(&end)).unwrap();
+
+        let reopened = |text: &str| {
+            let mut open: Value = serde_json::from_str(text).unwrap();
+            open["session"] = json!(session + 2);
+            Some(format!("{open}\n"))
+        };
+        let made = |text: &str| {
+            let mut record: Value = serde_json::from_str(text).unwrap();
+            record["zone_loop"] = successor::MADE.into();
+            record["writers"] = successor::MADE_WRITERS.into();
+            record["detach"] = "none".into();
+            Some(format!("{record}\n"))
+        };
+        let others = [
+            without(dir, ("open", 1), &reopened, || {
+                without(dir, instant, &later, ask)
+            }),
+            without(dir, ("successor", 2), &made, ask),
+        ];
+        (refused, others, asked(exercise))
+    });
+    let silent = |exit: i32| ((exit, String::new()), [None, None]);
+    for (row, refused) in refused.into_iter().enumerate() {
+        assert_eq!(refused, silent(2), "row {row}");
+    }
+    assert_eq!(others, [silent(1), silent(1)]);
+    let fence = standing(step.hosts[1].dir(), "fence", 2);
+    assert_eq!((whole.0, tagged(&whole.1, "SUCCESSOR")), (0, fence));
+}
+
+/// The device kept no registration of the detached former, so the second host's first Report does not show that pair
+/// holding. The cycle is none of the form: `successor` prints no line and the check gives no verdict. The control is the
+/// case above on each held instant, whose registration is kept.
+#[test]
+fn a_first_report_that_does_not_show_the_killed_former_holding_gives_no_verdict() {
+    let forgets = |doubled: &Doubled| {
+        let mut registry = doubled.registry().borrow_mut();
+        registry.entries.clear();
+        registry.rtype = 0;
+    };
+    let (step, (line, check)) = joined_behind(Instant::PayloadWrite, forgets, |exercise| {
+        let line = asked(exercise);
+        reused(exercise);
+        (line, judged(exercise))
+    });
+    assert_eq!(line, (1, String::new()), "{:?}", step.tenures[1]);
+    let (exit, result, report) = check;
+    assert_eq!((exit, result), (1, None), "{report}");
+}
+
+/// The second host's start asks for the same hold ahead of its launch, in this form alone. Over a directory with no start,
+/// and over the records of a start that was killed at no hold of a device write, it launches nothing and names the record;
+/// a hold at an instant of the capture pass is none, since a check behind one gives no result. Over a carried hold it goes
+/// on behind start 1, and so does each other word of a second host over a directory with no start.
+#[test]
+fn the_second_host_s_start_goes_on_behind_a_carried_hold_alone() {
+    let laid = |instant: Option<Instant>, held: Option<Record>| {
+        let cycle = Cycle::new();
+        let (dir, base) = (cycle.dir(), cycle.base());
+        enters(base, 1, Some(FORM));
+        state::publish(dir, &record_name("open", 1), accepted(base).as_bytes()).unwrap();
+        Armed::lodged(dir, base, 1, &given(instant)).unwrap();
+        if let Some(held) = held {
+            let line = super::super::instants::line(&held);
+            state::publish(dir, &record_name("instant", 1), line.as_bytes()).unwrap();
+        }
+        successor::behind(base, Some(FORM))
+    };
+    for instant in HELD {
+        let held = held_record(instant.word(), (1, 1), &[]);
+        assert_eq!(laid(Some(instant), Some(held.clone())), Ok(1));
+        for (armed, held) in [(Some(instant), None), (None, None), (None, Some(held))] {
+            let refused = laid(armed, held).unwrap_err();
+            assert!(refused.starts_with("cell-instant.1 "), "{refused}");
+        }
+    }
+    let pass = Instant::parse("walk-done");
+    let refused = laid(pass, None).unwrap_err();
+    assert!(refused.starts_with("cell-instant.1 "), "{refused}");
+
+    let empty = Cycle::new();
+    let refused = successor::behind(empty.base(), Some(FORM)).unwrap_err();
+    assert!(
+        refused.contains("none ahead of it has an accepted open"),
+        "{refused}"
+    );
+    for word in [None, Some(Form::Foreign), Some(Form::Refused)] {
+        assert_eq!(successor::behind(empty.base(), word), Ok(0));
+    }
+}

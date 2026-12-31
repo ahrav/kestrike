@@ -636,6 +636,8 @@ fn mark_refuses_each_record_of_the_former_that_bounds_no_takeover_and_leaves_no_
 
     let own = crossing.marks_as(Some(Form::Own), &[]);
     refused(2, own, "the word self");
+    let joined = crossing.marks_as(Some(Form::Joined), &[]);
+    refused(2, joined, "the word joined");
     let other = crossing.marks_as(Some(Form::Foreign), &[]);
     refused(2, other, "another form than the start's");
     let detach = [

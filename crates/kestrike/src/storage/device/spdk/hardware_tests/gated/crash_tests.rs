@@ -414,7 +414,11 @@ impl std::io::Write for Relayed<'_> {
 
 /// `driven` waits for the end of the watcher that flushed a matching relay, fill completion, or expiry of `SPAN`
 /// before setting `kill`.
-fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+pub(super) fn driven(
+    exercise: &Exercise,
+    given: &Given,
+    kill: &AtomicBool,
+) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at an instant");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
@@ -8500,7 +8504,11 @@ fn armed(word: &str, rounds: Option<u64>) -> Armed {
     serde_json::from_value(record).unwrap()
 }
 
-fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]]) -> Record {
+pub(super) fn held_record(
+    word: &str,
+    (payload, metadata): (u64, u64),
+    ranges: &[[u64; 2]],
+) -> Record {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": word, "ask": null, "session": SESSION,

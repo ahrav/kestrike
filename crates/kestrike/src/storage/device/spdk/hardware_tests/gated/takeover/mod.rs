@@ -44,6 +44,9 @@
 //!   `pending`, behind which the second host starts. `mark` and `probe` on the former's host write that boundary, and the
 //!   check on the second host reads it beside the fence that the device granted there ([`pairing`]). No instant of the two
 //!   hosts is compared.
+//! - KILLED-FORMER: in the form `joined` the former was killed at a held instant and its host was detached by the provider,
+//!   so its successor starts from the provider's own readings and its record states a played mark. The former's records
+//!   stand in the second host's directory, and nothing of the form is a result without the record of that hold ([`joined`]).
 
 mod adapter;
 mod adapter_tests;
@@ -68,6 +71,9 @@ mod form;
 mod form_tests;
 
 mod hosts_tests;
+
+mod joined;
+mod joined_tests;
 
 mod late;
 mod late_tests;
@@ -95,5 +101,6 @@ pub(super) use commands::{
 };
 pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};
+pub(super) use joined::witnessed;
 pub(super) use marked::mark;
 pub(super) use verdict::{Taken, Taking};
