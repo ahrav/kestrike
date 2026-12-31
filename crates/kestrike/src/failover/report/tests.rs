@@ -6666,8 +6666,9 @@ fn a_held_refused_bump_entry_decodes_only_in_the_unsent_hold_s_shape() {
 }
 
 /// HELD-SHAPE for the lineage arm: the decoder takes the diagnostic entry of a restart that the arm refused at a full
-/// registrant table, and the same entry with no tenure. It refuses each entry one field off that shape which keeps
-/// the tenure. The rule reads a refusal whose next step is `hold` and no kind by itself: a completed part of kind
+/// registrant table, at the tenure `(3, 4)` of the fixture's record, and the same entry with no tenure. It refuses
+/// each entry below, one field off that shape, that keeps the tenure, the phase and the refusal and matches no other
+/// held shape. The rule reads a refusal whose next step is `hold` and no kind by itself: a completed part of kind
 /// `lineage` decodes under phase held beside a tenure, in the shape of a held load's final entry and in no held
 /// shape at all.
 #[test]
@@ -6688,6 +6689,8 @@ fn a_held_lineage_refusal_decodes_only_in_the_arm_s_shape() {
         age_us: Some(5),
     };
     assert_eq!(held.recovery, part);
+    let (generation, epoch) = held.tenure.expect("the entry's tenure");
+    assert_eq!((generation.get(), epoch.get()), (3, 4));
     assert_eq!(held.held_shape(), Some(HeldShape::Lineage));
     assert_eq!(VolumeEntry::decode(&entry_bytes(&held)), Ok(held));
     let untenured = VolumeEntry {
@@ -6825,14 +6828,14 @@ fn a_held_lineage_refusal_decodes_only_in_the_arm_s_shape() {
     assert_eq!(VolumeEntry::decode(&entry_bytes(&unloaded)), Ok(unloaded));
 }
 
-/// A held load's final entry carries the recovery of the sequence that acquired its tenure, which completed, so an
-/// entry never holds a refused recovery beside a refused load. An entry of metadata `unloadable` with the load's
+/// A held load's final entry carries the recovery of the sequence that acquired its tenure, which completed, so a held
+/// load's shape never carries a refused recovery. An entry of metadata `unloadable` with the load's
 /// refusal has no held shape beside a part refused at a named check, by the lineage arm or by a plain restart, and
 /// neither the codec nor a seal takes it. Beside a completed part of either kind the same entry is a held load's.
 /// Beside a refused part whose next step is a rerun it has no held shape either, and it decodes, since the decoder
 /// reserves a refusal whose next step is `hold` alone.
 #[test]
-fn a_refused_recovery_and_a_refused_load_share_no_entry() {
+fn a_held_load_s_shape_carries_no_refused_recovery() {
     let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
     let run = crate::host::link::tests::run(7);
     let load = crate::host::agent::tests::held_load_final(&wrote, run)
@@ -6987,7 +6990,8 @@ fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
 /// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase
 /// and exit label held, metadata unloadable with the load's refusal, a served count of zero, the retention account
 /// when the load's stage recorded one, and a recovery part that reads no refusal, with every other field
-/// absent or unavailable. The codec carries it, with and without an account. Each departure from the shape fails the
+/// absent or unavailable but the recovery's age and the exit that an earlier incarnation ended with. The codec
+/// carries it, with and without an account. Each departure from the shape fails the
 /// predicate, and the held restart's diagnostic entry is none.
 #[test]
 fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {

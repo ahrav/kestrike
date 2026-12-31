@@ -1652,7 +1652,9 @@ pub fn held_status(
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
 /// owner it returns in custody ([`Unbrought::refused_load`](super::serve::Unbrought::refused_load)), takes
 /// `recovery` as [`recover`] or [`stand_by`] left it for the sequence that acquired the tenure, and hands the
-/// status over with [`hand_over`] before it returns, so before its caller tears the owner down. The supervisor
+/// status over with [`hand_over`] before it returns, so before its caller tears the owner down. Where the cold
+/// fallback's verdict is a drop it withholds the status instead: [`fall_back`](super::fallback::fall_back) gives it
+/// to the supervisor where its clear does not commit, and a clear that commits publishes none. The supervisor
 /// finishes or abandons a hand-over that failed
 /// ([`Unbrought::unpublished`](super::serve::Unbrought::unpublished)) before the volume's next incarnation starts,
 /// as for [`held_status`].

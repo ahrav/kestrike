@@ -1,20 +1,22 @@
 use super::*;
-use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
-use crate::failover::report::{HeldShape, HostState, Members, RecoveryCheck, VolumeEntry};
+use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
+use crate::failover::report::{HeldShape, HostReport, Members, RecoveryCheck, VolumeEntry};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::storage::warm_sim::on_case_threads;
 
 const STEP_US: u64 = 250_000;
 
+/// One report of the watched agent: the bytes it sealed at `at_us`, and the report the production reader decodes.
 struct Sealed {
     at_us: u64,
-    host: HostState,
-    entries: Vec<VolumeEntry>,
+    bytes: Vec<u8>,
+    report: HostReport,
 }
 
 impl Sealed {
     fn own(&self) -> Option<&VolumeEntry> {
-        self.entries.iter().find(|entry| entry.shard == shard())
+        let mut entries = self.report.entries.iter();
+        entries.find(|entry| entry.shard == shard())
     }
 }
 
@@ -68,12 +70,12 @@ impl Watcher {
         if !self.agent.healthy(self.now) {
             self.unhealthy_at.get_or_insert(self.now);
         }
-        if let Some(report) = out.report {
-            let report = Reader::default().accept(&report, reader_key).unwrap();
+        if let Some(bytes) = out.report {
+            let report = Reader::default().accept(&bytes, reader_key).unwrap();
             self.reports.push(Sealed {
                 at_us: self.now,
-                host: report.host,
-                entries: report.entries.clone(),
+                bytes,
+                report,
             });
         }
     }
@@ -99,16 +101,15 @@ fn policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
+/// Each report row that fires over `reports`, read as the agent sealed them, with its count of firings.
 fn fired(reports: &[Sealed]) -> Vec<(String, usize)> {
-    let steps: Vec<controls::Step> = (reports.iter())
-        .map(|report| controls::Step::Report {
-            host: 1,
-            state: Box::new(report.host),
-            entries: report.entries.clone(),
+    let inputs: Vec<Input> = (reports.iter())
+        .map(|sealed| Input::Record {
+            at_us: sealed.at_us,
+            source: "report",
+            view: crate::failover::report::tests::view(&sealed.report),
         })
         .collect();
-    let (inputs, refused) = controls::sealed(&steps);
-    assert_eq!(refused, []);
     let catalog = catalog();
     (catalog["rows"].as_array().unwrap().iter())
         .filter(|row| row["source"] == "report")
@@ -384,7 +385,7 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                     );
                     let mut attempts = Vec::new();
                     for report in &watcher.reports[first..] {
-                        let own: Vec<_> = (report.entries.iter())
+                        let own: Vec<_> = (report.report.entries.iter())
                             .filter(|entry| entry.shard == shard())
                             .collect();
                         assert_eq!(own.len(), 1, "{tag}: one entry of the shard a report");
@@ -392,7 +393,8 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                         assert_eq!(entry.held_shape(), Some(fault.shape), "{tag}");
                         assert_eq!(entry.recovery.check, Some(fault.check), "{tag}");
                         let missing = Members::Known { used: 1, limit: 1 };
-                        assert_eq!(report.host.producer_missing, missing, "{tag}");
+                        let read = report.report.host.producer_missing;
+                        assert_eq!(read, missing, "{tag}");
                         attempts.push(entry.recovery.attempts.unwrap());
                     }
                     assert!(attempts.is_sorted(), "{tag}: {attempts:?}");
@@ -416,13 +418,17 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
 }
 
 /// A restart that the lineage arm refuses at a full registrant table, ahead of its bump, from the restart to each
-/// reader of its report. Two runs of the incarnation refuse, the hand-over gives the agent each run's last status,
-/// and the agent latches it and seals it. Each reading below is of the last report as the production reader decodes
-/// it: one entry of the shard, at the tenure `(3, 8)` of the record at `E = 4`, which no run moved, and the one
-/// owned role of the host missing. The page `hold-recorded-holder` fires once on route `device`, the planner's
-/// blocker is `DeviceFailureHold`, the shard's status class is `blocked`, and a restart that a rollout admitted
-/// over the record grades `RestartRefused`. The same readers of a report with no entry of the shard read no
-/// blocker, the class `silent` and an inconclusive grade, so each reading above is one of the entry.
+/// reader of its reports. Two runs of the incarnation refuse with no Register among the device's commands and no
+/// bump, the hand-over gives the agent each run's last status, and the agent seals each: the report behind the
+/// first run counts one attempt and the one behind the second counts two. Each such report holds one entry of the
+/// shard, at the tenure `(3, 8)` of the record at `E = 4`, and counts the host's one owned role missing.
+///
+/// Every reader below takes the reports that the agent sealed. The alarm evaluator reads each decoded report, and
+/// the page `hold-recorded-holder` fires once, on route `device`. The planner takes the sealed bytes through the
+/// loop's own intake and names the blocker `DeviceFailureHold` and the status class `blocked`. The grader reads the
+/// last decoded report in the place of the zone fixture's for that host, and a restart that a rollout admitted over
+/// the record grades `RestartRefused`. The reports of the same agent from ahead of the first refusal, which hold no
+/// entry of the shard, give no blocker, the class `silent` and an inconclusive grade.
 #[test]
 fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_report() {
     use crate::failover::report::Recovery;
@@ -441,73 +447,76 @@ fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_repo
     let world = full_without_the_own_pair();
     let read = shard_now(&world.store);
     let mut sequence = Sequence::over(&world, SECOND_US);
-    for _ in 0..2 {
+    for attempts in [1, 2] {
         let exit = sequence.run(&world, Some(&full), SECOND_US);
         assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+        let watcher = sequence.watcher.borrow();
+        let report = &watcher.reports.last().expect("a sealed report").report;
+        let [entry] = report.entries[..] else {
+            panic!("run {attempts}: one entry: {:?}", report.entries);
+        };
+        let (generation, epoch) = entry.tenure.expect("the entry's tenure");
+        assert_eq!((generation.get(), epoch.get()), (3, 8), "run {attempts}");
+        let part = Recovery {
+            kind: Some(RecoveryKind::Lineage),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::RecordedHolder),
+            next: Some(RecoveryNext::Hold),
+            store: None,
+            attempts: Some(attempts),
+            age_us: None,
+        };
+        let unaged = Recovery {
+            age_us: None,
+            ..entry.recovery
+        };
+        assert_eq!(unaged, part, "run {attempts}");
+        let missing = Members::Known { used: 1, limit: 1 };
+        assert_eq!(report.host.producer_missing, missing, "run {attempts}");
     }
-    assert_eq!(world.registry.borrow().entries.len(), 8, "no Register");
+    assert_eq!(commands(&world.registry), ["report", "report"]);
     assert_eq!(shard_now(&world.store), read, "no bump");
-    let watcher = sequence.done();
-    let last = watcher.reports.last().expect("a sealed report");
-    let [entry] = last.entries[..] else {
-        panic!("one entry: {:?}", last.entries);
-    };
-    let (generation, epoch) = entry.tenure.expect("the entry's tenure");
-    assert_eq!((generation.get(), epoch.get()), (3, 8));
-    let part = Recovery {
-        kind: Some(RecoveryKind::Lineage),
-        outcome: Some(RecoveryOutcome::Refused),
-        check: Some(RecoveryCheck::RecordedHolder),
-        next: Some(RecoveryNext::Hold),
-        store: None,
-        attempts: Some(2),
-        age_us: None,
-    };
-    let unaged = Recovery {
-        age_us: None,
-        ..entry.recovery
-    };
-    assert_eq!(unaged, part);
-    assert_eq!(
-        last.host.producer_missing,
-        Members::Known { used: 1, limit: 1 }
-    );
 
+    let reports = sequence.done().reports;
     let pages = [
         ("hold-recorded-holder".to_owned(), 1),
         ("producer-missing".to_owned(), 1),
     ];
-    assert_eq!(fired(&watcher.reports), pages);
+    assert_eq!(fired(&reports), pages);
     let catalog = catalog();
     let mut rows = catalog["rows"].as_array().unwrap().iter();
     let row = rows.find(|row| row["id"] == "hold-recorded-holder");
     assert_eq!(row.unwrap()["route"], "device");
 
-    let planned = |entry| {
-        let tick = ticked_behind(&read, entry);
+    let first = reports.iter().position(|report| report.own().is_some());
+    let (ahead, behind) = reports.split_at(first.expect("a report holds the entry"));
+    let planned = |reports: &[Sealed]| {
+        let bytes: Vec<_> = reports.iter().map(|sealed| sealed.bytes.clone()).collect();
+        let tick = ticked_behind(&read, &bytes);
         let rows = &tick.survey.status().shards;
         let at = rows.iter().position(|row| row.shard == read.shard).unwrap();
         (rows[at].state, rows[at].blocker, tick.classes[at])
     };
     let blocker = Some(Blocker::DeviceFailureHold);
-    assert_eq!(
-        planned(Some(entry)),
-        (ShardState::Protected, blocker, Class::Blocked)
-    );
-    assert_eq!(planned(None), (ShardState::Protected, None, Class::Silent));
+    let held = (ShardState::Protected, blocker, Class::Blocked);
+    assert_eq!(planned(behind), held);
+    let silent = (ShardState::Protected, None, Class::Silent);
+    assert_eq!(planned(ahead), silent);
 
     let (mut around, _, restart) = super::drop_record::restart_admitted(read);
     around.later(20);
-    around.entries.insert(read.shard, entry);
+    let mut graded = |sealed: &Sealed| {
+        let mut observation = around.observation();
+        let mut hosts = observation.hosts.iter_mut();
+        let own = hosts.find(|fact| fact.host == read.owner);
+        own.expect("the owner's host").report = Some(&sealed.report);
+        grade(&restart, &observation, &zone::bounds())
+    };
     assert_eq!(
-        grade(&restart, &around.observation(), &zone::bounds()),
+        graded(behind.last().unwrap()),
         Grade::Unhealthy(Reason::RestartRefused)
     );
-    around.unreported.push(read.shard);
-    assert_eq!(
-        grade(&restart, &around.observation(), &zone::bounds()),
-        Grade::Inconclusive
-    );
+    assert_eq!(graded(ahead.last().unwrap()), Grade::Inconclusive);
 }
 
 #[test]

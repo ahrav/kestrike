@@ -3465,6 +3465,17 @@ fn surveyed_waiting(
     keep: impl Fn(&mut VolumeEntry) -> bool,
     waits: impl Fn(u64, u32) -> bool,
 ) -> Survey {
+    publish_waiting(cell, keep, waits);
+    let directory = Ok(cell.fixture.directory());
+    (cell.zone).survey(directory, &mut cell.fixture.world, cell.now_us)
+}
+
+/// The publications that [`surveyed_waiting`] reads.
+fn publish_waiting(
+    cell: &mut Actuated,
+    keep: impl Fn(&mut VolumeEntry) -> bool,
+    waits: impl Fn(u64, u32) -> bool,
+) {
     let records: Vec<ShardRecord> = (1..=cell.fixture.shards)
         .map(|number| cell.shard(number))
         .collect();
@@ -3503,8 +3514,6 @@ fn surveyed_waiting(
         }
         cell.fixture.publish(number, &entries);
     }
-    let directory = Ok(cell.fixture.directory());
-    (cell.zone).survey(directory, &mut cell.fixture.world, cell.now_us)
 }
 
 /// APART at the loop's survey: the plan a survey returns holds no designation of a host in flight for a shard whose
@@ -5495,29 +5504,38 @@ fn seated(record: &ShardRecord) -> Actuated {
     cell
 }
 
-/// The last tick of a zone loop over a cell [`seated`] on `record`, whose owner's report holds `entry` as its one
-/// entry of the record's shard, or no entry of it for `None`: the fixture seals no serving entry in its place. Every
-/// other host reports what its records ask.
+/// The last tick of a zone loop over a cell [`seated`] on `record`, whose owner publishes each of `reports` in turn,
+/// one a tick: the bytes that the agent fixture of that host sealed. The directory gives the host that fixture's
+/// report key from its next version on, so the loop's own intake reads the bytes. Every other host reports what its
+/// records ask.
 pub(crate) fn ticked_behind(
     record: &ShardRecord,
-    entry: Option<VolumeEntry>,
+    reports: &[Vec<u8>],
 ) -> crate::failover::zone_loop::Tick {
+    use crate::failover::report::ReportKey;
+    use crate::failover::zone_loop::directory::{DerivedKey, Directory};
     let mut cell = seated(record);
     cell.run_until(40, Actuated::designated);
-    cell.fixture.owners_serve = false;
-    surveyed_keeping(&mut cell, |owned| {
-        if owned.shard != record.shard {
-            return true;
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    let mut keys = super::directory::report_keys(&listing);
+    for (host, key) in &mut keys {
+        if *host == record.owner && matches!(key, DerivedKey::Report(_)) {
+            let sealed_under = crate::host::agent::tests::host_key(*host);
+            *key = DerivedKey::Report(ReportKey::derive(&sealed_under));
         }
-        if let Some(entry) = entry {
-            *owned = entry;
-        }
-        entry.is_some()
-    });
-    cell.now_us += 10 * S;
+    }
+    let mut last = None;
+    for report in reports {
+        publish_waiting(&mut cell, |_| true, |_, _| true);
+        (cell.fixture.world.reports).insert(record.owner, report.clone());
+        cell.now_us += 10 * S;
+        let directory = Directory::new(listing.clone(), keys.clone()).unwrap();
+        let ticked = (cell.zone).tick(Ok(directory), &mut cell.fixture.world, cell.now_us);
+        last = Some(ticked);
+    }
     assert_eq!(cell.shard(record.shard.get()), *record);
-    let directory = Ok(cell.fixture.directory());
-    (cell.zone).tick(directory, &mut cell.fixture.world, cell.now_us)
+    last.expect("a report")
 }
 
 /// Rebuilds the gate of a loop over a cell [`seated`] on `record` with the transfer `id` of its shard unreleased,
