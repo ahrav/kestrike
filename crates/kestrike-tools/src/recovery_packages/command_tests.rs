@@ -1269,7 +1269,12 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         scratch.0.join("package.json"),
     );
     let empty = json::line(&Value::Object(campaign_of("CR-1", Vec::new())));
-    let zeros = vec!["0"; 1_000_000].join(",");
+    let runs = 1_000_000;
+    assert!(
+        runs * size_of::<Value>() > UNFIT_LIMIT,
+        "the parse of {runs} runs fits under UNFIT_LIMIT, {UNFIT_LIMIT} bytes"
+    );
+    let zeros = vec!["0"; runs].join(",");
     let text = empty.replace("\"runs\": []", &format!("\"runs\": [{zeros}]"));
     assert_ne!(text, empty, "the campaign lists its runs");
     create(&path, empty.as_bytes());

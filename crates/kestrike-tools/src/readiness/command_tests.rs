@@ -25,7 +25,7 @@ use crate::acceptance::{self, QUINT};
 use crate::environ::{get, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane;
-use crate::hit_gate::test_support::top;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, top};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -3363,14 +3363,14 @@ fn admits(limit: usize, longest: usize) {
 }
 
 /// The report holds the waived item's id five times and writes each U+007F of it as the six-byte
-/// escape `\u007f`, so 600,000 of them behind the id give a report longer than the limit from a
-/// record under [`RECORD_LIMIT`], where 600,000 `e` in the same place give a report that fits. The
-/// case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog, so [`admits`]
-/// panics where that catalog is not under the limit.
+/// escape `\u007f`, so a count of them whose five copies alone pass the limit gives a report longer
+/// than it from a record under [`RECORD_LIMIT`], where as many `e` in the same place give a report
+/// that fits. The case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog,
+/// so [`admits`] panics where that catalog is not under the limit.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     const WAIVED: &str = "rollback-refusal-retention";
-    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
+    let limit = UNFIT_LIMIT;
     admits(
         limit,
         usize::try_from(RECORD_LIMIT).expect("the limit fits"),
@@ -3379,7 +3379,8 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
     assert_eq!(record.matches(WAIVED).count(), 1, "one waived item's id");
-    let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(600_000)));
+    let count = UNFIT_LIMIT / (5 * r"\u007f".len()) + 1;
+    let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(count)));
     let at = |name: &str, id: &str| {
         let text = record.replace(WAIVED, id);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
@@ -3407,15 +3408,17 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     assert_eq!(verdict_of(&whole.1), "NOT READY");
 }
 
-/// The receipt names the acceptance inputs' path in each item that reads it and writes each `é`
-/// (U+00E9) as the six-byte escape `\u00e9`, so a path of 180,000 of them gives a receipt longer
-/// than the limit from an inputs file under it, where the same 360,000 bytes in ASCII give a
-/// receipt that fits. A refused `judge` leaves the output directory unchanged, and a file at
-/// `--output` keeps its bytes.
+/// The receipt names the acceptance inputs' path nineteen times: in each item that reads it, in the
+/// acceptance evidence and in each delegated class's verdict. It writes each `é` (U+00E9) as the
+/// six-byte escape `\u00e9`, so a path of as many as pass the limit in those copies gives a receipt
+/// longer than the limit from an inputs file under it, where the same count of bytes in ASCII gives
+/// a receipt that fits. That longer receipt, of 16,883,539 bytes, is the longest file that the case
+/// writes. A refused `judge` leaves the output directory unchanged, and a file at `--output` keeps
+/// its bytes.
 #[test]
 fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_replaced() {
-    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
-    let longest = 2 * limit;
+    let limit = UNFIT_LIMIT;
+    let longest = limit + (1 << 20);
     admits(limit, longest);
     let mut judging = judging(Rows::Agree);
     let case = Case::new();
@@ -3427,8 +3430,10 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
         path
     };
     let small = case.inputs(&head, false);
-    let plain = named("plain.json", &"e".repeat(360_000));
-    let wide = named("wide.json", &"\u{e9}".repeat(180_000));
+    let count = UNFIT_LIMIT / (19 * r"\u00e9".len()) + 1;
+    let (ascii, accented) = ("e".repeat(2 * count), "\u{e9}".repeat(count));
+    let plain = named("plain.json", &ascii);
+    let wide = named("wide.json", &accented);
     let mut judge = |limit: usize, inputs: &str, output: &str| {
         let output = case.path(output);
         let args = ["judge", "--inputs", inputs, "--output", &output];
@@ -3456,11 +3461,16 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
         "the limit changes no byte of a receipt that fits"
     );
     assert_eq!(narrow.0, done, "the path in ASCII");
-    let narrow_receipt = narrow.1.expect("the receipt is written");
+    let narrow_receipt = String::from_utf8(narrow.1.expect("the receipt is written"));
+    let narrow_receipt = narrow_receipt.expect("UTF-8");
     assert!(
         narrow_receipt.len() < limit,
         "{} bytes",
         narrow_receipt.len()
+    );
+    assert!(
+        narrow_receipt.contains(&ascii),
+        "the receipt holds the path"
     );
     assert_eq!(refused, (refusing.clone(), None));
     assert_eq!(
@@ -3477,17 +3487,22 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
     assert!(err.ends_with(&format!("{EXISTING}\n")), "{err}");
     assert_eq!(whole.0, done, "the limit lifted");
     let text = String::from_utf8(whole.1.expect("the receipt is written")).expect("UTF-8");
-    assert!(
-        text.len() > limit && text.len() <= longest,
-        "{} bytes",
-        text.len()
-    );
+    assert!(text.len() > limit, "{} bytes", text.len());
     let members = Value::Object(receipt(&text));
     let unfit = crate::heap::limited(limit, || {
         rendered(&members).map_err(|fault| fault.is_unfit())
     });
     assert_eq!(unfit, Err(true));
     assert_eq!(rendered(&members).expect("a layout"), text);
+    for entry in fs::read_dir(&case.scratch.0).expect("the directory lists") {
+        let at = entry.expect("the entry reads").path();
+        let length = fs::metadata(&at).expect("the entry's status reads").len();
+        assert!(
+            usize::try_from(length).is_ok_and(|length| length <= longest),
+            "{} holds {length} bytes, more than the {longest} that the case asks for",
+            at.display()
+        );
+    }
 }
 
 /// `rendered` names the first NaN or infinity in the order of the sorted layout, the float the
