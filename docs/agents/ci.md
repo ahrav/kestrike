@@ -1284,14 +1284,18 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
-Before starting a full gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Record the assigned
-worker, batch order, base commit, pull request heads, merged tree, gate
-profile and required commands. When the run ends, the assigned worker
-adds the path and SHA-256 digest of its completed record to the result
-for that reservation. Before publishing to `main`, read the worker's
-original record, check its digest against the result and match the run
-to the reservation. A missing record or a mismatch holds the batch.
+Before the gate starts, the driver assigns a worker and reserves the
+batch in the shared queue under [Landing](../DECISIONS.md#landing).
+The reservation names the worker, base commit, pull request heads in
+merge order, merged tree, gate profile and required commands.
+
+The worker's record names the worker, base commit, ordered heads,
+merged tree, gate profile and each command with the commit it checked
+and its exit status. The worker reports the path and SHA-256 digest of
+the completed record with the reservation. Before updating `main`, the
+driver reads the original record, checks its digest and compares the
+run with the reservation. A missing field, a mismatch or a required
+command that is absent or failed holds the batch.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
