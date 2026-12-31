@@ -4268,7 +4268,7 @@ const CHECK_SERVICES: u32 = 64;
 ///
 /// The port's check runs on a turn's first service and on every 64th behind it, so two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The case reads the checks from a port of its own: a start on the public start's path, whose scripted port has a mock port behind it and whose frame lends that port to the driver. Each turn services the port once, and the port's service reaches the mock port only where the port's cadence checks. Behind each turn, from the first, the case counts those checks, the mock port's calls that are no receive, no cleanup and no send, and holds the count behind each of 129 services: one from the first service on, two from the 65th and three at the last.
 ///
-/// The case rejects a port that checks its device at each service, or at none behind its first: the count the case stepped by its own cadence held whatever the port did.
+/// The case rejects a port that checks its device at each service, and one that checks it at none behind its first.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
