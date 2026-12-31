@@ -5185,8 +5185,17 @@ mod formats {
     const BUILD_B: &str =
         "executable-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// The usage a refused command line of `formats` gets, written out.
-    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...";
+    /// What the program answers a command line of `formats` that it refuses, written out: the forms, what
+    /// `listed` and `compare` print and what each exit status says. A usage of the first line alone leaves
+    /// the verdict words, the set a verdict is given for and the statuses to the program's source.
+    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...
+  each file holds sets as format-set prints them, none, one or several
+  listed prints each entry of its file
+  compare prints one verdict for each set of the printed file, behind that set's digest line: equal where every listed entry of the set's digest holds the set's rows, absent where the listed file holds no entry of that digest, and otherwise differs with the first family that differs and the side that holds it; a listed entry whose digest no printed set states gets no line
+  compare says nothing of whether two builds' sets are compatible, which format-compare answers
+  exit 0: listed printed its file, or compare printed equal for each set of a printed file that holds one or more
+  exit 1: compare printed another verdict, or its printed file holds no set
+  exit 2: an argument, a file that cannot be read as text or that its reader refuses, or a report that cannot be written";
 
     /// The 26 rows of a whole set, written out: a fixture, which no case takes from the build under test.
     const ROWS: &str = "\
