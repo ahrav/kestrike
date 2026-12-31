@@ -1611,18 +1611,22 @@ impl Former {
 /// below `S2`: the takeover's write lies above `S1` and at or below `S2`, and at `S` the record still
 /// named the former host. `S` and `S1` are versions of reads on two hosts, both between the end's write
 /// and the takeover's, and the store orders neither read against the other: the rule holds no order
-/// between them. `None` where a line or a word is absent or is no number, `ended=none` among them.
+/// between them. Each file holds one line of its tag, `nominate volume=` or `shard version=`, among
+/// its lines, and each number stands above 0. `None` where a file holds no such line or two, or a word
+/// is absent or is no such number, `ended=none` among them.
 fn store_ordered(nominated: &[u8], shard: &[u8], [was, is]: [&(String, u64); 2]) -> Option<()> {
     fn words<'f>(file: &'f [u8], tag: &str) -> Option<impl Fn(&str) -> Option<&'f str>> {
-        let mut lines = std::str::from_utf8(file).ok()?.lines();
-        let line = lines.find_map(|line| {
+        let lines = std::str::from_utf8(file).ok()?.lines();
+        let mut tagged = lines.filter_map(|line| {
             let line = line.strip_prefix("observe: ").unwrap_or(line);
             line.starts_with(tag).then_some(line)
-        })?;
+        });
+        let line = tagged.next().filter(|_| tagged.next().is_none())?;
         Some(move |key: &str| line.split(' ').find_map(|word| word.strip_prefix(key)))
     }
-    let (nominated, shard) = (words(nominated, "nominate ")?, words(shard, "shard ")?);
-    let number = |word: Option<&str>| word?.parse::<u64>().ok();
+    let nominated = words(nominated, "nominate volume=")?;
+    let shard = words(shard, "shard version=")?;
+    let number = |word: Option<&str>| word?.parse::<u64>().ok().filter(|&n| n > 0);
     let named = number(nominated("witness=")?.split('.').nth(1))?;
     let (ended, owned) = (number(nominated("ended="))?, number(nominated("owned="))?);
     let (owner, host) = (number(shard("owner="))?, number(shard("host="))?);
@@ -4016,6 +4020,29 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
         ..other(child, " active=vol-0a")
     };
     assert_eq!(unopened.ran_fact(), Some("store-order"));
+    // One report line a file, by its own tag, with each number above 0: the case's whole transcript
+    // passes, and a second report line behind one that holds, and a 0, each fail.
+    let texts = |nominated: String, shard: String| Former {
+        ran: Some([nominated, shard].map(|text| Some(text.into_bytes()))),
+        ..ran(record_of(&stood), None, None)
+    };
+    let (good, held) = (
+        format!("{child} {line}\n"),
+        format!("shard {read} active=vol-0a\n"),
+    );
+    let whole = format!("nominate called: second=7\nobserve: {good}");
+    let refused = [
+        (format!("{good}{}", good.replace("=5", "=8")), held.clone()),
+        (good.clone(), format!("{held}{held}")),
+        (good.replace("ended=5", "ended=0"), held.clone()),
+        (good.clone(), held.replace("version=5", "version=0")),
+    ];
+    let refused = refused.map(|(nominated, shard)| found(&texts(nominated, shard)).1);
+    let fails = ["check:store-order"; 4].map(str::to_owned);
+    assert_eq!(
+        (found(&texts(whole, held)), refused),
+        (passes.clone(), fails)
+    );
     assert_eq!(found(&former()), passes);
 }
 
