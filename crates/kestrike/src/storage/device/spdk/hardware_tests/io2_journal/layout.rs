@@ -125,6 +125,28 @@ impl Planned {
         delta_blocks(&self.layout)
     }
 
+    /// The payload units that the tenure's volume offers to objects, above its reserve, and the units an object of each class of the shape takes, in the shape's order: the cell's count of a workload's room, over this plan's payload.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Planned::configs`], or `classes: a record past the object limit` for a class whose record the storage's geometry does not hold.
+    pub(crate) fn room(&self) -> Result<(u64, Vec<u64>), String> {
+        let (config, _) = self.configs()?;
+        let payload = config.geometry().payload_units();
+        let offered = payload.saturating_sub(config.volume().reserve_units);
+        let record = config.record();
+        let charge = |class: &super::super::cell::ops::Class| {
+            let geometry =
+                crate::storage::layout::ObjectGeometry::new(class.staged() as u64, &record);
+            geometry.map(|geometry| geometry.total_units())
+        };
+        let charges = (self.shape.classes.iter().map(charge)).collect::<Option<Vec<_>>>();
+        Ok((
+            offered,
+            charges.ok_or("classes: a record past the object limit")?,
+        ))
+    }
+
     /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload by [`arena`]. The volume's fixture is chosen ahead of any read of the thread's affinity, as the cell's plan chooses it: a shape that states its CPU pair takes [`volume_on`] over the pair's recovery CPUs, and its plan reads the thread's affinity nowhere; a shape with no pair takes the storage's test volume, which reads the thread's affinity for its recovery CPUs and panics where that read fails.
     ///
     /// # Errors

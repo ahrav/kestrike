@@ -4,6 +4,8 @@ use std::path::Path;
 use std::sync::MutexGuard;
 
 use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Shape;
+use super::super::cell::phases::Plan;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits, WriteRefused};
@@ -101,4 +103,28 @@ pub(super) fn suffix_opened(
 /// Has `volume` count every durable block of the log as certified: the tenure's store takes no step behind the opening.
 pub(super) fn certified<D: Disk>(volume: &mut RigVolume<'_, '_, D>) {
     volume.certify_to(u64::MAX);
+}
+
+/// A plan of the cell's phases, for a run of the module's cases: `population` objects at `rate` gets a second, the seconds of the steady phase, of the saturation, of the restart's span and at most of the refill, and the bounds of the clock and of the samples text. This tree's plan can state a count of fills in flight and a full volume, and states neither here.
+pub(super) fn plan(
+    shape: Shape,
+    run: &str,
+    (population, rate): (u64, u64),
+    [steady_s, saturation_s, restart_span_s, refill_cap_s]: [u64; 4],
+    (limit_us, samples_limit): (u64, u64),
+) -> Plan {
+    Plan {
+        shape,
+        run: run.to_owned(),
+        population,
+        rate,
+        steady_s,
+        saturation_s,
+        restart_span_s,
+        refill_cap_s,
+        limit_us,
+        samples_limit,
+        fills: None,
+        full: false,
+    }
 }

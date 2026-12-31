@@ -1629,6 +1629,7 @@ fn the_two_forms_of_the_tenure_s_calls_hold_the_same_functions_and_type_names() 
         "membership",
         "suffix_opened",
         "certified",
+        "plan",
         "AdmittedDevice<'d>",
         "HeldDevice",
     ];
