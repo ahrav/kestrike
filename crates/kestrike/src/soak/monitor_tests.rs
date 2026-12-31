@@ -1365,6 +1365,42 @@ impl Drop for Uncapped {
     }
 }
 
+thread_local! {
+    /// `WATCHED` pairs a device with its accepted-read threshold.
+    static WATCHED: std::cell::RefCell<Option<(SimControl, usize)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn accepted_the_watched_reads() -> bool {
+    use crate::storage::Operation;
+    WATCHED.with_borrow(|watched| {
+        (watched.as_ref())
+            .is_some_and(|(control, reads)| control.accepted(Operation::Read) >= *reads)
+    })
+}
+
+/// `captured_reads` preserves device acceptance order.
+fn captured_reads(control: &SimControl) -> Vec<(CommandToken, crate::storage::DeviceRange)> {
+    use crate::storage::Operation;
+    use crate::storage::device::sim::Captured;
+    let capture = control.capture();
+    assert!(
+        !capture.overflow,
+        "premise: the capture holds every command"
+    );
+    (capture.events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some((token, device)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A grant the soak held back through a deadline's collection is given behind the judgment only where the ledger
 /// still holds the read and the read did not end Stalled. Two reads of two commands each have their first
 /// command's completion posted, the first read due and the second not; a third read of one command is posted
@@ -1372,9 +1408,15 @@ impl Drop for Uncapped {
 /// grants are held. Behind the judgment the second read's next command is submitted and the Stalled read's is
 /// not: the device accepted four read commands, three first commands and one second. A soak that gives every
 /// grant it held submits a command for a read it just ended Stalled, a fifth.
+/// The test distinguishes the reads by the end offsets of their first commands.
+/// The test expects the fourth command's start offset to match the later read's first end offset.
+/// That offset rejects a soak that gives the held grant to the Stalled read alone.
+/// The test expects the trace to mark the reading behind the poll as the first with four read commands accepted.
+/// That mark rejects a soak whose take grants the later read at the chunk.
 #[test]
 fn a_grant_held_through_a_deadline_s_collection_goes_to_the_read_that_is_not_due_and_not_to_the_stalled_one()
  {
+    use super::stepped::{Stepped, Trace};
     use crate::storage::Operation;
     let _uncapped = Uncapped;
     let storage = heap_storage_on(512 << 10, 64 << 10);
@@ -1385,8 +1427,10 @@ fn a_grant_held_through_a_deadline_s_collection_goes_to_the_read_that_is_not_due
         crate::storage::volume_fixture::TICK.validate_bytes,
     );
     publish_sized(&mut soak, 0, 20_000..=21_000);
+    publish_sized(&mut soak, 2, 20_000..=21_000);
     publish_sized(&mut soak, 1, 1..=100);
     let before = control.accepted(Operation::Read);
+    control.clear_capture();
     let ahead = held_first(&mut soak, &control, 1);
     let due = held_first(&mut soak, &control, 0);
     let first = &soak.reads[1];
@@ -1401,20 +1445,36 @@ fn a_grant_held_through_a_deadline_s_collection_goes_to_the_read_that_is_not_due
     );
     // The second read of two commands is admitted well behind the first, so its deadline stands behind every
     // reading of the collection at the first read's deadline.
-    soak.clock = Some(super::stepped::Stepped::by(soak.now() + 10_000, 1));
-    let later = held_first(&mut soak, &control, 0);
+    soak.clock = Some(Stepped::by(soak.now() + 10_000, 1));
+    let later = held_first(&mut soak, &control, 2);
     assert!(
         soak.reads[2].deadline >= deadline + 10_000,
         "premise: the second read of two commands is due well behind the first"
+    );
+    let firsts = captured_reads(&control);
+    assert_eq!(
+        firsts.iter().map(|(token, _)| *token).collect::<Vec<_>>(),
+        [ahead, due, later],
+        "premise: the capture holds the three first commands in the order of their reads"
+    );
+    let (read_on_due, read_on_later) = (firsts[1].1.end(), firsts[2].1.end());
+    assert_ne!(
+        read_on_due, read_on_later,
+        "premise: the two reads of two commands read different ranges of the device"
     );
     for token in [ahead, later, due] {
         control.release(token);
         control.post(token);
     }
-    soak.clock = Some(super::stepped::Stepped::by(deadline, 1));
+    let trace = Trace::of(accepted_the_watched_reads);
+    WATCHED.set(Some((control.clone(), before + 4)));
+    soak.clock = Some(Stepped::by(deadline, 1).traced(&trace));
     crate::storage::gate_fixture::PICK_CAP.set(Some(1));
     soak.poll();
     crate::storage::gate_fixture::PICK_CAP.set(None);
+    let judged = trace.last();
+    let behind = soak.now();
+    WATCHED.set(None);
     assert_eq!(
         (
             soak.reads.len(),
@@ -1424,6 +1484,21 @@ fn a_grant_held_through_a_deadline_s_collection_goes_to_the_read_that_is_not_due
         ),
         (2, 1, Some(stalled), 4),
         "(the reads the ledger holds, the reads marked Stalled, the failure, the read commands the device accepted)"
+    );
+    let seconds: Vec<u64> = (captured_reads(&control)[3..].iter())
+        .map(|(_, range)| range.start())
+        .collect();
+    assert_eq!(
+        seconds,
+        [read_on_later],
+        "the one command behind the three first reads on where the first command of the read that is not due \
+         ended; the due read's first ended at {read_on_due}"
+    );
+    assert_eq!(
+        (behind, trace.marked()),
+        (judged + 1, Some(behind)),
+        "(the reading behind the poll, the first reading at which the device had accepted four read commands); \
+         the collection judged at {judged}"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, Some(stalled));
