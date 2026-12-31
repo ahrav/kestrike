@@ -413,21 +413,55 @@ row to [Rules held twice](#rules-held-twice).
    table to eight workers and the available processor count. It returns results in table
    order. Keep rows that depend on earlier results in sequence.
 
-On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
-things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
-executable:
+On Linux, each process of `tools`, a case that is started again included, arranges three things
+before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the executable:
 
-- `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends glibc's raising
-  of the mmap and trim thresholds at the free of a large mapped block, so an arena goes on returning
-  to the kernel a free top of that size or more.
-- A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
-  makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
+- The process starts a watcher, the process that the library's executable starts too
+  (`crates/kestrike-tools/src/restart/watched.rs`): it leads a session of its own, is no child of
+  the test process and holds a process descriptor of it. A start through `bounded`
+  (`crates/kestrike-tools/tests/restart/bounded.rs`) hands the watcher a process descriptor of its
+  child, and once the test process has ended, by any exit, the watcher sends SIGKILL to each child
+  it still holds and, on Linux 6.9 or later, to the process group the child leads. The watcher
+  runs under the name `ks-watcher` and ends behind its test process. A case's process that marked
+  itself a subreaper adopts the watcher of each test executable it starts again, and reaps the
+  ended ones by that name at one start through `bounded` in 64, so they do not stand as zombies
+  until the run's end.
+- On glibc, `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends
+  glibc's raising of the mmap and trim thresholds at the free of a large mapped block, so an arena
+  goes on returning to the kernel a free top of that size or more.
+- On glibc, a `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks
+  the process makes through the C library's `fork`. A start through `posix_spawn` runs no fork
+  handler, and neither does the start of the watcher, which stands ahead of the handler.
 
 The cases run as threads of one process and glibc keeps what a thread frees in that thread's arena.
-A fork copies the page tables of the process's resident memory, so a start behind a `pre_exec` hook
-costs time in proportion to what the process holds resident. The case
-`a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
-process of its own, since its readings count the whole process's allocator and resident memory.
+The standard library forks the test process for a `Command` that carries a `pre_exec` hook, that
+sets a user or group id, or that names its program with no slash and changes `PATH`, which
+`env("PATH", ..)` and `env_clear()` both do. A fork copies the page tables of the process's
+resident memory, so such a start costs time in proportion to what the process holds resident, and
+the C library lets one thread of a process fork at a time, so the start also waits for the forks
+of every other test thread. A case that bounds the start of a child by the wall clock therefore
+starts the child off that path:
+
+- `bounded` registers no hook. It stops its child at the limit, at a failure and where its thread
+  unwinds, and the watcher stops the child once the test process has ended. A test process that
+  ends between the start's return and the handoff to the watcher leaves the child running: the
+  starting thread opens the child's descriptor and sends one record in between. Where no watcher
+  answered at the start of a process, each `bounded` start of that process stops its child and
+  fails its case. A command that carries a hook of its case, or that names its program with no
+  slash beside an environment of its own, still starts through a fork.
+- The fixture of the pre-push cases (`Fixture::command` of
+  `crates/kestrike-tools/tests/pre_push_checks/push.rs`) names a program by the path of the first
+  file its own `PATH` holds for the name, with the name as the child's first word, and registers
+  its umask hook only where its umask is another than the calling thread's.
+
+The case
+`a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings of
+the allocator in a process of its own, since its readings count the whole process's allocator and
+resident memory. The cases `a_bounded_start_forks_this_process_as_a_start_with_no_hook_does` and
+`a_command_of_the_fixture_forks_this_process_only_for_a_umask_of_its_own` hold the two starts to
+the executable's count of forks, each in a process of its own,
+`a_child_gets_sigkill_when_its_starter_ends` holds the watcher's stop, and
+`a_subreaper_reaps_the_ended_watchers_it_adopted_and_no_other_child` holds the reaping.
 On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries no hook: its
 working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
 at `/proc`. The standard library then starts the writer through `posix_spawn` where the C library
@@ -468,6 +502,12 @@ of the executable, whether or not the case uses `Start`:
   exit of its forking thread is then the only cleanup, and a child whose request the kernel
   cleared is not ended.
 
+A child of `bounded`, whose file this executable includes too, is handed to the watcher by its
+starter, as in `tools`: the start registers no hook, so the child goes through no fork handler
+where the standard library starts it through `posix_spawn`, and it requests no SIGKILL at the exit
+of its starting thread. Where no watcher answered at the start of the process, each `bounded`
+start of that process stops its child and fails its case.
+
 Ahead of a start through `Start::of` (`crates/kestrike-tools/src/restart/mod.rs`), the process the
 handlers were registered in also asks the allocator to return free memory to the system
 (`malloc_trim`), once it has entered `fork` through the C library, at most one claim in two seconds
@@ -483,7 +523,7 @@ process's resident size, its mapped size or the allocator's free bytes reads it 
 again, which trims nothing until two seconds have passed since its first `Start::of` behind a `fork`
 of its own through the C library.
 
-A child that the standard library starts through `posix_spawn`, a
+A child that the standard library starts through `posix_spawn` and that `bounded` did not start, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
 are outside the arrangement. The stand-in writer of `crates/kestrike-tools/tests/stand_in/`, which
 this executable builds too, is such a child on Linux where the standard library starts it through
