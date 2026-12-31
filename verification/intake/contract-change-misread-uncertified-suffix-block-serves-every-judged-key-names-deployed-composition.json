@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-misread-uncertified-suffix-block-serves-every-judged-key-names-deployed-composition",
-  "kind": "contract-change",
-  "changed": "The invariant of the record misread-uncertified-suffix-block-serves-every-judged-key reads otherwise in one clause: \"the deployment assumption, which the repository states as HOST-GATE of the host module:\" reads \"the deployment assumption (DEPLOYED-COMPOSITION of docs/storage-assumptions.md), that a deployed composition equals the composition its evidence ran, which this record does not establish, with HOST-GATE of the host module as one stating place:\".",
-  "property_action": {
-    "action": "none",
-    "reason": "The deployment assumption is named by its row in docs/storage-assumptions.md and stated as external; what the source says of a gate's constructors stays as it was. No test, control, judgment or test outcome changes."
-  }
-}
