@@ -2373,15 +2373,19 @@ Take the zone out in this order:
    `{origin_baseline}`, with its window, and the zone's shard records as `{zone_baseline}`, as the entry conditions
    of [RB-zone-return](RB-zone-return.md) state them: the way back compares both. Then set the zone's hold by
    [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag), and drain the hosts in the directory by
-   one edit ([editing the directory file](README.md#editing-the-directory-file)).
+   one edit ([editing the directory file](README.md#editing-the-directory-file)). Under that edit's lock write down
+   the number and the instance of each host of the zone that `{directory_file}` lists `active`: the edit drains those
+   alone, and the way back returns those alone. A host that the file lists `draining` already was drained by another
+   act, such as a host replacement, and stays that act's.
 3. Tell the holders of the zone's alarms ahead of the stop. `need-fresh` fires at the third status behind a
    retirement. `status-late` fires 20 s and `status-absent` 60 s behind the last status. Both stand until the next
    accepted status, and so does each row that stood at the last one, the page `volume-lost` among them.
 4. Stop and disable the unit by the Action of
    [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), for this
    zone's unit, with that step's pass over the hosts that its hold file names and its read of `Table.TableId`,
-   which the way back needs. Record in that step's Evidence that the run takes the zone out, the reason and the
-   person who ends it: the hold line names the run alone, and whoever takes the two tickets escalates by it.
+   which the way back needs. Record in that step's Evidence that the run takes the zone out, the hosts that item 2
+   wrote down, the reason and the person who ends it: the hold line names the run alone, and whoever takes the two
+   tickets escalates by it.
 5. Keep `{state_dir}` as it stands and run no `init`. While the unit is stopped, `sealed` reads the last tick
    and exits 0, and prints nothing of its age. `verdict` reads the zone's volumes from the provider when it runs: it
    exits 0 with the volumes as they stand then, and 5 where the listing fails. No row fires for a volume that goes
@@ -2410,11 +2414,15 @@ Bring the zone back in this order:
 
    Otherwise, also where step 3 gives no start to a unit that stays stopped, leave the hosts `draining`, change
    neither the unit nor its boot setting, and escalate to `{escalation_owner}` with the reads and with the zone's hold
-   as the running unit's document reads it: set, clear, or not known where no such document reads. A clear hold keeps
-   no new restart, attach or replacement of the zone back: where the target proof holds beside `holds.operator` false,
-   set the hold again by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag) and escalate then.
-3. Set the hosts from `draining` to `active` by one edit. The unit can end behind the reads of item 2, so item 4 waits
-   for that edit's first end: a document of the running unit reads `admitted` with its version
+   as the running unit's document reads it: set, clear, or not known. It is not known where no fresh document of the
+   running unit reads and where its `directory_version` is null, whatever `holds.operator` shows there. A clear hold
+   keeps no new restart, attach or replacement of the zone back: where the target proof holds beside `holds.operator`
+   false, set the hold again by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag) and escalate then.
+3. Set the hosts that item 2 of the way out wrote down from `draining` to `active` by one edit, and no other host.
+   Leave one `draining` where the directory lists it with another instance or where an open host replacement names it;
+   one that is `retired` returns by no edit. Without that list set none `active`, and escalate to `{escalation_owner}`
+   with the hosts that read `draining`. The unit can end behind the reads of item 2, so item 4 waits for that edit's
+   first end: a document of the running unit reads `admitted` with its version
    ([the end of an edit](README.md#the-end-of-an-edit)). Behind every other end, a repaired edit among them, the zone's
    hold stays set: escalate to `{escalation_owner}` with the reads.
 4. Where hosts of the zone stopped, return them and clear the zone's hold by [RB-zone-return](RB-zone-return.md),
