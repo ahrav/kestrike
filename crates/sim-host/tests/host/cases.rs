@@ -622,6 +622,10 @@ pub const CASES: &[(&str, fn())] = &[
         the_harness_waits_for_a_child_it_started,
     ),
     (
+        "a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake",
+        a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake,
+    ),
+    (
         "two_runs_alive_at_once_each_keep_the_directory_of_their_case",
         two_runs_alive_at_once_each_keep_the_directory_of_their_case,
     ),
@@ -1023,15 +1027,14 @@ impl Case {
             .create(&dir)
             .expect("a case directory that no other case of the run named");
         sim_host::file::private_dir(&dir).expect("the case directory");
-        fs::create_dir_all(dir.join("bin")).expect("the case directory");
         fs::create_dir_all(dir.join("bucket")).expect("the bucket");
         fs::create_dir_all(dir.join("tmp")).expect("the temporary directory");
-        for name in ["aws", "git", "cargo"] {
-            std::os::unix::fs::symlink(
-                std::env::current_exe().expect("this executable"),
-                dir.join("bin").join(name),
-            )
-            .expect("a fake's link");
+        for link in ["bin/aws", "bin/git", "bin/cargo", fake::CAMPAIGN] {
+            let link = dir.join(link);
+            fs::create_dir_all(link.parent().expect("the link's directory"))
+                .expect("the case directory");
+            std::os::unix::fs::symlink(std::env::current_exe().expect("this executable"), link)
+                .expect("a fake's link");
         }
         let cgroup = dir.join("cgroup");
         make_cgroup(&cgroup);
@@ -1097,7 +1100,7 @@ impl Case {
         let build = sim_host::file::sha256(content.as_bytes());
         let tar = self.archive_tar(content, "worker");
         self.put(&format!("builds/{build}/archive.tar"), &tar);
-        self.put(&format!("builds/{build}/campaign"), executable());
+        self.put(&format!("builds/{build}/campaign"), fake::launcher());
         build
     }
 
@@ -1110,8 +1113,7 @@ impl Case {
             .expect("the build record");
         fs::write(archive.join("worker"), "worker").expect("the worker");
         let program = sim_host::build::campaign(&state, &build);
-        fs::write(&program, executable()).expect("the binary");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("its mode");
+        fake::write_launcher(&program);
         sim_host::file::replace(
             &sim_host::build::record(&state, &build),
             commit(&build).to_string().as_bytes(),
@@ -1338,16 +1340,9 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).expect("the record reads")).expect("the record parses")
 }
 
-fn executable() -> &'static [u8] {
-    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    BYTES.get_or_init(|| {
-        fs::read(std::env::current_exe().expect("this executable")).expect("it reads")
-    })
-}
-
 fn commit(build: &str) -> Value {
     json!({"format": 1, "commit": &build[..40], "build": build,
-           "campaign": sim_host::file::sha256(executable())})
+           "campaign": sim_host::file::sha256(fake::launcher())})
 }
 
 fn make_cgroup(dir: &Path) {
@@ -2486,7 +2481,7 @@ fn a_missing_or_other_archive_blocks_the_stint() {
         &format!("builds/{build}/archive.tar"),
         &case.archive_tar("other", "worker"),
     );
-    case.put(&format!("builds/{build}/campaign"), executable());
+    case.put(&format!("builds/{build}/campaign"), fake::launcher());
     case.wait_for("the other archive", |case| {
         fetch_error(case, &format!("is not build {build}"))
     });
@@ -3811,14 +3806,14 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
         .expect("the commit record");
     let record: Value = serde_json::from_slice(&first).expect("a record");
     assert_eq!(record["build"], build);
-    assert_eq!(record["campaign"], sim_host::file::sha256(executable()));
+    assert_eq!(record["campaign"], sim_host::file::sha256(fake::launcher()));
     assert!(
         case.object(&format!("builds/{build}/archive.tar"))
             .is_some()
     );
     assert_eq!(
         case.object(&format!("builds/{build}/campaign")).as_deref(),
-        Some(executable())
+        Some(fake::launcher())
     );
     assert_eq!(calls(&case, "cargo").len(), 1, "the head is built once");
     assert_eq!(puts(&case, &format!("commits/{head}.json")), 1);
@@ -3989,11 +3984,7 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
     case.script("cargo.codes", "1 0");
     let release = case.dir.join("checkout/target/release");
     fs::create_dir_all(&release).expect("an earlier build");
-    std::os::unix::fs::symlink(
-        std::env::current_exe().expect("this executable"),
-        release.join("campaign"),
-    )
-    .expect("an earlier campaign binary");
+    fake::write_launcher(&release.join("campaign"));
     let skips_of = |case: &Case, head: &str| {
         publisher_records(case)
             .iter()
@@ -4126,11 +4117,7 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
     ];
     let release = case.dir.join("checkout/target/release");
     fs::create_dir_all(&release).expect("an earlier build");
-    std::os::unix::fs::symlink(
-        std::env::current_exe().expect("this executable"),
-        release.join("campaign"),
-    )
-    .expect("an earlier campaign binary");
+    fake::write_launcher(&release.join("campaign"));
     fs::write(case.dir.join("cargo.empty"), "").expect("a build that writes no binary");
     fs::write(case.dir.join("git.head"), &heads[0]).expect("the head");
     let publisher = publish(&case);
@@ -4718,7 +4705,7 @@ fn each_refused_download_leaves_no_final_directory() {
         (
             "binary",
             |case, build| {
-                let mut other = executable().to_vec();
+                let mut other = fake::launcher().to_vec();
                 other.push(b'x');
                 case.put(&format!("builds/{build}/campaign"), &other);
             },
@@ -4806,7 +4793,7 @@ fn a_failed_download_keeps_the_host_on_its_build() {
         sim_host::file::sha256(
             &fs::read(sim_host::build::campaign(&case.state(), &first)).expect("the binary")
         ),
-        sim_host::file::sha256(executable())
+        sim_host::file::sha256(fake::launcher())
     );
 }
 
@@ -4819,7 +4806,7 @@ fn named_again_beside_a_confirm(case: &Case, confirm_ms: u64) -> (Running, Strin
     case.wait_for("the confirm", |case| {
         !case.events("confirm", "start").is_empty()
     });
-    let mut binary = executable().to_vec();
+    let mut binary = fake::launcher().to_vec();
     binary.push(b'\n');
     case.put(
         &format!("builds/{build}/archive.tar"),
@@ -4912,7 +4899,7 @@ fn a_stop_ends_the_wait_of_a_fetch_and_leaves_the_tree_in_place() {
     );
     assert_eq!(
         fs::read(sim_host::build::campaign(&case.state(), &build)).expect("the binary"),
-        executable(),
+        fake::launcher(),
         "the tree changed under the confirm that ran from it"
     );
     assert_eq!(
@@ -7707,6 +7694,46 @@ fn the_harness_waits_for_a_child_it_started() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "{status}");
+}
+
+/// A build's `campaign` is [`fake::launcher`]'s program, which is shorter
+/// than one block of 4,096 bytes, so each store, fetch and install of it
+/// writes one block where this executable's megabytes would go. Started
+/// at a build's path it becomes the fake `campaign`: the fake runs in the
+/// process that was started, with the words that start gave, and names
+/// that path as its program. The case's `bin`, which the host has on
+/// `PATH`, holds no `campaign`, so only a start of a build's own file
+/// reaches the fake.
+fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
+    let case = Case::new("launcher");
+    assert!(fake::launcher().len() < 4096, "{}", fake::launcher().len());
+    assert!(
+        fs::symlink_metadata(case.dir.join("bin/campaign")).is_err(),
+        "a `campaign` stands on the host's `PATH`"
+    );
+    let program = case.dir.join("a build/campaign");
+    fs::create_dir(program.parent().expect("the build's directory")).expect("the build");
+    fake::write_launcher(&program);
+    let words = ["sweep", "two words", "$HOME *"];
+    let mut started = Command::new(&program)
+        .args(words)
+        .env(fake::CASE, &case.dir)
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the launcher starts");
+    let pid = started.id();
+    let status = started.wait().expect("the launcher's status");
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "the fake's status of a sweep with no root"
+    );
+    let starts = case.events("sweep", "start");
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(
+        (&starts[0]["pid"], &starts[0]["args"], &starts[0]["program"]),
+        (&json!(pid), &json!(words), &json!(program))
+    );
 }
 
 /// Set for the second run that

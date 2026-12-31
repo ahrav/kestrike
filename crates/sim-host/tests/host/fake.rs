@@ -1,6 +1,8 @@
-//! The fake `campaign`, `aws`, `git` and `cargo` the host cases put on
-//! `PATH`. Each reads its case's control files, logs each call as a JSON
-//! line, and keeps the bucket as a directory tree.
+//! The fake `campaign`, `aws`, `git` and `cargo` of the host cases. Each
+//! reads its case's control files, logs each call as a JSON line, and
+//! keeps the bucket as a directory tree. A case puts `aws`, `git` and
+//! `cargo` on `PATH`; a build's `campaign` is [`launcher`]'s program,
+//! which starts the fake `campaign` at the case's [`CAMPAIGN`].
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -13,6 +15,42 @@ use serde_json::{Value, json};
 
 pub const CASE: &str = "SIM_HOST_FAKE";
 pub const NAMES: [&str; 4] = ["campaign", "aws", "git", "cargo"];
+
+/// Where, under a case's directory, the link stands that [`launcher`]'s
+/// program starts: this executable under the fake `campaign`'s name. It
+/// stands outside the case's `bin`, the directory a case puts on `PATH`,
+/// so a start of `campaign` by its bare name finds no fake.
+pub const CAMPAIGN: &str = "fake/campaign";
+
+/// Names, to the fake that [`launcher`]'s program started, the path that
+/// program was started under: the `campaign` of one build's tree.
+const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
+
+/// The bytes of the program a case stores, installs and builds as
+/// `campaign`: a script that replaces its shell by the link [`CAMPAIGN`]
+/// of the case [`CASE`] names, with the words it was given and its own
+/// path in [`LAUNCHED`]. The fake so runs in the process the host
+/// started, and each store, fetch, digest and install of a build's
+/// `campaign` carries these few bytes where this executable's would
+/// write megabytes to the volume for each build of each case.
+pub fn launcher() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BYTES
+        .get_or_init(|| {
+            format!(
+                "#!/bin/sh\n{LAUNCHED}=$0\nexport {LAUNCHED}\nexec \"${CASE}/{CAMPAIGN}\" \"$@\"\n"
+            )
+        })
+        .as_bytes()
+}
+
+/// Writes [`launcher`]'s program at `program` as a file its owner can
+/// start, as a build leaves its `campaign`.
+pub fn write_launcher(program: &Path) {
+    fs::write(program, launcher()).expect("the launcher is written");
+    fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("the launcher's mode");
+}
 
 pub const BACKLOG: &str = "backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog";
 
@@ -156,7 +194,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
         case,
         &json!({"event": "start", "command": command, "index": index, "t": now_ms(),
                 "boot_ms": boot_ms(),
-                "args": args, "program": std::env::args().next(),
+                "args": args, "program": std::env::var(LAUNCHED).ok(),
                 "pid": std::process::id(), "parent": std::os::unix::process::parent_id()}),
     );
     let root = flag(args, "--root").map(PathBuf::from);
@@ -999,7 +1037,6 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
     fs::create_dir_all(&release).expect("the target directory");
     let program = release.join("campaign");
     let _ = fs::remove_file(&program);
-    std::os::unix::fs::symlink(std::env::current_exe().expect("this executable"), &program)
-        .expect("the built campaign");
+    write_launcher(&program);
     0
 }
