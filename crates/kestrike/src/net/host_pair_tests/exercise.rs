@@ -8789,7 +8789,7 @@ fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer
     // second read that fails, and one that no longer shows the child that served, each fail it. The
     // double counts its reads, since such a look takes no pause.
     let reads = std::cell::Cell::new(0);
-    let parks = next[ended.len()..].as_bytes().to_vec();
+    let parks = next.as_bytes()[ended.len()..].to_vec();
     for (second, named) in [(None, "does not read"), (Some(parks), "does not show")] {
         reads.set(0);
         let record = || {
