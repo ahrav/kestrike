@@ -1098,7 +1098,8 @@
     `systemctl is-enabled --full kestrike-reconciler`. Accept `disabled` as is; for `enabled` require just the
     shipped wants link and no `Also=` in `systemctl cat kestrike-reconciler`; then require
     `sudo systemctl disable kestrike-reconciler` to exit 0 naming just that link `Removed`. For either word
-    require that `sync -f /etc/systemd/system/multi-user.target.wants` exits 0, that `is-enabled` prints
+    require that `sync -f /etc/systemd/system` exits 0 and, where the directory `multi-user.target.wants` still
+    stands in it, that `sync -f` of that directory exits 0 too, that `is-enabled` prints
     `disabled` (nonzero), that
     [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) show no other
     unit that starts it, and that the unit read and the `Started` line are the recorded ones still. Where all of
