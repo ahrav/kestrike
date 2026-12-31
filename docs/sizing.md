@@ -685,15 +685,17 @@ that gives its grant back can each free some. At the bound of the tenure
 itself a PUT ends failed at once, and the next tenure takes a new one. A
 roll starts only while no pass runs (`Duties::roll_starts` in
 `crates/kestrike/src/host/duties_roll.rs`). So where the region itself is
-full, the fills past it wait for the log's floor to move: a suffix step
-takes over the cut of a pass whose Publish has settled. A pass that is
-given up ahead of its Publish moves nothing, and one whose Publish has no
-known end moves the floor once the store shows that it stands. Those whose
-wait ends first end failed. A pass spans as many blocks of the room as the
-log writes in its time, and it spans half the room, 32,769 blocks, from
-that count over the pass's time: 1,375 blocks a second at 8,000,000 keys,
-whose pass takes 23.8 s, which is 1,375 fills a second where each fill
-takes a block of its own. Over the 16,387 blocks of a volume that an
+full, the fills past it wait for the log's floor to move: a suffix step,
+or the next open of the log, takes over the cut of a pass whose Publish
+the store has acknowledged. A pass that is given up ahead of its Publish
+moves nothing, and neither does a refused one. Where the answer to a
+Publish was lost, a store that shows the new checkpoint moves nothing by
+itself: the write that confirms it has to be acknowledged first. Those
+whose wait ends first end failed. A pass spans as many blocks of the room
+as the log writes in its time, and it spans half the room, 32,769 blocks,
+from that count over the pass's time: 1,375 blocks a second at 8,000,000
+keys, whose pass takes 23.8 s, which is 1,375 fills a second where each
+fill takes a block of its own. Over the 16,387 blocks of a volume that an
 earlier build laid out it is 344, and over the 262,147 of a new rotating
 disk of 4,370 GiB or more 5,499. From that rate on, every pass that starts
 in the second half of the room is still open at the room's end. The figure
