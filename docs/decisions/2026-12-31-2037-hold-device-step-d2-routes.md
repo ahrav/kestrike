@@ -1,4 +1,4 @@
-# 2026-12-31. Step D2 of RB-hold-device makes no bind and starts no bind unit on a recurring `driver` or `ready`, and makes no release behind an install that refused for the recorded size
+# 2026-12-31. Step D2 of RB-hold-device makes no bind and starts no bind unit on a recurring `driver` or `ready`, makes no release behind an install that refused for the recorded size, and opens a provider case behind another check only where the EC2 reads show the impairment
 
 This file holds what was decided for the Deviation of step D2 of
 `docs/runbooks/failover/RB-hold-device.md`, with the reason of each part
@@ -54,6 +54,25 @@ This part replaces the clause of revision 133 that read every line
 which names `SpdkAttachError::Geometry` as one that this build reports
 as `geometry-mismatch`. It replaces no entry of
 [Decisions](../DECISIONS.md).
+
+**A provider case behind another check only where the EC2 reads show
+the impairment.** Where another check recurs on every rerun, or a hold
+with no check recurs with no check, and no standby takes over, the step
+reads the volume's EC2 status as step V1 does and opens the provider
+case of step V3 only where those reads show the impairment. Where they
+show none, or one of them gave no answer, it opens no provider case and
+escalates the recurring hold to `{escalation_owner}` with the entry and
+the EC2 replies or the error of the read that failed.
+
+Reason: step V3's Precondition admits a provider case only behind reads
+that show the impairment, and the same Deviation already holds a
+refusal that names a cause of the device to that rule. A check that
+recurs is evidence of the host and shows nothing of the volume, and the
+old sentence opened a case on it alone.
+
+This part replaces the sentence of revision 135 that sent every such
+hold to a provider case behind the read, whatever the read showed. It
+replaces no entry of [Decisions](../DECISIONS.md).
 
 Limits: no run on a host has rehearsed the step. The read shows a state
 that can cause the refusal and replays no attach, as the runbook states.
