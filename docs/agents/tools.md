@@ -7179,8 +7179,10 @@ build pass, and a bindings-only build, which links no library, reads no archive.
 further patch passes. `crates/spdk-sys/native/install.sh build PREFIX`, run from the checkout into a
 new, empty PREFIX with the options of the refused install's own build, `--enable-asan` and
 `--target-arch` among them, makes an install of the same kind with every patch, and
-`SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig` names it; the line ends with those words, as each
-refusal of a patch check does. A change that
+`SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig` names it; the line ends with those words, as the
+refusals of the checks of the patches `0004` to `0007` and `0012` do. The refusals of the checks
+of `0001`, `0002` and `0003` end `rebuild with crates/spdk-sys/native/install.sh` and name no
+prefix and no option. A change that
 adds a patch adds its check or its row. One patch has neither, by the decision of
 `docs/decisions/2026-12-31-0046-one-patch-without-check-or-mark.md`, and
 `each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows` of
