@@ -2024,10 +2024,16 @@ the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a sign
 the next bind waits for the host's next boot.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
 bytes, until the ranges that the interrupted start's hold recorded are covered. `check` counts a range of
-that record as covered only where the ledger holds, under the session of that `reuse`'s own start, a fill of
-a key that the record names as an exact hit, and for a record that states every range covered a fill of each
-such key: `reuse` appends a refill's row behind its acknowledgment and asks for the coverage only behind
-that row, so a coverage beside no such row is one that no pass obtained, and its cycle is no result.
+that record as covered only where the ledger holds, under the session of that `reuse`'s own start, the
+refill of a key that the record credits: a fill of the key at the version of its fill ahead of it. One such
+row keeps a part of the ranges, and a record that states every range covered needs the row of each credited
+key. The credited keys are the exact hits whose refill the record counts as acknowledged, and each exact hit
+for a record that counts none; a key that the record names as left with no acknowledgment needs no row. A
+key with two such rows under that session counts for no pass, since two passes of one session are not told
+apart, and neither does a row that the standing check can have appended: the last fill of a key that its
+first read missed. `reuse` appends a refill's row behind its acknowledgment and asks for the coverage only
+behind that row, so a coverage beside no such row is one that no pass obtained. Its cycle is no result where
+no failure stands ahead: a hit with other bytes and a standing `check:1` or `check:2` fail the cycle first.
 `check` is started behind `reuse`. Two cases are named `check`.
 `storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a
 cycle of the exercise above: the reading of its second start under `event` with an instant, and the cell's

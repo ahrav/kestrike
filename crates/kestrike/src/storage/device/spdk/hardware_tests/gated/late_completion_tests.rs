@@ -3933,12 +3933,13 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
         passes,
         "premise: the same record passes over the row of its credited key"
     );
-    // Two refills acknowledged, of the keys 1 and 2: two rows of one key hold one of them.
+    // Two refills acknowledged, of the keys 1 and 2: two rows of one key are rows of two passes, which the
+    // ledger does not tell apart, and hold neither of them.
     let two = reuse_record(0..3, &[0]);
     assert_eq!(two.acked, Some(2));
     let doubled = judged(&two, &refilled_rows(0, &[2, 2]), passing());
     assert!(
-        uncredited(&doubled, (2, 1)),
+        uncredited(&doubled, (2, 0)),
         "two rows of key 2: {doubled:?}"
     );
     assert_eq!(

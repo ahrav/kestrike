@@ -10,21 +10,29 @@ file and one of them differ, this file holds. The code is
 `crates/kestrike/src/storage/device/spdk/hardware_tests/`, and `gated/guide.md`
 there states each command.
 
-**The crash check.** A reuse record's coverage counts only behind a ledger fill
-of a key that the record credits as an exact hit, under the session of the
-record's own start. With no such row the coverage counts as 0 and the cycle is
-no result (`covers 0 of the N ranges`). A record that states every range
-covered needs the row of each credited key. A record that states a part keeps
-it behind one row. The report's `covered` is that count.
+**The crash check.** A reuse record's coverage counts only behind the refill
+of a key that the record credits: a ledger fill of the key at the version of
+its fill ahead of it, under the session of the record's own start. A key with
+two such rows counts for no pass. A row that the standing check can have
+appended, the last fill of a key that its first read missed, is left out. With
+no such row the coverage counts as 0. A record that states every range covered
+needs the row of each credited key, and a part of the ranges stands behind one
+row. The credited keys are the exact hits whose refill the record counts as
+acknowledged, or each exact hit where it counts none. The cycle is then no
+result (`covers 0 of the N ranges`) where no failure stands ahead, and the
+report's `covered` is that count.
 
 A reuse record is held to the filled keys of the ledger's rows up to the
-session of its own start. A key that a later start filled first admits no
-record of an earlier start.
+session of its own start. A record that the whole ledger admits and those rows
+refuse lists a key that a later start filled first. What it names is not read:
+the cycle is no result, with no pass and no `check:1`.
 
-A session one row below its record's acknowledged acts is no result where the
-act that the ledger lacks is an invalidation that the record does not name as
-in flight. This holds for a hold's record and for an answer to an ask. A
-session one row short of a fill is admitted as before.
+A session one row below its record's acknowledged acts, where the act that the
+ledger lacks is an invalidation, is no result where no miss fails. A miss of an
+owed fill still fails the cycle, with the invalidation's key excused. This
+holds for a hold's record that names no act in flight and for an answer to an
+ask, also one that names that invalidation in flight. A session one row short
+of a fill is admitted as before.
 
 A miss that an earlier recovery's reuse recorded is read only where that
 recovery's ready record names the judged cycle's workload. Else the cycle is no
