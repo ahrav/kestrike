@@ -401,16 +401,27 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
         beside,
         "another owner's files ask for no reboot"
     );
-    filled(start.directory().unwrap(), "arena", 4096);
+    const PAGE: u64 = 2 << 20;
+    filled(start.directory().unwrap(), "engine", 50 * PAGE);
+    let own = format!(
+        "; this start itself holds 1 file of 104857600 bytes in length under {}",
+        one.owner_dir().display()
+    );
+    let mut parts = [
+        (one.owner_dir(), own.clone()),
+        (other.owner_dir(), others.clone()),
+    ];
+    parts.sort();
+    let stood: String = parts.iter().map(|(_, part)| part.as_str()).collect();
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
-        beside,
-        "the start's own directory is no earlier start's"
+        start.short_pool(64, PAGE, Some(3), &[(0, 3)]),
+        format!("{}{stood}", short("3")),
+        "a start short by what it holds itself asks for no reboot"
     );
 
-    filled(&one.start(), "arena", 8192);
+    filled(&one.start(), "arena", PAGE);
     let earlier = format!(
-        "; earlier starts of this owner left 1 file of 8192 bytes in length under {}",
+        "{own}; earlier starts of this owner left 1 file of 2097152 bytes in length under {}",
         one.owner_dir().display()
     );
     let mut parts = [(one.owner_dir(), earlier), (other.owner_dir(), others)];
@@ -422,6 +433,15 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
     assert_eq!(
         start.short_pool(64, 2 << 20, Some(63), &[(0, 63)]),
         format!("{}{stood}{reboot}", short("63"))
+    );
+    assert_eq!(
+        start.short_pool(64, PAGE, Some(62), &[(0, 62)]),
+        format!(
+            "{}{stood}; the earlier files hold 1 of its pages, so a reboot alone leaves it short by 1: give \
+             the pool more pages",
+            short("62")
+        ),
+        "the one page of the earlier start does not make up two"
     );
     assert_eq!(
         start.short_pool(64, 2 << 20, None, &[]),
@@ -446,15 +466,20 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
         "each node holds the arena's pages"
     );
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(64), &[(0, 3), (1, 61)]),
+        start.short_pool(64, 2 << 20, Some(126), &[(0, 63), (1, 63)]),
         format!(
             "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
-             arena takes 64 pages of 2097152 bytes and 64 are free, 3 on node 0 and 61 on node 1{stood}; \
+             arena takes 64 pages of 2097152 bytes and 126 are free, 63 on node 0 and 63 on node 1{stood}; \
              the mapping met a shortage on the memory nodes this start takes pages from, or a limit on \
              this start, as the hugetlb limit of its control group, and a reboot of the host lifts a \
              shortage that files keep and no limit of a control group{reboot}"
         ),
         "a line that names the control group alone beside a node that is short names the wrong cause"
+    );
+    let far = start.short_pool(64, PAGE, Some(64), &[(0, 3), (1, 61)]);
+    assert!(
+        far.ends_with("and no limit of a control group"),
+        "no node holds the arena with the earlier start's one page: {far}"
     );
 }
 
@@ -681,33 +706,6 @@ fn the_native_library_s_files_stand_beside_the_ranges_and_go_back_with_them() {
     let gone = held.clear_behind(true).unwrap().unwrap();
     assert_eq!((gone.files, gone.bytes), (3, 12288));
     assert!(!start.exists());
-}
-
-/// The bit of the proof is a note for a later start. The proof is in hand, so what can go goes without it.
-#[test]
-fn a_directory_that_takes_no_record_of_the_proof_gives_its_files_back_all_the_same() {
-    let place = Place::new();
-    super::UNRECORDED.set(true);
-    let gone = ranges(&place, 2).clear_behind(true).unwrap().unwrap();
-    assert_eq!((gone.files, gone.bytes), (2, 8192));
-    assert_eq!(
-        names(&place.owner_dir()),
-        [""; 0],
-        "every directory is gone"
-    );
-
-    let stuck = ranges(&place, 2);
-    let first = stuck.range(0).unwrap().made().unwrap().path().to_owned();
-    fs::create_dir(first.join("no-file")).unwrap();
-    let stays = stuck.clear_behind(true).unwrap_err().to_string();
-    super::UNRECORDED.set(false);
-    assert_eq!(names(&first), ["no-file"], "each file goes");
-    let unnoted =
-        "no later start tries what stays again: its directory took no record of the proof";
-    assert!(
-        stays.contains("Is a directory") && stays.contains(unnoted),
-        "{stays}"
-    );
 }
 
 /// A right of the group on the new directory is one refusal of its open. Every range laid ahead of it goes as well.

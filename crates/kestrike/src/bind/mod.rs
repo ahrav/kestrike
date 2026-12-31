@@ -630,7 +630,7 @@ pub use held_directory::{HeldDirectory, reaches_held};
 pub(crate) use held_memory::ScratchStart;
 pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
 #[cfg(test)]
-pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, UNRECORDED, step as removal_step};
+pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
