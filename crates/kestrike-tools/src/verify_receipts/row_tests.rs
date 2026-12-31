@@ -150,6 +150,7 @@ fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
         (QUINT, 1),
         (LOOM, 1),
         (TLC, 1),
+        ("campaigns", 0),
         ("", 0),
     ];
     let unserved = KEYED.into_iter().filter(|job| ![LOOM, TLC].contains(job));

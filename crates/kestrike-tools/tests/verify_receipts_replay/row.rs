@@ -997,13 +997,13 @@ esac
 /// `KESTRIKE_REQUIRE_BODY`, under which a case that did not run its body fails. At 33 the second
 /// unit's test moves the build directory out of the scratch copy and leaves a link to it at its
 /// name, where the build of the first unit's rerun would write; both pass. Under `long-run` it
-/// lists its one test, the case of [`row_long_run`], as an ignored one, and at 2 fails it with the
-/// row's text where it is started with `--ignored`, and passes it otherwise.
+/// lists its tests, the two cases of [`row_long_run`], as ignored ones, and at 2 fails the second
+/// with the row's text where it is started with `--ignored`, and passes it otherwise.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
   case "${ROW_STANDIN-}: $* " in
-    long-run:*) printf '%s: test\n\n1 test, 0 benchmarks\n' camp::endures ;;
+    long-run:*) printf '%s: test\n\n1 test, 0 benchmarks\n' "$id" ;;
     *" --ignored "*) printf '\n0 tests, 0 benchmarks\n' ;;
     *) printf '%s: test\n\n1 test, 0 benchmarks\n' "$id" ;;
   esac
@@ -2351,7 +2351,7 @@ const NO_TESTS: &[Edit] = &[(
     "\"tests\": [\n        \"unit::one\"\n      ],\n      \"controls\": [\n        {",
     "\"tests\": [],\n      \"controls\": [\n        {",
 )];
-const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+pub(super) const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The stand-in lane without its copy of the evidence, so the clean-tree run leaves none.
 const NO_EVIDENCE: &[Edit] = &[("scripts/rust-lane.sh", "cp fixture/e/* \"$EVIDENCE\"/", ":")];
 const NO_REPORT: &[Edit] = &[(

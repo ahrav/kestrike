@@ -125,11 +125,22 @@ jobs:
             given,
         ),
         (
+            value("      EVIDENCE: evidence\n# A note.\n      RUST_TEST_THREADS: \"1\"\n"),
+            given,
+        ),
+        (
             value("      EVIDENCE: evidence\n    env: {RUST_TEST_THREADS: \"2\"}\n"),
             given,
         ),
         (
             changed("    env:\n      EVIDENCE: evidence\n", "    env: *heavy\n"),
+            given,
+        ),
+        (
+            changed(
+                "    env:\n      EVIDENCE: evidence\n",
+                "    \"env\" :\n      RUSTFLAGS: -g\n",
+            ),
             given,
         ),
         (
@@ -154,11 +165,40 @@ jobs:
             given,
         ),
         (
+            changed(
+                "      - name: Lane\n",
+                "      - name: Lane\n        shell: bash -l {0}\n",
+            ),
+            given,
+        ),
+        (
+            changed(
+                "    env:\n      EVIDENCE: evidence\n",
+                "    container: image\n    env:\n      EVIDENCE: evidence\n",
+            ),
+            given,
+        ),
+        (
+            changed(
+                "      - name: Lane\n",
+                "      - run: echo /opt/x >> \"$GITHUB_PATH\"\n      - name: Lane\n",
+            ),
+            given,
+        ),
+        (
             changed("timeout 70m", "timeout ${{ env.LIMIT }}"),
+            "states a step with an expression",
+        ),
+        (
+            changed("timeout 70m", "timeout $LIMIT"),
             "states a step with an expression",
         ),
         (changed("run: >-", "run: |"), no_lane),
         (changed("timeout 70m\n", "timeout 70m\n\n"), no_lane),
+        (
+            changed("timeout 70m\n", "timeout 70m\n          \n"),
+            no_lane,
+        ),
         (changed("timeout 70m\n", "timeout 70m\n  "), no_lane),
         (
             changed(&own, &format!("{own}          || true\n")),

@@ -40,8 +40,8 @@ pub(super) const LONG_RUN: &str = "long-run";
 /// steps run under.
 const COUNTS: [&str; 2] = ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"];
 
-/// The keys, beside `env:`, by which a job or a step says how its commands run.
-const SETTINGS: [&str; 3] = ["shell:", "working-directory:", "defaults:"];
+/// The keys, beside `env`, by which a job or a step says how its commands run.
+const SETTINGS: [&str; 4] = ["shell", "working-directory", "defaults", "container"];
 
 /// The build of a rerun: the lane builds its target by its package alone, so the reproducer is
 /// given no selection over the workspace's packages. The watchdog of a case is the lane's own
@@ -59,8 +59,9 @@ const RERUN_BUILD: Build = Build {
 /// # Errors
 ///
 /// `workflow` holds no such job, or more than one; or the job gives a step what the recipe does
-/// not run under: an environment entry other than `EVIDENCE`, a line for the file `GITHUB_ENV`,
-/// or one of [`SETTINGS`]. A key is read in its bare form.
+/// not run under: an environment entry other than `EVIDENCE`, whatever notes stand among the
+/// entries, a line for the file `GITHUB_ENV` or `GITHUB_PATH`, or one of [`SETTINGS`]. What the
+/// workflow states for every job outside its `env` block is not read.
 fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
     let unread = |why: String| {
         refusal(format!(
@@ -84,26 +85,28 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
     for (at, line) in own.iter().enumerate() {
         let said = line.trim_start_matches([' ', '-']);
         let depth = line.len() - said.len();
+        let nested = |line: &&str| blank(line) || indent(line) > depth;
+        let note = |line: &str| line.trim().starts_with('#');
         let below = own[at + 1..].iter().copied();
-        let below = below.take_while(|line| blank(line) || indent(line) > depth);
-        let mut below: Vec<&str> = below.collect();
+        let mut held = (below.clone()).take_while(|line| nested(line) || note(line));
+        let mut below: Vec<&str> = below.take_while(nested).collect();
         while below.pop_if(|line| blank(line)).is_some() {}
-        let kept = |line: &&str| {
-            let entry = line.trim();
-            entry.is_empty() || entry.starts_with('#') || entry.starts_with("EVIDENCE:")
-        };
-        let environment = said.strip_prefix("env:");
-        let environment = environment.is_some_and(|value| !blank(value) || !below.iter().all(kept));
-        let setting = SETTINGS.iter().any(|key| said.starts_with(key));
-        if environment || setting || said.contains("GITHUB_ENV") {
+        let kept = |line: &str| blank(line) || note(line) || line.trim().starts_with("EVIDENCE:");
+        let (key, value) = said.split_once(':').unwrap_or((said, ""));
+        let (key, value) = (key.trim_matches([' ', '"', '\'']), value.trim());
+        let environment = key == "env" && (!value.is_empty() || !held.all(kept));
+        let file = ["GITHUB_ENV", "GITHUB_PATH"]
+            .iter()
+            .any(|name| said.contains(name));
+        if environment || file || SETTINGS.contains(&key) {
             let line = line.trim();
             return Err(unread(format!(
                 "its line {line:?} gives a step what the recipe does not run under"
             )));
         }
-        let Some(value) = said.strip_prefix("run:").map(str::trim) else {
+        if key != "run" {
             continue;
-        };
+        }
         let form = value.is_empty() || value.starts_with(['|', '>', '"', '\'', '*', '&']);
         match (value, &below[..]) {
             (">-", [first, ..]) => {

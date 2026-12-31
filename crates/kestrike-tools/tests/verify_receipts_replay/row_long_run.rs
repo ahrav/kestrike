@@ -11,7 +11,8 @@ use std::path::Path;
 
 use super::json::{Object, Value};
 use super::row::{
-    CATALOG, Case, Edit, GOOD, REFUSED, REJECTED, SECOND_TARGET, WORKFLOW, differing, edited,
+    CATALOG, Case, Edit, GOOD, OTHER_REVISION, REFUSED, REJECTED, SECOND_TARGET, WORKFLOW,
+    differing, edited,
 };
 use super::runner::{beneath, planted};
 
@@ -20,7 +21,7 @@ pub(super) const ROW: &str = "e-a-long-run-holds";
 pub(super) const EXACT: &str = "e-selects-an-exact-case-of-the-long-run-lane";
 pub(super) const RECORD: &str = "long-run-holds";
 /// The value of the stand-ins under which Cargo builds the lane's one target by its package and
-/// the test executable holds its case as an ignored one.
+/// the test executable holds its cases as ignored ones.
 const LANE: &str = "long-run";
 
 /// The changes of the recorded checkout, ahead of its commit.
@@ -30,6 +31,8 @@ const CHECKOUT: &[Edit] = &[
         "scripts/test-registry.json",
         "\"rows\": [",
         r#""rows": [
+    {"cfg": "ordinary", "target": "replay_it", "id": "camp::begins", "class": "search-bound",
+      "cause": "a long run; the long-run lane runs it with --ignored"},
     {"cfg": "ordinary", "target": "replay_it", "id": "camp::endures", "class": "search-bound",
       "cause": "a long run; the long-run lane runs it with --ignored"},"#,
     ),
@@ -38,6 +41,7 @@ const CHECKOUT: &[Edit] = &[
         "\"qualified\": {",
         r#""qualified": {
     "long-run": {"crate": "replay", "target": "replay_it", "ignored": true, "tier": "nightly", "rows": [
+      {"id": "begins", "kind": "campaign", "tests": ["camp::begins"], "witnesses": ["^began$"]},
       {"id": "endures", "kind": "campaign", "tests": ["camp::endures"], "witnesses": ["^endured [1-9][0-9]* rounds$"]}]},"#,
     ),
     (
@@ -46,7 +50,7 @@ const CHECKOUT: &[Edit] = &[
         r#""records": [
     {"id": "long-run-holds", "property": "the property of long-run-holds",
       "transition": "the transition of long-run-holds", "invariant": "the invariant of long-run-holds",
-      "job": "long-run", "tests": ["camp::endures"], "controls": [],
+      "job": "long-run", "tests": ["camp::begins", "camp::endures"], "controls": [],
       "reference": "the reference of long-run-holds"},"#,
     ),
     (
@@ -56,14 +60,15 @@ const CHECKOUT: &[Edit] = &[
     ),
     (WORKFLOW, "  rust-gate:\n    needs: [workspace,", JOB),
 ];
-/// The job of the workflow, with the lane's step in the folded form, and the gate behind it.
+/// The job of the workflow, with the lane's step in the folded form and a variable in its text that
+/// the stand-in lane asks for, and the gate behind it.
 const JOB: &str = "  long-run:
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 30
     steps:
       - name: Run the lane
         run: >-
-          timeout --kill-after=30s 10m
+          env ROW_STEP=stated timeout --kill-after=30s 10m
           bash scripts/rust-lane.sh long-run
       - name: Summary
         if: always()
@@ -78,19 +83,20 @@ const JOB: &str = "  long-run:
           if-no-files-found: error
   rust-gate:
     needs: [long-run, workspace,";
-/// The source of the lane's target, which the verifier reads the record's case from.
+/// The source of the lane's target, which the verifier reads the record's cases from.
 const SOURCE: (&str, &str) = (
     "crates/replay/tests/replay_it.rs",
-    "mod camp {\n    #[test]\n    #[ignore = \"a long run\"]\n    fn endures() {}\n}\n",
+    "mod camp {\n    #[test]\n    #[ignore = \"a long run\"]\n    fn begins() {}\n\n    #[test]\n    #[ignore = \"a long run\"]\n    fn endures() {}\n}\n",
 );
-/// The stand-in of the lane, behind the stand-in of the other lanes: it holds its environment to
-/// the values that the workflow states and to Cargo's plain terminal settings, holds the copy to
-/// its commit, and leaves the lane's evidence; under `link-home` it then leaves a link in the
-/// place of its home directory, and under `kill-long-run` it ends its own shell with SIGKILL in
-/// the place of all this.
+/// The stand-in of the lane, behind the stand-in of the other lanes: it asks for the variable that
+/// the workflow's own step sets, holds its environment to the values that the workflow states and
+/// to Cargo's plain terminal settings, holds the copy to its commit, and leaves the lane's
+/// evidence; under `link-home` it then leaves a link in the place of its home directory, and under
+/// `kill-long-run` it ends its own shell with SIGKILL in the place of all this.
 const SCRIPT: &str = r#"case "${1-}:${ROW_STANDIN-}" in
   long-run:kill-long-run) kill -KILL "$$" ;;
   long-run:*)
+    [ "${ROW_STEP-}" = stated ] || exit 1
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "${STABLE-}:${NIGHTLY-}" = 1.99.0:nightly-2026-07-27 ] || exit 1
     [ "${CARGO_BUILD_JOBS-}:${RUST_TEST_THREADS-}" = 3:5 ] || exit 1
@@ -103,26 +109,22 @@ const SCRIPT: &str = r#"case "${1-}:${ROW_STANDIN-}" in
     fi ;;
 esac
 "#;
+/// The list of the target's cases, all of them ignored ones.
+const LISTED: &str = "     Running tests/replay_it.rs (target/debug/deps/replay_it-0a1b2c3d4e5f6a7b)\ncamp::begins: test\ncamp::endures: test\n\n2 tests, 0 benchmarks\n";
 /// The lane's evidence beside its commit and its receipt.
 const EVIDENCE: [(&str, &str); 6] = [
-    (
-        "e/list.txt",
-        "     Running tests/replay_it.rs (target/debug/deps/replay_it-0a1b2c3d4e5f6a7b)\ncamp::endures: test\n\n1 test, 0 benchmarks\n",
-    ),
-    (
-        "e/ignored.txt",
-        "     Running tests/replay_it.rs (target/debug/deps/replay_it-0a1b2c3d4e5f6a7b)\ncamp::endures: test\n\n1 test, 0 benchmarks\n",
-    ),
+    ("e/list.txt", LISTED),
+    ("e/ignored.txt", LISTED),
     (
         "e/run.txt",
-        "     Running tests/replay_it.rs (target/debug/deps/replay_it-0a1b2c3d4e5f6a7b)\n\nrunning 1 test\ntest camp::endures ... endured 9 rounds\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+        "     Running tests/replay_it.rs (target/debug/deps/replay_it-0a1b2c3d4e5f6a7b)\n\nrunning 2 tests\ntest camp::begins ... began\nok\ntest camp::endures ... endured 9 rounds\nok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
     ),
     ("e/exit.txt", "0\n"),
     ("e/pins.txt", "- rustc 1.99.0\n"),
     ("e/report.json", REPORT),
 ];
 /// What the selection's judge prints of that run.
-const REPORT: &str = r#"{"baseline": "1111111111111111111111111111111111111111", "cfg": "qualified", "code": 0, "credited": true, "module": "long-run", "policy_gaps": [], "reason": null, "rows": [{"credited": true, "id": "endures", "kind": "campaign", "reasons": []}], "targets": {"replay_it": {"declared_ignored": 0, "executed": 1, "failed": 0, "filtered": 0, "listed": 1, "observed_ignored": 0, "runnable": 1, "selected": 1}}, "verdict": "credited"}
+const REPORT: &str = r#"{"baseline": "1111111111111111111111111111111111111111", "cfg": "qualified", "code": 0, "credited": true, "module": "long-run", "policy_gaps": [], "reason": null, "rows": [{"credited": true, "id": "begins", "kind": "campaign", "reasons": []}, {"credited": true, "id": "endures", "kind": "campaign", "reasons": []}], "targets": {"replay_it": {"declared_ignored": 0, "executed": 2, "failed": 0, "filtered": 0, "listed": 2, "observed_ignored": 0, "runnable": 2, "selected": 2}}, "verdict": "credited"}
 "#;
 
 /// `holds` says whether the row `id` is one of these cases'.
@@ -149,16 +151,23 @@ pub(super) fn evidence() -> Object {
     files
 }
 
+/// The detail of a credited run.
+const CREDITED: &str =
+    "long-run-holds: long-run credited at {head}; camp::begins ... ok; camp::endures ... ok";
 #[rustfmt::skip]
 const CASES: &[Case] = &[
     Case { name: "a row of the long-run lane over a stored run",
-        shows: "one interface a lane: the lane's own judge credits a record of the job from a stored run's evidence, with the case's outcome in the detail; exit 0",
-        row: ROW, standin: LANE, said: "long-run-holds: long-run credited at {head}; camp::endures ... ok", ..GOOD },
+        shows: "one interface a lane: the lane's own judge credits a record of the job from a stored run's evidence, with each case's outcome in the detail; exit 0",
+        row: ROW, standin: LANE, said: CREDITED, ..GOOD },
     Case { name: "a row of the long-run lane with no stored run",
         shows: "the recipe: the two steps of the judged commit's own workflow, the lane's in the folded form, run in a clean copy under the workflow's toolchains and its counts of Cargo's jobs and of test threads, which differ from the workspace arm's; exit 0",
-        row: ROW, standin: LANE, stored: false, said: "long-run-holds: long-run credited at {head}; camp::endures ... ok", ..GOOD },
+        row: ROW, standin: LANE, stored: false, said: CREDITED, ..GOOD },
+    Case { name: "a row of the long-run lane over a stored run of another commit",
+        shows: "one full commit: the commit that the lane recorded is not the head; exit 2",
+        revision: Some(OTHER_REVISION),
+        row: ROW, standin: LANE, said: "its commit.txt holds \"0123456789abcdef0123456789abcdef01234567\\n\", and the judged commit is {head}", ..REFUSED },
     Case { name: "a stored run of the long-run lane whose case failed",
-        shows: "the lane's outcome is the row's: a case with no `ok` outcome is a mismatch under its record; exit 1",
+        shows: "the lane's outcome is the row's: one case with no `ok` outcome is a mismatch under its record; exit 1",
         evidence: FAILED, judged: true,
         row: ROW, standin: LANE, exit: 1, said: "long-run-holds: long-run missing-result", leaves: "mismatch", ..GOOD },
     Case { name: "a lane step of the long-run lane that a signal ends",
@@ -180,7 +189,7 @@ const CASES: &[Case] = &[
         shows: "one interface a lane: the arm judges records alone, so a judge of the lane that selects exact tests is refused; exit 2",
         row: EXACT, standin: LANE, said: "the judge selects exact tests, which the arm of the job long-run does not judge", ..REFUSED },
     Case { name: "a mutant that the long-run lane's case rejects",
-        shows: "the mutant: the record's case is rerun in the lane's one target, built by its package alone and run among the ignored cases, and fails with the row's text; exit 1",
+        shows: "the mutant: each case of the record is rerun in the lane's one target, built by its package alone and run among the ignored cases, and the second fails with the row's text; exit 1",
         row: ROW, standin: LANE, said: "camp::endures FAILED: the counter moved by 2", ..REJECTED },
 ];
 /// The lane's run with its case failed.
@@ -188,8 +197,8 @@ const FAILED: &[Edit] = &[
     ("e/run.txt", "rounds\nok\n", "rounds\nFAILED\n"),
     (
         "e/run.txt",
-        "test result: ok. 1 passed; 0 failed",
-        "test result: FAILED. 0 passed; 1 failed",
+        "test result: ok. 2 passed; 0 failed",
+        "test result: FAILED. 1 passed; 1 failed",
     ),
     ("e/exit.txt", "0", "101"),
 ];
