@@ -581,7 +581,9 @@ escalate to `{escalation_owner}` with the rows.
   what the pass read, and that it read no hold and took no document of the check; the other records that this
   Evidence asks are those of a pass that reaches the read of the hold, also where it writes no flag, and no
   release of the lock waits for the record of a pass that a stop ended. For each write through this step,
-  including a rollback, keep the compared versions and what the comparison showed, without key material. Record
+  including a rollback, keep the compared versions and what the comparison showed, without key material.
+  For each directory edit this step installs, including a rollback or restore, record the kept copy's path, SHA-256
+  and `version` together with that edit's part 4 candidate digest, separately from earlier edits. Record
   the document showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an
   unproved outcome unknown. On a refusal of an edit that is no restore record the attempted version, the tick of
   the refusal and its `check` or `succession`, whichever the document that reads `refused` holds; on a refusal

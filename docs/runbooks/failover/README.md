@@ -1862,7 +1862,10 @@ try again, for at most three tick periods, and then escalate. A unit whose build
 baseline, so no edit has a proof under it: escalate for the upgrade.
 
 The **deadline** is three tick periods of elapsed time behind the read of the baseline. No later document, reply or
-restart starts it again, and it holds in the place of the calling step's timeout. In a zone whose ticks run over, count
+restart starts it again, and it holds in the place of the calling step's timeout.
+At its end take one last reading, which decides as one taken ahead of it: only behind that reading has the deadline
+passed.
+In a zone whose ticks run over, count
 each of these three periods, and those of the baseline, as the `<d>` of the last line
 `tick <n> took <d> us, longer than tick_us (<t> us)` in the journal behind the unit's last `Started` line, since the
 next tick starts at once behind such a tick; read that line with the baseline and record it. A document's `tick` is the loop's
@@ -1948,11 +1951,14 @@ The unit's next start takes the directory's count ([RB-census step 3](RB-census.
 `{config}` that holds `population_cap` the cap is that value at each start, and the line reads
 ``the directory lists 5 shards, above the configuration's `population_cap` of 4: the census adds no shard once it lists 4``.
 
-`install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both. Its
-`installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. Exit 2, 6, 7 or 9 of
+`install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both.
+From the original edit's `installed` or exit 10 line, note outside the shell at once the path and SHA-256 behind
+`the former file stands as`. The first command of part 2, over that path for `{directory_file}`, prints the copy's
+`version` second. Add all three to the calling step's Evidence ahead of a repair or of leaving the shell.
+In the edit's shell, set `$kept` to that path and keep its digest. Exit 2, 6, 7 or 9 of
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
-`$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
-line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
+`$new`. Behind exit 10 the new file stands and its rename is not shown durable: take the edit to its end, keep `$kept`
+and `$new`, and escalate the open durability. Where part 5
 ends with no line, as behind a lost session, or with exit 1, take the lock again where it was lost and hold
 `sha256sum` of `{directory_file}`, read as `{reconciler_user}`, against the digest of part 4, recorded outside the
 shell, ahead of any removal or second run. An exit 1 of part 5 can stand behind an install that was done, as
@@ -1990,8 +1996,19 @@ version and the count alone; a run's first admission names the version alone.
 ### The repair of a refused edit
 
 Leave the unit running: a restart stops on a file that fails a check, and compares a repair with no earlier directory.
-The repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go
-on only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again,
+The repair restores the previous content at a higher version, under the same lock.
+
+To resume this edit in another shell, find its kept path, SHA-256 and part 4 digest in its step's Evidence; if any is
+missing or ambiguous, escalate without choosing a copy. Run part 1 (reset alone if descriptor 9 already holds the
+lock); set `$kept` to that path. Run `sudo -u {reconciler_user} sha256sum -- "$kept" 9>&-`, then likewise on
+`{directory_file}`. Require the recorded kept SHA-256 (for `--prior-sha256`) and part 4 digest respectively; otherwise
+escalate without trying another copy. Read both versions with part 2's first command and `9>&-`; escalate on error or
+disagreement, and add the kept `version` if unrecorded. Where the caller requires fresh under-lock proof, follow its
+decision; otherwise require the original qualifying refusal and its recorded post-rename part 5 baseline or escalate.
+Leave the old candidate alone: part 3 makes a new one.
+
+With the lock held, take one more reply and go on only where it reads `active` under the baseline's `InvocationID`.
+Under another value the loop has started again,
 and `$kept` is a content that it states only where its document reads `refused` with a `succession` for the bytes at
 `{directory_file}`: such a run refuses what the run before it refused, and the repair goes on under the new
 `InvocationID`. Else make no repair by this rule. A run that admitted the file on disk gives the edit
@@ -2027,6 +2044,9 @@ of 1, and the line in `$refusal` says which, behind
   executable reads, as between an upgrade and the unit's next start. No repair has a base under it: escalate.
 
 The parts read no unit: the reply under the baseline's `InvocationID` stays the operator's own reading.
+Parts 4 and 5 each read a snapshot: a part that sees `admitted` or a held digest different from `$kept`'s exits 2, but
+after part 5 reads a matching refusal it can still install the repair over a newly admitted edit; take that repair to
+its own end using its part 5 baseline.
 
 While the refused file stands at `{directory_file}`, `$kept` is the only file that holds the content the loop last
 admitted. So a stop of a repair, whatever rule calls for it, removes the candidate of the repair's own part 3 alone,
