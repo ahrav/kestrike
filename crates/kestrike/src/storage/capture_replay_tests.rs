@@ -726,7 +726,7 @@ fn committed_capture_traces_replay() {
     );
     assert_eq!(
         taken,
-        BTreeSet::from_iter(replay_trace::choices(STEP)),
+        replay_trace::choices(STEP),
         "the traces take each choice of the model's step"
     );
     let steps: usize = steps.iter().map(|(_, steps)| steps).sum();

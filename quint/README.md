@@ -4209,8 +4209,8 @@ took, and the host's own join of a cut lies outside the replay. At the three
 decoded checkpoint, and at `load` the guard's verdict and the entries it
 admits. A mismatch names the trace, the state's index and the component.
 The test requires the model's text to hold the `step` declaration whose choices
-the replay drives, as whole lines outside comments and once with comments
-counted, so a text whose `step` has one more choice is refused, also beside the
+the replay drives, as whole lines outside comments and once there,
+so a text whose `step` has one more choice is refused, also beside the
 committed declaration in a comment.
 Wherever the replay compares an entry by value, its insertion step stands
 against the slot word read just after publication for that model id, or
