@@ -115,9 +115,11 @@
 //! - NO TURN AT A BOUND: at a phase's bound the adapter takes snapshots of the handle's
 //!   counters with no turn between them, until one holds a read of the port at or behind the
 //!   bound or `port_wait_us` has passed. For that span it takes no open ticket and submits no
-//!   held request again. A snapshot that holds no read of the port ends the span at once,
-//!   whatever `port_wait_us` is, with each of the port's six counts missing: no read was made
-//!   yet, or the port's counts are withdrawn for the runtime's life.
+//!   held request again. A snapshot that holds no read of the port ends the wait for the port
+//!   at once, whatever `port_wait_us` is, with each of the port's six counts missing: no read
+//!   was made yet, or the port's counts are withdrawn for the runtime's life. A closing bound
+//!   whose snapshot counts a turn of the polling thread that has not returned from its call
+//!   takes further snapshots, within the same `port_wait_us`, until one counts it returned.
 //!
 //! Invariants owned by this module:
 //!
