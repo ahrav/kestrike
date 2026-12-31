@@ -615,8 +615,13 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
 /// `/usr/local/lib/pkgconfig` where the variable is unset. The reader the build asks through
 /// starts the queries and checks each answer.
 pub(crate) fn install_answers() -> Answers {
-    let directory = crate::select_tests::install_metadata();
-    answers(asked(&directory, &BUILD)).unwrap()
+    answers_over(&crate::select_tests::install_metadata()).unwrap()
+}
+
+/// `answers_over` is [`install_answers`] over the metadata directories that `searched` names, with
+/// the refusal of an answer that the build does not take.
+pub(crate) fn answers_over(searched: &OsStr) -> Result<Answers, String> {
+    answers(asked(searched, &BUILD))
 }
 
 /// The build script and `regenerate.sh` start `native/header-digest.sh` and

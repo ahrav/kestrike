@@ -6129,7 +6129,10 @@ impl Warm {
     }
 
     /// The fixture over `tree`, a directory that holds nothing yet. A tree whose metadata
-    /// directory cannot be one entry of `SPDK_PKG_CONFIG_PATH` is refused ahead of its first use.
+    /// directory cannot be one entry of `SPDK_PKG_CONFIG_PATH` is refused ahead of its first use,
+    /// and one from whose package files `pkg-config` reads another library or header directory
+    /// than the tree's own ahead of a build: those files hold the tree's path as it stands, and a
+    /// `#` opens a comment in them and `${` a variable's name.
     fn over(tree: Tree) -> Self {
         let root = &tree.0;
         let modules = root.join("pkgconfig");
@@ -6174,6 +6177,17 @@ impl Warm {
             .unwrap_or_else(|reason| std::panic!("{}: {reason}", includedir.display()));
         private(&modules);
         copied_metadata(&pc, &modules, from, to).unwrap_or_else(|reason| std::panic!("{reason}"));
+        let answered = crate::generated_tests::answers_over(&searched);
+        let places = answered.as_ref().map(|to| (&to.libdir, &to.includedir));
+        let own = places.is_ok_and(|(libdir, includedir)| {
+            Path::new(libdir) == lib && Path::new(includedir) == headers
+        });
+        assert!(
+            own,
+            "the package files of {} name no library and header directory of the case's own: \
+             {places:?}",
+            modules.display()
+        );
         Self {
             target: root.join("target"),
             tree,
@@ -6787,6 +6801,28 @@ fn a_warm_tree_whose_path_holds_a_colon_is_refused() {
         below.join("pkgconfig").display()
     );
     assert!(refusal.starts_with(&opening), "{refusal}");
+}
+
+/// The package files of a warm case hold the path of its tree. Below a directory named `a#b` or
+/// `a${b}` that path reads as another one there, and the nested build would take its libraries
+/// and headers from outside the judged tree. The fixture refuses each such tree by the path of
+/// its metadata directory.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_warm_tree_whose_path_reads_as_another_in_a_package_file_is_refused() {
+    let tree = Tree::new("warm-package");
+    for name in ["a#b", "a${b}"] {
+        let below = tree.0.join(name).join("warm");
+        std::fs::create_dir_all(&below).unwrap();
+        let made = std::panic::catch_unwind(|| drop(Warm::over(Tree(below.clone()))));
+        let refusal = made.expect_err(name);
+        let refusal = refusal.downcast_ref::<String>().unwrap();
+        let opening = std::format!(
+            "the package files of {} name no library and header directory of the case's own",
+            below.join("pkgconfig").display()
+        );
+        assert!(refusal.starts_with(&opening), "{refusal}");
+    }
 }
 
 #[cfg(not(spdk_sys_asan))]
