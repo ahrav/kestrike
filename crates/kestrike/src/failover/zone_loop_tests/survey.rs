@@ -2631,6 +2631,45 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
     }
 }
 
+/// A bring-up whose authority withdrew with a flip request ahead of `Live` parks on that request, and its park
+/// publishes the owner's entry at the bring-up's own tenure in the phase `parked` under the label `retire`, with
+/// the serving state `withdrawn`, the withdrawal that asked the flip and the metadata outcome its volume read.
+/// That outcome need not be `foreign-format`: the row here withdrew for a recorded force detach over a volume
+/// that awaits its first format. The planner reads the request from the flip flag, so the shard reads
+/// `RetirementRequested` in its state and in its blocker, and the plan holds no step. The twin entry with no
+/// flip flag holds the same labels and requests nothing: neither the state nor the blocker reads the request.
+/// The case fails on a planner that takes the flip flag of a parked entry only beside `foreign-format`, under
+/// which the first row reads no request.
+#[test]
+fn a_parked_bring_up_s_withdrawn_flip_request_is_read_from_its_flip_flag_alone() {
+    use crate::failover::report::{Ended, Metadata, Withdrawal};
+    use crate::failover::serving::State;
+    for flip in [true, false] {
+        let mut scene = Scene::standby_needs(1);
+        scene.shards[0].entries = vec![owner_entry(1, |entry| {
+            (entry.phase, entry.ended) = (Some(OwnerPhase::Parked), Some(Ended::Retire));
+            entry.serving = Some(State::Withdrawn);
+            entry.withdrawal = Some(Withdrawal::ForceDetach);
+            entry.metadata = Some(Metadata::Unformatted);
+            entry.flip = flip;
+        })];
+        let plan = scene.plan();
+        let state = state_of(&plan, 1);
+        let signals = (
+            state.0 == ShardState::RetirementRequested,
+            state.1 == Some(Blocker::RetirementRequested),
+        );
+        assert_eq!(
+            signals,
+            (flip, flip),
+            "flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
+        );
+        if flip {
+            assert!(plan.steps.is_empty(), "{:?}", plan.steps);
+        }
+    }
+}
+
 #[test]
 fn volume_and_owner_evidence_give_their_states() {
     let with = |change: fn(&mut Scene)| {
