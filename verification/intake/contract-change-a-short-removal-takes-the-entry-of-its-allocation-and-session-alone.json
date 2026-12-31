@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-short-removal-takes-the-entry-of-its-allocation-and-session-alone",
+  "kind": "contract-change",
+  "changed": "The record a-short-removal-takes-the-entry-of-its-allocation-and-session-alone is new and no behavior changes. It gathers the cases of the reader and of the writer of the short forms of a removal and of a replacement, and those of an owner that writes them, which stood in the tree and in no record, with the count of INVALIDATEs that a kept block takes. No clause that stood changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-short-removal-takes-the-entry-of-its-allocation-and-session-alone",
+    "reason": "The journal names an object that leaves by its allocation and session alone where it writes the short form. A reader that took another session's entry or the slot's next incarnation for it would drop an acknowledged object or bring a removed one back, and it failed cases that no record named."
+  }
+}
