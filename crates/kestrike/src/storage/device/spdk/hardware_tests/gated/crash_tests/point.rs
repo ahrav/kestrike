@@ -529,6 +529,7 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
         cold["warm_reads_peak"] = Value::Null;
         reasons.push(("cold", planted(dir, &open, &format!("{cold}\n"), exercise)));
         passed(exercise);
+        unreserved(dir, 2);
         assert_eq!(reuse(exercise), 0);
         reasons.push(("a refill ahead", unjudged(exercise)));
         reasons

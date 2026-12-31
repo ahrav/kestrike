@@ -1,0 +1,92 @@
+# 2026-12-31. A miss that the crash check counted stands, `reuse` runs once behind a start, and its record states its pass
+
+This file adds to the decision of 2026-12-31 in
+[the file on the crash check's credits](2026-12-31-1425-crash-check-credits-and-the-form-killed.md)
+and turns one sentence of it: that file says that the check does not
+detect every cycle in which `reuse` ran twice, and from this decision a
+second `reuse` behind one start is refused. Paths are under
+`crates/kestrike/src/storage/device/spdk/hardware_tests/`. The file says
+what was decided and why. The code of `gated/crash.rs` holds each rule
+with its order and its exceptions, and `gated/guide.md` states the
+commands.
+
+**A miss that the check counted stands.** Where the crash check has
+shown that a key which a recovery owed missed, no other record's fault,
+absence or disagreement takes that failure away. The result reads the
+failure, and the report names beside it, under `refused`, what else
+could not be read. Before, a cycle that lost an acknowledged write read
+as no result where a second record did not read, where another recovery
+ran under another workload, where a coverage had no row behind it or
+where an instant was not reached. Reason: the miss is read from the
+ledger, the sessions of the accepted opens and the count of owed acts
+in an interrupted start's record, and it needs none of the records that
+those refusals name. A miss that an earlier recovery's record carries
+was judged by that recovery's own records, so it stands ahead of each
+refusal at the judged start.
+
+The count shows a miss only where the rules that place the ledger's
+rows name nothing, and under one of them the cycle stays no result.
+Reason: under such a rule the count itself read rows that no record
+attributes. Such a cycle is not silent: its words count the filled keys
+that missed at the check's first read, and the report lists them, so a
+reader sees that a loss is not excluded.
+
+**One `reuse` for each start.** `reuse` reserves its attempt on disk
+under the ledger's lock, ahead of its first request, and a second
+`reuse` behind the same start exits 2, sends nothing and changes no
+entry. Reason: the check places a session's ledger rows by position and
+reads the refills of one session as one pass's, so a second pass could
+turn a cycle that lost a key into a pass, and no rule told such a
+cycle. The reservation is the mark that a second `fill` lodges, with
+one more kind. It is a record that a crash exercise alone writes, so
+the reading exercise's check, which refuses a crash exercise's cycle by
+the kinds of its records, lists it as a fifth kind beside the four that
+the decision of 18:00 on the gated checks names. A pass that a signal
+cut leaves its reservation and no
+record, and the check says so: at the judged start, and at an earlier
+start that was armed with `late`, the cycle is no result unless a
+failure stands; at any other earlier start the verdict stands and the
+report names the start. Reason for the split: `reuse` refills no key
+that it missed, so a key that was lost at an earlier start still misses
+at a later read, while the owner of a tenure that was given `late`
+answers the first read of a damaged object once.
+
+**The member `pass` of the reuse record.** The record states where the
+ledger stood around its pass: the ledger's count of rows when the pass
+took the ledger's lock, and that count behind the last refill that the
+owner acknowledged. The check counts a refill's row for the record only
+between the two. Reason: with one `reuse` behind a start, a refill row
+of the same session can still stand outside the pass, from a `check`
+that refilled a key or from a fill's stream, and it turned a record
+with no refill of its own into a pass. `reuse` holds the ledger's lock
+from its first count to its last row, so no other command's row stands
+inside the span. A record without the member gives no result, with
+words that name the member. Reason: such a record does not say which
+rows are its pass's, and the check and the commands are one executable,
+so no run of this form meets one.
+
+**Two rows of the same read.** A miss that the first tenure's own
+`reuse` names is counted, where no start below that tenure was
+interrupted: a filled key could miss there, be served again behind a
+restart and leave the verdict. An answer that counts fewer owed acts
+than its fill waited for lowers no debt: the cycle is no result where
+no miss fails under the answer's own count. Reason: the check sees no
+record of the fill's exit, so it cannot tell a fill that ended once
+each act was owed from one that was cut inside its wait, and a verdict
+is not to rest on the order in which the commands were meant to run.
+
+**What this does not give.**
+
+- The span of `pass` is held to its own order and to nothing else of
+  the ledger. A record that states a wider span than its pass counts
+  the rows of its session inside that span.
+- A second `check` behind one start is not refused.
+- At a point of the crash exercise's kill, the point's own rules still
+  withhold a result ahead of a counted miss.
+- Behind an older interruption, the misses that a record at a start
+  behind a clean stop names are judged by no rule.
+- The rule on an answer reads a session that holds every act of the
+  pattern. A fill that left the pattern's end unsent is not read.
+- The device cycles that were judged before this decision keep the
+  results of the check that judged them. Their reuse records state no
+  `pass`, so this check would read each of them as no result.

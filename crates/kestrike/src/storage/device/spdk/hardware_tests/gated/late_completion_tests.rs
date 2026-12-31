@@ -28,7 +28,7 @@ use super::crash::{
     Handed, Interrupted, Reads, Reused, Stream, admitted, checking, filled, judged, late_marked,
     reusing, reusing_with, ruled, unreached, voided,
 };
-use super::crash_tests::{Cycle, WORKLOAD, check, fill, tagged};
+use super::crash_tests::{Cycle, WORKLOAD, check, entries, fill, tagged, unreserved};
 use super::instant_tests::heard;
 use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
@@ -2835,7 +2835,7 @@ fn reuse_record(keys: std::ops::Range<u64>, unacked: &[u64]) -> Reused {
     let exact = keys.len() as u64;
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "earlier": 1,
-        "read": exact, "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0,
+        "read": exact, "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0, "pass": [0, u64::MAX],
         "unacked": unacked, "acked": exact - unacked.len() as u64,
     });
     serde_json::from_value(record).unwrap()
@@ -3296,40 +3296,59 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     // The rules on the owner's record: no record, no settle that stated the form, a record of another ask, a
     // record that names a command outstanding under a settle record of the form `settled`, a record with no
     // counts, and two counts of missed fills that differ. Each cuts ahead of a judgment that
-    // reads the record, and behind a hit with other bytes, which the reuse record or the standing verdict
-    // names, and a standing failure of rule 2, which stand first behind every instant.
+    // fails another standing rule, and behind a hit with other bytes, which the reuse record or the standing
+    // verdict names, and a standing failure of rule 2, which stand first behind every instant. An owed fill
+    // that missed stands ahead of each of them where the miss is shown: where the owner left a record, which
+    // states what it owes, and the two counts of missed fills agree.
     let uncounted = Some(asked_record(Some(2), 0, None));
     let unrecorded = [
-        (interrupted(None, settled), 0, "left no record"),
+        (interrupted(None, settled), 0, "left no record", false),
         (
             interrupted(whole(), None),
             0,
             "no settle stated the cycle's form",
+            true,
         ),
         (
             interrupted(whole(), Some((Form::Settled, 3))),
             0,
             "answers ask Some(2)",
+            true,
         ),
         (
             interrupted(busy(), settled),
             0,
             "states the form settled over a record that names 2 commands outstanding",
+            true,
         ),
-        (interrupted(uncounted, settled), 0, "kept no counts"),
+        (interrupted(uncounted, settled), 0, "kept no counts", true),
         (
             interrupted(whole(), settled),
             1,
             "missed fills and its reads show",
+            false,
         ),
     ];
-    for (cycle, extra, why) in &unrecorded {
-        for read in [Read::Clean, Read::Failed, Read::Lost] {
+    for (cycle, extra, why, shown) in &unrecorded {
+        for read in [Read::Clean, Read::Failed] {
             let cut = judged(cycle, Some(&refilled), read, *extra);
             assert!(
                 cut.as_ref().is_err_and(|cut| cut.contains(why)),
                 "{why}: the record's rule cuts, also ahead of a judgment that fails ({read:?}): {cut:?}"
             );
+        }
+        let lost = judged(cycle, Some(&refilled), Read::Lost, *extra);
+        match shown {
+            true => assert_eq!(
+                lost,
+                fails("check:missed-fill"),
+                "{why}: an owed fill that missed stands ahead of the record's rule"
+            ),
+            false => assert!(
+                lost.as_ref().is_err_and(|cut| cut.contains(why)),
+                "{why}: the rule cuts where no miss is shown, with no record of what the start owes or \
+                 with two counts of one read that differ: {lost:?}"
+            ),
         }
         assert_eq!(
             judged(cycle, Some(&refilled), Read::Covered, *extra),
@@ -3551,7 +3570,7 @@ fn a_settle_record_of_the_form_settled_over_a_record_that_names_a_command_outsta
 }
 
 #[test]
-fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late_and_are_no_result_behind_streaming()
+fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late_and_behind_streaming()
  {
     // One ledger, one reuse record and one count of missed fills: four fills that the owner's record counts
     // as acknowledged and owed, of which the standing check's read of key 4 missed; the round read the three
@@ -3565,18 +3584,25 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         refilled: 0,
         written: 4,
     };
-    let judged = |cycle: &Interrupted| {
+    // `lost` is whether the standing check's read of key 4 missed.
+    let judged = |cycle: &Interrupted, lost: bool| {
         let passing = json!({"ok": true, "reason_code": "opened warm"});
-        let report = json!({"missed_fills": 1, "result": passing});
+        let report = json!({"missed_fills": u64::from(lost), "result": passing});
         let opens = [(1, SESSION), (2, SESSION + 1)];
-        let (_, verdict) = ruled(
+        let none = std::collections::BTreeSet::new();
+        let (report, verdict) = ruled(
             (std::slice::from_ref(cycle), &opens),
             Some(&refilled),
             (&ledger, sent, None),
-            (&missed, &std::collections::BTreeSet::new()),
+            (
+                if lost { &missed } else { &none },
+                &std::collections::BTreeSet::new(),
+            ),
             (passing, report),
         );
-        verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()))
+        let refused = report["refused"].as_str().map(str::to_owned);
+        let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+        (verdict, refused)
     };
     let idle = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
     let late = interrupted(Some(idle), Some((Form::Settled, 2)));
@@ -3586,8 +3612,8 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         "premise: the late cycle did not reach its event"
     );
     assert_eq!(
-        judged(&late),
-        Ok((json!(false), json!("check:missed-fill"))),
+        judged(&late, true),
+        (Ok((json!(false), json!("check:missed-fill"))), None),
         "behind late an owed fill that missed prints its failing result ahead of the event's rule"
     );
     let armed = json!({
@@ -3599,10 +3625,72 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         settled: None,
         ..interrupted(Some(asked_record(Some(2), 1, None)), None)
     };
-    let cut = judged(&streaming);
+    let (verdict, refused) = judged(&streaming, true);
+    assert_eq!(
+        verdict,
+        Ok((json!(false), json!("check:missed-fill"))),
+        "behind streaming an owed fill that missed stands ahead of an instant that was not reached"
+    );
     assert!(
-        cut.as_ref().is_err_and(|why| why.contains("cut no refill")),
-        "behind streaming an instant that was not reached cuts ahead of the missed fill: {cut:?}"
+        refused
+            .as_ref()
+            .is_some_and(|why| why.contains("cut no refill")),
+        "the report names the instant that was not reached beside the failure: {refused:?}"
+    );
+    let (cut, refused) = judged(&streaming, false);
+    assert!(
+        cut.as_ref().is_err_and(|why| why.contains("cut no refill")) && refused.is_none(),
+        "behind streaming an instant that was not reached is no result where no fill missed, as before: \
+         {cut:?}"
+    );
+}
+
+/// The pass inside one session. The reuse record of the judged start credits one key, and the ledger holds the
+/// row of that key's refill under the judged start's session. Where the row stands inside the span that the
+/// record's `pass` states, from the ledger's count when the pass began to its count behind the acknowledged
+/// refill, it is the pass's own row and the late cycle passes. Where the same row stands outside the span,
+/// behind the pass as a later `check` that refilled the key leaves it, or ahead of it as a fill's stream
+/// does, the record has no refill of its own: the row of the same session backs nothing, and the cycle is no
+/// result.
+#[test]
+fn a_refill_row_of_the_judged_session_outside_the_pass_backs_no_refill_of_the_reuse_record() {
+    let kept = counted_late(1, 1, false);
+    let cycle = interrupted(
+        Some(asked_record(Some(2), 0, Some(kept))),
+        Some((Form::Settled, 2)),
+    );
+    // Four owed fills of the keys 0 to 3, and behind them the refill of key 0 under the judged session: row 4.
+    let ledger = refilled_rows(0, &[0]);
+    let none = std::collections::BTreeSet::new();
+    let judged = |pass: [u64; 2]| {
+        let mut record = reuse_record(0..1, &[]);
+        record.pass = pass;
+        let passing = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": passing});
+        let (_, verdict) = ruled_behind(&cycle, Some(&record), &ledger, &none, (passing, report));
+        verdict.map(|result| result["ok"].clone())
+    };
+    assert_eq!(
+        judged([4, 5]),
+        Ok(json!(true)),
+        "the row inside the span is the pass's own refill, and the cycle passes as before"
+    );
+    for (pass, what) in [([3, 4], "behind the pass"), ([5, 6], "ahead of the pass")] {
+        let cut = judged(pass);
+        assert!(
+            cut.as_ref().is_err_and(|why| {
+                why.contains("counts 1 refills acknowledged")
+                    && why.contains("holds a fill of 0 of those keys")
+            }),
+            "a row of the judged session that stands {what} backs no refill of the record: {cut:?}"
+        );
+    }
+    let unordered = judged([5, 4]);
+    assert!(
+        unordered
+            .as_ref()
+            .is_err_and(|why| why.contains("which no reuse writes")),
+        "a span whose first count lies above its second is one that no reuse writes: {unordered:?}"
     );
 }
 
@@ -4730,6 +4818,7 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                 commands::remote(exercise, acts, opening).map(Missing)
             };
+            unreserved(dir, 2);
             let unread = reusing(exercise, own_euid(), missing, &mut clock_us);
             let none: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let lost = (unread, none, check_through(exercise, missing));
@@ -4981,20 +5070,22 @@ fn a_miss_that_the_reuse_of_an_earlier_late_start_names_is_judged_by_the_late_or
         (&Value::Null, &json!(1)),
         "{owed_report}"
     );
-    let result = tagged(&passing.1, "RESULT").expect("a RESULT line behind the miss that passes");
+    let told = passing_report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (passing.0, result["ok"].as_bool()),
-        (0, Some(true)),
-        "a miss of a fill that start 1 does not owe is a judged miss: the cycle reads as its standing \
-         verdict reads: {}",
+        (passing.0, tagged(&passing.1, "RESULT")),
+        (1, None),
+        "the record of start 1 restated to count no act as owed, where its fill ended only once each act \
+         was owed: the answer lowers no debt, the recorded miss is excused by no record, and the cycle is \
+         no result: {}",
         passing.1
     );
+    assert!(
+        told.contains("is an answer that counts 0 owed acts") && told.contains("lowers no debt"),
+        "{passing_report}"
+    );
     assert_eq!(
-        (
-            &passing_report["no_result"],
-            passing_report.get("missed_carried")
-        ),
-        (&Value::Null, None),
+        passing_report.get("missed_carried"),
+        None,
         "{passing_report}"
     );
 }
@@ -5407,6 +5498,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
                 .unwrap()
                 .expect("the settle record");
             state::publish(dir, &settle, b"no record\n").unwrap();
+            unreserved(dir, 2);
             let again = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             state::publish(dir, &settle, stated.as_bytes()).unwrap();
             let named: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
@@ -5538,6 +5630,7 @@ fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the
             // The get above was the first read of the damaged object. Behind the volume's own second read
             // the object is evicted, and the round reads `key` as a miss and goes on to `next`.
             let further = damaged(&book, &payload_of(acts, next));
+            unreserved(dir, 1);
             let again = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let named: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
             let third = damaged(&book, &payload_of(acts, last));
@@ -7411,6 +7504,139 @@ fn behind_an_emptied_open_a_refused_room_of_an_owed_refill_fails_the_cycle_on_a_
     );
 }
 
+/// No row of the standing check backs a refill of a pass. Each of the two cycles is settled behind `late`, and
+/// its start 2 opens warm under an untrusted reading of the segment clock, so its standing check refills a
+/// missed key whose last ledger row stands under the interrupted session. The check of each misses the first
+/// filled key, which the reuse record of start 2 credits. In the first cycle the pass of `reuse` ran: the
+/// ledger holds its refill of the key under the session of start 2, the check owes no refill of it, and the
+/// miss is charged to the refill that the pass acknowledged: the report names the key under
+/// `missed_refilled`. In the second cycle the same record stands and no
+/// pass ran: the one fill of the key under that session is the row of the check's own refill, which the
+/// crash's rules leave out, so no row backs the record. The miss still fails that cycle, as the loss of a
+/// fill that the interrupted session owes, and the report names no refill of the tenure as lost.
+#[test]
+fn behind_an_emptied_open_the_row_of_the_standing_check_s_own_refill_backs_no_refill_of_the_reuse_record()
+ {
+    // One cycle: the text of the reuse record of start 2, the check that missed `key`, its report, the fills
+    // of `key` that the check appended, and `key`. With `stated` that text is published as the record and no
+    // pass runs; with none the pass runs.
+    fn judged_behind(stated: Option<&str>) -> (String, (i32, Value), Value, usize, u64) {
+        let given = late(SCALED_TIMEOUT_US);
+        let cycle = Cycle::new();
+        let exercise = &cycle.exercise;
+        let (dir, base) = (cycle.dir(), cycle.base());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+        let mut kept = keeping(&counts);
+        let delay = Delay::of(SCALED_LATENCY);
+        let started = |ordinal, boot| Started {
+            ordinal,
+            given: &given,
+            boot,
+            counts: Some(Rc::clone(&counts)),
+        };
+        let first = started(1, None);
+        let (first, (sent, reused, settled)) =
+            tenure(&cycle, (&mut rig, &mut kept), first, &delay, |kill| {
+                let sent = fill(exercise, &given);
+                let start_us = wall_us();
+                delay.raise(true);
+                let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+                delay.raise(false);
+                delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
+                let settled =
+                    waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
+                kill.store(true, Ordering::Release);
+                (sent, reused, settled)
+            });
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        assert_eq!((sent.0, reused, settled.0), (0, 0, 0), "{}", settled.1);
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let keys = filled(&cycle.ledger());
+        let key = keys[0].0;
+        let name = record_name("reuse", 2);
+        let second = started(2, Some(NEXT_BOOT));
+        let (second, (text, checked, appended)) =
+            tenure(&cycle, (&mut rig, &mut kept), second, &delay, |_| {
+                match stated {
+                    Some(text) => state::publish(dir, &name, text.as_bytes()).unwrap(),
+                    None => {
+                        let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+                        assert_eq!(reused, 0, "premise: the pass of start 2");
+                    }
+                }
+                let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
+                assert_eq!(quiet.0, 0, "{}", quiet.1);
+                // The cycle's records as a cycle under the segment clock states them, as in the case above.
+                let clocked = |ordinal: u64, reading: &str, reason: Option<&str>, load: Value| {
+                    let name = record_name("open", ordinal);
+                    let text = state::read(dir, &name).unwrap().expect("the open record");
+                    let mut open: Value = serde_json::from_str(text.trim_end()).unwrap();
+                    open["clock"] =
+                        json!({"provider": "segment", "reading": reading, "reason": reason});
+                    open["load"] = load;
+                    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+                };
+                let mark = super::super::cell::rules::Clock::mark();
+                state::publish(dir, super::super::cell::rules::CLOCK_MARK, mark.as_bytes())
+                    .unwrap();
+                clocked(1, "unread", None, Value::Null);
+                let load =
+                    json!({"installed": 0, "omitted": keys.len(), "cause": null, "reason": null});
+                clocked(2, "untrusted", Some("UnorderedWriter"), load);
+                let fills = || {
+                    let held = Book::open(dir, &exercise.header()).unwrap();
+                    let rows = held.expect("the cycle's ledger").0.lines;
+                    let of_key = |line: &&super::super::cell::ledger::Line| {
+                        line.key == key && line.op == Op::Fill
+                    };
+                    rows.iter().filter(of_key).count()
+                };
+                let before = fills();
+                let text = state::read(dir, &name).unwrap().expect("the reuse record");
+                let checked = check_changed(exercise, (Some(key), None));
+                (text, checked, fills() - before)
+            });
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        (text, checked, check_report(dir, 2), appended, key)
+    }
+    let (record, checked, report, appended, key) = judged_behind(None);
+    assert_eq!(
+        appended, 0,
+        "premise: the pass refilled the key under the session of start 2, so the check owes no refill"
+    );
+    assert_eq!(
+        (
+            checked.0,
+            checked.1["ok"].as_bool(),
+            &report["missed_failing"],
+            report.get("missed_refilled")
+        ),
+        (0, Some(false), &json!(1), Some(&json!([key]))),
+        "behind the row of the pass's own refill the miss is charged to it and fails the cycle: \
+         {checked:?}, {report}"
+    );
+    let (_, checked, report, appended, _) = judged_behind(Some(&record));
+    assert_eq!(
+        appended, 1,
+        "premise: with no row of a pass, the check refills the key that it missed"
+    );
+    assert_eq!(
+        (
+            checked.0,
+            checked.1["ok"].as_bool(),
+            &report["missed_failing"],
+            report.get("missed_refilled")
+        ),
+        (0, Some(false), &json!(1), None),
+        "the row of the check's own refill backs no refill of the record: the miss fails the cycle as a \
+         fill that the interrupted session owes, and the report names no refill of the tenure as lost: \
+         {checked:?}, {report}"
+    );
+}
+
 #[test]
 fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidation_covers_with_check_2()
  {
@@ -7896,6 +8122,7 @@ fn swapped_reuse(exercise: &Exercise) -> (i32, bool, bool) {
     let dir = exercise.base.state.as_path();
     let (moved, name) = (dir.with_extension("moved"), record_name("reuse", 2));
     std::fs::remove_file(dir.join(&name)).unwrap();
+    unreserved(dir, 2);
     let swapping = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
         assert_eq!(displaced(dir), moved);
         commands::remote(exercise, acts, opening)
@@ -8054,7 +8281,7 @@ fn round_record(
     let mut record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "earlier": earlier,
         "read": keys.len(), "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0,
-        "covered": 0, "unacked": unacked,
+        "covered": 0, "unacked": unacked, "pass": [11, 11 + acked.unwrap_or(exact)],
     });
     if let Some(acked) = acked {
         record["acked"] = acked.into();
@@ -8072,7 +8299,9 @@ fn round_record(
 fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_and_by_the_writes_that_record_holds()
  {
     use super::super::cell::ledger::{Ledger, Line};
-    let cut = round_record((1, None), &[0, 1, 2, 3], (4, Some(3)), &[]);
+    let mut cut = round_record((1, None), &[0, 1, 2, 3], (4, Some(3)), &[]);
+    // The first pass began behind the pattern's four rows and had three refills acknowledged.
+    cut.pass = [4, 7];
     let lined = |rows: &[(u64, u64)]| {
         let lines = (0..).zip(rows).map(|(seq, &(key, session))| Line {
             seq,
@@ -8101,7 +8330,9 @@ fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_a
         [3, 0, 1, 2],
         "premise: the order of the recovery's pass behind the first pass's three refills"
     );
-    let judged = round_record((2, Some(1)), &order, (4, Some(4)), &[]);
+    let mut judged = round_record((2, Some(1)), &order, (4, Some(4)), &[]);
+    // The recovery's pass began behind those seven rows and had each of its four refills acknowledged.
+    judged.pass = [7, 11];
     let recovered = judged.keys.iter().map(|key| (*key, NEXT_SESSION));
     let rows: Vec<(u64, u64)> = first.iter().copied().chain(recovered).collect();
     let ledger = lined(&rows);
@@ -8988,6 +9219,67 @@ fn every_other_reuse_asks_nothing_prints_nothing_and_states_no_form_whatever_the
             "{what}: a row behind each acknowledged refill, under the start's session"
         );
     }
+}
+
+/// One attempt of `reuse` for each start, in the form `killed`. The first tenure's `reuse` takes the owner's
+/// record, is cut at a refill as a kill cuts it, and states the form; a second `reuse` behind start 1 exits 2,
+/// its round takes no call and no entry of the state directory changes. The `reuse` of the second tenure,
+/// behind the next start, runs its pass whole, and a second `reuse` behind that start is refused the same
+/// way. So each tenure's `reuse` runs once.
+#[test]
+fn in_the_form_killed_the_reuse_of_each_tenure_runs_once_and_a_second_one_behind_either_start_sends_nothing()
+ {
+    let given = late(TIMEOUT_US);
+    let cycle = filled_by_no_owner(&given);
+    let dir = cycle.dir();
+    let killed = Some(Form::Killed);
+    let cut = vec![((Op::Fill, 3), Answer::Ends("the channel ended"))];
+    let first = first_owner(&cycle, &[(1, 0, 1)]);
+    let left = reused_by(&cycle, &first, killed, (&cut, None), &mut clock_us);
+    assert_eq!(
+        (
+            left.exit,
+            left.took.len(),
+            left.settled.map(|settled| settled.settle)
+        ),
+        (0, 8, Some(Form::Killed)),
+        "the first tenure's reuse runs, is cut at the refill of its fourth key and states the form"
+    );
+    let stood = entries(dir);
+    assert!(
+        stood.contains_key(&record_name("reuse-attempt", 1)),
+        "the pass left its reservation: {:?}",
+        stood.keys()
+    );
+    let again = reused_by(&cycle, &first, killed, (&[], None), &mut clock_us);
+    assert_eq!(
+        (again.exit, again.took.len(), again.out.as_str()),
+        (2, 0, ""),
+        "a second reuse behind start 1 exits 2, and its round takes no call"
+    );
+    assert_eq!(entries(dir), stood, "and it changes no entry");
+    cycle.started(2, &given);
+    opened(&cycle, 2, NEXT_SESSION);
+    let second = Holding::of(dir, (2, NEXT_SESSION), &[(1, 0, 1)]);
+    let left = reused_by(&cycle, &second, killed, (&[], None), &mut clock_us);
+    assert_eq!(
+        (left.exit, left.took.len(), left.out.as_str()),
+        (0, 10, ""),
+        "the reuse behind the next start runs its pass whole: a read and a refill of each of five keys"
+    );
+    let stood = entries(dir);
+    assert!(
+        stood.contains_key(&record_name("reuse-attempt", 2)),
+        "{:?}",
+        stood.keys()
+    );
+    let again = reused_by(&cycle, &second, killed, (&[], None), &mut clock_us);
+    assert_eq!(
+        (again.exit, again.took.len(), again.out.as_str()),
+        (2, 0, ""),
+        "a second reuse behind start 2 exits 2, and its round takes no call"
+    );
+    assert_eq!(entries(dir), stood, "and it changes no entry");
 }
 
 /// The command `reuse` reads the late form's word behind the takeover's and ahead of the exercise's variables,

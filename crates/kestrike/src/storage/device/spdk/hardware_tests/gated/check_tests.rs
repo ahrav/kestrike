@@ -390,10 +390,8 @@ fn laid(root: &Path, row: usize, entries: &[&str]) -> std::path::PathBuf {
 }
 
 /// NO-CRASH-CYCLE, by the listing. A state directory that holds `cell-armed`, `cell-instant`, `cell-reuse`,
-/// `cell-ask`, `cell-missed` or `cell-second-fill` at a start's ordinal ends the case with 2 and no line, with
-/// the cell's check
-/// not run: under
-/// either arm, with a
+/// `cell-ask`, `cell-reuse-attempt`, `cell-missed` or `cell-second-fill` at a start's ordinal ends the case
+/// with 2 and no line, with the cell's check not run: under either arm, with a
 /// state's word, with a crash's word under the control arm and with none. The refusal names the record, the
 /// first kind's by its lowest ordinal, and the crash exercise's case. A listing that does not read ends the
 /// case the same way: a name under such a prefix with no ordinal, an ordinal of 0 among them, and an entry at
@@ -421,7 +419,7 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
         "cell-reading",
         "cell-trip",
     ];
-    let rows: [(&str, &[&str], Option<String>); 13] = [
+    let rows: [(&str, &[&str], Option<String>); 14] = [
         ("an armed record", &["cell-armed.1"], stands("cell-armed.1")),
         (
             "an owner's record of a hold or of an ask",
@@ -437,6 +435,11 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
             "an ask that no owner answered",
             &["cell-start.1", "cell-ask.1"],
             stands("cell-ask.1"),
+        ),
+        (
+            "the reservation of a reuse that left no record",
+            &["cell-start.1", "cell-start.2", "cell-reuse-attempt.2"],
+            stands("cell-reuse-attempt.2"),
         ),
         (
             "a record of the misses that a crash exercise's check refilled",
