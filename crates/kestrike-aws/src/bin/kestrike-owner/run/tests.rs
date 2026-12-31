@@ -1263,9 +1263,11 @@ fn a_start_of_two_owners_names_each_owner_whose_blocks_outrun_two_passes_over_it
         let table = files.join("table");
         let (status, lines) =
             several_run_over(&sized, &drive, (cpus, 0), &table, (&|| Ok(()), &gate));
-        assert_eq!(
-            status, 2,
-            "premise: the closed gate ends the start: {lines}"
+        let gated = "kestrike-owner: run: this build's serving gate refuses a drive of kind nvme, so the run takes \
+                     no lock and opens no device\n";
+        assert!(
+            status == 2 && lines.ends_with(gated),
+            "premise: the plan stands and the closed gate ends the start: {status}: {lines}"
         );
         let said: Vec<_> = (lines.lines())
             .filter(|line| line.contains("delta region holds"))
