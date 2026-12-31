@@ -1851,6 +1851,8 @@ impl Mappings {
     ///   written file, and the file read stands at the displaced name.
     /// - An error of kind `NotFound` that carries [`Unconfirmed::Absent`] where the look at the record's name
     ///   behind the publication finds no entry. A directory sync that failed returns ahead of it.
+    /// - `InvalidInput`, ahead of the first step, where `read` is a descriptor of anything but a regular
+    ///   file, and the error of the look at `read` that tells it (`replaceable`).
     pub(crate) fn write_kept_over(
         directory: &HeldDirectory,
         name: &OsStr,
@@ -2053,6 +2055,9 @@ impl Mappings {
         publication: Publication,
         reached: &mut RecordStep,
     ) -> io::Result<File> {
+        if let Some(read) = read {
+            Self::replaceable(read)?;
+        }
         let staged = (name, STAGING_SUFFIX);
         let (staging, file) = Self::staged_in(directory, staged, bytes, private, reached)?;
         *reached = RecordStep::Rename;
@@ -2076,12 +2081,18 @@ impl Mappings {
     /// `renewed_in` syncs the directory after exchanging the entry at `name`. A file system can report a failed
     /// directory writeback once and leave the entry clean, and the exchange makes the entry dirty for the sync.
     /// `bytes` and `read`, the file at `name`, must hold the same record: a crash leaves either file at `name`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput`, ahead of the first step, where `read` is a descriptor of anything but a regular file, and
+    /// the error of the look at `read` that tells it (`replaceable`).
     pub(crate) fn renewed_in(
         directory: &HeldDirectory,
         (name, suffix): (&OsStr, &str),
         bytes: &[u8],
         read: &File,
     ) -> io::Result<File> {
+        Self::replaceable(read)?;
         let (staging, file) = Self::staged_in(
             directory,
             (name, suffix),
@@ -2101,6 +2112,25 @@ impl Mappings {
                 Err(Unconfirmed::Absent.error())
             }
             installed => installed,
+        }
+    }
+
+    /// The look a write with a file read makes at that file, through its descriptor, ahead of its staging
+    /// file. The write tells the entry at the record's name from `read` by device and inode, which a
+    /// directory's descriptor answers as a file's does, and it removes the file read by an unlink, which takes
+    /// no directory: a write that went on over a directory would exchange its file with it and then fail to
+    /// remove it.
+    ///
+    /// # Errors
+    ///
+    /// The error of the read of `read`'s metadata, and `InvalidInput` where `read` is no regular file.
+    fn replaceable(read: &File) -> io::Result<()> {
+        match read.metadata()?.is_file() {
+            true => Ok(()),
+            false => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the file read is no regular file, and a record write replaces a regular file alone",
+            )),
         }
     }
 

@@ -752,3 +752,104 @@ fn the_refusal_at_a_taken_displaced_name_puts_the_record_s_check_ahead_of_the_en
         "the instruction's parts in their order: {places:?} in {text}"
     );
 }
+
+/// What `dir` holds, entry by entry in the order of their paths: the path below `dir`, the inode, and for a
+/// regular file its bytes.
+fn tree(dir: &Path) -> Vec<(PathBuf, u64, Option<Vec<u8>>)> {
+    let mut entries = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        for entry in fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let bytes = meta.is_file().then(|| fs::read(&path).unwrap());
+            if meta.is_dir() {
+                pending.push(path.clone());
+            }
+            let below = path.strip_prefix(dir).unwrap().to_path_buf();
+            entries.push((below, meta.ino(), bytes));
+        }
+    }
+    entries.sort();
+    entries
+}
+
+/// REPLACES-READ names the file its caller read, and a write of the exchanging form removes that file by an
+/// unlink, which takes no directory. The write compares the entry at the record's name with the file read by
+/// device and inode, which a directory's descriptor passes as a file's does. So each of the two forms that
+/// take a file read, the write of a conversion and the renewal that links its copy at the name it is given,
+/// looks at the descriptor itself ahead of its staging file and refuses one that is no regular file with
+/// `InvalidInput`: it reaches no step, and the directory holds what it held, entry by entry, with neither a
+/// staging nor a displaced entry. A write that went on would exchange its file with the directory and then
+/// fail to unlink it, with the written file at the record's name and the directory at the other name. The
+/// control hands each form the regular file at the record's name, and each publishes.
+#[test]
+fn a_file_read_that_is_no_regular_file_is_refused_ahead_of_the_staging_file_and_the_directory_stands()
+ {
+    use super::mappings::{DISPLACED_SUFFIX, STAGING_SUFFIX};
+    use std::ffi::OsStr;
+    type Form = fn(&HeldDirectory, &OsStr, &fs::File) -> std::io::Result<fs::File>;
+    let forms: [(&str, Form); 3] = [
+        ("write_kept_over", |directory, name, read| {
+            Mappings::write_kept_over(directory, name, WRITTEN, read)
+        }),
+        ("renewed_in at the staging name", |directory, name, read| {
+            Mappings::renewed_in(directory, (name, STAGING_SUFFIX), WRITTEN, read)
+        }),
+        (
+            "renewed_in at the displaced name",
+            |directory, name, read| {
+                Mappings::renewed_in(directory, (name, DISPLACED_SUFFIX), WRITTEN, read)
+            },
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (form, write) in forms {
+        for regular in [false, true] {
+            let dir = scratch("read-kind");
+            let record = dir.join("record");
+            match regular {
+                true => fs::write(&record, READ).unwrap(),
+                false => {
+                    fs::create_dir(&record).unwrap();
+                    fs::write(record.join("inside"), STOOD).unwrap();
+                }
+            }
+            let read = fs::File::open(&record).unwrap();
+            let before = tree(&dir);
+            let (written, reached) = scripted_run(
+                &[],
+                |_| {},
+                || {
+                    let (directory, name) = HeldDirectory::containing(&record)?;
+                    write(&directory, name, &read)
+                },
+            );
+            let after = tree(&dir);
+            fs::remove_dir_all(dir).unwrap();
+            let written = written.map(drop).map_err(|error| error.kind());
+            seen.push((form, regular, written, reached.is_empty(), after == before));
+            expected.push(match regular {
+                false => (form, regular, Err(ErrorKind::InvalidInput), true, true),
+                true => (form, regular, Ok(()), false, false),
+            });
+            if regular {
+                let published: Vec<_> = after
+                    .iter()
+                    .map(|(path, _, bytes)| (path.as_path(), bytes.as_deref()))
+                    .collect();
+                assert_eq!(
+                    published,
+                    [(Path::new("record"), Some(WRITTEN))],
+                    "{form}: the control's directory holds the written record alone"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the form, whether the file read is a regular file, the write, whether it reached no step, whether \
+         the directory holds what it held)"
+    );
+}
