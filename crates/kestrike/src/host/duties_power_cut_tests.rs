@@ -932,8 +932,12 @@ fn tenure_or_cut(
                         own.set(Some((recorded.start, durable)));
                     }
                     // `Notes::turned` states why it stands ahead of the turn's mutation.
-                    if shape.walk.is_some() && duties.open == Open::Opened {
-                        notes.borrow_mut().turned(storage, (&record, session), &media);
+                    if shape.walk.is_some()
+                        && duties.open == Open::Opened
+                        && let Err(hole) = notes.borrow_mut().turned(storage, (&record, session), &media)
+                    {
+                        failure.replace(Some(hole));
+                        return exit;
                     }
                     if let (Ok((true, durable)), Some(own)) = (position, recorded) {
                         let done = acked.borrow().len();

@@ -9559,6 +9559,24 @@ pub(crate) fn side_list_holds(storage: &Storage<TestPlatform>, rows: &[CaptureEn
     *capture.side_kept() == rows.to_vec().into()
 }
 
+/// `Ok` where `bytes`, one unit, decode as delta block `lsn` of `session`, also where the block opens or ends inside a
+/// record, and otherwise the cause of the hole.
+pub(crate) fn block_decodes(bytes: &[u8], session: u64, lsn: u64) -> Result<(), BlockHole> {
+    let block = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    super::super::super::recovery::delta::decode(
+        Crc32c::detect(),
+        block,
+        session,
+        bytes,
+        Vec::new(),
+    )
+    .map(drop)
+}
+
 /// The delta block `lsn` of `session` that continues the session's log at record number `seq` with `record`.
 pub(crate) fn next_block(session: u64, (lsn, seq): (u64, u64), record: &Record) -> Vec<u8> {
     let first = Block {
