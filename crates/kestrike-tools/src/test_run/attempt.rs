@@ -4,10 +4,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::run::{OUTPUT_BYTES, Run, decoded, read, within};
 use super::select::{encoded, package_root, spelling};
-use super::{CRASH, REJECTED, REPRODUCED, Stop, WATCHDOG};
+use super::{CRASH, INTERRUPTED, REJECTED, REPRODUCED, Stop, WATCHDOG};
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::red_green::expected::opening;
+use crate::red_green::runner::RESULTS;
 use crate::selector::{self, parse_summaries};
 use crate::text::{Text, text};
 
@@ -92,8 +93,17 @@ pub fn attempt(
             ));
         }
         Err(refusal @ Stop::Refused { .. }) => {
+            // A refusal with another code than the interruption's came with no signal: the open
+            // of one of the attempt's outputs turned the attempt down. Its entry reads as the
+            // record's `result` then opens, with the words of a rejected input.
+            let status = match refusal {
+                Stop::Refused {
+                    code: INTERRUPTED, ..
+                } => "interrupted",
+                _ => RESULTS[REJECTED as usize],
+            };
             entry.insert("seconds", seconds());
-            entry.insert("status", string("interrupted"));
+            entry.insert("status", string(status));
             return Err(refusal);
         }
         Err(fault) => return Err(fault),
