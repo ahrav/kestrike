@@ -742,9 +742,10 @@ them.
     printed under the lock ahead of that line, the unit's own state ahead of the holds; a run that finds
     the hold of a run standing, a `hold` line without the `end` line of its run, writes `-` for both and
     changes no earlier line. On both sides of the two words the run reads the unit's jobs,
-    `systemctl list-jobs --no-legend --full kestrike-reconciler.service`, once ahead of them and once behind
-    them: it exits 0 and prints one
-    row for each job the unit has, and nothing where it has none. A row of either listing whose third word reads `start` or
+    `systemctl list-jobs --no-legend --full kestrike-reconciler.service`, once ahead of them and once behind them. Use
+    the full name including `.service`: the short-name filter can print no jobs and exit 0 even when the unit has a
+    job. Do not count that as an empty list. A successful listing with the full name exits 0 and prints one row for
+    each job the unit has, and nothing where it has none. A row of either listing whose third word reads `start` or
     `restart`, beside an `<active>` word of `inactive` or `failed`, is a start that waits in the queue, or that
     left it between the two listings, and
     that the stop below cancels or ends: the run writes `activating` for `<active>`, the word of a unit whose start
@@ -875,9 +876,10 @@ them.
   names, and `find` reports each as `No such file or directory`. These reads cover no cron job, no script, no person
   who runs `systemctl start` and no unit installed behind them. Behind that, on every unit of
   the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`, which exits 0: a stop
-  job that a start replaced fails, and the unit can read `inactive` behind it while that start waits. On
-  any other exit make the stop again, and a unit whose stop command does not exit 0 inside the Timeout
-  takes no `held` line and is not shown stopped (the Deviation). The stop alone holds a
+  job that a start replaced fails, and the unit can read `inactive` behind it while that start waits. Record the time
+  and exit of the first stop and what the job listings, state and journal show it ended or replaced; record an
+  unidentified outcome as unread. On any other exit make the stop again, and a unit whose stop command does not exit 0
+  inside the Timeout takes no `held` line and is not shown stopped (the Deviation). The stop alone holds a
   unit until the next boot of its host, which starts an enabled unit (`WantedBy=multi-user.target` in the
   unit file). Read both values back, `systemctl is-enabled kestrike-reconciler` and
   `systemctl is-active kestrike-reconciler`, which print `disabled` and `inactive` or `failed`, and the
@@ -897,8 +899,10 @@ them.
   that reads `enabled` then is disabled and synced again as above, ahead of its stop. A unit that reads
   `active`, `activating`, `reloading` or `deactivating` was started behind this run's `held` line: stop it
   again, `sudo systemctl stop kestrike-reconciler`, which also waits out a stop that is under way, and record
-  the exit status of that stop command. Write a
-  further `held` line with the values read behind those acts, and release the lock. A unit whose values
+  the exit status of that stop command. Before releasing the lock, read `systemctl is-active kestrike-reconciler` even
+  behind a failed second stop; record the read time and reply or read failure with that stop's exit. Do not write a
+  further `held` line on a failed stop. Otherwise write the further `held` line with both values read behind those
+  acts. Release the lock by the Action's rule. A unit whose values
   cannot be read then, or that reads neither `inactive` nor `failed` behind the stop, is not shown stopped
   (the Deviation). A unit whose second stop command does not exit 0 is not shown stopped either (the
   Deviation). A start that takes no lock, by a person or by another unit, and that lands behind this
@@ -992,47 +996,69 @@ them.
   hold no end. This run's own hold stands alone: return the unit to the state of the latest
   `hold` line that carries one, the unit's own state ahead of the holds. Ahead of the enable and the start,
   follow the table check of
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) with the record of each
-  run of step R1 whose rollback left the unit under another run's hold, an `end` line that reads `left` and
-  that the run wrote while the `hold` line of another run stood without that run's `end` line, and for which
-  no later checked start of that unit on that host is recorded; step 3 requires each such run's reply to
-  show its recorded `TableId` before any start it would otherwise give the unit, this rollback makes its
-  enable and its start under the same check, and without it if the file shows no such line. Where the check
-  refuses, enable nothing and start nothing, record the refusal as that step states and write this run's
-  `end` line with `left` and both values read. A unit that line reads `enabled`:
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) for each run of step R1 with an
+  outstanding return for this unit on this host, as RB-control-plane step 3's Action defines it. Use the locked file,
+  R1's evidence and step 3's evidence, including the records of checked starts. Require each outstanding run's reply
+  to show its recorded `TableId` before the enable and the start. Omit the check for earlier runs only when those
+  records account for them and show no outstanding return. This rollback still requires `describe-table` to show the
+  `TableId` it recorded. Decide the return from the table, jobs, state and exit records before either act. If the
+  table check refuses, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
+  shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
+  Action's disable, sync and read-back if needed. Refer a table refusal as step 3 states and a refused stop outcome to
+  `{escalation_store}`. Record the prior setting, the reason, the escalation and both actual words with `left` when
+  neither return act was made. If disablement or the end is not established, keep the hold and escalate; do not claim
+  an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start. For an
+  allowed return restore the saved setting as follows. A unit that line reads `enabled`:
   `sudo systemctl enable kestrike-reconciler`, `sync -f /etc/systemd/system`, and
   `systemctl is-enabled kestrike-reconciler` prints `enabled`. Where the `enable` or its `sync` fails, or
   `is-enabled` prints another word, start nothing and write no `end` line: this run's hold stands, and the
   rollback is made again or escalated to `{escalation_store}` with the failed command and both values read.
   Behind that, a unit that line reads `active`,
   `activating` or `reloading`: `sudo systemctl start kestrike-reconciler`, but only if the unit's status and
-  journal, or the Evidence's row of a queued start, show that the first stop behind that line ended a run,
-  or a start the unit had pending
+  journal, or the Evidence's row of a queued start, account for the run or pending start recorded at that line and
+  each run that began behind it through this step's later stop or state read, and show that the first stop itself
+  ended a run or cancelled a start the unit had pending
   (`Restart=always` leaves the unit `activating` between two runs, and the
-  Action writes that word for a start that waited in the queue). If they show the unit's last run ended
-  with exit 1 (if that stop reached the run), 2, 3, 4 or 126, leave the unit stopped (for 3 take this step's
-  Deviation): the line then calls for no start. If they cannot distinguish those outcomes, leave it stopped,
+  Action writes that word for a start that waited in the queue). If the run at the hold line or any run behind it
+  exited 2, 3, 4 or 126, whether it ended by itself or either stop reached it, record the run and exit and leave the
+  unit stopped; for 3 take this step's Deviation. A later run ending with exit 0 does not discharge that refusal. If
+  the first stop reached a run that then exited 1, record that run and its exit and leave the unit stopped. An exit 1
+  that came by itself ahead of that stop is no such refusal: it left a restart pending, and where the stop cancelled
+  that restart the start is owed. If the records cannot tell those outcomes apart, leave it stopped,
   record which outcome is unknown and escalate to `{escalation_store}` with the file and each record of step
   R1 that was read. Behind an issued start,
   `systemctl is-active kestrike-reconciler` prints `active` while that run goes on. A unit that line reads
   `inactive`, `failed` or
   `deactivating` gets no start, unless the line reads `deactivating` and the jobs that its run recorded ahead
   of the first stop showed a listed `start` or `restart` job for that unit. On that showing, use that run's
-  state and jobs reads, the unit's status and its journal. If the run that was stopping at the listing
-  exited 3 or 4, or a run that started behind the listing ended by itself before the stop or exited 2, 3, 4
-  or 126, record that run's exit and leave the unit stopped; for 3 take this step's Deviation. If the unit is not
-  shown stopped, give no start and take the Deviation. If the reads cannot account for the listed job, the
+  state and jobs reads, the unit's status and its journal. If the run stopping at the listing or a run that started
+  behind it exited 2, 3, 4 or 126, whether before a stop or after it reached the run, record the run and its exit and
+  leave the unit stopped; for 3 take this step's Deviation. If the first stop reached a run that then exited 1, also
+  record the run and its exit and leave the unit stopped. A run that ended by itself with a restart-eligible exit
+  ahead of that stop is not an exit refusal on that account. Use the jobs, state and journal to establish what the
+  first stop actually ended or cancelled; an eligible exit does not establish the listed job's outcome. If the unit is
+  not shown stopped, give no start and take the Deviation. If the reads cannot account for the listed job, the
   exit of the run that was stopping at the listing and every run started behind the listing, leave the unit
   stopped, record which outcome is unknown and escalate to `{escalation_store}` with the file and each
-  record of step R1 that was read. Only where none of those refusals applies and the records show that of
-  the stops behind that line, only the first ended a run started behind the listing, and that no such run
-  ended by itself before the stop, return it as for a unit that line reads `activating`. For the unit's own
+  record of step R1 that was read. Only where none of those refusals applies and the records show that the first stop
+  ended a run started after the listing, that the listed job was not replaced before a run began, and that no later
+  stop ended such a run, return the unit as for a line that reads `activating`. If the listed job was replaced before
+  a run began, the first stop merely cancelled a pending restart, or a later stop ended a run started after the
+  listing, leave the unit stopped, record the jobs and stops, and escalate to `{escalation_store}`. Cancelling a job
+  is not ending a run. For the unit's own
   return, `Restart=always`, the 75-second wait and the exception for exits 2, 3, 4 and 126 do not tell the
   responder what jobs the list shows in the stop phase or during the wait. If the `deactivating` unit's list
   showed no such job or could not be read, a return is not shown; on that record, as on `inactive` or
   `failed`, the rollback gives no start even where a stop of this step
   ended a run that started behind the line. A unit that line reads `unknown` gets neither act: escalate to
-  `{escalation_store}` with the file. Behind the last act on the unit, read the file once more: each line is
+  `{escalation_store}` with the file. For a return this rollback refuses because of an exit, an outcome the reads
+  cannot establish, or a unit not shown stopped, `{oncall}` escalates now to `{escalation_store}` with the file, the
+  run and its exit or what could not be read, and the unit's state as read. After the written `end` and release of the
+  lock, if a locked read shows the file free of holds and the unit whose return was refused is shown stopped with an
+  identified exit, refer it by that exit to
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service). That step decides whether to start.
+  A unit returned to its intended inactive state does not take this referral. Behind the last act on the unit, read
+  the file once more: each line is
   appended under the lock, so it holds the lines this run read and no other. A `hold` line that it holds
   beside them was written by a run that took no lock: undo this run's enable and start, with the disable, its
   sync and the stop of the Action, write `left`, and escalate to `{escalation_store}` with the file. Write
@@ -1058,7 +1084,9 @@ them.
   No hold in the file admits a restore: the Action's read of both values immediately ahead of what follows
   this step does. On a detected entry there is no rollback: the name points at the table after the event, and the unit stays
   stopped.
-  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
+  For a checked start, join each skipped run's table reply to this unit and host, the subsequent start time and that
+  start's `status_schema=` or first status line in the Rollback evidence. The rollback's start runs the file that the
+  unit's `ExecStart=` names as it stands on disk and waits for no
   reader check: the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. Behind the start, take the entry's running-file record, as that entry
@@ -1073,12 +1101,15 @@ them.
   as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) lets a record carry
   it. For every unit, the words of `is-enabled` and `is-active` and the rows of `list-jobs` read under the
   lock ahead of the run's `hold` line, with their read time, whether the rows showed a listed `start` or
-  `restart` job and, where the jobs could not be read, that in place of an empty list; for each unit found
-  started at the Action's later read, the time of its second stop and the exit status of the stop command;
+  `restart` job and, where the jobs could not be read, that in place of an empty list; the first stop's time, exit and
+  identified run or replaced job, or what could not be identified; for each unit found started at the Action's later
+  read, the time of its second stop and the exit status of the stop command, with the
+  timed state read or its failure behind a failed second stop;
   for each start that the Rollback made or refused under the table check, each run that was checked and
   its recorded `TableId` or what could not be identified, and for each `describe-table` attempt the time
   and the returned `Table.TableId` or why none was read; the lines that each read of a torn tail
-  printed, with the time of their copy to `{escalation_store}`. A copy of each
+  printed, with the time of their copy to `{escalation_store}`. For each refused return, the saved boot setting, why
+  it was withheld, the actual boot setting and state or failed reads, and the referral for that unit. A copy of each
   host's `{hold_file}` behind each line this run wrote, with each `Removed` line, the exit of each `sync`,
   the reads of the start paths and the listing of the host's processes, and each escalation. The file
   on the host is the record that gates: a reader with no shell
