@@ -9173,16 +9173,30 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 }
 
 /// A documentation case is no test of a test executable: rustdoc builds it from the library's
-/// sources and a Cargo command that holds `--doc` runs such cases alone. The lane script's reader
-/// so returns no path at two places, and errs toward reading the path at their edges. One is a
-/// filter behind the word `--doc`, with plain words alone between the word and the path. The word
-/// in the line's comment, behind the path, inside a longer option, inside quotes or behind a word
-/// `--` leaves the path read, and so does a `;`, a brace or a quote between the word and the
-/// path, as a path behind `--lib` is read. The other is an entry of the lane's list of such
-/// cases: a quoted word that holds a Rust source file's path, a space, a hyphen, a space, the
-/// path, a colon and a count. The entry with no count, with no file's path ahead of the hyphen or
-/// outside quotes is read. The reading is one for both trees, so a path of `storage` at either
-/// place is unread as well.
+/// sources, and a Cargo command that holds `--doc` runs such cases alone. The lane script's reader
+/// so returns no path on a line of either of two forms and reads the path on every other line. One
+/// is the lane's `step` line with its deadline and its command's word, `test`, options with no
+/// `--`, `--doc` and plain words to the line's end, the path among them. The other is a literal
+/// entry of a list: a quoted text that holds a Rust source file's path, a space, a hyphen, a space,
+/// the path, a colon and a count, on its line alone or glued to the list's name and its
+/// parentheses. The reading is one for both trees, so a path of `storage` on a line of either form
+/// is unread as well.
+///
+/// Each row holds one line, or two where the second uses or continues the first. The rows but
+/// those of `consumed` stand in one script, where `PATH` is a test name of the row's own. The
+/// first table says of each line whether its path is read. Each row of `read` but the first two
+/// stands for one part of a form, which it breaks, and Bash hands the path of many of them to a
+/// test executable; the first two hold a quote and a line's end that the reader follows otherwise
+/// than Bash. `unread` holds the head of the lane's `doctests` step, and a limit: where the array
+/// holds a `--` behind its `cargo test`, Bash hands the path to the test executable, and the
+/// reader leaves it unread. `undated` is a documentation step of the kernel package with no
+/// deadline, which `place` refuses in words of its own.
+///
+/// `consumed` holds seven lines, each judged in a script alone, whose path reaches no
+/// documentation run: an option, a word or an expansion takes `--doc` on the way, or a later
+/// command cuts the path out of a counted text. Bash hands the path of the first, `placed`, to a
+/// command that runs it in the target that builds it, so the reader takes the path with that
+/// command's reach and no rule reports it. Each of the others is reported.
 #[test]
 fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_runs() {
     let step = "step extra deadline 1m cargo test -p kestrike";
@@ -9286,8 +9300,114 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             false,
         ),
     ];
-    let (found, expected) = lane_lines(rows);
-    assert_eq!(found, expected);
+    let library = "the library's target";
+    let refused = |name: &str, ran: &str| {
+        format!("the test {name} of host that a lane runs in {ran} by name builds in failover_unit")
+    };
+    let standing = rows.map(|(line, read)| (line.replace(HOSTED, "PATH"), read.then_some(library)));
+    let read = [
+        "step a deadline 1m cargo test -p kestrike <<< $'it\\'s' -- test --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike --lib -- \\\n  test --doc PATH\n",
+        "set a deadline 1m cargo test -p kestrike --doc PATH\ncargo test -p kestrike --lib -- \"${!#}\"\n",
+        "set -- a cargo test -p kestrike --lib -- --\nstep \"$@\" deadline 1m cargo test -p kestrike --doc PATH\n",
+        "step a env -u cargo test -p kestrike --doc PATH\n",
+        "set -- 1m cargo test -p kestrike --lib -- --\nstep a deadline \"$@\" cargo test -p kestrike --doc PATH\n",
+        "build='cargo test -p kestrike --lib -- --'\nstep a deadline 1m ${build[@]} test --doc PATH\n",
+        "step a deadline 1m env test --doc PATH\n",
+        "NIGHTLY='stable test -p kestrike --lib -- --'\nstep a deadline 1m cargo +$NIGHTLY test --doc PATH\n",
+        "set -- stable test -p kestrike --lib -- --\nstep a deadline 1m cargo \"+$@\" test --doc PATH\n",
+        "build=(cargo test -p kestrike --lib --)\nstep a deadline 1m \"${build[@]}\" \"+$NIGHTLY\" test --doc PATH\n",
+        "step a deadline 1m cargo run test --doc PATH\n",
+        "step a deadline 1m cargo \"+$NIGHTLY\" run --doc PATH\n",
+        "step a deadline 1m \"${build[@]}\" --skip --doc PATH\n",
+        "set -- --lib -- --\nstep a deadline 1m cargo test -p kestrike \"$@\" --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike \"--\" --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike \\-- --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike {--,--nocapture} test --skip --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike -- --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike PATH --doc\n",
+        "step --doc deadline 1m cargo test -p kestrike --doc PATH\n",
+        "step extra deadline 1m cargo test -p kestrike --lib --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike --doc PATH --lib\n",
+        "step a deadline 1m cargo test -p kestrike --doc x; cargo test -p kestrike -- PATH\n",
+        "step a deadline 1m cargo test -p kestrike --doc PATH;TSAN_FILTERS[3]=$_\n",
+        "step a deadline 1m cargo test -p kestrike --doc PATH ; TSAN_FILTERS[3]=$_\n",
+        "s=(\"x.rs - PATH:1\") ; s=${s%:*} ; cargo test -p kestrike -- \"${s##* }\"\n",
+        "s='x.rs - PATH:1'\ns=${s%:*}; cargo test -p kestrike --lib -- \"${s##* }\"\n",
+        "x=(\"a\");s=\"x.rs - PATH:1\"\ns=${s%:*}; cargo test -p kestrike --lib -- \"${s##* }\"\n",
+        "EXTRA_CASES=(\"a\"\"x.rs - PATH:1\")\n",
+        "EXTRA_CASES=(\"$lab.rs - PATH:1\")\n",
+        "EXTRA_CASES=(\"`echo soak`/lab.rs - PATH:1\")\n",
+        "EXTRA_CASES=(\"a--lib.rs - PATH:1\")\n",
+        "EXTRA_CASES=(\"x.rs - PATH:\")\n",
+        "EXTRA_CASES=(\"x.rs - PATH:one\")\n",
+        "EXTRA_CASES=(\"x.rs - PATH:1\")tail\n",
+        "EXTRA_CASES=(\"x.rs - PATH:1\");extra_cases\n",
+    ];
+    let unread = [
+        "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
+        "step a deadline 1m \"${build[@]}\" test --skip --doc PATH\n",
+    ];
+    let undated = "step a cargo test -p kestrike --doc -- PATH\n";
+    let rows = (standing.into_iter())
+        .chain(read.map(|line| (line.to_owned(), Some(library))))
+        .chain(unread.map(|line| (line.to_owned(), None)))
+        .chain([(undated.to_owned(), Some("no test target"))]);
+    let (mut lines, mut expected) = (String::new(), Vec::new());
+    for (at, (line, ran)) in rows.enumerate() {
+        let name = format!("host::serve_tests::row_{at:02}");
+        lines += &line.replace("PATH", &name);
+        expected.extend(ran.map(|ran| refused(&name, ran)));
+    }
+    let placed = "env -u test -u --doc cargo test -p kestrike --tests -- host::exit_tests::\n";
+    let consumed = [
+        (placed, None),
+        (
+            "cargo test -p kestrike --tests {--,--nocapture} test --skip --doc host::exit_tests::\n",
+            Some("host::exit_tests::"),
+        ),
+        (
+            "x= y=${x:- test --doc host::exit_tests::} z=${y:6} TSAN_FILTERS[3]=${z/--doc /}\n",
+            Some("host::exit_tests::"),
+        ),
+        (
+            "set \"--\" test --doc host::exit_tests::; shift 2; cargo test -p kestrike --tests -- \"$@\"\n",
+            Some("host::exit_tests::"),
+        ),
+        (
+            "test --doc = host::exit_tests:: || TSAN_FILTERS[3]=$_\n",
+            Some("host::exit_tests::"),
+        ),
+        (
+            ": test --doc host::exit_tests::; TSAN_FILTERS[3]=$_\n",
+            Some("host::exit_tests::"),
+        ),
+        (
+            "s='x.rs - host::exit_tests:1'; s=${s%:*}; cargo test -p kestrike --tests -- \"${s##* }\"\n",
+            Some("host::exit_tests"),
+        ),
+    ];
+    let reported = consumed.map(|(line, name)| {
+        let problem = name.map(|name| refused(name, library));
+        (line, Vec::from_iter(problem))
+    });
+    let scratch = Top::new();
+    append_to(&scratch.scratch.0.join(super::LANE_SCRIPT), placed);
+    let mut names = super::script_names(&scratch.scratch.0).expect("the script reads");
+    names.retain(|name| name.file == super::LANE_SCRIPT);
+    let last = names.pop().expect("the script holds a name");
+    assert_eq!(
+        (
+            last.name,
+            consumed.map(|(line, _)| (line, judged(line))),
+            judged(&lines)
+        ),
+        (Text::from("host::exit_tests::"), reported, expected)
+    );
+    assert!(matches!(
+        last.reach,
+        super::Reach::Kernel { every: true, .. }
+    ));
     for line in [
         format!("{step} --doc -- {MOVED}\n"),
         format!("EXTRA_CASES=(\"crates/kestrike/src/storage/hit.rs - {MOVED}:1\")\n"),
@@ -9297,6 +9417,18 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
         assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0], "{line}");
     }
+}
+
+/// `judged` appends `lines` to the lane script of a scratch top of its own and returns what
+/// [`super::host_cited`] gives there, and behind it what [`super::storage_unit_cited`] gives,
+/// which holds the names that `place` refuses by itself.
+fn judged(lines: &str) -> Vec<String> {
+    let scratch = Top::new();
+    append_to(&scratch.scratch.0.join(super::LANE_SCRIPT), lines);
+    let loaded = scratch.loaded();
+    let rules: [super::Rule; 2] = [super::host_cited, super::storage_unit_cited];
+    let problems = |cited: super::Rule| shown(&cited(&loaded).expect("the rule reads its inputs"));
+    rules.map(problems).concat()
 }
 
 /// `lane_lines` appends each row's line to the lane script of a scratch top of its own and
