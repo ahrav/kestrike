@@ -5813,5 +5813,83 @@ fn a_renewal_whose_vetting_step_refuses_writes_its_limits_unadmitted_once_and_en
     }
 }
 
+/// What one takeover through the production wait left, for a case of another module.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Took {
+    /// The wait's exit, `None` where the wait returned a tenure.
+    pub(super) exit: Option<Exit>,
+    /// The target of the tenure the wait returned.
+    pub(super) tenure: Option<Target>,
+    /// The class of the refusal that ended the wait.
+    pub(super) class: Option<super::recover_tests::Class>,
+    /// What the fencer released, as [`Stood::device`] names it.
+    pub(super) device: &'static str,
+    /// The keys of the wait's store writes, in order.
+    pub(super) writes: Vec<Key>,
+    /// The kind, the outcome, the check and the next step of the volume's recovery part behind the wait.
+    pub(super) recovery: (
+        Option<crate::failover::report::RecoveryKind>,
+        Option<crate::failover::report::RecoveryOutcome>,
+        Option<RecoveryCheck>,
+        Option<RecoveryNext>,
+    ),
+}
+
+/// A fencing clock of one microsecond a reading that runs `hook` once, at its first reading behind the first
+/// reservation command of the takeover it times.
+struct BehindFirst<'h> {
+    registry: &'h Control,
+    /// The commands the table had logged ahead of the takeover.
+    logged: usize,
+    now: Ticking,
+    hook: &'h dyn Fn(),
+    ran: Cell<bool>,
+}
+
+impl ServingClock for BehindFirst<'_> {
+    fn now_us(&self) -> Option<u64> {
+        let submitted = self.registry.borrow().log.len() > self.logged;
+        if submitted && !self.ran.replace(true) {
+            (self.hook)();
+        }
+        self.now.now_us()
+    }
+}
+
+/// One takeover by the host of `identity` through the production wait over `store` and `registry`, on a
+/// nomination of the stored record's `(g, owner, E)` in the first view period. The fencer's connect, behind the
+/// takeover's acknowledged compare-and-swap, returns the attach error `refused` where one is given. `behind` runs
+/// once, at the fencing clock's first reading behind the takeover's first reservation command.
+pub(super) fn takes_over(
+    (store, registry): (&Shared, &Control),
+    identity: super::recover_tests::Identity,
+    refused: Option<crate::storage::SpdkAttachError>,
+    behind: Option<&dyn Fn()>,
+) -> Took {
+    let (witness, now) = (witness_of(store), Cell::new(0));
+    let clock = behind.map(|hook| BehindFirst {
+        registry,
+        logged: registry.borrow().log.len(),
+        now: Ticking::default(),
+        hook,
+        ran: Cell::new(false),
+    });
+    let run = Standby {
+        refused,
+        clock: clock.as_ref().map(|clock| clock as &dyn ServingClock),
+        ..standby(identity.host, (identity.local)(), registry, &now)
+    };
+    let stood = stood(store, &run, &mut |_, _| Some(witness), &no_persist);
+    let part = &stood.recovery;
+    Took {
+        exit: stood.exit,
+        tenure: stood.tenure,
+        class: stood.class,
+        device: stood.device,
+        writes: writes(&stood.calls),
+        recovery: (part.kind, part.outcome, part.check, part.next),
+    }
+}
+
 #[path = "standby_listing_tests.rs"]
 mod listing;

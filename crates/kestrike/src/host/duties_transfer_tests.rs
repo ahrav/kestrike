@@ -664,6 +664,43 @@ fn requested(
     )
 }
 
+/// The warm volume behind a transfer to its named standby that the owner's duties committed, for a case that runs
+/// the hosts' next incarnations over it.
+pub(crate) struct TransferLeft {
+    /// The shard record ahead of the owner's tenure.
+    pub(crate) before: ShardRecord,
+    /// The shard record the tenure left.
+    pub(crate) left: ShardRecord,
+    pub(crate) store: crate::storage::store::sim::Shared,
+    pub(crate) media: crate::storage::device::sim::Media,
+    /// The reservation table, in which the former owner's pair holds and the standby's is not registered.
+    pub(crate) registry: crate::storage::gate_fixture::Control,
+    pub(crate) exit: Exit,
+    /// The last status of the request the tenure tracked.
+    pub(crate) status: Option<crate::failover::report::ExitStatus>,
+}
+
+pub(crate) fn committed_transfer() -> TransferLeft {
+    let volume = warm();
+    let before = record_of(&volume.0);
+    let requested = requested(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        super::roll_tests::deadline(),
+        |_| {},
+    );
+    let (store, media) = requested.volume;
+    TransferLeft {
+        before,
+        left: requested.record,
+        store,
+        media,
+        registry: requested.registry,
+        exit: requested.exit,
+        status: requested.status,
+    }
+}
+
 /// The duties the harness drives.
 type TestDuties<'l> = super::Duties<
     'l,
