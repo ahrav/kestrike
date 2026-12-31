@@ -224,6 +224,8 @@ fn nominated_taking<S: Store>(
 /// clock gives no reading, the wait and the witness's write give an error, and the listing is not
 /// stated. The call that fails does nothing else: no time passes in it, the fixture's standby does not
 /// enroll in it, and it is counted among no waits, listings or witnesses. Each later call passes.
+/// Under the name `former` no call fails: the listing that so many listings precede names the former
+/// owner's instance beside the standby's, and every other listing the standby's alone.
 fn nominated_failing<S: Store>(
     store: &Shared,
     over: S,
@@ -281,11 +283,15 @@ fn nominated_failing<S: Store>(
                 if fail("listing") {
                     return Err(crate::failover::attachments::Unlisted);
                 }
+                let both = fail("former");
                 beheld.borrow_mut().listed_us.push(now.get());
                 (*at.borrow_mut())("listing");
                 now.set(now.get() + took.0);
                 beheld.borrow_mut().returned_us.push(now.get());
-                Ok(vec![instance_of(d_host()).as_str().to_owned()])
+                let rows = [d_host()].into_iter().chain(both.then(owner_host));
+                Ok(rows
+                    .map(|host| instance_of(host).as_str().to_owned())
+                    .collect())
             },
             witness: &mut |witness| {
                 if fail("witness") {
@@ -664,6 +670,41 @@ fn the_second_listing_of_the_mark_is_asked_a_settle_time_behind_the_first_s_retu
         assert_eq!(apart, 300_000_000, "the listings {first} and {second}");
     }
     assert!(volume_now(&store).deposed(owner_host()).is_some());
+}
+
+/// FENCE-STATED: each of the mark's three samples of the listing is stated anew, the two that stand a
+/// settle time apart and the newest. Three rows put the former owner's instance into one sample alone:
+/// the first listing of the mark, the second, and the newest, with the standby's instance alone in every
+/// other listing, the end's among them. Each ends with the fence's refusal: the owner's entry stands
+/// ended with no mark, and no service is looked for. The newest listing is asked for in the third row
+/// alone, since the mark's step refuses over the two samples ahead of it. A
+/// nomination that stated a listing once and used its rows again for a later sample, the end's for the
+/// first, the first's for the second or the second's for the newest, writes the mark in the row whose
+/// one sample it never read.
+#[test]
+fn the_former_instance_in_one_sample_of_the_mark_s_listings_ends_the_nomination_with_no_mark() {
+    let rows = [
+        ("the first listing of the mark", 1, 3),
+        ("the second listing of the mark", 2, 3),
+        ("the mark's newest listing", 3, 4),
+    ];
+    let mut wrong = Vec::new();
+    for (row, call, asked) in rows {
+        let store = served();
+        let former = Some(("former", call));
+        let (ended, beheld) =
+            nominated_failing(&store, store.clone(), None, |_| {}, (0, 0), former);
+        let refused = ReconcileError::Conflict;
+        let held = matches!(&ended, Err(Unnominated::Fence(fence)) if *fence == refused)
+            && volume_now(&store).ended(owner_host())
+            && volume_now(&store).deposed(owner_host()).is_none()
+            && (beheld.listed_us.len(), beheld.looks) == (asked, 0);
+        if !held {
+            let marked = volume_now(&store).deposed(owner_host());
+            wrong.push((row, format!("{ended:?}"), marked, beheld));
+        }
+    }
+    assert!(wrong.is_empty(), "(row, end, mark, beside): {wrong:#?}");
 }
 
 /// The witness expires four seconds behind the clock's reading ahead of its write (ORDER), and a write
