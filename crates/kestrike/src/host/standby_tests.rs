@@ -1319,24 +1319,41 @@ fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_t
     takes_over_with_no_handle(alone, &["report", "register", "lineage", "report"]);
 }
 
+/// One run of the arm of `host`, whose own record is `local`, over `store` and the table `registry` on the
+/// clock `now`, with `witness` delivered in each view period and a connect that finds no handle and refuses
+/// with the authority's binding, as the owner program's does at a controller's proven stop. Returns the
+/// run's exit, the target of a tenure it returned, what the fencer released and the keys of the store's
+/// writes in order.
+pub(super) fn stood_with_no_handle(
+    store: &Shared,
+    (host, local): (Host, LocalRecord),
+    registry: &Control,
+    now: &Cell<u64>,
+    witness: Revalidated,
+) -> (Option<Exit>, Option<Target>, &'static str, Vec<Key>) {
+    use crate::storage::SpdkAttachError;
+    let run = Standby {
+        refused: Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+        ..standby(host, local, registry, now)
+    };
+    let stood = stood(store, &run, &mut |_, _| Some(witness), &no_persist);
+    (stood.exit, stood.tenure, stood.device, writes(&stood.calls))
+}
+
 /// One row of the case above over `registry`: the takeover with no handle, and the restart behind it,
 /// which sends `sent`.
 fn takes_over_with_no_handle(registry: Control, sent: &[&str]) {
     use super::recover_tests::{Identity, restarted_as, tenure};
-    use crate::storage::SpdkAttachError;
     let store = store(shard_record(), with_c());
     fence_owner(&store);
     let witness = witness_of(&store);
     let now = Cell::new(0);
-    let run = Standby {
-        refused: Some(SpdkAttachError::Authority(AdmissionError::Binding)),
-        ..standby(c_host(), c_record(), &registry, &now)
-    };
-    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
-    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
-    assert_eq!((stood.tenure, stood.device), (None, "refused"));
+    let (exit, held, device, wrote) =
+        stood_with_no_handle(&store, (c_host(), c_record()), &registry, &now, witness);
+    assert_eq!(exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!((held, device), (None, "refused"));
     assert!(commands(&registry).is_empty(), "no device command");
-    assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
+    assert_eq!(wrote, [Key::Shard(shard())], "the one CAS");
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
     let holders = |registry: &Control| -> Vec<_> {
         let entries = &registry.borrow().entries;

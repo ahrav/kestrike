@@ -12,9 +12,11 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
+use crate::failover::fresh::tests::registrant;
 use crate::failover::identity::{Incarnation, Key as ReservationKey};
 use crate::failover::poll::{self, Reads, Verdict};
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{Host, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{
     host as owner_host, own, shard_now, shard_record, store, volume_id, volume_record_of,
@@ -23,8 +25,12 @@ use crate::failover::retire::Target;
 use crate::failover::standbys::tests::listing;
 use crate::failover::standbys::{Census, Entry, Refusal, Zone};
 use crate::failover::takeover::tests::{
-    c_host, d_host, fence_page_zero, holder_of, instance_of, successor_record, volume_now,
+    c_host, d_host, fence_page_zero, holder_of, instance_of, successor_record, taken, volume_now,
 };
+use crate::host::fencer_tests::{commands, shared_table};
+use crate::host::recover::Role;
+use crate::host::standby_tests::stood_with_no_handle;
+use crate::host::{Exit, Rerun, role};
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{MemLog, Point, Recorder, Request, Shared, hooked};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
@@ -92,18 +98,24 @@ fn standby(bounds: &Bounds) -> Standby<'_> {
 }
 
 /// D's own enrollment over `over`, as its wait makes it once the records show its attach: under its own
-/// gate, through a client of its own, with the local record of the key its attach gives.
-fn enroll<S: Store>(over: S, bounds: &Bounds) {
+/// gate, through a client of its own, with the local record of the key its attach gives. Returns that
+/// local record, as D's state directory holds it behind the enrollment.
+fn enroll<S: Store>(over: S, bounds: &Bounds) -> LocalRecord {
     let gate = StandbyGate::qualified();
     let holder = holder_of(d_host());
+    let kept = RefCell::new(None);
     let persist = |key: ReservationKey| {
         let signed = key.incarnation().get() == SIGNED;
         let record = successor_record(d_host(), key.encode(), 0x5d);
-        signed.then_some(record).ok_or(AdmissionError::Key)
+        let record = signed.then_some(record).ok_or(AdmissionError::Key)?;
+        kept.replace(Some(record.clone()));
+        Ok(record)
     };
     let mut own = Client::open(over, MemLog::default()).unwrap();
     enroll_standby(&gate, shard(), &holder, bounds, &mut own, persist)
         .expect("the standby enrolls the pair of its recorded attach");
+    kept.into_inner()
+        .expect("the enrollment persisted a record")
 }
 
 /// The `(g, owner, E)` of the cases' owner at `attempts`, from the fixture's generation.
@@ -164,8 +176,9 @@ impl<S: Store> Store for Behind<'_, S> {
 }
 
 /// What a nomination did beside its store: the witnesses it wrote, the clock's reading at each listing
-/// it asked for and at that listing's return, how often it waited, and how often it looked for the
-/// service.
+/// it asked for and at that listing's return, how often it waited, how often it looked for the
+/// service, the local record the fixture's standby persisted at its enrollment, and the clock's reading
+/// at the nomination's end.
 #[derive(Debug, Default)]
 struct Beheld {
     witnesses: Vec<Revalidated>,
@@ -173,6 +186,8 @@ struct Beheld {
     returned_us: Vec<u64>,
     waits: usize,
     looks: usize,
+    local: Option<LocalRecord>,
+    ended_us: u64,
 }
 
 /// One nomination of D over `over`, a store that reaches `store`, with a standby that enrolls at the
@@ -225,10 +240,11 @@ fn nominated_taking<S: Store>(
                 beheld.borrow_mut().waits += 1;
                 (*at.borrow_mut())("wait");
                 if !enrolled.replace(true) && volume_now(store).enrolled(d_host()).is_none() {
-                    match traced {
+                    let local = match traced {
                         Some(traced) => enroll(traced.clone(), &bounds),
                         None => enroll(store.clone(), &bounds),
-                    }
+                    };
+                    beheld.borrow_mut().local = Some(local);
                     (*at.borrow_mut())("enrolled");
                 }
                 Ok(())
@@ -256,7 +272,9 @@ fn nominated_taking<S: Store>(
             },
         },
     );
-    (ended, beheld.into_inner())
+    let mut beheld = beheld.into_inner();
+    beheld.ended_us = now.get();
+    (ended, beheld)
 }
 
 /// The writes of `traced`, in order.
@@ -341,6 +359,51 @@ fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead
     assert_eq!(Target::of(&shard_now(&store)), target(ATTEMPTS));
     let marked = volume_now(&store).deposed(owner_host());
     assert_eq!(marked, Some((0, instance_of(owner_host()))));
+}
+
+/// The two halves of a lab takeover over one store and one clock. A nomination runs to its mark. The
+/// standby's arm then runs for D over the records it left, with the local record that D's enrollment
+/// persisted, on the clock as the nomination left it, and with a connect that finds no handle, as a
+/// standby's does that waits at its controller's proven stop. The nomination's witness has expired on
+/// that clock, so the fence's mark starts the takeover. The arm writes once, the compare-and-swap of the
+/// shard's record, which names D owner at `E = 5` with no standby; its connect refuses, so the run ends
+/// `Rerun(Takeover)` with no device command, the former owner's registration still the reservation's one
+/// holder; and the next start reads the role `Restart`. A nomination whose records the takeover refuses
+/// leaves the arm in its wait with no write: one that designated for another target than the shard's
+/// record holds, that left the owner's entry with no mark, or whose attach record the standby's own record
+/// does not answer. The case shows that the two simulated halves agree, and nothing of a device.
+#[test]
+fn the_standby_s_arm_takes_over_on_the_records_a_nomination_left_and_reruns_with_no_handle() {
+    let store = served();
+    let (ended, beheld) = nominated(&store, store.clone(), None, |_| {});
+    let witness = ended.ok().flatten().expect("the nomination's witness");
+    let local = beheld.local.expect("the record D's enrollment persisted");
+    let now = Cell::new(beheld.ended_us);
+    assert!(witness.until_us < now.get(), "the witness has expired");
+    let registry = shared_table(vec![registrant(owner_pair(), 1, true)]);
+    let before = shard_now(&store);
+    let (exit, tenure, device, wrote) =
+        stood_with_no_handle(&store, (d_host(), local), &registry, &now, witness);
+    assert_eq!(exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!((tenure, device), (None, "refused"));
+    assert!(commands(&registry).is_empty(), "no device command");
+    assert_eq!(wrote, [Key::Shard(shard())], "the one compare-and-swap");
+    let after = shard_now(&store);
+    assert_eq!(after, taken(&before, d_host()));
+    assert_eq!(
+        (after.owner, after.attempts, after.standby),
+        (d_host(), ATTEMPTS + 1, None)
+    );
+    let holders = registry.borrow().entries.clone();
+    let holders: Vec<_> = holders.iter().filter(|entry| entry.holder).collect();
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    assert_eq!(
+        holders[0].pair,
+        owner_pair(),
+        "the former owner's pair holds"
+    );
+    let next = role(&mut client(&store), shard(), &holder_of(d_host()));
+    assert_eq!(next, Ok(Role::Restart));
 }
 
 /// A target that moves under the reservation is retried from a new read: the owner's `E` rises from 4 to
