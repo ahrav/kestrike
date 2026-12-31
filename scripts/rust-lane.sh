@@ -2693,7 +2693,7 @@ kani_unbuilt() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 named=0 opened started recorded inexact stopped=''
+  local index count stem remaining begun left listed=1 named=0 opened started _recorded inexact stopped=''
   # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end,d} "$EVIDENCE"/kani-*.{argv,txt,exit,end,d} \
     "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
@@ -2723,7 +2723,7 @@ kani() {
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
   step identity bash scripts/tool.sh judge-kani identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
-  judged recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
+  judged _recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
     --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
   bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
@@ -2896,7 +2896,7 @@ kani_compare() {
 # exit record of a full-profile run from its evidence directory, since it
 # replaces the case outputs that judgment read.
 genmc() {
-  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
+  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member _recorded
   local held record name
   local -A pinned=() counted=()
   shift
@@ -2963,7 +2963,7 @@ genmc() {
       || fail "the environment of the lane's children holds the lane's pin of $name ${counted[$name]-0} times, where the lane exported it once"
   done
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
-  judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
+  judged _recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
@@ -3257,7 +3257,7 @@ quint_judge() {
 quint() {
   local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
-  local -a argv identity=() artifact=() sources=() inputs=() built old=()
+  local -a argv identity=() artifact=() _sources=() inputs=() built old=()
   local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
@@ -3353,7 +3353,7 @@ quint() {
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$apalache" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  judged _sources bash scripts/tool.sh judge-quint sources --revision "$head"
   tlc=$(tlc_prefix)
   step tlctools tlc_tools "$tlc"
   TLA_TOOLS_JAR=$(realpath "$tlc/tla2tools.jar") || fail "the path of the TLA+ tools jar does not resolve: $tlc/tla2tools.jar"
@@ -3377,7 +3377,7 @@ quint() {
   deadline 600m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
-  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  judged _sources bash scripts/tool.sh judge-quint sources --revision "$head"
   judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
