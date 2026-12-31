@@ -672,7 +672,9 @@ fn refused_between_captures(attribute: &'static Attribute) {
         );
     }
     let table = fixture.root.join("proc/thread-self/net/if_inet6");
-    fs::write(&table, LINK_LOCAL).unwrap();
+    // Written through the fixture, which lays the route table a kernel holds beside an address
+    // table (`Fixture::routed6`); the write between the captures changes the address table alone.
+    fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL);
     if let Some(line) = attribute.inet6 {
         // The controller's bind to `vfio-pci` falls between the captures of a combined bind.
         binder.kernel.after_write.replace(Some((

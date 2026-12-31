@@ -937,9 +937,15 @@ fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
             ("executed", "[]"),
         ],
     );
-    let (records, refusals) =
-        credited(&world, ("quint", None), &receipt, None, &Cell::new(0), true)
-            .expect("credit judges the receipt");
+    let (records, refusals) = credited(
+        &world,
+        ("quint", None),
+        &receipt,
+        (None, None),
+        &Cell::new(0),
+        true,
+    )
+    .expect("credit judges the receipt");
     let codes: Vec<(&str, String)> = refusals
         .iter()
         .map(|refused| (refused.code, json::line(&refused.record)))

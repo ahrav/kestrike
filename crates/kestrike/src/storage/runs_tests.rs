@@ -24,6 +24,7 @@ impl Rounds {
             loose: 0,
             waiting: 0,
             most: 100,
+            large_places: 23,
             now_us: 1_000_000,
         };
         let mut rounds = Self {
@@ -52,6 +53,27 @@ fn a_round_with_an_upload_waiting_and_no_free_run_doubles_the_wanted_runs_up_to_
     let mut rounds = Rounds::start();
     let wanted: Vec<u64> = (0..9).map(|_| rounds.round(1, 0, 1)).collect();
     assert_eq!(wanted, [1, 2, 4, 8, 16, 32, 64, 100, 100]);
+}
+
+#[test]
+fn uploads_that_wait_want_as_many_runs_behind_their_first_round_and_twice_as_many_behind_each_later_one()
+ {
+    let mut rounds = Rounds::start();
+    let wanted: Vec<u64> = (0..4).map(|_| rounds.round(22, 0, 22)).collect();
+    assert_eq!(wanted, [22, 44, 88, 100]);
+}
+
+#[test]
+fn the_wanted_runs_start_from_one_for_each_large_place_at_the_most_and_from_one_under_a_cap_of_one()
+{
+    let behind_a_round_of_90 = |most: u64| {
+        let mut rounds = Rounds::start();
+        rounds.at.most = most;
+        rounds.round(90, 0, 90);
+        rounds.at.waiting = 0;
+        rounds.ahead.read(&rounds.at).1
+    };
+    assert_eq!([100, 10, 1].map(behind_a_round_of_90), [23, 10, 1]);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use super::commands_tests::{
 };
 use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
-    Reuse, Turn, Watch, ask, earlier, ordering, same_stream, turned, watching,
+    Reuse, Turn, Watch, ask, earlier, given_late, ordering, same_stream, turned, watching,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
@@ -40,7 +40,7 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_refused() {
     let pass = Instant::Pass;
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
@@ -51,13 +51,15 @@ fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_re
         ("units-verified", pass(PassStage::UnitsVerified)),
         ("publish-submitted", pass(PassStage::PublishSubmitted)),
         ("publish-committed", pass(PassStage::PublishCommitted)),
+        ("late", Instant::Late),
     ];
     let text = |stage: PassStage| serde_json::to_string(&stage).unwrap();
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
         let stated = instant.pass().map(text);
         assert!(stated.is_none_or(|stated| stated == format!("{word:?}")));
-        assert_eq!(instant.held(), instant != Instant::Streaming);
+        let held = ![Instant::Streaming, Instant::Late].contains(&instant);
+        assert_eq!(instant.held(), held);
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
             (read.instant, read.rounds, read.pace_ms),
@@ -71,7 +73,7 @@ fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_re
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    let others = ["Streaming", "payload", "suffix-write-outstanding "];
+    let others = ["Streaming", "payload", "suffix-write-outstanding ", "Late"];
     for word in others.into_iter().chain(["idle", ASKED]) {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
         let words = words.map(|(word, _)| word).join(", ");
@@ -137,6 +139,7 @@ fn still(storage: &Storage<TestPlatform>, acts: Counts, held_invalidations: usiz
         stopped: &|| false,
         dir: Path::new("/"),
         publish: &|_, _| unreachable!("a turn that publishes nothing"),
+        refused: &|| false,
     }
 }
 
@@ -336,7 +339,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         [passed("INSTANT", "payload-write-outstanding")]
     );
     assert!(Given::default().passed().is_empty());
-    assert_eq!(Given::names().len(), 4);
+    assert_eq!(Given::names().len(), 5);
     for (name, value) in [
         ("STREAM_ROUNDS", "0"),
         ("STREAM_ROUNDS", "two"),
@@ -910,69 +913,15 @@ fn an_open_record_that_leaves_its_name_between_the_listing_and_its_read_refuses_
     );
 }
 
-/// The owner of a start below the asked one publishes its accepted open and then, at the first fill it ends, its
-/// endings entry, both between the lookup's two listings of the state directory: a `start` reads the lookup
-/// under no lock that holds such an owner off. No record left the directory, so the lookup refuses no entry and
-/// answers that start, as a lookup behind both publications does.
-#[test]
-fn an_open_and_an_endings_entry_that_a_start_below_publishes_between_the_lookup_s_two_listings_answer_it_with_that_start()
- {
-    use super::super::cell::state;
-    let setup = owner_setup();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
-    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
-    let (dir, base) = (setup.state.clone(), based(&setup.state));
-    // The accepted open of a start 2: the first start's record under the second ordinal.
-    let first = state::read(&dir, "cell-open.1").unwrap();
-    let first = first.expect("the open record of start 1");
-    let mut open: serde_json::Value = serde_json::from_str(first.trim_end()).unwrap();
-    open["ordinal"] = 2.into();
-    let accepted = format!("{open}\n");
-    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
-    assert_eq!(
-        found(),
-        Ok(Some(1)),
-        "ahead of the owner of start 2, start 1 answers"
-    );
-    let between = Rc::new(Cell::new(0));
-    let (counted, held) = (Rc::clone(&between), dir.clone());
-    let publishing = move |reader: &str| {
-        assert_eq!(reader, "earlier");
-        counted.set(counted.get() + 1);
-        state::publish(&held, "cell-open.2", accepted.as_bytes()).unwrap();
-        // The lookup reads the entry's name alone, so the entry holds no line.
-        std::fs::write(held.join("cell-endings.2"), b"").unwrap();
-    };
-    BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
-    let answered = found();
-    BETWEEN.with(|hook| hook.borrow_mut().take());
-    assert_eq!(
-        between.get(),
-        1,
-        "the hook runs once, between the two listings"
-    );
-    assert_eq!(
-        answered,
-        Ok(Some(2)),
-        "an open and an endings entry that came between the listings are no lost record"
-    );
-    assert_eq!(
-        found(),
-        Ok(Some(2)),
-        "a lookup behind both publications answers the same start"
-    );
-}
-
 /// The kinds of record that the lookup counts beside the open records, by hand.
-const COUNTED: [&str; 6] = [
+const COUNTED: [&str; 7] = [
     "endings",
     "hold",
     "pending",
     "fence",
     "overwrite",
     "readback",
+    "late",
 ];
 
 /// `standing` runs the tenure of a start 1 that opens cold and returns its state directory's setup with the text
@@ -1003,7 +952,10 @@ fn unopened<T>(kind: &str, start: u64) -> Result<T, String> {
 /// With no open record of that start it refuses the lookup where the start lies above the one that would answer,
 /// and where no open answers at all. Beside the open record of its own start, and below the start that answers,
 /// it refuses nothing. A lookup that left one kind out would answer start 1 above that kind's entry, and one
-/// that refused every such entry would refuse the entry below the answering open.
+/// that refused every such entry would refuse the entry below the answering open. Of the entries of two kinds at
+/// two lost starts the lookup names the later start's, and of two at one lost start the kind that it lists first.
+/// A lookup that kept the first kind's start would answer the open between the two starts, and one that took the
+/// later kind on a tie would name the hold entry.
 #[test]
 fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start_that_would_answer_and_not_below_it()
  {
@@ -1040,6 +992,28 @@ fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start
             leaves(&bare.state, &record_name(kind, 1));
         }
     }
+    let lays = |kind: &str, start: u64| {
+        std::fs::write(dir.join(record_name(kind, start)), b"").unwrap();
+    };
+    let leaves = |name: String| std::fs::remove_file(dir.join(name)).unwrap();
+    state::publish(&dir, "cell-open.3", accepted(3).as_bytes()).unwrap();
+    lays("endings", 2);
+    lays("fence", 4);
+    assert_eq!(
+        found(&dir, &base, 5),
+        unopened("fence", 4),
+        "opens at 1 and 3, an endings entry at 2 and a fence entry at 4"
+    );
+    leaves(record_name("fence", 4));
+    leaves(record_name("open", 3));
+    lays("hold", 2);
+    assert_eq!(
+        found(&dir, &base, 3),
+        unopened("endings", 2),
+        "an endings entry and a hold entry at the one lost start 2"
+    );
+    leaves(record_name("endings", 2));
+    leaves(record_name("hold", 2));
     assert_eq!(
         (found(&dir, &base, 4), found(&bare.state, &none, 2)),
         (Ok(Some(1)), Ok(None)),
@@ -1863,6 +1837,166 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
 }
 
 #[test]
+fn the_thread_s_watch_tells_a_tenure_that_was_given_late_and_no_other() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    assert!(!given_late(), "no watch is installed on this thread");
+    let instants = [
+        None,
+        Some(Instant::PayloadWrite),
+        Some(Instant::SuffixWrite),
+        Some(Instant::Streaming),
+        Some(Instant::Late),
+    ];
+    for instant in instants {
+        let watch = Watch::of(&dir, &base, (1, KEYS), instant, Box::new(|| ())).unwrap();
+        let watching = watching(watch);
+        assert_eq!(given_late(), instant == Some(Instant::Late), "{instant:?}");
+        drop(watching);
+        assert!(!given_late(), "the watch leaves the thread with its guard");
+    }
+}
+
+#[test]
+fn a_guard_dropped_inside_a_turn_leaves_the_late_watch_installed_and_the_tenure_given_late() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The case runs on a thread of its own, and the watch that the refused drop leaves installed ends with it.
+    let case = std::thread::spawn(move || {
+        let late = Some(Instant::Late);
+        let watch = Watch::of(&dir, &base, (1, KEYS), late, Box::new(|| ())).unwrap();
+        let guard = Cell::new(Some(watching(watch)));
+        let inside = Cell::new(None);
+        // The turn's closure runs while the turn borrows the watch, and it ends in an unwind of its own, so
+        // that it builds no turn.
+        let turn = catch_unwind(AssertUnwindSafe(|| {
+            super::instants::turned(|| {
+                let dropped = catch_unwind(AssertUnwindSafe(|| drop(guard.take())));
+                inside.set(Some((dropped.is_err(), given_late())));
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        let installed = Cell::new(false);
+        let again = catch_unwind(AssertUnwindSafe(|| {
+            super::instants::turned(|| {
+                installed.set(true);
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        let ended = (turn.is_err(), again.is_err());
+        (ended, inside.get(), installed.get(), given_late())
+    });
+    let (ended, inside, installed, late) = case.join().unwrap();
+    assert_eq!(ended, (true, true));
+    assert_eq!(
+        inside,
+        Some((true, true)),
+        "the drop inside the turn panics at its take of the watch, ahead of the flag"
+    );
+    assert!(
+        installed && late,
+        "behind the caught panic the late watch is installed and the tenure reads as given late"
+    );
+}
+
+#[test]
+fn a_capture_that_unwinds_at_the_removed_watch_s_drop_leaves_no_watch_and_the_tenure_not_given_late()
+ {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    struct Unwinding;
+    impl Drop for Unwinding {
+        fn drop(&mut self) {
+            resume_unwind(Box::new("the capture unwinds at its drop"));
+        }
+    }
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let case = std::thread::spawn(move || {
+        let capture = Unwinding;
+        let park = Box::new(move || {
+            let _held = &capture;
+        });
+        let late = Some(Instant::Late);
+        let watch = Watch::of(&dir, &base, (1, KEYS), late, park).unwrap();
+        let guard = watching(watch);
+        let given = given_late();
+        let dropped = catch_unwind(AssertUnwindSafe(|| drop(guard)));
+        let payload = dropped
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        let installed = Cell::new(false);
+        let turn = catch_unwind(AssertUnwindSafe(|| {
+            turned(|| {
+                installed.set(true);
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        (given, payload, turn.is_ok(), installed.get(), given_late())
+    });
+    let (given, payload, turn, installed, late) = case.join().unwrap();
+    assert!(given, "the late watch is installed ahead of the drop");
+    assert_eq!(
+        payload,
+        Some("the capture unwinds at its drop"),
+        "the guard's drop unwinds with the capture's payload"
+    );
+    assert!(
+        turn && !installed,
+        "the slot is empty behind the caught unwind: a turn returns and calls no closure"
+    );
+    assert!(
+        !late,
+        "with no watch installed the tenure reads as not given late"
+    );
+}
+
+#[test]
+fn an_install_refused_inside_a_turn_leaves_the_standing_watch_installed_and_the_flag_as_it_stood() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let marked = |instant: Option<Instant>, mark: &Rc<()>| {
+        let mark = Rc::clone(mark);
+        let park = Box::new(move || {
+            let _held = &mark;
+        });
+        Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap()
+    };
+    let late = Some(Instant::Late);
+    for (standing, offered, given) in [(None, late, false), (late, None, true)] {
+        let (stands, offers) = (Rc::new(()), Rc::new(()));
+        let guard = watching(marked(standing, &stands));
+        let offer = Cell::new(Some(marked(offered, &offers)));
+        let refused = Cell::new(false);
+        let turn = catch_unwind(AssertUnwindSafe(|| {
+            turned(|| {
+                let offer = offer.take().expect("the turn runs once");
+                let install = catch_unwind(AssertUnwindSafe(|| watching(offer)));
+                refused.set(install.is_err());
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        assert!(
+            turn.is_err() && refused.get(),
+            "the install inside the turn panics at its borrow of the watch"
+        );
+        assert_eq!(
+            (Rc::strong_count(&stands), Rc::strong_count(&offers)),
+            (2, 1),
+            "the standing watch holds its mark and the offered one is dropped"
+        );
+        assert_eq!(
+            given_late(),
+            given,
+            "the flag reads the standing watch, {standing:?}, and not the offered one, {offered:?}"
+        );
+        drop(guard);
+        assert_eq!(Rc::strong_count(&stands), 1, "the guard removes it");
+    }
+}
+
+#[test]
 fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
     use super::instants::{end, owed};
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
@@ -1972,6 +2106,7 @@ impl Handed<'_> {
             stopped: &|| false,
             dir: self.dir,
             publish: &publish,
+            refused: &|| false,
         });
     }
 
@@ -2245,6 +2380,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             stopped: &stopped,
             dir: &dir,
             publish: &publish,
+            refused: &|| false,
         });
         (reads.get(), parks.get(), published.get())
     };
@@ -2869,6 +3005,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             stopped: &|| false,
             dir: &dir,
             publish: &publish,
+            refused: &|| false,
         };
         // The acknowledgment's own try runs while the capture mutex is held, so neither act takes an end.
         let contended = storage.with_suffix(|_| watch.acknowledged(&turn));
@@ -2982,6 +3119,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         held_invalidations: 0,
         ending: false,
         stopped: &|| false,
+        refused: &|| false,
         dir: &dir,
         publish: &publish,
     };

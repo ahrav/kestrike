@@ -227,8 +227,8 @@ the cache's own owner.
   content at either name stays as it stands, with the cycle cut, until its origin is known: a record that
   another writer or a person put there reads like a cut write's.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern or holds the count to the last
-  start's record: both starts, `fill`, `reuse`, `check` and the takeover's `pending`, `successor`, `overwrite` and
-  `readback`. The
+  start's record: both starts, `fill`, `reuse`, `check` and the takeover's `pending`, `successor`, `overwrite`,
+  `readback` and `late`. The
   workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.
 - A gated command refuses a composed workload file, as `verification/measurement/targets/workload-ebs-full.json`
@@ -257,7 +257,7 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`, `walk-done`, `unit-written`, `units-verified`, `publish-submitted`, `publish-committed`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming, walk-done, unit-written, units-verified, publish-submitted, publish-committed`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`, `walk-done`, `unit-written`, `units-verified`, `publish-submitted`, `publish-committed`, `late`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming, walk-done, unit-written, units-verified, publish-submitted, publish-committed, late`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
@@ -270,7 +270,15 @@ the value with a word of the nine read as absent, so it names
 no crash; the reader of the nine reads an empty word and a word of the crash's list as no state. The two
 lists share no word, and a case walks both as they stand and holds each word to exactly one reader. So a
 command arms the writes record or a crash's hold, never both, hands its owner's unit the settings of that one
-reader alone, and ends at that first read for a word of neither list, with the one refusal the table states.
+reader alone, and ends at that first read for a word of neither list, with the one refusal the table states;
+a timeout given beside a word or a point that arms the writes record, or beside a takeover's form, is refused:
+a `start` that is given
+`KESTRIKE_FIS_TIMEOUT_US` and either, under `event`, a word of the nine that this kind takes or, under either
+arm, a point of `KESTRIKE_CELL_POINT` exits 2 ahead of its
+bind, with a line that names the timeout's variable and the word or the point, since the read at a hold is
+specified with no bound. So does a `start` that is given the timeout and a form of `KESTRIKE_CELL_TAKEOVER`,
+with a line that names both variables: the takeover's tenure runs over its recording disk, for which no
+tenure under the timeout is specified, and the owner refuses that pair as well.
 A command that calls the crash exercise's reader by itself, with no such routing ahead of it, refuses a word
 of the nine with that reader's line.
 
@@ -341,21 +349,87 @@ ledger row.
 
 ## The takeover's word
 
-`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former keeps writes of known bytes in flight up to its end
-and a
-successor preempts its registration. It names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
+`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former runs a stream of writes of known bytes and a successor
+preempts its registration. The stream aims at writes in flight up to the former's end, and no record shows that it kept
+them so. The word names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
 provider detaches the former's volume ahead of the successor's start.
 
 | Word | Form |
 | --- | --- |
 | unset or empty | no takeover. The tenure runs as it would without the variable and leaves no record of it. The `start` and its owner still read the tenure record of each earlier start that left an owner's record, and exit 2 where one does not read or is of another run or cycle. |
 | `self` | the former's own host starts again and preempts its own registration |
-| `foreign` | the second host of the pair preempts the former, which submits nothing behind its loss |
+| `foreign` | the second host of the pair preempts the former, which tries nothing more at its end. Its stream goes on behind a lost registration until a terminal deposes it or its tenure ends |
 | `refused` | as `foreign`, but the former then writes once more to each named extent |
 
-A tenure runs alike under the three words. No command here runs the second host's part of `foreign` and
-`refused`, or the former's last write of `refused`. The second host's commands `successor_start`,
-`successor_restart` and their two owner cases exit 2 for each of the three words.
+A former's tenure runs alike under the three words but for two things: under `foreign` and `refused` its pending
+records list its store, and under `refused` its disk tries each named extent once more at the hand-back
+([`late`](#late)).
+
+**The second host's start.** For `foreign` and `refused` the successor is the second host's: `successor_start` and its
+owner take the two words as the gated `start` and owner take the three, for the same shape, and `successor_start` hands
+the word to its unit. They exit 2 for `self`, whose successor is the former's own host, and `successor_restart` and its
+owner exit 2 for each of the three, all ahead of the takeover's five words and of any launch. They exit 2 as well for
+`foreign` and `refused` beside a held instant, and so does `successor`: no command here runs a takeover from a former
+that ended at such an instant. `KESTRIKE_CELL_INSTANT` names one by `payload-write-outstanding`, by
+`suffix-write-outstanding`, by each of the five words of "The instants of a capture pass" and, in the arm `event`, by
+each of its nine states of the write path, and
+`KESTRIKE_CELL_POINT` by each of its words. In the arm `control` a state of the write path arms nothing, so these
+commands take the word.
+
+In these two forms the former stays attached and serves up to the fence. The product's takeover starts from a mark that
+the zone loop writes behind a detach alone, so the exercise makes that mark: it gives `successor_start` an end time and
+two listings that leave the former's instance out, in the place of the provider's readings, and the start plays the
+zone loop's acts `end` and `mark` on them. The made words are a false word of the control plane. Four rules hold:
+
+- Made words go to a start armed `foreign` or `refused` and to no other. A start with no form gets the provider's
+  readings, with one exception: the cut's `takeover` ([The two exercises](#the-two-exercises)) gives made words to a
+  start with no form, since a form gives a tenure another shape. So a record with no `detach`
+  names a detach by its caller's word alone, and the cut's is no evidence of one. Ahead of any other start with no
+  form the caller holds the end time and both listings to the provider's own answers. A cycle that gave it other words
+  is no result, and the wipe takes the second host's directory.
+- An armed start never stands behind a detach of the former.
+- The mark is made by this test build alone, into the carried copy of the store alone, for the cell's dedicated volume
+  and its four named extents.
+- The caller gives the five words: the cell's act that starts the second host's owner. No command here can tell made
+  words from the provider's, so the word decides what the record says of them.
+
+The record `cell-successor.<ordinal>` of such a start says so, a refused one's too: its `zone_loop` and its `writers`
+each hold a sentence of their own and its member `detach` reads `none`.
+[The successor's cases](#the-successors-cases) state them. The rule on one
+form a cycle holds the second host's starts to one another. Its directory holds no record of the former's form, so no
+command holds its word to the former's.
+
+The steps, in order: the former's `start`, `fill` and `pending`; the copy of its store, behind the printed line
+`PENDING`, while it serves and its stream runs; `successor_prepare` on the second host; the provider's listing of the
+volume's attachments; `successor_start`; that listing once more; `successor`, `overwrite` and `readback` on the second
+host; and `late` on the former's host. A `pending` that printed no line gives no store to copy: it may be asked again
+while the same start serves, and else the cycle ends with `stop`. In the teardown each host's `stop` runs, the caller
+clears the volume's reservation, and the former's `stop` runs once more, as behind the cut's `takeover`. The displaced
+former left a failed end record, so its `stop` ends with 1 each time: the absent mappings record shows that its device
+went back.
+
+**The former's store is not held quiet.** It serves behind the line of `pending`, and a capture of its checkpoint can
+still publish there. So three members list the store, each as `{"name", "sha256"}` for each file in the order of the
+names: `store_files` of `cell-pending.<start>` as `pending` prints it, `carried` of `cell-successor.<ordinal>`, and
+`store_files` of `cell-pending.<start>` once that record states the stream's end. The caller keeps the printed line,
+since the record of the stream's end takes its record's name. It compares the three, and a
+cycle whose listings differ in a name or a digest, or of which one is null, is no result. No command here compares them.
+A listing reads one file behind the other while the former serves, so it is of no one instant. It reads the directory
+that stands at the store's name then, and no command holds that to the one that the owner has open. Equal listings show
+the same names and bytes as those three readings found them and no more. The former ends by itself behind the preempt, and
+its record then states an end, which the caller waits for inside `KESTRIKE_CELL_LIMIT_S`: a cycle whose record states
+none by then is no result. The line `LATE none` shows nothing of that end.
+
+The caller holds the named extents of the two hosts to one another too: the `range` members of the second host's
+`cell-overwrite.<start>` and `cell-readback.<start>` are the four `extents` of the former's `cell-pending.<start>`. Two
+byte bounds that one device fits give two sets, and a cycle whose sets differ is no result: its checks read blocks that
+the former never wrote. No command here compares them.
+
+The caller also records how many instances hold the volume attached at the preempt, as the attachments themselves read
+in that cycle: by the provider's two listings, the one ahead of `successor_start` and the one behind it, whose preempt
+stands between the two. Each names both instances, and the caller keeps both with the cycle's records. A cycle is cited
+with that count, and one whose count is unread, or whose two listings differ, counts with neither one attachment nor
+two.
 
 The gated `start` and the owner act on the word, and `start` hands it to its owner's unit only where it is set.
 Another word exits 2 with the variable, the value and the three words, there and at `fill`, `reuse`, `kill` and
@@ -377,7 +451,7 @@ owner refuses one that stands. The record names its start by the SHA-256 of that
 a start that entered a tenure under another form, or under none, exits 2 ahead of its launch, whatever became of
 that start's open, and an owner exits 2 ahead of its first custody step. A change of form takes a wipe. An entry
 at that name shows no entered tenure, so no reader of owner records counts it. The cell's own `check` exits 2 over
-a cycle in which a start left that record or one of the recording disk's four, with no `RESULT` and no report, and so
+a cycle in which a start left that record or one of the recording disk's five, with no `RESULT` and no report, and so
 does this module's `check`, which runs it: the crash exercise's `check` judges such a cycle. Four limits:
 
 - `start` reads the history that stands ahead of its launch. Where another start enters between that read and the
@@ -387,7 +461,7 @@ does this module's `check`, which runs it: the crash exercise's `check` judges s
   follows it, each later start of the cycle is refused, and the cycle counts for no result.
 - The rule compares the records of one state directory.
 - An absent form record reads as no form. The rule refuses that start where another start's record, or a record of
-  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`), contradicts it. Where no
+  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`, `cell-late`), contradicts it. Where no
   such record stands, a lost form record goes unseen, there and at both checks, the cell's own and the
   crash exercise's, which read the same records.
 
@@ -413,7 +487,8 @@ starts with four queue slots beside the cache's table depth; a driver that grant
 `takeover-bound`. An armed arena keeps four fill buffers for the disk, so an armed start admits a PUT width four
 buffers lower than an unarmed one.
 
-The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`. The disk itself
+The disk writes only when a command asks, but for the last tries of a former of the form `refused` ([`late`](#late)),
+which come at the hand-back with no ask of their own. A command leaves its ask at `cell-takeover-ask.<start>`. The disk itself
 runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. A worker
 thread of the armed tenure does both for it. The owner's turn hands the worker one piece at a time, a look for an ask
 or a record to publish, and takes the answer at a later turn. So the disk's own file work holds up no pick and no
@@ -431,16 +506,22 @@ another one.
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
 owner's record shows the journal idle: certified and
 persisted to its end, with every acknowledged act owed and no act in flight. A checkpoint's capture or publication
-can still run or start behind that, so the line shows no quiet store. Then `pending` asks the disk to keep one
+can still run or start behind that, so the line shows no quiet store: in the forms `foreign` and `refused` the caller
+discards a cycle whose three listings above differ or are missing, and equal ones do not show that nothing moved
+between them. Then `pending` asks the disk to keep one
 write submitted for each named extent, and prints `PENDING <record>` once four writes that the driver took are out
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
 waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session, another start record or other extents, and where it cannot sync the state
 directory ahead of its line. A `pending` that exits 1 at its limit leaves its ask in the state directory, and the
-disk can begin the stream for that ask behind the command's end. It exits 2 where
+disk can begin the stream for that ask behind the command's end. In the forms `foreign` and `refused` it exits 1 with
+no line as well where the record states no whole listing of the store, and a further `pending` gets a listing of its
+own. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
-directory.
+directory. It takes no record for an answer that does not state the four writes out together. The command's own sync of
+the state directory stands ahead of its line, as for each command that asks the disk. Behind a sync of the owner's that
+failed, a record that was printed can still be gone after a power cut, and the cycle then gives no result.
 
 `cell-pending.<start>` is one JSON line:
 
@@ -452,7 +533,8 @@ directory.
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
 | `together` | whether, at a pick that offered them to the device, the driver held one accepted write on each of the four named extents together. The disk sets it by that finding alone. It stays `true` for the stream through a further ask and in the closing record, and a stream that ends with no such pick states `false`. It says nothing of whether a write was still out at the former's end. The armed check counts the record only where it reads `true` |
-| `ended` | `null` while the disk may still submit, and for good where the owner was killed, where its driver was never handed back or where the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end on its desk at once, with each write still out as outstanding; that record is on file at the owner's next turn that finds the worker free, or at the hand-back. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. The armed check counts a record that states an end only where `outstanding` is above 0 or a terminal's status deposes the owner |
+| `ended` | `null` while the disk may still submit, and for good where the owner was killed, where its driver was never handed back or where the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end on its desk at once, with each write still out as outstanding; that record is on file at the owner's next turn that finds the worker free, or at the hand-back. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. The armed check counts a record that states an end only where `outstanding` is above 0 or a terminal's status deposes the owner. In the forms `foreign` and `refused` such an end does not show that a write was out at the preempt: one that the former submitted behind it ends with a conflict as well |
+| `store_files` | in the forms `foreign` and `refused` alone: this state directory's `soak-store`, listed by the worker directly ahead of the record as `carried` of `cell-successor.<ordinal>` lists its copy, or `null` where it was not read whole or where its rows take more than half of a record file. The first record of the stream's end has a listing of its own, and the later ones of that end repeat it. It costs the worker's thread at least two readings of the directory a tenure, each under the bounds of `carried`, and a look for an ask waits behind one. That thread runs on the owner's CPU, so a listing's time there is taken from the owner's turns |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
 write's sequence number, each a little-endian number of eight bytes. The stream ends for the tenure at the first
@@ -460,10 +542,10 @@ status that deposes the owner, on a write of the disk or on a command of the cac
 first request for the driver's stop, at a pick of the driver that unwinds, at the owner's turn that takes the
 worker's word of a record it could not confirm, and at the tenure's hand-back. No later
 ask begins another. A record whose publication fails ends the tenure with `takeover-record`, so its owner leaves no
-clean end. The worker ends with that failure: it publishes no record behind it and looks for no ask. A pick of the
-driver that unwinds at the hand-back ends the tenure with `takeover-pick`, behind the rig's stop of that driver, and
-the owner tells what the pick said. A tenure that ended with another cause keeps that cause, and its owner tells of
-the record or the pick in one line. The buffer of a write with no terminal returns to the arena behind a proven stop
+clean end. The worker ends with that failure: it publishes no record behind it and looks for no ask. A pick or a submit
+of the driver that unwinds at the hand-back ends the tenure with `takeover-pick`, behind the rig's stop of that driver,
+and the owner tells what it said. A tenure that ended with another cause keeps that cause, and its owner tells of
+the record or the unwind in one line. The buffer of a write with no terminal returns to the arena behind a proven stop
 of the driver. For a write that was out as a pick of the driver unwound that is the rig's stop alone: neither a later
 terminal nor the driver's own word of a stop returns its buffer.
 
@@ -539,8 +621,25 @@ parser does not decode, shows no hold. Such a key has an epoch half or an incarn
 printed reason names what is missing and the first command that did not succeed. It exits 1 with no line as
 well, and asks for nothing, in three cases: the records show no earlier start of the cycle with an accepted open; a
 start behind the last such one entered its tenure and left no open record; or the last such start left an end record
-that reads clean, so nothing was taken over. For `foreign` and `refused` it exits 2: that successor runs on the second
-host.
+that reads clean, so nothing was taken over.
+
+In the forms `foreign` and `refused` the successor is the second host's owner, and `successor` runs on that host behind
+`successor_start`. That host issues its commands as its one fixed pair, and the former's pair comes from
+`cell-successor.<start>`, as the carried records state it. `successor` prints `SUCCESSOR <record>` where the
+fence holds a Preempt-and-Abort of the host's own pair that names the former's key and succeeded, the nearest Report ahead of
+it shows the former's pair alone holding, and the last Report behind it shows its own pair alone holding with no
+registration of the former left. The own pair was registered at the preempt: that nearest Report lists it, or a Register
+between the two laid its key. A Report shows the former gone only where it is one that the cache's parser takes: of the
+type Exclusive Access or of none, with no key under two hosts. Else `successor` exits 1 with no line, and the reason
+names what is missing and the first
+command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open,
+is of another start, states a played mark, states no pair of the former or states another pair than this host's as the
+successor's. Where no such record stands it exits 2: the
+former's host took nothing over. `overwrite` and `readback` run on the second host as they run behind a restart.
+
+A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
+shows another pair holding and its tenure ends with a cause. The owner drains nothing behind that, so its driver's stop
+reads unfinished and its end record reads failed: no clean end rests on such a former.
 
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
 preempt. That reboot between the two starts is a condition that the cell supplies: the check does not read it. A
@@ -563,7 +662,7 @@ start of the cycle that entered a tenure must be one of no form: it exits 2 over
 start's own form record is lost and an earlier start's stands. In the arm `event` it exits 2 for `foreign`
 and `refused` as well. `gated::commands::check` exits 2 where the word is set and over a cycle of any form, which it
 looks for behind its choice of the open. None of these exits publishes a report. The cell's own `check`, outside this
-module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's four, and
+module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's five, and
 publishes nothing. So the report
 `cell-check.<start>` of an armed cycle is the crash exercise's, with its member `takeover`.
 
@@ -607,6 +706,41 @@ arm that judged it. In both arms the check's one report,
 `cell-check.<start>`, holds `takeover`: the `form`; the judged start's `fence`, or `null`; and the lists
 `pending`, `overwrite` and `readback` of every start's record up to the judged one, each `null` where a record of
 the kind was refused.
+
+### `late`
+
+In the form `refused` the former's disk tries the named extents once more as its tenure hands the driver back. It does so
+only behind a Report that listed no registration of its own pair, one that the cache's parser takes. It writes one block
+to each extent, and behind the wait for the four it reads each extent whose write ended inside that wait. The word of such
+a block is the stream's with the tag `late` and four
+zero bytes. The disk waits one second for the terminals of the writes and one more for those of the reads, then the rig
+stops the driver. A terminal counts where the clock's reading behind the pick that brought it is inside its wait. A
+former that a status deposed ahead of any such Report tries nothing and leaves no record, and one whose records its
+worker could not confirm sends nothing. The second host's disk tries nothing in either form, whatever its Reports list:
+its named extents hold the blocks that it verified.
+
+`late` runs on the former's host behind the second host's open. It asks the disk for nothing: it waits for
+`cell-late.<start>` inside `KESTRIKE_CELL_LIMIT_S` and prints `LATE <record>`. It exits 1 with no line where no record
+comes, where its Report lists a registration of this host's pair or has no time, where that Report shows no other pair
+holding though each command was refused, where a write or a read of an extent is
+absent, was not sent, was submitted ahead of that Report or has no terminal inside the limit, where a status is a count of
+no byte or of more than the extent, and where the record is of
+another session, start record or extent or states a read submitted ahead of a write or of an extent whose write has no
+terminal. A record that stands only behind
+the limit is none. A printed record can still be gone after a power cut, as at `pending`. A write or a read that the device accepted, whole or in part, is exit 1 with the
+line, whatever became of the others: the registration was gone and the device still took its command. The kind of a
+refusal stands in the record and is not judged. In the forms `self` and `foreign` a former tries nothing behind its
+tenure, and `late` prints `LATE none` with exit 0. It exits 2 where `pending` does, and in the form `refused` on the
+second host, whose start left a `cell-successor.<start>`.
+
+`cell-late.<start>` opens as `cell-pending.<start>` does, with the `ask` of the last ask that the disk took. Its other
+members:
+
+| Member | Value |
+| --- | --- |
+| `gone` | the first Report behind the gate pass that listed no registration of the own pair, as `lost` of `cell-fence.<start>` states one |
+| `limit_us` | how long the disk waited for the terminals of the writes, and again for those of the reads |
+| `extents` | for each named extent its `range`, its `write` and its `read`, each `null` where the driver took none. A driver that was asked for its stop, that is lost or that still held a write of the stream was given none, and an extent whose write did not end inside its wait was given no read. A command has `submitted_us`, the reading of `CLOCK_MONOTONIC` ahead of its submit, and `terminal`: the raw `status` with its generic `code`, `null` for a status of another type, or the word `none` where no terminal came inside the limit |
 
 ## The clock's word
 
@@ -755,10 +889,10 @@ beside a tenure record there that does not read or is of another run or cycle. A
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
 `cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
-`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-loaded`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
+`cell-overwrite`, `cell-readback`, `cell-late`, `cell-instant`, `cell-loaded`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
 owner's record of its last status, `cell-status`, or the fixture owner's `cell-hold`. Such an
 entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
-list for its admission of an owner holds the same sixteen. The cell's own readers count each of the sixteen
+list for its admission of an owner holds the same seventeen. The cell's own readers count each of the seventeen
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
 the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
@@ -766,7 +900,7 @@ lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); a
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
 `reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`,
-`successor`, `overwrite` and `readback`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
+`successor`, `overwrite`, `readback` and `late`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
 gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
 readers named below. The
@@ -779,14 +913,16 @@ starts between the writer and itself by the same records. Three more readers rea
 owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
 tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
 ahead of its launch and an owner ahead of its tenure, refuses an entry of an earlier start that holds no
-`cell-open`, unless the accepted open of a later start answers it. It counts six kinds so: `cell-endings`,
-the fixture owner's `cell-hold`, and the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`
-and `cell-readback`. The writer of each leaves an entry only behind its start's accepted open and behind
+`cell-open`, unless the accepted open of a later start answers it. It counts seven kinds so: `cell-endings`,
+the fixture owner's `cell-hold`, and the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`,
+`cell-readback` and `cell-late`. The writer of each leaves an entry only behind its start's accepted open and behind
 that open's record, and the record the lookup would answer with is gone. The refusal names the entry of
 the latest such start. The lookup lists these entries and then the open records. Where a start's open
-record is missing and no entry of the six stands for it, the lookup passes the start over, also where a
+record is missing and no entry of the seven stands for it, the lookup passes the start over, also where a
 gated ready entry shows that its open was accepted; on such a directory an older start or none answers,
-and no verdict on a predecessor, a stream or a hold rests on that answer. A start that left a tenure,
+and the callers act on that answer: the stream check admits the start, the watch arms and the crash
+commands see no interruption. A result from such a directory is no evidence of a predecessor, a stream or
+a hold. A start that left a tenure,
 took, loaded, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
 leave each with no accepted open, or ahead of its open record. A ready entry is evidence that the open
 was accepted, since a gated
@@ -1764,7 +1900,8 @@ Ahead of its launch, and so of its bind, `returned_start` exits 2:
 
 - for a word it cannot take, a byte below `KESTRIKE_CELL_BYTES` or off a block, and a set instant;
 - where the successor's record is absent, is not canonical, names another run or cycle, states no takeover or
-  a refused open, or states no pair as `successor.pair` and `former.pair`, each with `host_id` and `key`;
+  a refused open, is of a takeover on a made mark, which the member `detach` with any value shows and a `zone_loop` or
+  `writers` other than the played mark's as well, or states no pair as `successor.pair` and `former.pair`, each with `host_id` and `key`;
 - where the state directory holds no accepted open of an earlier start of the cycle;
 - where the start's own probe of the device fails, or the byte is not the last block of the size it reads;
 - where the store check fails. The check reads the saved host-local record and the store under the owner lock.
@@ -1860,7 +1997,8 @@ record that is not canonical, that lacks or adds a member, whose write states an
 three or a status beside `refused` or `outstanding`, or whose stated rows differ from its Report's
 bytes. A record that states a served or an unsettled write exits 3 ahead of the read of the peer's two
 records. It exits 2 for a peer's open record that is refused or names another run or cycle; and for a
-successor's record that is absent, names another run or cycle, states no takeover or a refused open, states
+successor's record that is absent, is not canonical, names another run or cycle, states no takeover or a refused open, is
+of a takeover on a made mark, states
 no pair as
 `successor.pair` and `former.pair`, or names another ordinal or session than the peer's open record. It fails
 a record whose one registrant is another pair than `successor.pair`, whose `own` is another pair than
@@ -1954,6 +2092,58 @@ class and four more, 120 under `verification/measurement/targets/workload-ebs.js
 rounds over the pattern of 32 keys passes that count, and `start` exits 2 for it ahead of its launch. A
 cycle of `streaming` sets the rounds so that the pattern's acts and the rounds times the refilled keys
 stay at or below the count.
+
+### `settle` and `quiet`
+
+A cycle whose starts carry the instant `late` runs two more cases, `settle` and `quiet` of
+`storage::device::spdk::hardware_tests::gated::late_completion`. One cycle is `wipe`, `prepare`, `start`,
+`fill`, the cell's delay on the volume, `reuse`, `settle`, `kill`, `start`, `reuse`, `quiet`, `check` and
+`stop`. Both starts take `KESTRIKE_FIS_TIMEOUT_US`, the driver's I/O timeout in microseconds, from 200,000 to
+30,000,000, the report threshold of the hardware tests' standing configuration; `late` with no timeout
+exits 2. The late rig registers the driver's timeout report, at that timeout for I/O commands and at the
+standing 30 s for admin commands, where the standing rig registers none, and it changes nothing else of the
+start.
+
+The delay is the cell's act. It writes one line, `DELAY {"start": "<instant>", "latency_ms": N, "end":
+"<instant>"}`, into `cell-delay.<run>.<cycle>` of the state directory, each instant as UTC text
+`YYYY-MM-DDTHH:MM:SS` with an optional fraction of one to nine digits and `Z`. The two cases read those
+instants against the host's wall clock, and one limit on the cell's clock, the command's, bounds their waits.
+Neither sends a fill, a get or an invalidation to the owner's channel, or a command to the device. Each holds
+the state directory once, ahead of its first read, and exits 2 where the directory cannot be held or its
+identity record states another run, cycle or byte count, or a serial that the directory's mappings record
+does not name.
+
+`settle` is started behind the first tenure's `reuse`. `KESTRIKE_CELL_SETTLE` gives it the cycle's form,
+`settled` or `killed`; an unset variable and another word exit 2. It asks the owner of the last start for its
+record, through `cell-ask.<ordinal>`, and publishes `cell-settle.<ordinal>`: the form, the number of the ask
+it took and the SHA-256 of the record that answered it, to which `check` holds the owner's record.
+
+| Form | What `settle` does |
+| --- | --- |
+| `settled` | reads the delay's record, waits until the wall clock reads at or past the delay's end, and then asks for the owner's record, again at most every 100 ms, until one names no command outstanding. It prints `SETTLED <record>` |
+| `killed` | asks once and prints `ASKED <record>`, whatever the record names outstanding, so that `kill`, a later command, lands inside the delay. It reads no delay record and no wall clock, and no record of the cycle shows where the signal landed |
+
+`settle` exits 2 as well where the state directory lacks the entries it reserves, where the last start was not
+armed with `late` and, in the form `settled`, where the delay's record is refused. It exits 1 with no line
+where the last start's open record names no session, where no record answers its ask inside the limit or one
+answers under another session, where the record it took holds no counts of `late` or names a range, and where
+its record or its line cannot be written. In the form `settled` it exits 1 too where the wall clock reads
+short of the delay's end at the limit and where a command stays outstanding there. It exits 0 behind its
+line.
+
+`quiet` is started behind the second tenure's `reuse`, ahead of `check`. It reads the delay's record, returns
+once the wall clock reads at or past the delay's end plus its latency, and prints `QUIET` with the record's
+`end_us` and `latency_ms` and with `at_us`, the reading it returned at. It writes no record. It exits 2 where
+the delay's record is refused, 1 where a clock cannot be read or the wall clock reads short of that instant at
+the limit, and 0 behind its line. Nothing holds the host's clock to the delaying service's, and `quiet`
+observes no completion: its return shows the end of no held command.
+
+Behind a start that was armed with `late`, a read that the owner refuses at its integrity check is judged at
+its first read: the owner answers it in a form that `reuse` and `check` read as a hit with other bytes, so
+`reuse` ends its round there and names the key under `other`, and `check` fails the cycle with `check:1`.
+Behind the volume's own second read the object is evicted, and a later get of the key is a miss, which the
+rule on a filled key that misses judges. So a key under `missed` in a round behind a round or a check that
+named it is that evicted object and no second loss.
 
 ## The instants of a capture pass
 
@@ -2239,7 +2429,9 @@ One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart wher
 `start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
 `KESTRIKE_CELL_INSTANT` that `fill` relays or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
 point of a crash exercise's kill" state; `start` takes the five of "The instants of a capture pass" too, which
-states how the check rules such a cycle. A word of a state of the write path exits 2 at `start` and at
+states how the check rules such a cycle. The ninth instant, `late`, runs on no such disk: it counts against
+`KESTRIKE_FIS_TIMEOUT_US`, and a start under that timeout is refused there with `io-timeout`, since the cache's
+own connect starts the driver of a disk that one host reaches. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 
 **A start behind a stop.** `stop` gives the disk back to the kernel's driver, which makes the disk's block
@@ -2912,7 +3104,10 @@ of `storage::device::spdk::hardware_tests::gated::commands` run on B, each start
 `successor_prepare`, `successor_start`, which runs `successor_owner` as its unit, and `successor_restart`,
 which runs `successor_restart_owner` as its unit. `fill`, `check` and `stop` serve B as they serve A.
 
-B's state directory is the cell's own for B, wiped as the step `wipe` states. Behind the provider's detach of
+B's state directory is the cell's own for B, wiped as the step `wipe` states. For a start armed `foreign` or
+`refused` A is not detached: the caller takes the copy as [The takeover's word](#the-takeovers-word) orders it,
+behind the line `PENDING` while A serves, and holds the three listings of A's store to one another. This paragraph's
+rest is the order of a start with no form. Behind the provider's detach of
 the volume from A and behind the second attachment listing, the caller copies A's `soak-store` directory
 into it whole: the directory at mode 0700, each file at mode 0600, owned by the cell's user. The caller takes
 the copy while no owner of A writes the store, or copies twice and keeps the copy only where both hold the
@@ -2933,6 +3128,9 @@ same names and bytes.
   | `KESTRIKE_CELL_DETACHED_US` | the reading at which the provider's detach of A returned |
   | `KESTRIKE_CELL_LISTING_FIRST`, `KESTRIKE_CELL_LISTING_SECOND` | `<reading>:<volume>:<row>,<row>`: the reading taken ahead of an attachment listing, the ID of the volume that was listed, and the instance ID of each attachment record the provider returned, each 1 to 63 bytes of `!` to `~` with no comma |
 
+  A start armed `foreign` or `refused` by `KESTRIKE_CELL_TAKEOVER` gets made words in the place of the last three:
+  [The takeover's word](#the-takeovers-word) states them.
+
   The three readings are microseconds of Unix time on one clock. The mark's settle time is the zone loop's
   default, 300 seconds: the first listing's reading stands at least that far behind the detach's, and the
   second's at least that far behind the first's. Each listing names the bound volume and holds B's instance,
@@ -2948,9 +3146,10 @@ same names and bytes.
   open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it.
 - **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
   Ahead of its first store call it reads every entry of the carried `soak-store` and keeps each file's name
-  and SHA-256, which the record states as `carried`: no store call of B stands ahead of the read, so the
-  digests are those of the files as the caller copied them, and the caller compares them with the digests
-  it took on A. A directory with more than 4,096 entries, an entry that is no regular file and a file above
+  and SHA-256, which the record states as `carried`: the digests of the files that the start listed there,
+  ahead of any store call of B. The caller compares them with the digests
+  it took on A. A `soak-store` that is a link, a directory with more than 4,096 entries, an entry that is no
+  regular file and a file above
   1 MiB are refused there.
   Ahead of every store write and device step it refuses, with the code `carried`, a state directory with no
   `soak-store`, a store with no shard record, no record of the bound volume or a missing coverage page, a
@@ -2975,12 +3174,13 @@ same names and bytes.
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
   open, and the shard record must still name that takeover's tenure. Each start between the two must look
   like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>` and no entry at any of the sixteen names of an owner's records that
+  `cell-tenure.<n>` and no entry at any of the seventeen names of an owner's records that
   [The writes record](#the-writes-record) lists. With no tenure record of the start, an entry at one of those
   names, whatever it holds, shows that an owner entered, and the restart is refused. So a
   caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
-  is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start
+  is refused. So is a restart behind a takeover on a made mark, whose record holds the member `detach`.
+  `successor_start` reads no record of the starts ahead of it beyond what every gated start
   reads, so it may be asked again behind a
   refused bind of its own as well.
   `successor_restart` judges the start its launch made as `successor_start` does, and exits 1 as well where
@@ -2997,27 +3197,39 @@ hexadecimal) and `rows` (each registrant's `cntlid`, `holder`, `key` and `host_i
 also holds `former` (A's side in the same members, as the carried records state it), `detached_us`,
 `settle_us`, `listings`, `acts` (each act that ran, in order, with `at_us` and `outcome`: `ok` or the
 product's error), `carried` and three sentences: `zone_loop`, `waits` and `writers`. `carried` is an array
-with one object for each file of the carried store, `{"name": <file name>, "sha256": <64 lowercase
+with one object for each file that the start listed in the carried store, `{"name": <file name>, "sha256": <64 lowercase
 hexadecimal digits>}`, in the byte order of the names, or null where the store directory was not read
 whole. A restart's record also holds `behind`, `{"boot_id", "ordinal", "session"}` of the takeover's start
 as its start record and its `cell-successor` state them, `boot_id`, the boot its own start record
 states, and `tries`, the count of start records with no tenure that stand between the two; the three are
 null where the restart was refused ahead of them. Each `at_us` is a reading of the
 host's Unix time in microseconds. The three sentences are fixed text that every takeover's record holds, a
-refused one among them. The record's reader refuses a member that is missing or unknown in the record, in
+refused one among them. `zone_loop` has one text for a start with no form, a played mark behind the provider's
+detach, and another for a start armed `foreign` or `refused`, a made mark with no detach of the former behind it, and
+`writers` has a second text for such a start as well, which says that the former's directory was copied while the
+former served. The text of a start with no form names that detach by the caller's word alone, since no command can tell
+made words from the provider's: behind the cut's `takeover`, the one exception that gives such a start made words, it is
+no evidence of a detach, and a cycle that gave made words to another start with no form is no result. The record of a start
+armed `foreign` or `refused` alone holds one member more, `detach`, whose one value is `none`. The
+record's reader takes the member and those two sentences together or none of the three, and `successor_start` exits 1
+where the record states another mark than
+the start's word gives. The record's reader refuses a member that is missing or unknown in the record, in
 `successor`, `former` and `behind`, and in each Report, listing, act and carried file; it reads no member
 of a `pair` beyond `host_id` and `key` and no member of a row beyond what the Report's bytes give. It
 refuses an act out of order, a reading of an act or a Report that is no number or that stands below the
 reading before it, and a refused takeover's record that holds a Report with one of the six acts not
 played. Beside an accepted open it also refuses a missing act, no Report, another session than the open
-record's, a takeover's record whose detach and two listings stand nearer than the settle time or that
+record's, a takeover's record whose detach and two listings stand nearer than the settle time, that names no pair
+of the successor or that
 holds no digest of a carried file, and a restart's record whose takeover's ordinal and `tries` do not
 lead to the ordinal before its own.
 
 A pass of the two starts on a device shows that B's driver read A's registration holding, registered B's
 pair, preempted A's key and read B's pair as the one holder, that the product's takeover and warm load
 opened over the copied records, and that B's restart found its own registration. It rests on the caller for
-the readings, the listings and the copy, and it shows nothing of A's writes behind the preempt.
+the readings, the listings and the copy, and it shows nothing of A's writes behind the preempt. These paragraphs
+speak of a start with no form. A start armed `foreign` or `refused` shows what the device answers to the preempt
+of a live registrant's key and nothing of the takeover's fence.
 
 The takeover starts from a mark that the harness established. The zone loop records a standby's attach ahead
 of the attach request, ends the owner's attach ahead of its detach, acts on a live nomination, takes a

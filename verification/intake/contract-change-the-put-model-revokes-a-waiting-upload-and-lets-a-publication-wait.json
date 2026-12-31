@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-the-put-model-revokes-a-waiting-upload-and-lets-a-publication-wait",
+  "kind": "contract-change",
+  "changed": "No record of verification/obligations.json changes its invariant. The code changed ahead of this row: the owner holds a PUT that has its PREPARE ungranted for up to 60 ms, and an INVALIDATE in that wait revokes it; a publication can stand behind the last write's end over several turns, and an INVALIDATE can come between. quint/put.qnt took an INVALIDATE in the ready stage alone and published inside the last terminal's step. In the model invalidate takes the authority stage as well, endRevoked ends a revoked upload ahead of its READY as Contended, terminalWaits is the last good terminal on a turn in which the publication waits, and publish is the publication on a later turn, which asks the revocation again. step keeps its nine choices and stepWaits adds the three steps. GrantNeedsStandingRecord joins safety: no READY leaves for a revoked upload. put-safety holds in 1,929 distinct states, where it held in 1,918, and put-safety-waits in 2,098. Two controls are new: put-mutant-GrantNeedsStandingRecord and put-mutant-PublishedComplete-publishes-behind-a-revocation. The model's head says that it speaks of an upload that copies and that quint/payload.qnt holds the one that lends. LIMITS: the replay against the owner drives no publication that waits and no revoked upload that the owner's own turn ends.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/put.qnt",
+    "reference": "GrantNeedsStandingRecord",
+    "reason": "A revoked upload publishes nothing: GrantNeedsStandingRecord states that no READY leaves for it, and PublishedComplete holds a later publication to the revocation, each with its own control."
+  }
+}

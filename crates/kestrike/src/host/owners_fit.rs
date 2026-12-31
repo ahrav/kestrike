@@ -10,7 +10,8 @@ use crate::storage::CpuSet;
 /// # Errors
 ///
 /// `fits` returns the refusal's text when `config.state` fails to resolve or resolves to another directory than
-/// `place.root`, and when [`Plan::of_owner`], [`Plan::backing`] or [`OwnerBudgets::admits`] refuses.
+/// `place.root`, and when [`Plan::of_owner`], [`Plan::backing`], [`OwnerBudgets::nameable`] or
+/// [`OwnerBudgets::admits`] refuses.
 pub fn fits(
     host: &Host,
     locks: &Path,
@@ -40,7 +41,10 @@ pub fn fits(
         checks: plan.body_checkers(),
         bind: &|_| Ok(None),
     };
-    OwnerBudgets::admits(host, locks, config.owners, plan.budgets(), &seating)
+    let own = config.owner(place.index);
+    let own = own.ok_or_else(|| format!("the file names no owner {}", place.index))?;
+    OwnerBudgets::nameable(locks, &own.state, plan.budgets())
+        .and_then(|_| OwnerBudgets::admits(host, locks, config.owners, plan.budgets(), &seating))
         .map_err(|refused| refused.to_string())
 }
 

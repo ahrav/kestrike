@@ -1,27 +1,47 @@
-use super::frame::Status;
-use super::owner::{HELD_PLACES, HOLD_VERDICTS};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use super::frame::{Header, Kind, PUT_AHEAD, Status, encode_with_body_crc};
+use super::owner::{HELD_PLACES, HOLD_VERDICTS, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::packet::{PacketLease, PacketUse};
-use super::put_tests::{Scene, request, scene_roomy_on};
+use super::put::PutConfig;
+use super::put_tests::{PATIENCE, Scene, prepare, request, scene_roomy_on};
 use super::put_turn_tests::{Upload, errors, forged, piece, ready, results};
-use crate::storage::{AttachShape, CpuSet, EngineBudget};
+use crate::storage::{AttachShape, CpuSet, Crc32c, EngineBudget};
 
 const PEER: usize = 1;
 const NAME: u8 = 5;
 const LARGE: usize = 241_011;
 
-const JOINING: AttachShape = AttachShape {
+pub(super) const JOINING: AttachShape = AttachShape {
     write_join: 262_144,
     ..AttachShape::EBS
 };
 
-fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
+pub(super) fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpus: Vec<usize> = permitted.cpus().take(threads).collect();
+    let permitted: Vec<usize> = permitted.cpus().collect();
+    static SEATED: AtomicUsize = AtomicUsize::new(0);
+    let first = std::process::id() as usize + SEATED.fetch_add(threads, Ordering::Relaxed);
+    let cpus: Vec<usize> = (0..threads.min(permitted.len()))
+        .map(|at| permitted[(first + at) % permitted.len()])
+        .collect();
     let mut budget = EngineBudget::new(1 << 24);
     let started = scene.owner.check_bodies_on(&cpus, &mut budget);
     started.expect("the checks start");
     assert_eq!(scene.owner.body_check_threads(), cpus.len());
+}
+
+pub(super) fn checked(scene: &Scene<'_, '_>) {
+    let begun = Instant::now();
+    while !scene.owner.checks_answered() {
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the checking threads left a fragment unanswered"
+        );
+        std::thread::sleep(Duration::from_micros(50));
+    }
 }
 
 fn until(scene: &mut Scene<'_, '_>, what: &str, mut holds: impl FnMut(&Scene<'_, '_>) -> bool) {
@@ -29,8 +49,8 @@ fn until(scene: &mut Scene<'_, '_>, what: &str, mut holds: impl FnMut(&Scene<'_,
         if holds(scene) {
             return;
         }
+        checked(scene);
         scene.turns(1);
-        std::thread::sleep(std::time::Duration::from_micros(50));
     }
     panic!("{what}");
 }
@@ -107,11 +127,66 @@ fn each_class_of_body_is_checked_once_and_publishes_with_a_thread_and_with_none(
                 });
                 let every: Vec<u32> = (0..count).collect();
                 assert_eq!(settled(&scene), every, "{len} bytes, {threads} threads");
+                let jobs = if count > 1 { count } else { 0 };
+                assert_eq!(
+                    scene.owner.body_verdicts(),
+                    jobs,
+                    "{len} bytes, {threads} threads: a body of one fragment is no job"
+                );
                 check_on(&mut scene, 0);
                 assert_eq!(scene.fetch(NAME), object, "{len} bytes, {threads} threads");
                 assert_eq!(free(&scene), before, "{len} bytes, {threads} threads");
             });
         }
+    }
+}
+
+#[test]
+fn a_body_of_one_fragment_with_a_wrong_checksum_ends_its_upload_on_both_roads_and_is_no_job() {
+    let config = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    for (threads, ahead) in [(1, true), (1, false), (0, true), (0, false)] {
+        scene_roomy_on(JOINING, config, &PRINCIPALS, |mut scene| {
+            check_on(&mut scene, threads);
+            let row = format!("{threads} threads, ahead {ahead}");
+            let object = payload(1_000, 4403);
+            let at = request(1, 1);
+            let (data, body) = if ahead {
+                let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |_| {});
+                let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+                    prepare(0, 1_000, 60_000)(header);
+                    (header.flags, header.grant) = (PUT_AHEAD, 1);
+                });
+                scene.inject(PEER, &begin);
+                scene.inject(PEER, &lengths);
+                let (data, body) = scene.fragment_from(PEER, at, 0, NAME, &object, 0);
+                let flags = PUT_AHEAD;
+                (Header { flags, ..data }, body)
+            } else {
+                let (upload, _) = ready(&mut scene, PEER, at, NAME, &object);
+                piece(&mut scene, upload, &object, 0)
+            };
+            let crc = Crc32c::detect();
+            let wrong = crc.checksum(&body) ^ 1;
+            scene.inject_edited(PEER, &data, &body, |encoded| {
+                let encoded = encoded.try_into().expect("a header");
+                encode_with_body_crc(crc, &data, [&body, &[]], wrong, encoded)
+                    .expect("a canonical frame");
+            });
+            scene.turns(20);
+            assert_eq!(scene.live(), 0, "{row}");
+            let replies = scene.replies(PEER);
+            let ended = (errors(&replies), results(&replies));
+            assert_eq!(ended, (vec![Status::IntegrityError as u16], 0), "{row}");
+            assert!(!scene.visible(NAME), "{row}");
+            assert_eq!(scene.owner.body_verdicts(), 0, "{row}");
+            check_on(&mut scene, 0);
+        });
     }
 }
 

@@ -1,6 +1,8 @@
 use std::sync::atomic::Ordering;
 
-use super::loads::{Answer, Ask, Begins, End, Load, Pace, Peer, Planned, Waits, clock, tenure};
+use super::loads::{
+    Answer, Ask, Begins, Bound, End, Load, Pace, Peer, Planned, Waits, clock, tenure,
+};
 use super::loads_tape::{Marked, Played, Plays, Road, Sections, Write, right, samples};
 use super::loads_tests::{BEGIN, CLASSES, Flagged, STORAGE_PRESSURE, Scripted, answered, beside};
 use super::ops::{BLOCK, BLOCKS, Compare, Op, Pool, Request};
@@ -155,6 +157,10 @@ fn a_hit_on_the_bytes_of_a_refused_fill_is_mismatched() {
 struct Short<P>(P, usize);
 
 impl<P: Peer> Peer for Short<P> {
+    fn bound(&mut self, bound: Bound) {
+        self.0.bound(bound);
+    }
+
     fn ready(&mut self) -> Result<bool, String> {
         self.0.ready()
     }

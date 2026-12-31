@@ -54,7 +54,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use super::admit::{Checkout, INVENTORY, WORKFLOW};
-use super::command::judged;
+use super::command::{UNREAD_RUN, judged};
 use super::completion::Completion;
 use super::credit::{NO_CONTRACT_LINE, Refused, UNBOUND_DIGEST};
 use super::evidence::read_once;
@@ -189,6 +189,8 @@ const LIBRARIES: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "pr
 /// The evidence file of the lane's `contract` step, which the lane runs behind its suite's
 /// judgment.
 const CONTRACT: &str = "contract.txt";
+/// The evidence file of the lane's lab step, which the lane runs behind its `contract` step.
+const LAB_LOG: &str = "lab-test.txt";
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -1727,25 +1729,35 @@ impl Arm for Workspace {
     }
 
     /// A lane whose suite's own judge turns the run down stops at that judgment, ahead of its
-    /// `contract` step, and writes no [`CONTRACT`]. `credit` refuses the absent file twice
-    /// under no record: as an evidence file whose digest the receipt does not bind, ahead of
-    /// the suite's own refusal, and as the contract case's missing line, ahead of the records'
-    /// refusals. The arm names those two refusals, by `credit`'s own words for them
-    /// ([`UNBOUND_DIGEST`] ahead of the file's name, and [`NO_CONTRACT_LINE`]), where
-    /// `receipt` shows that stop: it reads completed, its saved report is not credited, as
-    /// `credit` reads that report where it refuses the selection by it, and it binds no
-    /// digest of the file. Every other refusal stands: of a committed name, of a file that
-    /// differs from its digest and of another evidence file, and these two under a receipt
-    /// whose saved report is credited, since a lane that passed its suite goes on to the
-    /// step.
+    /// `contract` step and of its lab step behind that one, and writes neither [`CONTRACT`]
+    /// nor [`LAB_LOG`]. `credit` refuses each absent file twice under no record: as an
+    /// evidence file whose digest the receipt does not bind, ahead of the suite's own refusal,
+    /// and behind that refusal, ahead of the records' refusals, as the contract case's missing
+    /// line and as the lab log that cannot be read. The arm names those four refusals, by
+    /// `credit`'s own words for them ([`UNBOUND_DIGEST`] ahead of each file's name,
+    /// [`NO_CONTRACT_LINE`], and [`UNREAD_RUN`] behind the lab log's name), where `receipt`
+    /// shows that stop: it reads completed, its saved report is not credited, as `credit`
+    /// reads that report where it refuses the selection by it, and it binds no digest of
+    /// either file. Every other refusal stands: of a committed name, of a file that differs
+    /// from its digest and of another evidence file, these four under a receipt whose saved
+    /// report is credited, since a lane that passed its suite goes on to both steps, and
+    /// these four under a receipt that binds a digest of one of the two files, which shows
+    /// another state than a stop ahead of both steps.
     fn passed_over(&self, refused: &Refused, receipt: &Value) -> bool {
         let reason = match (&refused.record, &refused.reason) {
             (Value::Null, Value::String(reason)) => reason.to_str().unwrap_or_default(),
             _ => return false,
         };
         let absent = match refused.code {
-            "unbound-input" => reason.strip_prefix(UNBOUND_DIGEST) == Some(CONTRACT),
-            "missing-result" => reason.ends_with(NO_CONTRACT_LINE),
+            "unbound-input" => {
+                let name = reason.strip_prefix(UNBOUND_DIGEST);
+                name == Some(CONTRACT) || name == Some(LAB_LOG)
+            }
+            "missing-result" => {
+                let unread = reason.strip_prefix(LAB_LOG);
+                reason.ends_with(NO_CONTRACT_LINE)
+                    || unread.is_some_and(|run| run.starts_with(UNREAD_RUN))
+            }
             _ => false,
         };
         let Value::Object(held) = receipt else {
@@ -1757,7 +1769,8 @@ impl Arm for Workspace {
         let credited = saved.get("credited").is_some_and(python::truthy);
         let bound = matches!(
             held.get("inputs"),
-            Some(Value::Object(inputs)) if inputs.get(CONTRACT).is_some()
+            Some(Value::Object(inputs))
+                if inputs.get(CONTRACT).is_some() || inputs.get(LAB_LOG).is_some()
         );
         absent && completed && !credited && !bound
     }
