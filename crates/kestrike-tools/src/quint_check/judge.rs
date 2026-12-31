@@ -74,7 +74,8 @@ impl SessionModel {
     /// `new` takes the actions and witness names from `text`, the session model's text with normalized
     /// line endings. For the runner's judgment of the session replay that is the copy staged in the case's
     /// directory, which the replay's test read. For every other judgment it is the text of the load that
-    /// lists the cases. `path` names that model in a refusal of a list.
+    /// lists the cases, or, where that load fails, of a read of the model file by itself. `path` names that
+    /// model in a refusal of a list.
     ///
     /// # Errors
     ///

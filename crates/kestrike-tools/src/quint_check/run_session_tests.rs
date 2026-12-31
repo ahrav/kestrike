@@ -87,7 +87,7 @@ impl World {
         let quint = format!(
             "#!/bin/sh\nset -eu\n\
              case \" $* \" in *' --step openThenReopen '*) batch=openThenReopen ;; *) batch=step ;; esac\n\
-             kept={}/$batch\nmkdir \"$kept\"\n\
+             kept={}/$batch\nmkdir \"$kept\"\nprintf '%s' \"$2\" > \"$kept/spec\"\n\
              cp \"$2\" \"$kept/replay.qnt\"\ncp \"${{2%/*}}/session.qnt\" \"$kept/session.qnt\"\n",
             shell_word(self.at("kept"))
         );
@@ -119,8 +119,9 @@ fn recorded(end: &End, file: &str) -> String {
 }
 
 /// Both batches read the bytes whose digests the record holds, though the models change behind the staging and the
-/// environment names another pair. The model's one CRLF line reaches Quint and the digest as LF. A runner that leaves
-/// the inherited value in place fails here, and so does one that removes it and sets none.
+/// environment names another pair. Each batch's spec is the staged file's absolute path, since the test's process starts
+/// in another directory than the stand-in's. The model's one CRLF line reaches Quint and the digest as LF. A runner that
+/// leaves the inherited value in place fails here, and so does one that removes it and sets none.
 #[test]
 fn each_batch_of_the_session_replay_reads_the_staged_pair_that_its_record_digests() {
     let world = World::new();
@@ -145,11 +146,21 @@ fn each_batch_of_the_session_replay_reads_the_staged_pair_that_its_record_digest
         assert_ne!(world.digest(&format!("quint/{file}")), digest, "{file}");
     }
     assert_eq!(recorded(&end, "session.qnt"), hexdigest(model.as_bytes()));
+    let staged = world.at("output/connect-replay/replay.qnt");
+    for batch in BATCHES {
+        let spec = fs::read_to_string(world.at(&format!("kept/{batch}/spec"))).unwrap();
+        assert_eq!(
+            spec,
+            staged.to_str().unwrap(),
+            "the spec of the batch {batch}"
+        );
+    }
 }
 
 /// The verdict holds the log to the actions of the staged text. The model gains an action between the load and the
-/// case's start: a log that counts it passes, and one that counts the loaded text's actions alone does not. A roster
-/// of the loaded text turns both ends round.
+/// case's start, and the stand-in for Cargo puts the loaded text back: a log that counts the action passes, and one that
+/// counts the loaded text's actions alone does not. A roster of the loaded text, or of the models' directory behind the
+/// child, turns both ends round.
 #[test]
 fn the_session_replay_s_verdict_takes_its_roster_from_the_staged_model() {
     let grown = [&ACTIONS[..], &["planted"]].concat();
@@ -160,7 +171,12 @@ fn the_session_replay_s_verdict_takes_its_roster_from_the_staged_model() {
         let opens = "  action step = any {\n";
         assert_eq!(model.matches(opens).count(), 1);
         let staged = model.replacen(opens, &format!("{opens}    planted,\n"), 1);
-        let end = world.replayed(&passes(counted), || fs::write(&session, &staged).unwrap());
+        let loaded = world.at("loaded.qnt");
+        fs::write(&loaded, &model).unwrap();
+        let restores = format!("cp {} {}\n", shell_word(&loaded), shell_word(&session));
+        let end = world.replayed(&(restores + &passes(counted)), || {
+            fs::write(&session, &staged).unwrap()
+        });
         if holds {
             assert_eq!(recorded(&end, "session.qnt"), hexdigest(staged.as_bytes()));
         } else {
