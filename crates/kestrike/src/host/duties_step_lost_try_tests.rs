@@ -1295,21 +1295,22 @@ fn a_certified_end_behind_a_step_whose_committed_write_answered_unknown_lands_fr
 /// A step that ends in a refusal behind a committed write returns no committed read. One FILL's record is durable
 /// at 24 and the log's certified end stands at 23. The case commits the certified end 24 to the tenure's record,
 /// as a step's certification does, and hands the duties the completion of that step: its apply of the certified
-/// end lost its try, and the write behind it ended unknown. The duties drop their read and view the record. On
-/// the turn that adopts that view, the view's read of the tenure's record feeds the apply: the log's certified
-/// end stands at 24, where no step went out and the log shows no need.
-#[test]
-fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next_view_s_read() {
+/// end lost its try, and the step returned `refusal`. Returns what the case read: the durable end, the store's
+/// ends, the log's ends and room, the lane's count of write attempts and the volume's certain end behind that
+/// completion; the turns, counted from the one that took the completion, on which a view went out up to the first;
+/// and the store's ends, the log's ends, the count of write attempts and the volume's certain end on the turn
+/// behind that view, which adopts it.
+fn refused_behind_a_lost_certification(refusal: WriteRefused) -> (AtCompletion, u32, AtView) {
     use crate::failover::records::Ancestry;
     use crate::host::duties::tests::rewrite;
     use crate::host::lane::Done;
+    let (mut behind, mut sent, mut viewed) = (None, None, None);
     staged_over(warm_volume_certified(0), |mut stage| {
         let (store, _, writes) = Planted::over(&stage.store);
         let mut duties = step_duties_on(&stage, store, None, 1 << 40);
         let (storage, shared) = (stage.storage, stage.store.clone());
         let mut filling = None;
         let (mut turn, mut filled, mut at) = (0_u32, false, None::<u32>);
-        let (mut behind, mut viewed) = (None, None);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -1317,6 +1318,7 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
                 let session = owner.tenure().get();
                 let idle = duties.lane.outstanding() == 0 && duties.set_here();
                 let durable = settled_end(storage).filter(|_| filled && at.is_none() && idle);
+                let views = duties.views;
                 if let Some(durable) = durable.filter(|_| duties.read.is_some()) {
                     rewrite::<ShardRecord>(&shared, Key::Shard(shard()), |record| {
                         let mut chain = record.ancestry.as_slice().to_vec();
@@ -1329,7 +1331,7 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
                     });
                     let stepped = Done::Step {
                         possible: duties.take_set(),
-                        stepped: Err(WriteRefused::Store(StoreError::Unknown)),
+                        stepped: Err(refusal),
                         due: None,
                         lost: LostTries {
                             certification: 1,
@@ -1340,13 +1342,19 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
                     (duties.writing, duties.stepping) = (true, true);
                     assert_eq!(duties.adopt(owner, stepped, now, &mut || now), None);
                     let ends = stored(&shared, session).expect("the tenure's suffix");
-                    let read = (durable, ends, logged(storage), writes.get());
-                    (at, behind) = (Some(turn), Some(read));
+                    let certain = owner.certified_to();
+                    behind = Some((durable, ends, logged(storage), writes.get(), certain));
+                    at = Some(turn);
                 }
                 let exit = duties.turn(owner, now);
-                if at.is_some_and(|at| turn == at + 1) {
-                    let ends = stored(&shared, session).expect("the tenure's suffix");
-                    viewed = Some((ends, logged(storage), writes.get()));
+                if let Some(at) = at {
+                    if sent.is_none() && duties.views != views {
+                        sent = Some(turn - at);
+                    } else if sent.is_some() && viewed.is_none() {
+                        let ends = stored(&shared, session).expect("the tenure's suffix");
+                        let (log, _) = logged(storage);
+                        viewed = Some((ends, log, writes.get(), owner.certified_to()));
+                    }
                 }
                 if duties.open == Open::Opened && at.is_none() {
                     tick_fills(storage, now);
@@ -1359,23 +1367,70 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        let (durable, committed, (log, room), written) =
-            behind.expect("premise: the step's completion");
-        assert_eq!(
-            (durable, committed, log, room),
-            (24, (24, 31), (23, 31), 1),
-            "premise: the store holds the certified end 24, the log holds 23, and its room takes a record"
-        );
-        let (ends, (log, _), attempts) = viewed.expect("the turn behind the completion");
-        assert_eq!(
-            (log, ends),
-            ((24, 31), (24, 31)),
-            "on the turn that adopts the view behind the step, the log's certified end stands at the store's"
-        );
-        assert_eq!(
-            attempts, written,
-            "no write of the shard record went out between the step and the landed end: the lane's count of \
-             write attempts stands"
-        );
     });
+    (
+        behind.expect("premise: the step's completion"),
+        sent.expect("a view behind the completion"),
+        viewed.expect("the turn that adopts that view"),
+    )
+}
+
+/// The durable end, the store's ends, the log's ends and room, the lane's count of write attempts on the shard
+/// record and the volume's certain end, behind a step's completion.
+type AtCompletion = (u64, Ends, (Ends, u64), usize, u64);
+
+/// The store's ends, the log's ends, the lane's count of write attempts on the shard record and the volume's
+/// certain end, on the turn that adopts a view.
+type AtView = (Ends, Ends, usize, u64);
+
+/// Behind a step that lost the apply of its certified end and returned a refusal, the next view that the duties
+/// take for their read supplies the end: on the turn that adopts it the log's certified end stands at 24, where no
+/// step went out and the log shows no need, and the volume's certain end, under which retired slots return, stands
+/// at 24 as well, as it does behind the adoption of a committed read. The first row hands in a store error of
+/// unknown outcome, behind which the duties drop their read and send the view on the same turn. The second hands
+/// in `Chain`, behind which the duties keep their read and the view goes out at its own deadline, turns later:
+/// duties that leave the ends to the next view behind a store error alone leave the log at 23 there. `Chain` is
+/// what a step returns beside a lost certification where the reservation of the same sample is refused ahead of
+/// its request, the certification goes out alone, and the reservation is refused again; by a reading of the step
+/// and its reservation, which no case runs, no step of a deployed owner comes to that refusal.
+#[test]
+fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next_view_s_read() {
+    let rows = [
+        (WriteRefused::Store(StoreError::Unknown), true),
+        (WriteRefused::Chain, false),
+    ];
+    let read = rows.map(|(refusal, _)| refused_behind_a_lost_certification(refusal));
+    for ((refusal, at_once), (behind, sent, _)) in rows.iter().zip(&read) {
+        let (durable, committed, (log, room), _, certain) = *behind;
+        assert_eq!(
+            (durable, committed, log, room, certain),
+            (24, (24, 31), (23, 31), 1, 23),
+            "{refusal:?}: premise: the store holds the certified end 24, the log holds 23 and its room takes a \
+             record, and the volume's certain end stands at 23"
+        );
+        assert_eq!(
+            *sent == 0,
+            *at_once,
+            "{refusal:?}: premise: the view goes out on the turn of the completion behind a store error and \
+             at its own deadline behind another refusal: it went out {sent} turns behind the completion"
+        );
+    }
+    // For each row: the log's ends, the store's ends and the write attempts on the shard record since the
+    // completion, on the turn that adopts the view.
+    let landed =
+        read.map(|((.., written, _), _, (ends, log, attempts, _))| (log, ends, attempts - written));
+    assert_eq!(
+        landed,
+        [((24, 31), (24, 31), 0); 2],
+        "on the turn that adopts the view behind the step, the log's certified end stands at the store's, and \
+         no write of the shard record went out between the step and the landed end, behind the store error and \
+         behind `Chain`"
+    );
+    let certain = read.map(|(_, _, (.., certain))| certain);
+    assert_eq!(
+        certain,
+        [24, 24],
+        "the turn that adopts the view raises the volume's certain end to the certified end the view's read \
+         holds, behind the store error and behind `Chain`"
+    );
 }

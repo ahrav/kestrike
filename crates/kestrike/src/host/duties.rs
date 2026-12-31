@@ -139,15 +139,16 @@
 //! them: a step that lost an apply, or whose continuation's apply landed with the log's certified end below the cut,
 //! and returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
 //! step that lost an apply and returned a refusal, or that ended in a store error, which can follow a write that
-//! committed with no apply made, the next view's read that the duties take for their read. While
-//! an end is owed, each turn of the owner thread that goes on past its adoption, the adopting one included, tries
-//! the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed ones, with no lane job and no
-//! store write; a turn that returns an exit at or ahead of its adoption tries nothing. The ends stay owed until one
-//! try finds both standing in the log, or finds a log that opened and is not of the tenure's pair, or finds the
-//! mutex poisoned; a submit, a lost try and a step's store error clear nothing. A try that finds the mutex held
-//! raises the pool's count of lost tries by one, as the owner thread's other calls of the suffix entry do, and
-//! nothing in the lane's counts. A step whose sample lost its try made none of the sample's writes, so the step
-//! behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands.
+//! committed with no apply made, the next view's read that the duties take for their read. The turn that adopts
+//! that view raises the volume's certain end to the certified end its read holds as well, as the adoption of a
+//! committed read does. While an end is owed, each turn of the owner thread that goes on past its adoption, the
+//! adopting one included, tries the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed
+//! ones, with no lane job and no store write; a turn that returns an exit at or ahead of its adoption tries
+//! nothing. The ends stay owed until one try finds both standing in the log, or finds a log that opened and is not
+//! of the tenure's pair, or finds the mutex poisoned; a submit, a lost try and a step's store error clear nothing.
+//! A try that finds the mutex held raises the pool's count of lost tries by one, as the owner thread's other calls
+//! of the suffix entry do, and nothing in the lane's counts. A step whose sample lost its try made none of the
+//! sample's writes, so the step behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands.
 //!
 //! Invariants:
 //!
@@ -1593,6 +1594,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         true => {
                             if std::mem::take(&mut self.owed_from_view) {
                                 self.owe(owner, shard.value());
+                                // The step behind this read handed back no committed read, so the volume's certain
+                                // end, which the adoption of a committed read raises, follows this read as well.
+                                let session = owner.tenure().get();
+                                owner.certify_to(certain_end(shard.value(), session));
                             }
                             self.read = Some(shard);
                         }
