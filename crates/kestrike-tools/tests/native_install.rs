@@ -1279,6 +1279,37 @@ fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_h
     );
 }
 
+/// A probe that does not start has answered nothing, and the word says so in place of a list:
+/// the search path holds a compiler that exits 1 for each probe and no `pkg-config`. The word
+/// exits 1 with nothing on standard output, where a host that lacks a lookup has its names, and
+/// with one line on standard error that names the program. `build` reads that pair as probes
+/// that did not run. A word that read the failed start as a failed lookup prints five names.
+#[test]
+fn lookups_stops_at_a_probe_that_does_not_start_and_prints_no_name() {
+    let case = Case::new();
+    let bin = case.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    crate::stand_in::executable_private(&bin.join("cc"), "#!/bin/sh\nexit 1\n");
+    let file = case.0.join("probe");
+    let words = [
+        OsStr::new("lookups"),
+        file.as_os_str(),
+        OsStr::new("one.h"),
+        OsStr::new("--libraries"),
+        OsStr::new("three"),
+        OsStr::new("--packages"),
+        OsStr::new("four"),
+    ];
+    let variables = [("PATH", bin.as_os_str())];
+    let (code, stdout, stderr) = started(&case.0, &variables, &words, Stdio::null());
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    let opening = "native-install: the probe pkg-config does not start: ";
+    assert!(
+        stderr.starts_with(opening) && stderr.lines().count() == 1,
+        "{stderr}"
+    );
+}
+
 /// The command inherits the working directory of `cleared`. The first argument after `--` names
 /// the command; the remaining arguments go to the command.
 #[test]

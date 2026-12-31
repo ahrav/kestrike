@@ -33,9 +33,12 @@
 //! a PACKAGE whose first byte is `-`, which `pkg-config` reads as an option.
 //!
 //! The word prints nothing and exits 0 where each probe exits 0. Where a probe exits otherwise,
-//! ends by a signal or does not start, the word prints what the host lacks in the operands'
-//! order, `the header NAME`, `the library NAME` or `the pkg-config metadata of NAME`, parted by
-//! `, ` and with no line feed, and exits 1 with nothing on standard error.
+//! the word prints what the host lacks in the operands' order, `the header NAME`,
+//! `the library NAME` or `the pkg-config metadata of NAME`, parted by `, ` and with no line
+//! feed, and exits 1 with nothing on standard error. A probe that does not start, whose end
+//! cannot be read or that a signal ends has answered nothing: the word stops at it with exit 1,
+//! nothing on standard output and one line on standard error that names the program and the
+//! cause, which `build` reads as probes that did not run.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -81,37 +84,59 @@ fn parted(environ: &Environ, name: &str) -> Vec<OsString> {
     words.filter(|word| !word.is_empty()).map(word).collect()
 }
 
-/// Whether `program` starts with `arguments` under exactly the variables of `environ` and exits
+/// Whether `program`, started with `arguments` under exactly the variables of `environ`, exits
 /// 0. With a `text`, the program reads it on standard input; one that ends without reading it
 /// leaves a closed pipe, and its exit status alone counts.
-fn passes(environ: &Environ, program: &OsStr, arguments: &[OsString], text: Option<&[u8]>) -> bool {
+///
+/// # Errors
+///
+/// `passes` returns the sentence of a probe that answered nothing: one that does not start,
+/// whose end cannot be read, or that a signal ends.
+fn passes(
+    environ: &Environ,
+    program: &OsStr,
+    arguments: &[OsString],
+    text: Option<&[u8]>,
+) -> Result<bool, String> {
     let input = || match text {
         Some(_) => Stdio::piped(),
         None => Stdio::null(),
     };
+    let named = program.to_string_lossy();
     let started = spawned(program, environ, Overlong::Skipped, &mut |command| {
         command.args(arguments).stdin(input());
         command.stdout(Stdio::null()).stderr(Stdio::null());
         Ok(())
     });
-    let Ok(mut child) = started else {
-        return false;
-    };
+    let mut child =
+        started.map_err(|error| format!("the probe {named} does not start: {error}"))?;
     if let (Some(mut pipe), Some(text)) = (child.stdin.take(), text) {
         let _ = pipe.write_all(text);
     }
-    child.wait().is_ok_and(|status| status.success())
+    let unread = |error| format!("the end of the probe {named} cannot be read: {error}");
+    let status = child.wait().map_err(unread)?;
+    match status.code() {
+        Some(code) => Ok(code == 0),
+        None => Err(format!(
+            "the probe {named} ended otherwise than by an exit: {status}"
+        )),
+    }
 }
 
 /// What a host that starts its programs under `environ` lacks of `headers`, `libraries` and
 /// `packages`, in that order. A link writes its program to `file`.
+///
+/// # Errors
+///
+/// `lacking` returns the sentence of the first probe that answered nothing, as [`passes`]
+/// gives it.
 pub(crate) fn lacking(
     environ: &Environ,
     file: &OsStr,
     headers: &[OsString],
     libraries: &[OsString],
     packages: &[OsString],
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut compiler = parted(environ, "CC");
     if compiler.is_empty() {
         compiler.push("cc".into());
@@ -123,11 +148,9 @@ pub(crate) fn lacking(
     };
     let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
     let mut lacking = Vec::new();
+    let preprocess = words(&["-E", "-x", "c", "-"]);
     for header in headers {
-        if !compiled(
-            &[&words(&["-E", "-x", "c", "-"])],
-            &presence(header.as_bytes()),
-        ) {
+        if !compiled(&[&preprocess], &presence(header.as_bytes()))? {
             lacking.push(format!("the header {}", header.to_string_lossy()));
         }
     }
@@ -135,18 +158,18 @@ pub(crate) fn lacking(
         let mut named = OsString::from("-l");
         named.push(library);
         let output = [OsString::from("-x"), "c".into(), "-o".into(), file.into()];
-        if !compiled(&[&output, &words(&["-"]), &[named]], PROGRAM) {
+        if !compiled(&[&output, &words(&["-"]), &[named]], PROGRAM)? {
             lacking.push(format!("the library {}", library.to_string_lossy()));
         }
     }
     for package in packages {
         let asked = [OsString::from("--exists"), package.clone()];
-        if !passes(environ, OsStr::new("pkg-config"), &asked, None) {
+        if !passes(environ, OsStr::new("pkg-config"), &asked, None)? {
             let package = package.to_string_lossy();
             lacking.push(format!("the pkg-config metadata of {package}"));
         }
     }
-    lacking
+    Ok(lacking)
 }
 
 /// Whether a probe can carry each of `headers` and `packages` as it was given. A header's name
@@ -166,8 +189,9 @@ fn carried(headers: &[OsString], packages: &[OsString]) -> bool {
 ///
 /// `lookups` returns `Stop::exit(2, USAGE)` for operands without `--libraries` or without
 /// `--packages` behind it and for an operand that no probe can carry, a refusal where SIGCHLD
-/// is ignored, since the status of no probe could be read, and exit 1 with the names on
-/// standard output where the host lacks one.
+/// is ignored, since the status of no probe could be read, a refusal with the sentence of a
+/// probe that answered nothing, and exit 1 with the names on standard output where the host
+/// lacks one.
 pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
     let usage = || Stop::exit(2, USAGE);
     let at = |mark: &str, words: &[OsString]| words.iter().position(|word| word == mark);
@@ -181,7 +205,7 @@ pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
     refuse_ignored_sigchld().map_err(Stop::refused)?;
     let kept = |name: &&str| env::var_os(name).map(|value| (OsString::from(name), value));
     let environ: Environ = KEPT.iter().filter_map(kept).collect();
-    let lacking = lacking(&environ, file, headers, libraries, packages);
+    let lacking = lacking(&environ, file, headers, libraries, packages).map_err(Stop::refused)?;
     if lacking.is_empty() {
         return Ok(String::new());
     }

@@ -41,7 +41,7 @@ fn environ(bin: &Path, log: &Path, more: &[(&str, &str)]) -> Environ {
 }
 
 /// The host of the install records: three headers, one library, one package.
-fn asked(environ: &Environ, file: &Path) -> Vec<String> {
+fn answered(environ: &Environ, file: &Path) -> Result<Vec<String>, String> {
     lacking(
         environ,
         file.as_os_str(),
@@ -49,6 +49,11 @@ fn asked(environ: &Environ, file: &Path) -> Vec<String> {
         &names(&["numa"]),
         &names(&["openssl"]),
     )
+}
+
+/// What that host lacks where each probe ran.
+fn asked(environ: &Environ, file: &Path) -> Vec<String> {
+    answered(environ, file).expect("each probe ran")
 }
 
 /// The text of a header's probe, written out by hand as Meson 0.63's `has_header` sends it for
@@ -161,11 +166,12 @@ fn a_file_the_host_reaches_through_cflags_or_ldflags_alone_is_one_it_lacks() {
 }
 
 /// The compiler is the first word of `CC` with its further words ahead of the probe's own, and
-/// `cc` where `CC` holds no word. A compiler that does not start lacks each header and the
-/// library, and the package is still asked: a word that read a failed start as an answered
-/// probe lacks nothing on a host with no compiler.
+/// `cc` where `CC` holds no word. A compiler that does not start has answered nothing: the
+/// word stops at its first probe with a sentence that names the program, and names no header
+/// as one the host lacks. A word that read a failed start as a failed lookup tells the builder
+/// of a host with no compiler to install four development files.
 #[test]
-fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_lacks_each_of_its_probes() {
+fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_has_answered_nothing() {
     let scratch = Scratch::new("lookups-compiler");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
     fs::create_dir(&bin).unwrap();
@@ -177,13 +183,12 @@ fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_lacks_each_o
     let started = fs::read_to_string(&log).unwrap();
     let first = format!("own-cc --sysroot=/s -E -x c - <{}\n", presence("numaif.h"));
     assert!(started.starts_with(&first), "{started}");
-    let compiler = [
-        "the header numaif.h",
-        "the header execinfo.h",
-        "the header linux/userfaultfd.h",
-        "the library numa",
-    ];
-    for value in [None, Some(""), Some(" \t"), Some("absent-cc -g")] {
+    for (value, program) in [
+        (None, "cc"),
+        (Some(""), "cc"),
+        (Some(" \t"), "cc"),
+        (Some("absent-cc -g"), "absent-cc"),
+    ] {
         let set: &[(&str, &str)] = match value {
             Some(value) => &[("CC", value)],
             None => &[],
@@ -191,8 +196,36 @@ fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_lacks_each_o
         // `bin` holds no `cc`, and the search path's other directories are emptied for it.
         let mut environ = environ(&bin, &log, set);
         environ[0].1 = bin.clone().into();
-        assert_eq!(asked(&environ, &file), compiler, "CC={value:?}");
+        let stopped = answered(&environ, &file).expect_err("no compiler starts");
+        let opening = format!("the probe {program} does not start: ");
+        assert!(stopped.starts_with(&opening), "CC={value:?}: {stopped}");
     }
+}
+
+/// A probe that a signal ends has answered nothing either, and one that exits 1 has answered:
+/// the first compiler ends itself by SIGKILL, and the word stops with a sentence that names it;
+/// the second exits 1 for each probe, and the host lacks each header and the library. A word
+/// that read every end but exit 0 as a failed lookup names four files for the first compiler.
+#[test]
+fn a_probe_that_a_signal_ends_has_answered_nothing_and_one_that_exits_1_has_answered() {
+    let scratch = Scratch::new("lookups-signal");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    program(&bin, "cc", "kill -KILL $$\n");
+    program(&bin, "refusing-cc", "exit 1\n");
+    program(&bin, "pkg-config", PKG_CONFIG);
+    let file = scratch.0.join("probe");
+    let stopped = answered(&environ(&bin, &log, &[]), &file).expect_err("a killed probe");
+    let opening = "the probe cc ended otherwise than by an exit: ";
+    assert!(stopped.starts_with(opening), "{stopped}");
+    let compiler = [
+        "the header numaif.h",
+        "the header execinfo.h",
+        "the header linux/userfaultfd.h",
+        "the library numa",
+    ];
+    let refusing = environ(&bin, &log, &[("CC", "refusing-cc")]);
+    assert_eq!(asked(&refusing, &file), compiler);
 }
 
 /// A header's bytes reach the compiler as they were given, and the printed name alone is the
@@ -214,7 +247,7 @@ fn a_header_s_bytes_reach_the_compiler_as_given_and_the_printed_name_is_the_loss
         &[],
         &[],
     );
-    assert_eq!(lacking, ["the header a\u{fffd}b.h"]);
+    assert_eq!(lacking.unwrap(), ["the header a\u{fffd}b.h"]);
     let text = fs::read(&log).unwrap();
     for form in [&b"(\"a\xffb.h\")"[..], b"'a\xffb.h'", b"<a\xffb.h>"] {
         let held = text.windows(form.len()).any(|window| window == form);
@@ -254,7 +287,7 @@ fn a_header_that_is_found_is_held_whatever_its_text_does_and_one_of_no_file_is_l
         &[],
         &[],
     );
-    assert_eq!(lacking, ["the header of-no-file.h"]);
+    assert_eq!(lacking.unwrap(), ["the header of-no-file.h"]);
 }
 
 /// The operands part at `--libraries` and at `--packages` behind it; a call without either is
