@@ -11208,6 +11208,41 @@ fn a_kept_status_that_a_store_alarm_held_back_stands_in_a_later_report() {
     }
 }
 
+/// Tenures of the volume end one behind another between two seals, the last of them on a store regression with no
+/// count. It goes first. Behind it stands the latest tenure that ended with a count, also where that tenure ended
+/// on a store regression itself, and no other tenure stands in a report.
+#[test]
+fn a_store_alarm_replaced_by_a_later_one_stands_in_a_later_report_for_its_count() {
+    let serving = ended_under(None, Watermark::Clear);
+    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
+    let counting = ended_counting();
+    let both = Status {
+        entry: regressed.entry.map(|entry| VolumeEntry {
+            unanswered: Some(1),
+            ..entry
+        }),
+        ..regressed
+    };
+    let rows: [(&[Status], [u32; 2]); 3] = [
+        (&[both, regressed], [2, 1]),
+        (&[both, counting, regressed], [3, 2]),
+        (&[counting, both, regressed], [3, 2]),
+    ];
+    for (row, (ends, order)) in rows.into_iter().enumerate() {
+        let mut received = Vec::new();
+        for (start, ended) in (1..).zip(ends) {
+            let at = (7_500 + 3_000 * u64::from(start)) * MS;
+            received.push((at, of_start(start, serving)));
+            received.push((at + 1_000 * MS, of_start(start, *ended)));
+            received.push((at + 2_000 * MS, starting(start + 1)));
+        }
+        let reports = sealed_reports(10_000 * MS, 4, &received);
+        let [first, second] =
+            order.map(|start| vec![reported(&of_start(start, ends[start as usize - 1]))]);
+        assert_eq!(reports, [vec![], first, second, vec![]], "row {row}");
+    }
+}
+
 /// A tenure parks and its park ends, all between two seals. The parked status names no tenure and keeps the ended
 /// tenure's entry. A report that held the tenure ahead of its park is its one report. Without one, the next report
 /// holds the parked entry and no later report does.

@@ -478,7 +478,7 @@ struct Left {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Claim {
     /// The last status of a tenure whose entry holds a store alarm of [`Agent::kept_counts`]. A report is owed to it
-    /// at any report period, so it does not expire.
+    /// at any report period, so it does not expire. The volume's latest one alone holds this claim.
     Store,
     /// A sealed report carried another kept status of the volume, with a store alarm or passed over itself, where it
     /// would have carried this one. It neither expires nor is replaced: a store alarm makes its report a later one
@@ -1867,10 +1867,12 @@ impl Agent {
     }
 
     /// Keeps `last` for a sealed report, which carries it in place of the volume's row once no kept status stands
-    /// ahead of it ([`Left::place`]). In `left`, `last` replaces the volume's final status and its kept last status
-    /// of the same claim, and neither where a report passed it over. A status whose entry does not encode is not
-    /// kept and replaces nothing. A volume holds four kept statuses at most: one with a store alarm, one passed
-    /// over, a later last status and a later final status.
+    /// ahead of it ([`Left::place`]). A status whose entry does not encode is not kept and replaces nothing. A
+    /// status that a report passed over stays. Of the volume's others in `left`, `last` replaces the final status, a
+    /// last status with a count where it holds a count itself, and one with a store alarm where it holds an alarm
+    /// itself. A replaced store alarm whose entry holds the volume's latest count stays on for that count. So a
+    /// volume holds four kept statuses at most: one with a store alarm, one passed over, a later last status and a
+    /// later final status.
     fn keep_last(&mut self, last: Status, now: u64) {
         let own = Self::own_entry(&last);
         let encodes = |entry: &VolumeEntry| Self::stamped(&last, *entry).encode().is_ok();
@@ -1881,13 +1883,23 @@ impl Agent {
             0 => Claim::Fresh,
             _ => Claim::Store,
         };
-        (self.left).retain(|left| {
-            let stays = match left.kept {
-                Stays::Exit(_) => true,
-                Stays::Final(..) => left.claim == Claim::Passed,
-                Stays::Last(..) => left.claim != claim,
-            };
-            left.volume != last.volume || stays
+        // A report carries no row of a volume beside its kept status. So where `last` meets one, no report carried a
+        // count of `last`, and each count above zero is owed one.
+        let counting = |entry: &VolumeEntry| Self::kept_counts(entry)[..4] != [0; 4];
+        let counts = counting(&own);
+        let later =
+            |left: &Left| left.volume == last.volume && left.place() == Some((false, Claim::Fresh));
+        let superseded = counts || self.left.iter().any(later);
+        (self.left).retain_mut(|left| match (&left.kept, left.claim) {
+            _ if left.volume != last.volume => true,
+            (Stays::Exit(_), _) | (_, Claim::Passed) => true,
+            (Stays::Final(..), _) => false,
+            (Stays::Last(..), Claim::Fresh) => !counts,
+            (Stays::Last(..), Claim::Store) if claim == Claim::Fresh => true,
+            (Stays::Last(old, _), Claim::Store) => {
+                left.claim = Claim::Fresh;
+                !superseded && old.entry.as_ref().is_some_and(counting)
+            }
         });
         self.left.push(Left {
             volume: last.volume,
