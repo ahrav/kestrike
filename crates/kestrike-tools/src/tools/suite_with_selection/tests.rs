@@ -373,7 +373,8 @@ fn a_caller_that_reads_as_the_overflow_id_is_refused_ahead_of_each_owner_check()
 /// refuse to run there. The case makes a stream's file in a directory of mode 0700, which the entry
 /// opens for the case's own user, and then restarts the test executable in such a namespace, where the
 /// caller and the file's owner read as that one id: an entry that leaves such a caller to its owner
-/// checks opens the file. A host that grants the case's user no such namespace ends the case with a line.
+/// checks opens the file. A host that grants the case's user no such namespace leaves the case's body
+/// unrun, as [`not_run`] states.
 #[test]
 fn a_caller_with_no_mapping_in_its_user_namespace_is_refused_by_the_tool_and_by_its_entry() {
     const NAME: &str =
@@ -411,7 +412,9 @@ fn a_caller_with_no_mapping_in_its_user_namespace_is_refused_by_the_tool_and_by_
     match probe.raw_os_error() {
         Some(libc::ECANCELED) => {}
         Some(libc::EPERM | libc::EACCES | libc::ENOSPC | libc::EUSERS | libc::ENOSYS) => {
-            println!("skipped: this host grants the case's user no user namespace ({probe})");
+            not_run(&format!(
+                "this host grants the case's user no user namespace ({probe})"
+            ));
             return;
         }
         _ => panic!("the probe of a user namespace: {probe}"),
@@ -1034,18 +1037,32 @@ fn until(what: &str, event: impl Fn() -> bool) {
     }
 }
 
+/// Says in one line that the host cannot run a case's body, for the reason `why`. The case then returns
+/// and libtest counts it as passed, so where `KESTRIKE_REQUIRE_BODY` is set it fails here instead: a run
+/// that asks for the body takes no pass from a host that did not run it.
+fn not_run(why: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {why}"
+    );
+    println!("not run: {why}");
+}
+
 /// Whether the kernel refuses the request of a command that a case starts to be traced by the thread
-/// that starts it, behind a line that says so. A case that needs such a command then judges nothing.
+/// that starts it, as [`not_run`] then says. A case that needs such a command then judges nothing.
 fn untraced() -> bool {
     let refusal = crate::restart::untraceable();
     if let Some(refusal) = &refusal {
-        println!("skipped: this host refuses a command's request to be traced ({refusal})");
+        not_run(&format!(
+            "this host refuses a command's request to be traced ({refusal})"
+        ));
     }
     refusal.is_some()
 }
 
 /// A start whose trace request the kernel refuses is told from a start that fails for another cause,
-/// and a case of a traced command ends there with its line. Here a filter answers the request with
+/// and a case of a traced command ends there with its line, or fails there where
+/// `KESTRIKE_REQUIRE_BODY` asks for its body. Here a filter answers the request with
 /// `EPERM`. A case that hands such a command to [`ended`] reads the fault of a command that cannot be
 /// started, and fails for the host's refusal.
 #[test]
@@ -1054,7 +1071,11 @@ fn a_refused_trace_request_leaves_a_case_of_a_traced_command_unjudged() {
         return;
     }
     call_answered(libc::SYS_ptrace, libc::EPERM);
-    assert!(untraced(), "the refused request reads as taken");
+    let refusal = crate::restart::untraceable().and_then(|refusal| refusal.raw_os_error());
+    assert_eq!(refusal, Some(libc::EPERM), "the refused request");
+    let required = std::env::var_os("KESTRIKE_REQUIRE_BODY").is_some();
+    let passed_over = std::panic::catch_unwind(untraced).ok();
+    assert_eq!(passed_over, (!required).then_some(true));
 }
 
 /// A command that stops under a trace is a fault of the wait, and the tool leaves no such command
