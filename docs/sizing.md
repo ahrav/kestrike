@@ -3581,6 +3581,17 @@ behind such a write:
   counts, plan a volume's load at nine tenths of its stated rate or less. These
   are times seen on one volume, in raw commands, and no bound.
 
+  **An owner's uploads wait there as well.** Its journal has one write command
+  out at a time, and on a volume that states both rates at most 32 sealed
+  blocks wait behind it. On a volume with a second host attached that was
+  driven past its rate, that command stood long enough for the 32 to fill.
+  Uploads whose bytes were written then waited for the journal's next block,
+  some were declined and sent again, and the slowest ended later than with one
+  host. No upload was lost and no wrong byte was served. Just under the
+  volume's rate and below it the owner served its uploads alike with one host
+  and with two. So plan the uploads of a volume with a standby at nine tenths
+  of its stated rate or less, as its hits.
+
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
   and under 4,500 changes of cached keys a second was acknowledged 0.9986
