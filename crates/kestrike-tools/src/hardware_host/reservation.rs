@@ -27,8 +27,10 @@ pub struct Reservation {
     file: File,
 }
 
-/// Opens `<directory>/fis.lock`, by its spelling in the form of [`paths::pure_bytes`], for reading and
-/// writing, made with mode 0644 when absent and refused where a link stands at the name, and takes
+/// Opens `<directory>/fis.lock`, by its spelling in the form of [`paths::pure_bytes`], through
+/// [`lock_file`]: for reading and writing, made with mode 0644 when absent, refused where a link or
+/// an entry that is no regular file stands at the name, and with no wait for the holder of a lease on
+/// the file. It then takes
 /// `flock(LOCK_EX | LOCK_NB)`. A `flock` that a signal interrupts runs again; every other refused
 /// attempt makes `reserve_host` close the file once and return `Ok(None)` if the close succeeds.
 ///
@@ -46,7 +48,8 @@ pub struct Reservation {
 ///
 /// # Errors
 ///
-/// `reserve_host` returns the open's error, and the close's error after a refused attempt. With the
+/// `reserve_host` returns the error of [`lock_file`], the open's `EWOULDBLOCK` under another
+/// process's lease among them, and the close's error after a refused attempt. With the
 /// lock taken on descriptor 0, 1 or 2, it returns the duplication's error or the error of closing the
 /// low descriptor. Before returning either error, `reserve_host` calls `unlock` on the descriptor it
 /// still holds and ignores the result. A successful unlock releases the lock even if a child forked
@@ -90,20 +93,35 @@ pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
     Ok(Some(Reservation { file: high }))
 }
 
-/// The open of the lock file at `path`, for reading and writing, made with mode 0644 when absent and
-/// refused where a link stands at the name.
+/// The open of the lock file at `path`, for reading and writing, made with mode 0644 when absent.
+/// It holds the rule of the crate's opener for an open that writes, as the open of a run's output
+/// files does. `O_NOFOLLOW`: a link at the name fails the open with `ELOOP`. `O_NONBLOCK`: a lease
+/// that another process holds on the file fails the open at once with `EWOULDBLOCK`, where a plain
+/// open waits for the lease's holder ahead of the lock attempt, which itself does not wait.
+/// `O_NOCTTY`: a terminal at the name does not become the controlling terminal. The opened
+/// descriptor decides what stands at the name: a FIFO, which an open for reading and writing takes
+/// with no other end, and a device are refused, so the lock is taken on a regular file alone.
+/// `O_NONBLOCK` stays set on the open file description, which a child started with the reservation
+/// inherits; the descriptor names a regular file, which locks, reads and writes the same with the
+/// flag.
 ///
 /// # Errors
 ///
-/// The open's error.
+/// The open's error, the error of the opened descriptor's status, and an error whose text is `the
+/// entry is no regular file` for a descriptor that names none.
 fn lock_file(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .mode(0o644)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::other("the entry is no regular file"))
+    }
 }
 
 impl Reservation {
