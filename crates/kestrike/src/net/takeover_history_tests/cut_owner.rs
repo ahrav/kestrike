@@ -34,11 +34,13 @@
 //!   tenure's waiting command: the simulated device draws no fence of its own, so the history shows which cause
 //!   the owner records for a status and establishes no premise of the device.
 //! - The tally of C's store client, as the duties report its gain each turn, names the end of the store cycle
-//!   (`host::cycle::CycleEnd`) from the first refused view on. The library ends no tenure on that reading. An owner
-//!   whose serving turn reads it and ends the tenure there by a fault, as the lab owner's run does, ends more than
-//!   [`CUT`] rounds ahead of the preempt with no withdrawal recorded, so under that reading neither order gives a
-//!   device status as the first cause. [`run`] returns the end with the rounds its first reading stood ahead of
-//!   the preempt, and the end the tally names at the preempt.
+//!   (`host::cycle::CycleEnd`) from the first refused view on, and names it still at the preempt. The reading is the
+//!   tally's, as a caller sees it that reads the tally on each turn: such a caller reads the end more than [`CUT`]
+//!   rounds ahead of the preempt. On that reading the serving duties name no exit and the authority records no
+//!   withdrawal. A composition whose turn reads the tally, as `host::range_serves` does, ends the tenure there with
+//!   no withdrawal recorded. The lab owner's run ends so where its check falls inside that span: the period of its
+//!   check is not read here. [`run`] returns the end with the rounds its first reading stood ahead of the preempt
+//!   and the end the tally names at the preempt.
 //! - The control runs the history over a reach that is never cut. C's view in the window then reads the record D's
 //!   takeover wrote, and C withdraws on that record ahead of the preempt, with no write held: the witness's label
 //!   is the cut's doing.
@@ -388,13 +390,14 @@ fn control_an_owner_that_still_reads_the_store_withdraws_on_its_record_ahead_of_
     }
 }
 
-/// The reading that ends a lab owner's run stands ahead of the preempt in either order: the tally of the cut-off
-/// owner's store client names the end of the cycle, an unavailable read, from the cut's first view period on, a
-/// whole cut and a view period or more ahead of the preempt. The library ends no tenure there, which the witness
-/// above shows. An owner whose serving turn reads that tally and ends its tenure by a fault, as the lab owner's
-/// run does, ends at that reading with no withdrawal recorded, so under it neither order gives a device status as
-/// the first cause. A client whose tally counted no refused read would name no end, and one whose end cleared on a
-/// later turn would name none at the preempt.
+/// The reading that a caller takes which reads the tally on each turn stands ahead of the preempt in either order:
+/// the tally of the cut-off owner's store client names the end of the cycle, an unavailable read, from the cut's
+/// first view period on, a whole cut and a view period or more ahead of the preempt, and names it still at the
+/// preempt. On that reading the serving duties name no exit and the authority records no withdrawal, which the
+/// witness above shows. A composition whose turn reads the tally, as `host::range_serves` does, ends the tenure
+/// there with no withdrawal recorded; the lab owner's run ends so where its check falls inside that span, and the
+/// period of its check is not read here. A client whose tally counted no refused read would name no end, and one
+/// whose end cleared on a later turn would name none at the preempt.
 #[test]
 fn the_tally_of_a_cut_off_owner_names_the_end_of_its_store_cycle_ahead_of_the_preempt_in_either_order()
  {
@@ -477,8 +480,9 @@ fn fills_inside_the_cut() -> Room {
 /// read the duties held at the cut, and its one write ends unknown, so the tally then names an unknown write, the
 /// end that outranks an unavailable read. No step follows while the views are refused, the log's reserved end
 /// stands where the store last moved it, and the reading a PUT's PREPARE takes of the journal refuses from then
-/// on, here ahead of the last fill the storage itself still published. The library names no exit behind the
-/// unknown write and records no withdrawal. So a load of PUTs reaches the device of a cut-off owner only for as
+/// on, here ahead of the last fill the storage itself still published. The serving duties name no exit behind the
+/// unknown write and the authority records no withdrawal; a composition whose turn reads the tally, as
+/// `host::range_serves` does, ends the tenure on it. So a load of PUTs reaches the device of a cut-off owner only for as
 /// long as the journal's room behind the last committed end lasts: behind it a PUT ends refused ahead of any
 /// claim, and no write of it is in flight at a preempt. A journal whose room the store's refusals did not bound
 /// gets its room back: over a store that is whole the reading refuses a PUT while the log awaits room and admits
