@@ -2550,7 +2550,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// poll. `request` is the request `log_page` names as outstanding. Behind a published statistics page it
     /// submits the driver's read of the Changed Namespace List, and for that read it takes the list's verdict in
     /// the page's place. The page's outcome is published with the receipt its consumption returned, which ends
-    /// the requests it answers; the list read answers no request, publishes nothing and ends none.
+    /// the requests it answers; the list read answers no request, publishes nothing and ends none, and the
+    /// handles read it as outstanding from its submit until this call took its outcome
+    /// ([`StatisticsHandle::listing`]).
     fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) {
         // SAFETY: the request stays allocated while `log_page` names it, and its callback runs only on this thread.
         let Some(status) = (unsafe { (*request.as_ptr()).status }) else {
@@ -2569,6 +2571,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
         let Some(answered) = answered else {
+            self.statistics.list(false);
             let names_own = read && !list_spares(&request.payload, self.nsid);
             if names_own && self.notes.grown.is_none() {
                 self.failed(ControllerEvent::Reset, None);
@@ -2628,6 +2631,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             return;
         }
         self.log_page = LogPage::Listing(request);
+        self.statistics.list(true);
         if self.state == State::Running {
             self.take_log_page(request);
         }

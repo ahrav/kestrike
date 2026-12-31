@@ -3502,7 +3502,17 @@ struct Recovered {
     attempts: RecoveryStatus,
 }
 
-fn recovered_under(time: &Source<'_>, role: Role, mut attempts: RecoveryStatus) -> Recovered {
+fn recovered_under(time: &Source<'_>, role: Role, attempts: RecoveryStatus) -> Recovered {
+    recovered_with(time, role, attempts, false)
+}
+
+/// [`recovered_under`], with a serving clock whose drop unwinds where `sours`.
+fn recovered_with(
+    time: &Source<'_>,
+    role: Role,
+    mut attempts: RecoveryStatus,
+    sours: bool,
+) -> Recovered {
     let (store, mut local) = owned(role == Role::Fresh);
     let (registry, pair) = match role {
         Role::Fresh => (shared_table(Vec::new()), fresh_tests::own()),
@@ -3536,7 +3546,7 @@ fn recovered_under(time: &Source<'_>, role: Role, mut attempts: RecoveryStatus) 
             refusals: &mut Refusals::default(),
         },
         fencer,
-        Box::new(ZeroClock),
+        serving_clock(sours),
         (&mut attempts, 7),
     );
     let ended = match recovery {
@@ -3593,11 +3603,25 @@ fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_s
             let recovered = recovered_under(&time, role, earlier);
             let exit = Exit::Rerun(Rerun::TimeNamespace);
             let cause = Some(Cause::TimeNamespace(refused));
-            assert_eq!(recovered.ended, Some((exit, cause, None, true)), "{role:?}");
+            assert_eq!(
+                recovered.ended,
+                Some((exit, cause.clone(), None, true)),
+                "{role:?}"
+            );
             assert!(!recovered.connected, "{role:?}: no connect");
             assert_eq!(recovered.calls, Vec::new(), "{role:?}: no store request");
             assert!(recovered.commands.is_empty(), "{role:?}: no command");
             assert_eq!(recovered.attempts, earlier, "{role:?}: the earlier attempt");
+            // The serving clock that no sequence took unwinds as the end drops it: the unwind stays inside the
+            // call, the exit reads that drop, and the namespace's refusal stays the cause, with no refusal of
+            // a sequence. An end that took the exit it had as its cause there, or that let the unwind out,
+            // fails here.
+            let soured = recovered_with(&time, role, earlier, true);
+            let exit = Exit::Rerun(Rerun::Unwound);
+            assert_eq!(soured.ended, Some((exit, cause, None, true)), "{role:?}");
+            assert!(!soured.connected, "{role:?}: no connect");
+            assert_eq!(soured.calls, Vec::new(), "{role:?}: no store request");
+            assert_eq!(soured.attempts, earlier, "{role:?}: the earlier attempt");
         }
     }
 }

@@ -405,7 +405,8 @@ struct Drive<'d> {
     budget: usize,
     log: MemLog,
     /// Makes the caller's stop refuse every custody it is handed, the driver, a transport alone and the custody
-    /// of a refused connect among them, as a stop that is not proven.
+    /// of a refused connect among them, as a stop that is not proven. One custody passes it: a fencer's table
+    /// where the case sets `stops_table`, which the stop ends itself.
     unproven: bool,
     /// Runs where [`incarnate`] takes a bring-up that ended short of `Live`, ahead of its fallback.
     short: Box<dyn FnMut()>,
