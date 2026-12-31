@@ -186,10 +186,11 @@ impl Handed {
 pub(super) struct Flight {
     /// The instant at which the tape asks for the request, on the clock of its starter.
     pub(super) intended_us: u64,
-    /// The reading of the turn in which the product's client took the request. A request that it never took holds the
-    /// flight's own start.
+    /// The start that is written to the request's sample: the reading of the turn in which the product's client took the
+    /// request, which stands behind the generation of a fill's bytes. A request that it never took holds the reading of the
+    /// flight's construction, which stands ahead of it.
     pub(super) start_us: u64,
-    /// The owner's longest wait behind the flight's own start.
+    /// The owner's longest wait behind the flight's construction.
     deadline_us: u64,
     pub(super) request: Request,
     pub(super) class: Class,
@@ -239,6 +240,7 @@ impl Flight {
             }
         };
         let id = taken.map_err(|why| Cut::new(format!("client: a request, {why}")))?;
+        // The start that is written moves here from the flight's construction, past the generation of a fill's bytes.
         (self.id, self.start_us) = (Some(id), now_us);
         Ok(())
     }
@@ -387,9 +389,12 @@ pub(super) struct TapeClient<'m> {
     /// client half of the owner's places. In the start commit's the share is all of them, one for each request that the
     /// shape keeps in flight.
     pub(super) places: u32,
-    /// The deadline of a request, in microseconds behind its flight's start: the longest that the owner's endpoint keeps a
-    /// request, which cuts a longer wait of a client to its own. A stall of the owner's thread is one of the client's as
-    /// well, so a stall past this ends every flight that stands as failed.
+    /// The deadline of a request, in microseconds behind its flight's construction: the longest that the owner's endpoint
+    /// keeps a request, which cuts a longer wait of a client to its own. A fill is held to it at the reading that ends its
+    /// sample, and so is a get that the product's client has not taken. A get that it took is held to it at the reading that
+    /// opens a turn alone, so one that completes in the poll of a turn that opened ahead of its deadline hits, however late
+    /// the reading behind that poll is. A stall of the owner's thread is one of the client's as well. So a stall past this
+    /// between two turns ends as failed each request that stands, but for a get that was complete ahead of it.
     wait_us: u64,
     /// The last reading of the clock.
     read_us: u64,
@@ -454,11 +459,13 @@ impl<'m> TapeClient<'m> {
     }
 
     /// Starts a flight for `request` of one of `objects`, asked for at `intended_us` and started at `start_us`, a
-    /// [`read`](Self::read) of the clock that the turns take. A turn sends it once the product's client has a slot for it
-    /// and room in its batch. The caller starts a flight only while the client is [`ready`](Self::ready): one that stands
-    /// ahead of the session cuts each turn up to its deadline, ahead of the frames that would open the session. The client
-    /// holds as many flights as its caller starts, and those past its slots wait: a front bounds them, and the client does
-    /// not.
+    /// [`read`](Self::read) of the clock that the turns take. This is the flight's construction: its deadline counts from
+    /// `start_us`, and the bytes of a fill are generated here, behind that reading. The turn in which the product's client
+    /// has a slot for it writes its own reading over `start_us` as the start of the sample, so the interval from there holds
+    /// no generation of those bytes. The request is sent there or in a later turn, once the client's batch has room. The
+    /// caller starts a flight only while the client is [`ready`](Self::ready): one that stands ahead of the session cuts
+    /// each turn up to its deadline, ahead of the frames that would open the session. The client holds as many flights as
+    /// its caller starts, and those past its slots wait: a front bounds them, and the client does not.
     ///
     /// # Errors
     ///

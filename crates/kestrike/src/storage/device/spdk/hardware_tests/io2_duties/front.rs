@@ -24,11 +24,16 @@
 //!   out ahead of its service stands inside that interval, as it does for a caller on another machine. No duties' turn
 //!   behind the send does, and nothing else that the owner does there but the rest of the poll that sent the reply.
 //! - CLIENT-INSIDE: the client works on the owner's thread, so its own work stands inside a sample too, where a caller on
-//!   another machine has it on a processor of its own. Between a request's start and the reading that ends it stand the
-//!   client's sends and its polls, with the checks of the frames that they take. A fill's bytes are made behind the reading
-//!   of its start, and their copies follow. A get's bytes are compared with the object's as they come, those of its last
-//!   poll behind the reading and those of an earlier one ahead of it. The same work for each other request that stands
-//!   meanwhile is inside the sample as well.
+//!   another machine has it on a processor of its own. Two intervals end at the reading that ends a request. The first
+//!   begins at its flight's construction, at the reading that the step takes directly ahead of it, and the request's
+//!   deadline counts from there. The second begins at the start that is written to the sample, which is the reading of the
+//!   turn in which the product's client took the request. A fill's bytes are generated in the construction, so the first
+//!   interval holds their generation and the second does not. A request that the product's client never took has the
+//!   construction's reading written as its start, so its sample holds the first. A latency counted from the intended time
+//!   holds the generation always. Both intervals hold the client's sends and its polls, with the checks of the frames that
+//!   they take, and the copies of a fill's bytes. A get's bytes are compared with the object's as they come, those of its
+//!   last poll behind the reading that ends it and those of an earlier one ahead of it. The same work for each other request
+//!   that stands meanwhile is inside the sample as well, and so is the generation of a fill that is started meanwhile.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
 //! - ONE-FRONT: a front counts and samples each flight that ends in a step of it. It is cut where the client holds
 //!   another number of flights than the front has standing. The comparison shows that the numbers agree and not whose the
@@ -261,7 +266,9 @@ impl<'r> Front<'r> {
     }
 
     /// Counts `flight`, whose end the client read as `outcome` in the poll behind which the clock read `end_us`, owes the
-    /// fill that the end asks for, and returns the sample of an open tape's request.
+    /// fill that the end asks for, and returns the sample of an open tape's request. The start of that sample is the
+    /// reading of the turn in which the product's client took the request, behind the generation of a fill's bytes. For a
+    /// request that it never took it is the flight's construction.
     fn ended(
         &mut self,
         flight: &Flight,
