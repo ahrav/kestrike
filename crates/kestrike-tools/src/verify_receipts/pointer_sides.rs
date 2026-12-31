@@ -529,7 +529,7 @@ impl Side<'_> {
         // working file's owner's. Under a frozen path a name is held to the spelling a ledger
         // writes, so one of another spelling is named as one the rule cannot compare.
         let spelt = |name: &[u8]| str::from_utf8(name).is_ok_and(below);
-        self.held_entries(&paths, &covered, &module_covered, &spelt, Stands::Stored)
+        self.held_entries(&paths, &covered, &module_covered, &spelt)
     }
 
     /// `held_entries` names the first entry that the tree of `commit` lists at or under one of
@@ -543,9 +543,8 @@ impl Side<'_> {
     /// the rule cannot compare; and a submodule's entry that `module_covered` takes as one.
     /// A name goes through each walk as the bytes the tree lists, whatever its spelling, and
     /// is escaped only where it is named. It reads no index and applies no filter and no
-    /// conversion of the checkout, but for a file under [`Stands::CheckedOut`] whose bytes are not the
-    /// blob's own, and a file that the commit does not name is none it reads. The working tree's own
-    /// side names none.
+    /// conversion of the checkout, and a file that the commit does not name is none it reads. The
+    /// working tree's own side names none.
     ///
     /// # Errors
     ///
@@ -557,7 +556,6 @@ impl Side<'_> {
         covered: &dyn Fn(&[u8]) -> bool,
         module_covered: &dyn Fn(&[u8]) -> bool,
         spelt: &dyn Fn(&[u8]) -> bool,
-        stands: Stands,
     ) -> Result<Option<(String, &'static str)>, Fault> {
         let Some(commit) = self.commit else {
             return Ok(None);
@@ -626,20 +624,8 @@ impl Side<'_> {
             }
             let listed = entry.id.as_deref().ok_or_else(unlisted)?;
             let ran = record.starts_with(b"100755");
-            let held = tree.working(name)?.filter(|(_, runs)| *runs == ran);
-            let whole = match &held {
-                Some((bytes, _)) if stored_as(listed, bytes) => true,
-                Some(_) if stands == Stands::CheckedOut => {
-                    // Git's own reading of the file, through the conversions that its attributes
-                    // give the path, is the blob that a commit of it would store.
-                    let asked = [OsStr::new("hash-object"), OsStr::new("--")];
-                    let asked = [&asked[..], &[OsStr::from_bytes(name)]].concat();
-                    let id = git_read(self.top, own, &asked)?;
-                    id.is_some_and(|id| id.trim_ascii_end() == listed)
-                }
-                _ => false,
-            };
-            if !whole {
+            let held = tree.working(name)?;
+            if !held.is_some_and(|(bytes, runs)| runs == ran && stored_as(listed, &bytes)) {
                 let how = "is not held with the bytes and the execute bit of the base's entry: the working tree lacks it, holds no regular file there, or holds other bytes or another execute bit";
                 return Ok(Some((spelled(name), how)));
             }
@@ -662,8 +648,7 @@ impl Side<'_> {
     /// [`enclosed`] is another: no walk below the top takes such a name, so the directory's
     /// file is not said to differ. A file the commit does not name is passed over, so a
     /// build's output in the directory is none it names. The working tree's own side names
-    /// none. `stands` says how the caller takes a file that a checkout converts, and a submodule's
-    /// entry.
+    /// none. `stands` says how the caller takes a submodule's entry.
     ///
     /// # Errors
     ///
@@ -674,20 +659,22 @@ impl Side<'_> {
     ) -> Result<Option<(String, Option<&'static str>)>, Fault> {
         let each = |_: &[u8]| true;
         let module = |_: &[u8]| stands == Stands::Stored;
-        let whole = self.held_entries(&[], &each, &module, &each, stands)?;
+        let whole = self.held_entries(&[], &each, &module, &each)?;
         let unread = |how: &'static str| [MODULE, NO_PATH].contains(&how).then_some(how);
         Ok(whole.map(|(file, how)| (file, unread(how))))
     }
 }
 
-/// How the entries of a commit stand in a directory in which nothing has changed them.
+/// How the entries of a commit stand in a directory in which nothing has changed them. A file stands
+/// with the bytes of its blob in both, and no filter of Git's is started to tell: one that a checkout
+/// converted, by its attributes or by the caller's own configuration of line ends, is named as one
+/// that differs. This repository's attributes convert none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stands {
     /// As the commit stores them. A submodule's entry is one that no comparison reads.
     Stored,
-    /// As a checkout leaves them: a file's bytes can be the blob's as the attributes of the path
-    /// convert them, and a submodule's entry, whose files no checkout of the commit writes, is passed
-    /// over.
+    /// As a checkout leaves them: a submodule's entry, whose files no checkout of the commit writes,
+    /// is passed over.
     CheckedOut,
 }
 

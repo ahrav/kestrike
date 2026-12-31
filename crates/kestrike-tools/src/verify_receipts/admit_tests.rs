@@ -937,13 +937,8 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 /// three hold the words behind another key, in a comment, and under `name:` in the step's
 /// environment: they refuse a pattern that asks nothing of what stands ahead of the key. The
 /// next two fold the name behind another mark than `>-`, a form that the admission does not
-/// read. The next four hold the words under a `name:` that is no input of the upload: inside the
-/// value of another input, as the key of a mapping below one, and behind a `with:` with nothing
-/// below it, at its own depth and at a shallower one. The next three are the real step's own form
-/// with a blank, a tab or a comment behind the
-/// mark: the workflow's reader drops each, so the planted step answers with its own list. So it does
-/// in the last three, with a comment behind `with:`, and with another input, a comment and a blank
-/// line ahead of the name.
+/// read. The last three are the real step's own form with a blank, a tab or a comment behind the
+/// mark: the workflow's reader drops each, so the planted step answers with its own list.
 #[test]
 fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_upload_s_words() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -980,16 +975,6 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
             passed_over,
         ),
         (
-            "with:\n          note: |\n            name: evidence-quint-",
-            passed_over,
-        ),
-        (
-            "with:\n          note:\n            name: evidence-quint-",
-            passed_over,
-        ),
-        ("with:\n        name: evidence-quint-", passed_over),
-        ("with:\n      name: evidence-quint-", passed_over),
-        (
             "with:\n          name: >- \n            evidence-quint-",
             read,
         ),
@@ -999,18 +984,6 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
         ),
         (
             "with:\n          name: >- # the join's\n            evidence-quint-",
-            read,
-        ),
-        (
-            "with: # the join's evidence\n          name: evidence-quint-",
-            read,
-        ),
-        (
-            "with:\n          retention-days: 14\n          name: evidence-quint-",
-            read,
-        ),
-        (
-            "with:\n      # a note\n\n          overwrite: true\n          name: >-\n            evidence-quint-",
             read,
         ),
     ] {

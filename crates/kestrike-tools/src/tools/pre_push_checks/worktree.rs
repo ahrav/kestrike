@@ -841,16 +841,19 @@ fn checks_in(
 /// can: the worktree is the one that the tool made, by [`strayed`], and holds the commit, by
 /// [`departed`]. An earlier check can have moved the worktree and left a link at its name, through
 /// which the tool's own files for the next one would go, or have left another commit or other files
-/// there, which the next one would judge under the name of this one.
+/// there, which the next one would judge under the name of this one. The first question is asked once
+/// more behind the comparison, which passes through such a link and starts Git in the worktree.
+///
+/// The comparison waits for each of its Git children with no look at a signal, unlike the hook's
+/// other reads of Git: a signal to the hook alone ends the hook behind the last of them.
 ///
 /// # Errors
 ///
 /// A signal is recorded.
 fn unready(environ: &Environ, added: &Worktree, commit: &Text) -> Result<Option<String>, Ended> {
-    let why = match strayed(None, added, true) {
-        Some(stray) => Some(reason(&stray)),
-        None => departed(environ, &added.tree.path, commit),
-    };
+    let moved = || strayed(None, added, true).map(|stray| reason(&stray));
+    let left = || departed(environ, &added.tree.path, commit);
+    let why = moved().or_else(left).or_else(moved);
     cancel::check().map_err(Ended::Cancelled)?;
     Ok(why)
 }
@@ -881,7 +884,7 @@ fn departed(environ: &Environ, tree: &Path, commit: &Text) -> Option<String> {
 }
 
 /// The comparison opens each file below held directories by Linux's own calls. On another host the
-/// hook starts no check.
+/// hook starts the contract check alone, by [`unrunnable`], with no comparison ahead of it.
 #[cfg(not(target_os = "linux"))]
 fn departed(_: &Environ, _: &Path, _: &Text) -> Option<String> {
     None
@@ -931,12 +934,10 @@ fn alone(check: Check) -> &'static str {
     }
 }
 
-fn holds(tree: &Path, marker: &str) -> io::Result<bool> {
-    match fs::symlink_metadata(tree.join(marker)) {
-        Ok(_) => Ok(true),
-        Err(error) if ignored(&error) => Ok(false),
-        Err(error) => Err(error),
-    }
+/// Whether `listing`, the whole output of a `git ls-tree -z --full-tree`, holds a record at `path`.
+fn lists(listing: &str, path: &str) -> bool {
+    let mut records = listing.split_terminator('\0');
+    records.any(|record| record.split_once('\t').is_some_and(|(_, at)| at == path))
 }
 
 fn in_history(environ: &Environ, base: &Text, tip: &Text) -> Result<Result<bool, String>, Ended> {
@@ -1008,17 +1009,17 @@ pub(super) fn predates_validator(listing: &str, ledger: &str) -> Result<bool, St
 }
 
 /// `listed` gives `read` the tree of `commit` at `paths`, listed with one
-/// `git ls-tree -z --full-tree`, whose standard output goes to an unlinked file in `tree`.
+/// `git ls-tree -z --full-tree`, whose standard output goes to `file`, a new one.
 ///
 /// # Errors
 ///
 /// The inner error is a reason that refuses the row: Git exits other than 0, as it does where
 /// this clone lacks a tree of `commit`, the output is unreadable, or `read` refuses
-/// the listing. The outer error ends the push: the output file cannot be created, Git cannot
+/// the listing. The outer error ends the push: `file` cannot be handed on, Git cannot
 /// start, or the wait for Git gives no status.
 fn listed<T>(
     environ: &Environ,
-    tree: &Path,
+    file: File,
     commit: &Text,
     paths: &[&str],
     read: impl FnOnce(&str) -> Result<T, String>,
@@ -1031,8 +1032,6 @@ fn listed<T>(
         .chain(paths)
         .collect();
     let label = git::label(&args);
-    let file =
-        comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
     let started = git::git_spawned(environ, |git| {
         git.args(&args)
             .stdin(Stdio::null())
@@ -1077,44 +1076,51 @@ fn base_results(
     let made = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
     let tree = &made.tree.path;
     let run = || {
+        // The listings write into two files that are made in the new directory ahead of its first
+        // child, and unlinked there: Git runs between the two, and can leave another directory at
+        // the name by the second.
+        let output =
+            || comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")));
+        let (of_base, of_tip) = (output()?, output()?);
         match add(environ, &made, base) {
             Err(Ended::Git(error)) => {
                 return Ok(vec![format!("checkout failed: {error}")]);
             }
             added => added?,
         }
-        // The question stands ahead of every read and write in the worktree, so what it holds at a
-        // name of the commit is the commit's. The tip's own marker is read of its commit: a check
-        // has run in the tip's worktree by now.
-        if let Some(why) = unready(environ, &made, base)? {
-            return Ok(vec![why]);
-        }
+        // The markers are read of the two commits: what stands in a worktree can be a file that the
+        // checkout left there and that the commit does not hold.
         let marker = check
             .row()
             .held
             .expect("each compared row names its marker file");
-        match holds(tree, marker) {
-            Ok(true) => (),
-            Ok(false) => match listed(environ, tree, head, &[marker], |at| Ok(!at.is_empty()))? {
+        let held = |listing: &str| Ok(lists(listing, marker));
+        let (paths, contract) = ([marker, VALIDATOR], check == Check::Contract);
+        let paths = if contract { &paths[..] } else { &paths[..1] };
+        let of_base = listed(environ, of_base, base, paths, |listing| {
+            let predates = contract && predates_validator(listing, marker)?;
+            Ok((held(listing)?, predates))
+        })?;
+        match of_base {
+            Err(reason) => return Ok(vec![reason]),
+            Ok((_, true)) => {
+                return skipped(&format!(
+                    "this commit's tree holds {marker} and no entry at {VALIDATOR}"
+                ));
+            }
+            Ok((true, _)) => (),
+            Ok((false, _)) => match listed(environ, of_tip, head, &[marker], held)? {
                 Ok(false) => (),
                 Ok(true) => {
                     return skipped(&format!("the tip adds {marker} to this commit's tree"));
                 }
                 Err(reason) => return Ok(vec![reason]),
             },
-            Err(error) => return Ok(vec![format!("{marker}: {error}")]),
         }
-        if check == Check::Contract {
-            let predates = |listing: &str| predates_validator(listing, marker);
-            match listed(environ, tree, base, &[marker, VALIDATOR], predates)? {
-                Ok(false) => (),
-                Ok(true) => {
-                    return skipped(&format!(
-                        "this commit's tree holds {marker} and no entry at {VALIDATOR}"
-                    ));
-                }
-                Err(reason) => return Ok(vec![reason]),
-            }
+        // The question stands behind each Git child of the base's worktree, directly ahead of what
+        // is built and written there.
+        if let Some(why) = unready(environ, &made, base)? {
+            return Ok(vec![why]);
         }
         if let Err(reason) = private_build(top, tree, base)? {
             return Ok(vec![reason]);

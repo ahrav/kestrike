@@ -263,8 +263,11 @@ impl Arm for Loom {
         }
         // The reading behind the lane follows the comparison of `stepped`, and the receipt names
         // the commit, so the copy is held to it once more behind the last child ahead of the receipt.
+        // The comparison starts Git in the copy, so the copy's own identity is asked for behind it
+        // too, ahead of the reads by its name.
         copy.stands()?;
         copy.unchanged()?;
+        copy.stands()?;
         let checkout = Checkout::read(&tree)?;
         let (job, module) = (Text::from(LOOM), Text::from(module));
         let revision = Text::from(run.commit);

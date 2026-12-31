@@ -7555,7 +7555,7 @@ refuses the push. An unavailable old tip cannot be replaced by
 `origin/main` for either comparison.
 
 The hook runs the row at a base only where `git merge-base --is-ancestor`
-reads the base as a commit of the tip's history and the base's tree holds the
+reads the base as a commit of the tip's history and the base's commit holds the
 row's marker file wherever the tip's commit holds it (`chaos/ledger.json` for
 the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
 judges' row), so the base's launcher, Cargo and build scripts start only from
@@ -8272,10 +8272,14 @@ the worktree can stay behind in part. Behind a removal that Git made the tool
 removes nothing further. The tool asks the same ahead of each check
 it starts in the worktree, of a tip or of a base, where nothing at one of the two
 names stops the check as well, and it then holds the worktree to the commit: its
-`HEAD`, and each file that the commit lists, as Git's checkout leaves it. Where an
+`HEAD`, and each file that the commit lists, with the bytes that the commit stores.
+It asks the first question once more behind that comparison. Where an
 earlier check left another commit or changed one of those files, or one of them
 cannot be compared, the check does not run, and it is one of the push's failures,
-as `COMMAND: its worktree holds FILE otherwise than REV lists it by now`. A file that
+as `COMMAND: its worktree holds FILE otherwise than REV lists it by now`. So does a
+file that the checkout converts, by an attribute of its path or by a setting of
+your own such as `core.autocrlf`: the comparison starts no filter of Git's to tell.
+A file that
 the commit does not list stops no check, and a file that a check changed and put
 back is not seen.
 A check, or `git worktree add` and what it starts, that

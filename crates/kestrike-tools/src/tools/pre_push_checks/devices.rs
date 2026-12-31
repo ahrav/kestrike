@@ -181,10 +181,12 @@ impl Worktree {
 
     /// `joined` is the directory that Git keeps for the worktree, where it stands as it was read and
     /// the two files that join the two still do: the worktree's `.git` leads to it, and its `gitdir`
-    /// to that file. Git's removal finds each of the two directories by the other's file. `None` where
-    /// no add passed and the worktree holds no `.git`: Git writes that file ahead of the checkout, so
-    /// an add that failed or was cut behind it has registered the worktree, and without it Git's
-    /// removal refuses the worktree. Where one of the two directories is gone, no file joins them.
+    /// to the file of that name in the worktree. Git's removal finds each of the two directories by
+    /// the other's file. `None` where no add passed and the worktree holds no `.git`: Git writes that
+    /// file ahead of the checkout, so an add that failed or was cut behind it has registered the
+    /// worktree, and without it Git's removal refuses the worktree. Where one of the two directories
+    /// is gone, no file joins them, and a `.git` that leads to another directory by then has Git
+    /// remove that one.
     ///
     /// # Errors
     ///
@@ -196,7 +198,8 @@ impl Worktree {
             return Ok(None);
         }
         let kept = self.registered()?;
-        if !kept.stands(needs)? || self.tree.found()?.is_none() {
+        let whole = kept.stands(needs)? && self.tree.found()?.is_some();
+        if !whole && present(&link, fs::symlink_metadata(&link))?.is_none() {
             return Ok(Some(kept));
         }
         let led = |file: &Path, ahead: &[u8]| -> Result<PathBuf, PathError> {
@@ -205,14 +208,22 @@ impl Worktree {
             Ok(from.join(OsStr::from_bytes(&named)))
         };
         let to = led(&link, GIT_FILE)?;
-        if !present(&to, fs::metadata(&to))?.is_some_and(|found| kept.is(&found)) {
-            return Err(Stray::Parted(link));
+        match present(&to, fs::metadata(&to))? {
+            Some(found) if kept.is(&found) => {}
+            None if !whole => {}
+            _ => return Err(Stray::Parted(link)),
         }
+        if !whole {
+            return Ok(Some(kept));
+        }
+        // The name and the directory above it are compared, and not the file at the path: a hard
+        // link to the worktree's `.git` in another directory has Git take that directory for it.
         let back = kept.path.join("gitdir");
         let to = led(&back, b"")?;
-        let read = |path: &Path| present(path, fs::symlink_metadata(path));
-        let one = read(&to)?.zip(read(&link)?);
-        match one.is_some_and(|(to, link)| (to.dev(), to.ino()) == (link.dev(), link.ino())) {
+        let above = to.parent().unwrap_or(&to);
+        let above = present(above, fs::metadata(above))?;
+        match to.file_name() == link.file_name() && above.is_some_and(|above| self.tree.is(&above))
+        {
             true => Ok(Some(kept)),
             false => Err(Stray::Parted(back)),
         }
@@ -246,25 +257,37 @@ impl From<PathError> for Stray {
 /// [`Made::stands`], and whether the last two are joined, by [`Worktree::joined`]: a directory that
 /// another one replaced is named with none of its entries listed. A caller that still `needs` the
 /// three wants each to stand. It then looks for the first directory of another device below the
-/// outermost of the first two, by [`crossed`], and below Git's own. `None` lets the removals run.
+/// outermost of the first two, by [`crossed`], and below Git's own, and asks the first question once
+/// more behind the two walks, which take their time in a large tree: one that was replaced by then is
+/// not the one that they read. `None` lets the removals run.
 pub(crate) fn strayed(outer: Option<&Made>, worktree: &Worktree, needs: bool) -> Option<Stray> {
+    asked(outer, worktree, needs, &fs::DirEntry::metadata).err()
+}
+
+/// `asked` is the question of [`strayed`], whose walks read a directory's entry by `status`.
+fn asked(
+    outer: Option<&Made>,
+    worktree: &Worktree,
+    needs: bool,
+    status: &dyn Fn(&fs::DirEntry) -> io::Result<fs::Metadata>,
+) -> Result<(), Stray> {
     let tree = &worktree.tree;
-    let asked = || {
+    let stand = || {
         for made in [outer, Some(tree)].into_iter().flatten() {
             made.stands(needs)?;
         }
-        let registration = worktree.joined(needs)?;
-        for top in [Some(outer.unwrap_or(tree)), registration]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(entry) = crossed(&top.path, top.device, &fs::DirEntry::metadata)? {
-                return Err(Stray::Crossed(entry));
-            }
-        }
-        Ok(())
+        worktree.joined(needs)
     };
-    asked().err()
+    let registration = stand()?;
+    for top in [Some(outer.unwrap_or(tree)), registration]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(entry) = crossed(&top.path, top.device, status)? {
+            return Err(Stray::Crossed(entry));
+        }
+    }
+    stand().map(drop)
 }
 
 /// `present` is what a read of the entry at `path` gave, and `None` where nothing stands there.

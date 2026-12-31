@@ -72,14 +72,14 @@ const COMMITTING: [&str; 9] = [
     "-m",
     "a listed entry",
 ];
-/// A checkout writes a file as the attributes of its path convert it, and nothing for a submodule's
-/// entry. A comparison with the entries as they are stored names both, and one with the tree as it was
-/// checked out names neither, so a caller that takes a checkout as it is is refused none that nothing
-/// has changed. It still names each file that changed behind the checkout, one that a conversion wrote
-/// and one that none did, in its bytes and in its execute bit.
+/// A comparison starts no filter of Git's and takes no conversion: a file that a checkout converted
+/// is named, in a tree as it is stored and in one as it was checked out, and the clean filter that
+/// the caller's configuration gives its path leaves no mark. The two differ by a submodule's entry
+/// alone, for which a checkout writes nothing. A tree with neither passes as it was checked out until
+/// a file changes in its bytes or its execute bit.
 #[test]
-fn a_checkout_that_converts_a_file_stands_as_checked_out_until_a_file_changes() {
-    let attributes = b"a.txt text eol=crlf\n";
+fn a_comparison_starts_no_filter_and_names_a_file_that_a_checkout_converted() {
+    let attributes = b"a.txt text eol=crlf filter=marks\n";
     let files: [(&str, &[u8]); 3] = [
         (".gitattributes", attributes),
         ("a.txt", b"one\n"),
@@ -96,29 +96,32 @@ fn a_checkout_that_converts_a_file_stands_as_checked_out_until_a_file_changes() 
         .trim_end()
         .to_owned();
     let place = |name: &str| top.join(name);
-    fs::remove_file(place("a.txt")).expect("it is taken away");
-    git(top, &["checkout", "--", "a.txt"]);
-    assert_eq!(fs::read(place("a.txt")).expect("it reads"), b"one\r\n");
+    let mark = place(".git/mark");
+    let clean = format!("touch '{}' && cat", mark.display());
+    git(top, &["config", "filter.marks.clean", &clean]);
     let named = |stands| {
         let compared = Tree::new(top, &environ).at(&head).departs(stands);
         compared
             .expect("the comparison is made")
             .map(|(file, _)| file)
     };
-    assert_eq!(named(Stands::Stored).as_deref(), Some("\"a.txt\""));
+    assert_eq!(named(Stands::Stored).as_deref(), Some("\"module\""));
     assert_eq!(named(Stands::CheckedOut), None);
-    for (name, own, changed) in [
-        ("a.txt", "one\r\n", "one\r\nmore\r\n"),
-        ("b.txt", "two\n", "three\n"),
-    ] {
-        fs::write(place(name), changed).expect("it is written");
-        assert_eq!(named(Stands::CheckedOut), Some(format!("\"{name}\"")));
-        fs::write(place(name), own).expect("it is written back");
-        for (mode, wanted) in [(0o755, Some(format!("\"{name}\""))), (0o644, None)] {
-            fs::set_permissions(place(name), fs::Permissions::from_mode(mode)).expect("its mode");
-            assert_eq!(named(Stands::CheckedOut), wanted, "{name} at {mode:o}");
-        }
+    fs::write(place("b.txt"), "three\n").expect("it is written");
+    assert_eq!(named(Stands::CheckedOut).as_deref(), Some("\"b.txt\""));
+    fs::write(place("b.txt"), "two\n").expect("it is written back");
+    for (mode, wanted) in [(0o755, Some("\"b.txt\"")), (0o644, None)] {
+        fs::set_permissions(place("b.txt"), fs::Permissions::from_mode(mode)).expect("its mode");
+        assert_eq!(named(Stands::CheckedOut).as_deref(), wanted, "{mode:o}");
     }
+    fs::remove_file(place("a.txt")).expect("it is taken away");
+    git(top, &["checkout", "--", "a.txt"]);
+    assert_eq!(fs::read(place("a.txt")).expect("it reads"), b"one\r\n");
+    let _ = fs::remove_file(&mark);
+    for stands in [Stands::Stored, Stands::CheckedOut] {
+        assert_eq!(named(stands).as_deref(), Some("\"a.txt\""));
+    }
+    assert!(!mark.exists(), "the comparison started the filter");
 }
 
 /// The bytes of the longest target a link holds, as the case states it: the system's bound on
