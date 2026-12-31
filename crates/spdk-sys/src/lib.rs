@@ -324,7 +324,14 @@
 //! 2. The programs and Python modules of `make`: `HOST_PROGRAMS` of
 //!    `native/install.sh` and the module `elftools` that `README.md` names.
 //!    Use the new release's `scripts/pkgdep.sh` to install build
-//!    dependencies.
+//!    dependencies. The lookups of the new release's DPDK configuration,
+//!    `config/meson.build` and `lib/vhost/meson.build`: `HOST_HEADERS`,
+//!    `HOST_LIBRARIES` and `HOST_PACKAGES` of `native/install.sh` name the
+//!    ones that the host of each install record answers with "found", and
+//!    `HOST_LOOKUPS` of the tools crate's `tests/rust_lane_native.rs` is a
+//!    copy of the lines of `config/meson.build` that look the build host's
+//!    libraries up, the five that no part of the install uses among them.
+//!    A lookup the new release adds enters one of the two.
 //! 3. The install step: `make install setup_cmd=true` of
 //!    `native/install.sh`. The install step of the pinned `python/Makefile`
 //!    runs `$(setup_cmd)`.
@@ -332,7 +339,9 @@
 //!    release includes. Port patches for defects that persist in the new
 //!    release. When porting a patch, verify that its archive still
 //!    satisfies the symbol or instruction check listed under "Prerequisite
-//!    install".
+//!    install". The patch of the configuration's lookups has no such
+//!    check: read the new release's lookups against its hunks, and bring
+//!    its digest in `HEADER_HELD` of `src/select_tests.rs` along.
 //! 5. The version pin: `SPDK_VERSION` of `native/metadata.rs` and the
 //!    versions that `PREREQUISITE` of `build.rs` names.
 //! 6. The header digest of the install's record under
