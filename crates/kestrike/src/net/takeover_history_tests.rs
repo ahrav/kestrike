@@ -2000,7 +2000,7 @@ impl World {
     /// the volume's steps: a violation under `Restart`, `Inconclusive::Malformed`, or `Inconclusive::Truncated` when a
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
-    /// When the monitor passes, the two legs of [`report_match`] judge each load [`activate`] noted against the
+    /// When the monitor passes, the legs of [`report_match`] judge each load [`activate`] noted against the
     /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
     /// the load's `Activate` row in the world's events.
     /// A pass returns the summed accounts.
@@ -2031,6 +2031,7 @@ impl World {
         let total = self.judged_history()?;
         self.ownership()?;
         report_match::judge(&self.events, &self.loads)?;
+        report_match::judge_omitted(&self.events, &self.loads, &total)?;
         assert!(
             !write_guard::armed(),
             "a history is judged after its tenures end, when their guard records are in the world"

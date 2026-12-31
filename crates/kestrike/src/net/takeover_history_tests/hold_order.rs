@@ -454,6 +454,44 @@ fn control_a_saturated_page_with_its_rule_taken_out_fails_as_lost_on_host_loss()
     assert_eq!(violated(judged), (Obligation::Restart, lost));
 }
 
+/// The load's count holds over the whole history. D's load left objects 1 and 2 out for their page, and in this history
+/// it lost object 3 as well, whose page has a row laid by hand. The history of each group of two objects holds no more
+/// omitted members than the two that the load left out, so each passes alone, and the three of both groups do not. The
+/// report also counts a tail member that found no place, which the load's count takes off.
+#[test]
+fn a_member_lost_beside_those_left_out_of_another_group_fails_the_omitted_leg() {
+    let (mut world, seen) = saturating(PAST_THE_CAP);
+    assert_eq!(seen.successor, (2, vec![3, 4]), "{seen:?}");
+    let activated = |event: &Event| matches!(event, Event::Activate { tenure: D, .. });
+    let at = world.events.iter().position(activated);
+    let row = Event::PageSaturated { n: 3, tenure: C };
+    world.events.insert(at.expect("D's activation"), row);
+    world.events.retain(|event| {
+        !matches!(
+            event,
+            Event::Restore {
+                n: 3,
+                tenure: D,
+                ..
+            } | Event::Read {
+                n: 3,
+                tenure: D,
+                ..
+            }
+        )
+    });
+    let load = world.loads.last_mut().expect("D's load");
+    load.report.warm.installed -= 1;
+    load.report.warm.omitted += 1;
+    load.report.warm.omitted_places += 1;
+    for group in world.key_groups() {
+        let judged = world.judged_group(&group);
+        assert!(judged.is_ok(), "{group:?}: {judged:?}");
+    }
+    let more = "a load's omitted members are more than the entries its report left out";
+    assert_eq!(violated(world.judged()), (Obligation::Restart, more));
+}
+
 /// A load that refuses its cut for its entries ends ahead of the conversion, and the world has no row of such a
 /// refusal: the history shows the activation and no restore, as one of a load that omitted every member does. Each
 /// member's page was stored saturated ahead of the load, so only the missing row of the load's end tells the two

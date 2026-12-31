@@ -1,10 +1,10 @@
-//! The report match: two legs that hold a load's own report to the history the harness wrote for it.
+//! The report match: three legs that hold a load's own report to the history the harness wrote for it.
 //!
 //! The retention oracle judges the rows of a history: the restores of an activation against its retained set and
 //! the reads against the restores. It reads no figure of a load's recovery report, so a change of a figure alone
 //! leaves its verdict as it was. [`activate`] notes each load it records with a copy of the
 //! owner's recovery report ([`Load`]), and [`World::judged`] runs [`judge`] over the history's rows and the notes,
-//! behind the oracle and the ownership monitor. The legs read two figures of the report's warm report:
+//! behind the oracle and the ownership monitor. The legs read three figures of the report's warm report:
 //!
 //! - [`INSTALLED`]: the `Restore` rows of the load's tenure number the report's `installed` less the slots an
 //!   invalidation retired ahead of the look at the resident slots that wrote the rows.
@@ -12,6 +12,10 @@
 //!   that a damage row of the load names and that neither a later restore read whole nor a later repair of the
 //!   harness restored. Of those units, one that a read of the load's own bootstrap lied about counts ahead of
 //!   both: no restore and no repair takes it out of the count.
+//! - [`OMITTED`]: the members that the oracle's account of the load's activation lists as omitted for a saturated
+//!   coverage page, summed over the key groups and each entry once, are no more than the entries that the load left
+//!   out ([`Load::left_out`]). The oracle holds each group's history to that count alone, and a group does not see what
+//!   the load left out of another one ([`judge_omitted`]).
 //!
 //! A load's damage rows are those behind the cut record of its cut and ahead of its `Activate` row, and those
 //! `activate` wrote directly behind that row for the reads that lied to the load's own bootstrap. The leg counts
@@ -131,6 +135,8 @@ use crate::storage::warm_sim::{block_unit, region};
 const INSTALLED: &str = "a load's installed count differs from the restores of its tenure";
 /// The rule of the failed-units leg.
 const FAILED_UNITS: &str = "a load's failed units differ from the damaged units of its slot";
+/// The rule of the omitted leg.
+const OMITTED: &str = "a load's omitted members are more than the entries its report left out";
 
 /// What a note lacks when the judgment stops on it: no one `Activate` row of its tenure and cut.
 const NO_ROW: &str = "the report match lacks the one Activate row of a noted load's tenure and cut";
@@ -197,7 +203,7 @@ pub(super) struct Load {
     /// failed-units leg leaves its count unjudged, behind every stop of the leg.
     staged: bool,
     /// The owner's recovery report at the activation, of which the legs read the warm report.
-    report: crate::storage::RecoveryReport,
+    pub(super) report: crate::storage::RecoveryReport,
     /// The slots the load installed that an invalidation retired ahead of the look at the resident slots that
     /// wrote its `Restore` rows, each counted from its install on.
     retired: u64,
@@ -721,6 +727,35 @@ pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
             Ok(true) => return Err(violation(at, rule!(FAILED_UNITS))),
             Ok(false) => {}
             Err(lack) => panic!("{lack}"),
+        }
+    }
+    Ok(())
+}
+
+/// Holds the omitted leg of each load of `loads` that names a cut against `accounts`, the oracle's accounts of the
+/// history of `events`, each summed over the key groups.
+///
+/// # Errors
+///
+/// A `Restart` violation whose rule is [`OMITTED`] for the first load whose activation's account lists more omitted
+/// entries than the load left out ([`Load::left_out`]). Its op is the index of that load's `Activate` row in `events`.
+///
+/// # Panics
+///
+/// As [`Load::judged`] states.
+pub(super) fn judge_omitted(
+    events: &[Event],
+    loads: &[Load],
+    accounts: &[Preserved],
+) -> Result<(), Verdict> {
+    for load in loads {
+        let Some((_, at)) = load.judged(events) else {
+            continue;
+        };
+        let own = accounts.iter().filter(|of| of.tenure == load.tenure);
+        let entries: std::collections::HashSet<_> = own.flat_map(|of| &of.omitted).collect();
+        if entries.len() as u64 > load.left_out() {
+            return Err(violation(at, rule!(OMITTED)));
         }
     }
     Ok(())
