@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread;
 
-use super::{Custody, FAR_US, Gate, done, get, link_config, link_up_over};
+use super::{Custody, FAR_US, Gate, done, get, link_config, link_up_over, stop_returned};
 use crate::native::hosted::handle::{Handle, Ticket};
 use crate::net::driver::{Outcome, Refusal};
 
@@ -48,5 +49,7 @@ fn a_get_in_the_last_entry_of_a_table_of_waiting_puts_is_admitted_ahead_of_them(
         .collect();
     assert_eq!(admitted[0], read.admitted_us(), "the session's one upload");
     assert!(admitted[1..].iter().all(|put| *put > read.admitted_us()));
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    // The get's completion, read above, still holds its entry of the table, so the stop runs on a thread and its return is bounded.
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
