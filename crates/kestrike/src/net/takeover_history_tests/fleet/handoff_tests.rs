@@ -699,9 +699,10 @@ fn a_handoff_report_with_no_role_change_of_its_target_reads_the_lineage_witness_
 /// `Plant::TargetUnwaited` marks a run planted only in a view period whose wait it withholds: the waiting process is
 /// the handoff's target, a running process on the host the record names owner. Each case holds one of those apart on
 /// the handoff cell and runs one view period of the waits. After the committed transfer the plant withholds the
-/// target's period and marks the run, beside a running standby that the record names as with none, and with no plant
-/// that period runs. A waiting process on a host the record does not name owner and a target whose host is paused each
-/// leave the run unplanted: the plant withheld no period there.
+/// target's period and marks the run, and with no plant that period runs. A waiting process on a host the record does
+/// not name owner, a target whose host is paused and a target whose inbox holds a nomination each leave the run
+/// unplanted: the plant withheld no period there. A target beside the standby that the record names has its case in
+/// `a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_beside_it`.
 #[test]
 fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_period() {
     use crate::failover::retire::Target;
@@ -736,24 +737,22 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
         (false, 1),
         "no plant"
     );
-    let beside_a_standby: Arrange = |fleet, live| {
+    let nominated: Arrange = |fleet, live| {
         let handed = fleet.hand_off(live, HANDOFF_CELL, false);
         handed.expect("an episode inside the limits");
-        let placement = fleet.cells[HANDOFF_CELL].placement;
-        let third = (0..fleet.topology.members.len())
-            .find(|&member| member != placement.owner && member != placement.standby);
-        let standby = fleet.topology.members[third.expect("a third host")].host;
         let record = fleet.record_now(HANDOFF_CELL);
-        super::host_tests::commit_shard(
-            fleet,
-            &ShardRecord {
-                standby: Some(standby),
-                ..record
-            },
-        );
+        let target = fleet.cells[HANDOFF_CELL].placement.standby;
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: record.shard,
+            target: Target::of(&record),
+            until_us: 0,
+        };
+        let received = fleet.detector_now();
+        (fleet.nominated).push_back((target, record.active, witness, received));
     };
-    let (marked, _) = period(&planted, beside_a_standby);
-    assert!(marked, "the target beside a running standby");
+    for config in [planted, Config::handoff(1)] {
+        assert_eq!(period(&config, nominated), (false, 0), "a nominated target");
+    }
     let elsewhere: Arrange = |fleet, _| {
         let placement = fleet.cells[HANDOFF_CELL].placement;
         let record = fleet.record_now(HANDOFF_CELL);

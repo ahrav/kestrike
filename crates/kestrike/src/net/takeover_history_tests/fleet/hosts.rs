@@ -949,10 +949,10 @@ impl Scenario {
                 let due = Trigger::When(super::handoff_faults::target_due);
                 match super::handoff_faults::STORELESS.get() {
                     Some((owner, heal)) => {
-                        let owner = owner.then_some(super::restarting::owner_actor(5) as usize);
+                        let process = super::restarting::owner_actor(5) as usize;
                         vec![Episode {
                             trigger: due,
-                            scope: std::iter::once(5).chain(owner).collect(),
+                            scope: vec![if owner { process } else { 5 }],
                             action: Action::Outage,
                             heal,
                         }]
@@ -6447,14 +6447,19 @@ impl<'c> Fleet<'c> {
         self.stand_waiting(at, (member, target, read.active));
     }
 
-    /// Stands `wait` as the standby's wait of cell `at`. A process that waits there and whose host the stored record
-    /// names owner is the target of a planned handoff and waits on beside it (`Cell::target_waits`).
+    /// Stands `wait` in cell `at` and keeps the wait of another process there. Of two waiting processes, the one whose
+    /// host the stored record names owner is the target of a planned handoff and waits beside the standby's
+    /// (`Cell::target_waits`), whichever of the two stands its wait last.
     pub(super) fn stand_waiting(&mut self, at: usize, wait: super::Waiting) {
         let owner = self.member_of(self.record_now(at).owner);
         let cell = &mut self.cells[at];
-        let beside = |&(of, ..): &super::Waiting| of != wait.0 && Some(of) == owner;
-        cell.target_waits = cell.waiting.filter(beside).or(cell.target_waits);
-        cell.waiting = Some(wait);
+        let other = |&(of, ..): &super::Waiting| of != wait.0;
+        let (waiting, beside) = (cell.waiting.filter(other), cell.target_waits.filter(other));
+        (cell.waiting, cell.target_waits) = match waiting {
+            Some(_) if Some(wait.0) == owner => (waiting, Some(wait)),
+            Some((of, ..)) if Some(of) == owner => (Some(wait), waiting),
+            _ => (Some(wait), beside),
+        };
     }
 
     /// Records that `member`'s process waits as the named standby of cell `at` after the next incarnation of a

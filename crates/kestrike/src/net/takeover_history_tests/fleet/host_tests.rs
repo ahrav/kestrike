@@ -12941,14 +12941,24 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
 /// that the record names and the process whose host the record names owner. s2's standby waits while the boot owner
 /// holds the cell, and H1 holds a third attach of s2's volume. Under a record that names the waiting host owner, that
 /// process's period reads its role change and queues its next incarnation, with H1 named standby as with no standby
-/// named, and H1's wait then stands alone. While the waiting host's store answers nothing, both waits stand: the
-/// first period behind the outage's end reads the role change.
+/// named, and H1's wait then stands alone. While the waiting host's store answers nothing, both waits stand, also
+/// behind a period of that process that ends with the role it read ahead of the transfer: the first period behind the
+/// outage's end reads the role change. Each tick runs one period for each process that waits, and
+/// `Plant::TargetUnwaited` withholds the named owner's alone.
 #[test]
 fn a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_beside_it() {
-    let config = Config::attach_survivor(1);
-    for (other, down) in [(false, false), (true, false), (true, true)] {
-        let (mut fleet, _draws) = hosted(&config);
-        let at = 2;
+    let at = 2;
+    let unplanted = Config::attach_survivor(1);
+    let planted = unplanted.hostile(Plant::TargetUnwaited, at as u32);
+    let cases = [
+        (&unplanted, false, false),
+        (&unplanted, true, false),
+        (&unplanted, true, true),
+        (&planted, true, false),
+    ];
+    for (config, other, down) in cases {
+        let (mut fleet, _draws) = hosted(config);
+        let withheld = config == &planted;
         let read = fleet.record_now(at);
         let host = read.standby.expect("s2's standby");
         let member = fleet.member_of(host).expect("the standby's member");
@@ -12962,34 +12972,56 @@ fn a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_besid
             let queued = fleet.refused.contains_key(&(at, member));
             (fleet.log.role_changes.len(), queued)
         };
-        fleet.standby_waits();
+        let period = |fleet: &mut Fleet<'_>| {
+            let periods = fleet.cells[at].waits.len();
+            fleet.standby_waits();
+            fleet.cells[at].waits.len() - periods
+        };
+        assert_eq!(period(&mut fleet), 1);
         assert_eq!(waits(&fleet), [Some(member), None]);
-        let named = ShardRecord {
+        // The transfer's write names no standby, and a later write names H1.
+        let mut named = ShardRecord {
             owner: host,
-            standby: other.then_some(fleet.topology.members[third].host),
+            standby: None,
             attempts: read.attempts + 1,
             ..read
         };
         commit_shard(&fleet, &named);
-        let standing = other.then_some(third);
+        if other {
+            named.standby = Some(fleet.topology.members[third].host);
+            commit_shard(&fleet, &named);
+        }
+        let (standing, of_h1) = (other.then_some(third), usize::from(other));
         if down {
-            let now = fleet.round;
-            let down = |fleet: &Fleet<'_>| fleet.faults.store.clone();
-            down(&fleet).borrow_mut().set_now(now);
-            (down(&fleet).borrow_mut()).outage(Some(member as u32), now, now + 1);
-            for _ in 0..2 {
-                fleet.standby_waits();
+            let store = fleet.faults.store.clone();
+            let (began, heals) = (fleet.round, fleet.round + 2);
+            store.borrow_mut().set_now(began);
+            (store.borrow_mut()).outage(Some(member as u32), began, heals);
+            for round in began..heals {
+                fleet.round = round;
+                store.borrow_mut().set_now(round);
+                assert_eq!(period(&mut fleet), 1 + of_h1, "round {round}");
                 assert_eq!(waits(&fleet), [standing, Some(member)]);
                 assert_eq!(read_role(&fleet), (0, false));
+                let earlier = crate::failover::retire::Target::of(&read);
+                fleet.stand_waiting(at, (member, earlier, read.active));
+                assert_eq!(waits(&fleet), [standing, Some(member)], "an earlier role");
             }
-            down(&fleet).borrow_mut().set_now(now + 1);
+            fleet.round = heals;
+            store.borrow_mut().set_now(heals);
         }
-        fleet.standby_waits();
+        let of_target = usize::from(!withheld);
+        assert_eq!(period(&mut fleet), of_target + of_h1, "planted {withheld}");
+        assert_eq!(fleet.planted, withheld);
         assert_eq!(waits(&fleet), [standing, None], "a standby named {other}");
-        assert_eq!(read_role(&fleet), (1, true), "a standby named {other}");
-        fleet.standby_waits();
+        let changed = (of_target, !withheld);
+        assert_eq!(read_role(&fleet), changed, "a standby named {other}");
+        let round = fleet.round - fleet.host_start;
+        let logged = fleet.log.role_changes.iter().map(|&(read, ..)| read);
+        assert_eq!(logged.collect::<Vec<_>>(), vec![round; of_target]);
+        assert_eq!(period(&mut fleet), of_h1);
         assert_eq!(waits(&fleet), [standing, None]);
-        assert_eq!(read_role(&fleet), (1, true), "one role change, read once");
+        assert_eq!(read_role(&fleet), changed, "one role change, read once");
     }
 }
 

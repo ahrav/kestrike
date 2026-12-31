@@ -1823,7 +1823,8 @@ impl Fleet<'_> {
                 .filter(|&of| self.topology.members[of].host == record.owner && runs(of));
             // The plant withholds that period, and marks the run where the period would run.
             let unwaited = self.config.planted_at(super::Plant::TargetUnwaited, at);
-            self.planted |= unwaited && candidate.is_some();
+            let ran = |of| self.runs_period(at, of, record.active);
+            self.planted |= unwaited && candidate.is_some_and(ran);
             let target = candidate.filter(|_| !unwaited);
             // A process that the record stopped naming standby, that holds the shard, or whose host stopped publishes
             // no `Standby` for the shard: its wait reads another role, or no wait runs.
@@ -1838,6 +1839,26 @@ impl Fleet<'_> {
         }
     }
 
+    /// Whether `member`'s process runs a period with no witness for cell `at`, on the shard's `active` volume.
+    fn runs_period(
+        &self,
+        at: usize,
+        member: usize,
+        active: crate::failover::records::VolumeId,
+    ) -> bool {
+        // A process that ended at a rerun exit runs no period ahead of its queued incarnation, whose role
+        // read starts its wait again.
+        if self.awaits_rerun(member, at) {
+            return false;
+        }
+        // A process whose inbox holds a nomination for the shard's active volume runs its period with the
+        // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
+        let inbox = (member, active);
+        let held = (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == inbox);
+        let nominated = (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox);
+        !held && !nominated && self.cells[at].local_of(member).is_some()
+    }
+
     /// One view period of the wait of `member`'s process for cell `at`, on the shard's `active` volume
     /// ([`Fleet::standby_waits`]).
     fn wait_period(
@@ -1846,19 +1867,10 @@ impl Fleet<'_> {
         member: usize,
         active: crate::failover::records::VolumeId,
     ) {
-        // A process that ended at a rerun exit runs no period ahead of its queued incarnation, whose role
-        // read starts its wait again.
-        if self.awaits_rerun(member, at) {
+        if !self.runs_period(at, member, active) {
             return;
         }
         let cell = &self.cells[at];
-        // A process whose inbox holds a nomination for the shard's active volume runs its period with the
-        // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
-        let inbox = (member, active);
-        let held = (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == inbox);
-        if held || (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
-            return;
-        }
         let Some((pair, local)) = cell.local_of(member) else {
             return;
         };

@@ -83,8 +83,8 @@ fn a_target_lost_behind_its_transfer_s_admission_and_ahead_of_the_first_copy_lea
 }
 
 /// The run of the target-dies cell on `root` whose target loses the store in the place of its crash, for `heal`
-/// rounds or for good: its host alone or its owner process as well (`owner`), from the transfer's admission
-/// (`admission`) or from the record write that names the target owner.
+/// rounds or for good: its owner process alone (`owner`), or its host with that process, from the transfer's
+/// admission (`admission`) or from the record write that names the target owner.
 fn storeless(root: u64, (owner, admission): (bool, bool), heal: Option<u64>) -> Report {
     LOST_AT_ADMISSION.set(admission);
     STORELESS.set(Some((owner, heal)));
@@ -94,64 +94,121 @@ fn storeless(root: u64, (owner, admission): (bool, bool), heal: Option<u64>) -> 
     report.expect("a run that ends")
 }
 
+/// The four losses of [`storeless`]: each reach, from the admission and from the record write.
+const LOSSES: [(bool, bool); 4] = [(false, true), (true, true), (false, false), (true, false)];
+
+/// What a [`storeless`] run shows of the handed shard.
+struct Handed {
+    /// The round at which the loss of the store began.
+    began: u64,
+    /// The round of the loop's first read of a record that names the target owner, and of each later one that shows
+    /// another attempt count: the target's owner process raises the count at its start.
+    named: u64,
+    raised: Vec<u64>,
+    /// The rounds at which the target's wait read that the record names its host owner.
+    roles: Vec<u64>,
+    settled: oracles::Settled,
+    gate: (State, Option<String>, usize),
+}
+
+/// The handed shard of `report`, behind what every loss leaves: one owner a tenure, no takeover, and a record that
+/// names the target owner to the end of the run.
+fn handed(report: &Report, what: &str) -> Handed {
+    assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{what}");
+    assert!(report.hosts.takeovers.is_empty(), "{what}");
+    let [Some(began)] = report.hosts.fired[..] else {
+        panic!("{what}: {:?}", report.hosts.fired);
+    };
+    let reads = (report.waves.owners.iter())
+        .filter(|&&(_, shard, owner, _)| (shard, owner) == (HANDED_SHARD, TARGET));
+    let mut rounds = reads.map(|&(at, ..)| at);
+    let named = rounds.next().expect("the loop reads the transfer's write");
+    let roles = report.hosts.role_changes.iter().map(|&(at, shard, host)| {
+        assert_eq!((shard, host), (HANDED_SHARD, TARGET), "{what}");
+        at
+    });
+    let of = |shard: &crate::net::ownership::Shard| shard.get() == HANDED_SHARD;
+    let mut histories = report.evidence.histories.iter();
+    let (_, history) = (histories.find(|(shard, _)| of(shard))).expect("the handed shard");
+    let last = history.last().expect("a committed record");
+    assert_eq!(last.owner, crate::failover::sim::host(TARGET), "{what}");
+    let mut settled = report.evidence.settled.iter();
+    let settled = *(settled.find(|settled| of(&settled.shard))).expect("the settle state");
+    let (_, _, state, reason) = (report.waves.states.last())
+        .expect("the gate's states")
+        .clone();
+    Handed {
+        began,
+        named,
+        raised: rounds.collect(),
+        roles: roles.collect(),
+        settled,
+        gate: (state, reason, report.waves.unreleased.len()),
+    }
+}
+
 /// A target that loses the store behind its transfer, before the record names it owner or once it does, serves the
-/// shard once the store answers it again. Until then it reads no role and starts no owner, the record keeps naming it,
-/// and nobody takes the shard over. Where the outage outlives the reconciler's wait for a standby, the standby that
-/// the record then names waits beside it, and the target's own period behind the outage's end still reads the role.
+/// shard once the store answers it again, and nobody takes the shard over. A target whose host lost the store reads
+/// no role until then. One whose owner process alone lost it reads its role at once, and that process's starts take
+/// no tenure until the store answers. Where the outage outlives the reconciler's wait for a standby, the standby that
+/// the record then names waits beside the target, whose own period behind the outage's end still reads the role.
+///
+/// The gate releases the handoff where the first start of the target's owner process completes. Behind a start that
+/// got no answer the target's report shows that start's end in the place of the role change, so the gate reads no
+/// label of the transfer and halts at the progress bound, although the shard is served.
 #[test]
 fn a_target_that_loses_the_store_behind_its_transfer_serves_the_shard_once_the_store_answers() {
     for heal in [5, 40, 300] {
-        for lost in [(false, true), (true, true), (false, false), (true, false)] {
+        for lost in LOSSES {
             let what = format!("heal {heal}, (owner, admission) {lost:?}");
             let report = storeless(1, lost, Some(heal));
-            let [Some(began)] = report.hosts.fired[..] else {
-                panic!("{what}: {:?}", report.hosts.fired);
+            let shard = handed(&report, &what);
+            let answers = shard.began + heal;
+            let [read] = shard.roles[..] else {
+                panic!("{what}: {:?}", shard.roles);
             };
-            let [(read, shard, host)] = report.hosts.role_changes[..] else {
-                panic!("{what}: {:?}", report.hosts.role_changes);
+            let failed_start = lost.0 && answers > shard.named;
+            if failed_start {
+                assert!(read < answers, "{what}: read at {read}, not {answers}");
+            } else {
+                assert!(read >= answers, "{what}: read at {read}, not {answers}");
+            }
+            let [raised] = shard.raised[..] else {
+                panic!("{what}: {:?}", shard.raised);
             };
-            assert_eq!((shard, host), (HANDED_SHARD, TARGET), "{what}");
-            assert!(
-                read >= began + heal,
-                "{what}: read at {read}, lost at {began}"
-            );
-            assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{what}");
-            assert!(report.hosts.takeovers.is_empty(), "{what}");
-            let handed = |shard: &crate::net::ownership::Shard| shard.get() == HANDED_SHARD;
-            let mut histories = report.evidence.histories.iter();
-            let (_, history) =
-                (histories.find(|(shard, _)| handed(shard))).expect("the handed shard");
-            let last = history.last().expect("a committed record");
-            let target = crate::failover::sim::host(TARGET);
-            assert_eq!(last.owner, target, "{what}");
-            let mut settled = report.evidence.settled.iter();
-            let settled = settled.find(|settled| handed(&settled.shard));
-            let settled = settled.expect("the handed shard's settle state");
-            assert_eq!((settled.served, settled.blocker), (true, None), "{what}");
+            assert!(raised >= answers, "{what}: a start at {raised}");
+            let settled = (shard.settled.served, shard.settled.blocker);
+            assert_eq!(settled, (true, None), "{what}");
             let failed: Vec<&Verdict> = report.failures().collect();
             assert!(failed.is_empty(), "{what}: {failed:?}");
-            let (_, _, last, _) = report.waves.states.last().expect("the gate's states");
-            assert_eq!(*last, State::Idle, "{what}: {:?}", report.waves.states);
+            let gate = if failed_start {
+                (State::Halted, Some("ProgressUnverified".to_owned()), 1)
+            } else {
+                (State::Idle, Some("NoWave".to_owned()), 0)
+            };
+            assert_eq!(shard.gate, gate, "{what}: {:?}", report.waves.states);
         }
     }
 }
 
-/// A target whose store never answers again leaves the shard unserved, since the record names it owner and no
-/// standby was enrolled behind its transfer. The wave halts, no second owner starts, and the alarms name the silent
-/// shard and the halted wave.
+/// A target whose store never answers again leaves the handed shard unserved, since the record names it owner and no
+/// standby was enrolled behind its transfer. No start of the target takes the shard and no second owner starts. The
+/// wave halts, and the alarms name a silent shard and the halted wave.
 #[test]
 fn a_target_whose_store_never_answers_again_leaves_the_shard_to_the_alarms_and_the_halted_wave() {
-    for lost in [(false, true), (true, true), (false, false), (true, false)] {
+    for lost in LOSSES {
         let what = format!("(owner, admission) {lost:?}");
         let report = storeless(1, lost, None);
-        assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{what}");
-        assert!(report.hosts.takeovers.is_empty(), "{what}");
-        assert!(report.hosts.role_changes.is_empty(), "{what}");
-        let (_, _, state, reason) = (report.waves.states.last())
-            .expect("the gate's states")
-            .clone();
-        let halted = (State::Halted, Some("ProgressUnverified"));
-        assert_eq!((state, reason.as_deref()), halted, "{what}");
+        let shard = handed(&report, &what);
+        assert_eq!(shard.roles.len(), usize::from(lost.0), "{what}: the role");
+        assert_eq!(shard.raised, [] as [u64; 0], "{what}: no start");
+        let settled = (shard.settled.served, shard.settled.blocker);
+        assert_eq!(settled, (false, None), "{what}");
+        let started = report.activated(shard.settled.shard);
+        let of_target = started.iter().any(|(_, host)| host.get() == TARGET);
+        assert!(!of_target, "{what}: {started:?}");
+        let halted = (State::Halted, Some("ProgressUnverified".to_owned()), 1);
+        assert_eq!(shard.gate, halted, "{what}");
         let (inputs, _) = super::alarms::inputs(&report.alarm_log);
         let catalog = crate::failover::report::alarm_tests::catalog();
         let fired = super::alarms::rows(&super::alarms::fired(&catalog, &inputs));

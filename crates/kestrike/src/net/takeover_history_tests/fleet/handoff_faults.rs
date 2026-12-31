@@ -372,9 +372,9 @@ pub(super) fn down_open(hook: &FaultHook) -> bool {
 thread_local! {
     /// When true, [`target_due`] fires once the gate has admitted the transfer.
     pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// When set, the target of [`HandoffFault::TargetDies`] loses the store in the place of its crash: its host's
-    /// requests, and its owner process's where the flag is true, get no answer for the rounds that the second word
-    /// names, and for good at `None`.
+    /// When set, the target of [`HandoffFault::TargetDies`] loses the store in the place of its crash: no request of
+    /// its host, its owner process's among them, gets an answer, or none of its owner process alone where the flag is
+    /// true, for the rounds that the second word names, and for good at `None`.
     pub(crate) static STORELESS: std::cell::Cell<Option<(bool, Option<u64>)>> =
         const { std::cell::Cell::new(None) };
 }

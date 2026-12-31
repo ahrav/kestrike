@@ -1067,7 +1067,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
      process and a supervisor whose build holds the label. So a good
      handoff waits for an approved `Abandon` ([RB-wave](RB-wave.md) step 7, blocked as the paragraph below
      this list states) when any of these holds: the target's wait began unsettled and read no such pair, as
-     behind its supervisor's start; its earlier run ended with no label; or its owner process or supervisor
+     behind its supervisor's start; its earlier run ended with no label; a start of its owner process ended
+     ahead of that bump, as where the store did not answer it, and the entry reads that start's end; or its owner process or supervisor
      still runs a build with the eight end labels of link version 10 under an agent that seals schema 10. A host
      whose agent seals schema 10 is a handoff target once each owner process and supervisor on it that can take
      the shard runs a build that writes link version 11 (step 1). A target whose supervisor kept `takeover`
