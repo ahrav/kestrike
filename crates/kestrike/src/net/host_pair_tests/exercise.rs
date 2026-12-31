@@ -8463,9 +8463,10 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     }
 
     // The lock's holder, on this host's kernel.
-    let dir = std::env::temp_dir().join(format!("kestrike-owner-lock-{}", std::process::id()));
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-owner-lock", 0o700);
     let elsewhere = dir.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
     let dir = std::fs::canonicalize(&dir).unwrap();
     let lock = dir.join(crate::bind::LOCK_NAME);
     let file = std::fs::File::create(&lock).unwrap();
@@ -9599,8 +9600,8 @@ fn the_script_ahead_of_the_bind_stands_between_the_start_s_words_and_the_bind_co
         assert_eq!(named(Some(value)), Err(refused));
     }
 
-    let dir = std::env::temp_dir().join(format!("kestrike-ahead-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-ahead", 0o700);
     let (file, link) = (dir.join("ahead.sh"), dir.join("link.sh"));
     std::fs::write(&file, "abc").unwrap();
     std::os::unix::fs::symlink(&file, &link).unwrap();
@@ -9657,8 +9658,8 @@ fn the_script_ahead_of_the_bind_stands_between_the_start_s_words_and_the_bind_co
 #[test]
 fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
     use crate::bind::{DeviceKind, DeviceRequest};
-    let dir = std::env::temp_dir().join(format!("kestrike-cleared-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-cleared", 0o700);
     // One read of the file that holds `bytes`, in pieces of 4,096 bytes, held to `size`, under a clock
     // that gives `seconds` at each look.
     let read = |bytes: &[u8], size: u64, seconds: &[u64]| {
