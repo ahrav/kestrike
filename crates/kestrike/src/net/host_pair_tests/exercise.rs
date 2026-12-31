@@ -2275,8 +2275,10 @@ fn former_judged(end: &str, found: Checked) -> Checked {
 }
 
 /// One GET of key 0 of `load` through `client`, whose session is the former owner's, with a wait of
-/// [`FORMER_WAIT_US`]: its end and, for a refusal, the owner's status. An end that the client's own
-/// clock or its session's end decided is silence.
+/// [`FORMER_WAIT_US`]: its end and, for a refusal, the owner's status. A GET that ended behind bytes
+/// that were handed out is a part, whoever ended it: the client hands out fragments in their order, so
+/// a later fragment above a missing first one is no part. An end with no byte handed out that the
+/// client's own clock or its session's end decided is silence.
 fn asked<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -2295,6 +2297,7 @@ fn asked<'m, D: Datagrams<'m>>(
         }
         Outcome::Complete => ("mismatch", None),
         Outcome::Missing => ("miss", None),
+        Outcome::Incomplete(_) => ("part", None),
         _ if counts.incomplete + counts.cancelled > 0 => ("part", None),
         Outcome::Pressure(status) | Outcome::Failed(status) if owner => {
             ("refused", Some(format!("{status:?}")))
@@ -4000,6 +4003,21 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
             drop(client.close(pump.now_us()));
         });
     }
+    // A part: the owner hands out the first fragment of an object of two and the link loses each later
+    // one, so the client's wait ends the GET behind bytes that were handed out.
+    let long = vec![7; 12_000];
+    simulated_over(1, &[(key(0), 0, &long[..])], |mut client, pump| {
+        use super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+        let later = Selector::Fragments {
+            first: 1,
+            last: u32::MAX,
+        };
+        let later = Selector::All(vec![Selector::Kind(super::super::frame::Kind::Data), later]);
+        let lost = Chain::new(vec![Rule::new(later, Effect::Drop)], &[], &MANIFEST);
+        pump.net.borrow_mut().set_rules(lost.expect("one rule"));
+        assert_eq!(asked(&mut client, pump, &load), ("part", None));
+        drop(client.close(pump.now_us()));
+    });
     let passed = judged(
         (Opened::Warm, (3, 6)),
         Some((3, 6)),
