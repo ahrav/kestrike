@@ -1535,6 +1535,35 @@ mod init {
         );
     }
 
+    /// An argument that is no UTF-8, or that holds a control character, is refused ahead of the parse of `check`
+    /// and of `install` with one fixed line and the usage, at exit 2 with nothing on standard output. The line
+    /// holds no byte of the argument, so a path beside the unreadable byte stays out of it.
+    #[test]
+    fn check_and_install_refuse_an_argument_that_is_no_text_with_a_fixed_line_that_copies_none_of_it()
+     {
+        use std::os::unix::ffi::OsStrExt;
+        const MARKER: &str = "marker-of-a-path";
+        let unreadable = std::ffi::OsStr::from_bytes(b"/private/marker-of-a-path\xff");
+        let controlled = std::ffi::OsStr::new("/private/marker-of-a-path\u{1b}[2K");
+        for command in ["check", "install"] {
+            for (argument, line) in [
+                (unreadable, "an argument is not valid UTF-8"),
+                (controlled, "an argument holds a control character"),
+            ] {
+                let output = binary(&[command.as_ref(), "--config".as_ref(), argument]);
+                let printed = stderr(&output);
+                assert_eq!(output.status.code(), Some(2), "{command}: {printed}");
+                assert!(output.stdout.is_empty(), "{command}: {printed}");
+                assert!(!printed.contains(MARKER), "{command}: {printed}");
+                assert_eq!(
+                    printed,
+                    format!("kestrike-reconciler: {line}\n{USAGE}"),
+                    "{command}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn version_answers_with_the_build_s_revision_and_the_reconciler_s_formats_ahead_of_every_command()
      {

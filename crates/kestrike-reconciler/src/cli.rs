@@ -5,7 +5,10 @@
 //!
 //! NO-WORD-COPIED: a refused command line of `check` or `install` reads the line of the first word the parse
 //! refuses, built from the usage's own words: a flag by its name and its place. It opens with `expected` and
-//! copies no word of the command line, so a reader of that line reads no path and no digest.
+//! copies no word of the command line, so a reader of that line reads no path and no digest. Two refusals stand
+//! ahead of that parse for every command and copy no word either, under an opening of their own: the fixed
+//! line `an argument is not valid UTF-8`, which the program writes for an argument it cannot read as text, and
+//! the fixed line `an argument holds a control character` of [`parse`].
 
 use std::fmt;
 use std::io::Write;

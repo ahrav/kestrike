@@ -93,7 +93,7 @@ fn main() -> ExitCode {
     }
     let args: Result<Vec<String>, _> = words.into_iter().map(OsString::into_string).collect();
     let parsed = args
-        .map_err(|arg| format!("argument {arg:?} is not valid UTF-8"))
+        .map_err(|_| "an argument is not valid UTF-8".to_owned())
         .and_then(|args| cli::parse(&args));
     let command = match parsed {
         Ok(command) => command,
