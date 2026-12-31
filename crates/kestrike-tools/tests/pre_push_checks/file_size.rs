@@ -84,7 +84,7 @@ pub(crate) fn case_alone(case: &str, soft: u64) -> (ExitStatus, String) {
     started(&mut child, libc::SIG_DFL, Some(soft));
     let run = bounded(child, Duration::from_secs(60));
     let shown = [run.stdout, run.stderr].concat();
-    (run.status, String::from_utf8_lossy(&shown).into_owned())
+    (run.status, String::from_utf8_lossy_owned(shown))
 }
 
 fn full() -> Vec<u8> {

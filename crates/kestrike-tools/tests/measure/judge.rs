@@ -1803,8 +1803,8 @@ fn a_file_size_limit_below_a_fixture_fails_its_case_by_name() {
         ),
     ];
     for (case, soft, named) in cases {
-        let (status, shown) =
-            super::file_size::case_alone(&format!("measure::judge::{case}"), soft);
+        let case = crate::case_id(module_path!(), case);
+        let (status, shown) = super::file_size::case_alone(&case, soft);
         assert_eq!(status.code(), Some(101), "{shown}");
         assert!(shown.contains(named), "{shown}");
     }
