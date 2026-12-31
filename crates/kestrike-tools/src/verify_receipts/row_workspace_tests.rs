@@ -2082,6 +2082,7 @@ fn each_stands(checkout: &Checkout<'_>, lane: &Judged, record: &str) {
             records: lane.records.clone(),
             refusals: left.map(|at| lane.refusals[at].clone()).collect(),
             receipt: lane.receipt.clone(),
+            imported_sha256: None,
             passed: lane.passed.clone(),
         };
         assert_eq!(ended(checkout, &alone, record), (2, line(kept)));
