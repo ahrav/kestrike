@@ -2185,9 +2185,11 @@ fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_o
 /// read stands on each of the shape's eight read commands: seven completions are posted, and the last read's
 /// command was written and stands unrung, as a submit behind the pick of the poll before leaves it. The device
 /// finishes what a ring releases before the next pick. The first ring of the poll that reads the clock at the
-/// deadline, its own pick's, releases that one command, no later ring releases any, and the takes behind it
-/// credit all eight. A soak that gave its first pick the takes' reap would leave the command unrung and end its
-/// read Stalled.
+/// deadline, its own pick's, releases that one command and is the one ring of that poll, and the take behind it
+/// credits the eighth read, so all eight end credited. A soak whose first pick reaped as a take does keeps the
+/// command unrung and ends its read Stalled. A soak whose take polled through the ordinary pick, or that polled
+/// the volume once more behind its takes, credits every read as well and rings twice, the second ring
+/// releasing zero commands: the count of the rings tells that soak apart.
 #[test]
 fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_alone() {
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
@@ -2220,18 +2222,16 @@ fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_
     soak.poll();
     registry.borrow_mut().completes_rung = false;
     let rung = registry.borrow().rung[picks..].to_vec();
-    let later: usize = rung.iter().skip(1).sum();
     assert_eq!(
         (
-            rung.first().copied(),
-            later,
+            rung.as_slice(),
             soak.reads.len(),
             soak.stalled,
             soak.failure()
         ),
-        (Some(1), 0, 0, 0, None),
-        "(the commands the poll's first ring released, the commands its later rings released, the reads the \
-         ledger holds, the reads marked Stalled, the failure)"
+        (&[1][..], 0, 0, None),
+        "(the commands each ring of the poll released, one entry a ring, the reads the ledger holds, the reads \
+         marked Stalled, the failure)"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, None);
@@ -2344,6 +2344,9 @@ fn a_take_whose_reap_took_a_completion_of_no_command_does_not_end_the_taking() {
 /// bound, behind three picks, and the judgment ends the second read Stalled with its completion still at the
 /// device. A soak that took until an idle take, or under a wider bound, makes a fourth pick and credits the
 /// read, and one that ended its taking at a take with nothing to hand over makes two picks.
+/// The poll's one ring, its own pick's, releases zero commands: every command the device holds stood rung. Both
+/// takes reap, the take that spends the last place of the bound among them. A soak whose take at the bound
+/// polled through the ordinary pick makes the same three picks, ends the same read Stalled and rings twice.
 #[test]
 fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_them_ends_stalled() {
     use crate::storage::device::sim::Injection;
@@ -2355,7 +2358,7 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
         patience: PATIENT.patience,
         ..SMALL_BODIES
     };
-    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
     publish(&mut soak, 0);
     let tokens = held_reads(&mut soak, &control, 0, 2);
     soak.poll();
@@ -2389,8 +2392,10 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
     control.post(tokens[1]);
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
     gate_fixture::PICK_CAP.set(Some(1));
+    let rings = registry.borrow().rung.len();
     let ((), events) = gate_fixture::traced(|| soak.poll());
     gate_fixture::PICK_CAP.set(None);
+    let rung = registry.borrow().rung[rings..].to_vec();
     let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
     let posted: Vec<CommandToken> = (control.held().iter())
         .filter(|command| command.posted)
@@ -2399,16 +2404,17 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
     assert_eq!(
         (
             events.iter().filter(picks).count(),
+            rung.as_slice(),
             soak.volume.report().stale - stale,
             soak.reads.len(),
             soak.stalled,
             soak.failure(),
             posted.as_slice()
         ),
-        (3, 2, 1, 1, Some(stalled), &tokens[1..]),
-        "(the picks of the poll, the completions that matched no command, the reads the ledger holds, the \
-         reads marked Stalled, the failure, the commands whose completion stands posted at the device): \
-         {events:?}"
+        (3, &[0][..], 2, 1, 1, Some(stalled), &tokens[1..]),
+        "(the picks of the poll, the commands each ring of the poll released, one entry a ring, the completions \
+         that matched no command, the reads the ledger holds, the reads marked Stalled, the failure, the \
+         commands whose completion stands posted at the device): {events:?}"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, Some(stalled));
