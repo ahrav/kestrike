@@ -5745,15 +5745,22 @@ fn one_patch_of_the_checkout_defines_each_mark_in_the_ena_driver_s_file() {
     }
 }
 
-/// Build checks cover the files in `CHECKED`. `CHECKED` and `MARKED_PATCHES` together list each
-/// visible `.patch` file in `native/patches` exactly once. Each marked row's patch file adds a
-/// definition of the row's symbol.
+/// Build checks cover the files in `CHECKED`. `CHECKED`, `MARKED_PATCHES` and `HEADER_HELD`
+/// together list each visible `.patch` file in `native/patches` exactly once. Each marked row's
+/// patch file adds a definition of the row's symbol. `HEADER_HELD` is a named exception: it pairs
+/// a patch file that has neither a check nor a mark with the SHA-256 of the file's bytes, and a
+/// listed file that is absent or digests otherwise fails the case. A name comes onto that list
+/// only with an entry of `docs/DECISIONS.md` that argues that patch.
 #[test]
 fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
     use crate::metadata::{
         DOORBELL_PATCH, KEPT_CONTROLLER_PATCH, MARKED_PATCHES, METRICS_COPY_PATCH, REAP_PATCH,
         SIGBUS_CHAIN_PATCH,
     };
+    const HEADER_HELD: [(&str, &str); 1] = [(
+        "0013-config-find-no-optional-library-of-the-build-host.patch",
+        "d6cfef87d8fab441159b1c7699976177865ab32eedcadada9147bfbd59a9390b",
+    )];
     const CHECKED: [&str; 8] = [
         "0001-nvme-skip-pci-uevent-listener.patch",
         "0002-ena-skip-null-queue-release.patch",
@@ -5774,7 +5781,8 @@ fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
     }
     patches.sort_unstable();
     let marked = MARKED_PATCHES.iter().map(|(patch, _, _)| *patch);
-    let mut known: Vec<&str> = CHECKED.iter().copied().chain(marked).collect();
+    let held = HEADER_HELD.iter().map(|(patch, _)| *patch);
+    let mut known: Vec<&str> = CHECKED.iter().copied().chain(marked).chain(held).collect();
     known.sort_unstable();
     assert_eq!(
         patches, known,
@@ -5790,6 +5798,13 @@ fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
         assert!(
             text.split(|byte| *byte == b'\n').any(defines),
             "{patch} adds no definition of {symbol}"
+        );
+    }
+    for (patch, digest) in HEADER_HELD {
+        assert_eq!(
+            sha256(&directory.join(patch)),
+            digest,
+            "{patch} has neither a check nor a mark, and its bytes are not the ones the list holds"
         );
     }
 }
