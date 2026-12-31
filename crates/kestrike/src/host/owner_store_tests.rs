@@ -286,7 +286,7 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let unfit = |what: &str| {
         Err(format!(
             "owner store: behind the seed of shard 1 the table's record of volume {VOLUME} {what}; the \
-             seed changes nothing"
+             seed made no further write"
         ))
     };
     let other = Seed {
