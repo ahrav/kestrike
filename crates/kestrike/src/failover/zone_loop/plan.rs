@@ -4754,7 +4754,7 @@ pub(crate) fn end_hold_due(bounds: &ZoneBounds, records: &ShardRecords, kept: bo
 }
 
 /// Whether the shard's enrollment serves a fresh need, which goes first among the in-flight steps and among the
-/// slots that ask for a unit (ORDER, UNITS).
+/// slots that ask for a unit (UNITS).
 fn fresh_need(plan: &ShardPlan) -> bool {
     let need = Need::Fresh;
     matches!(plan.state, ShardState::Enrolling { need: held, .. } if held == need)

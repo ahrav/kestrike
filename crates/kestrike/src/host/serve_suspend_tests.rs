@@ -16,6 +16,7 @@ use crate::failover::restart::tests::{host, shard_now};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::failover::takeover::tests::holder_of;
+use crate::host::agent::tests::healthy_behind;
 use crate::host::fallback::Verdict;
 use crate::host::link::tests::run;
 use crate::host::link::{Link, Status};
@@ -468,6 +469,15 @@ fn assert_names_the_suspend(short: &Short, case: &str) {
         entry.held_shape(),
         None,
         "{case}: the entry latches nothing"
+    );
+    let bare = Status {
+        entry: None,
+        ..status
+    };
+    assert_eq!(
+        (healthy_behind(&status), healthy_behind(&bare)),
+        (true, false),
+        "{case}: the host's health with the entry and without it"
     );
 }
 
