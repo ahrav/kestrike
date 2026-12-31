@@ -48,6 +48,7 @@ frozen_paths:
   - crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs
   - crates/kestrike/src/net/takeover_history_tests/fleet/planned_handoff_tests.rs
   - crates/kestrike/src/net/takeover_history_tests/held_write.rs
+  - crates/kestrike/src/net/takeover_history_tests/live_only.rs
   - crates/kestrike/src/net/takeover_history_tests/second_load.rs
   - crates/kestrike/src/net/takeover_history_tests/store_fault.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads.rs

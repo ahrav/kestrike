@@ -1825,6 +1825,44 @@
       },
       "oracle": "Record planned-handoff-to-a-target-of-one-pool-slot-fewer-resumes-ahead-of-the-withdrawal of verification/obligations.json, whose invariant reads: \"the machine of a transfer to the standby started and resumed with the cause target, and the tracked exit reads resumed-target\". The main arm writes the target's pair from the limits that a storage of 63 slots reports, and expects the resume, since that count is one below the owner's. No standby restarts on that storage. The control restarts the standby on storage of 64 slots.",
       "status": "open"
+    },
+    {
+      "id": "e-takeover-history-omits-a-live-only-member-on-the-scripts-witness",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/live_only.rs",
+        "text": "fn a_takeover_omits_a_live_only_member_and_serves_the_trusted_publications_exactly() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row e-takeover-history-omits-a-live-only-member-on-the-scripts-witness --job workspace --record takeover-history-omits-a-live-only-member-on-the-scripts-witness",
+      "bounds": "class simulation result; the 1 test of the record takeover-history-omits-a-live-only-member-on-the-scripts-witness, with its 2 controls in the live run and not under the mutant, over the simulated device, the store double and scripted clock providers, serial: one scripted takeover on its fixed roots, by a successor that loads three trusted publications and one object whose stored pair is absent; it is a takeover and shows no planned handoff; of the invariant the row states that the successor's load counts what it omits, three entries installed and one omitted; that it restores and serves the three with their exact bytes and answers the fourth missing is what the record states beside it, and so is the oracle's rule on a live-only entry and its judgment of the history, and the mutant leaves each unshown; limits, by the record: the count of omissions is one count for a live-only entry, a covered one and a tail member with no place, while the code counts expired entries apart, where the record says that they share the count, and the history takes no cause from it; no expiry across the host loss; the absent pair comes from an untrusted reading alone; the witness is the script's word; under the mutant, which omits a live-only entry without counting it, the test fails at the load's two counts, ahead of the restored set, the bytes and the oracle's judgment",
+      "assumptions": [
+        "EXPIRY-CLOCK",
+        "DURABLE",
+        "the deployment assumptions HOST-GATE and STANDBY-GATE",
+        "the simulated device, the store double and the scripted clock providers stand for the device, the store and the clocks below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record takeover-history-omits-a-live-only-member-on-the-scripts-witness, job workspace: the record's 1 test and its 2 controls, net::takeover_history_tests::live_only::control_a_successor_that_serves_a_live_only_member_fails_the_restart_obligation and net::takeover_history_tests::live_only::control_an_omitted_member_with_no_witness_fails_as_lost_on_host_loss, ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::live_only::a_takeover_omits_a_live_only_member_and_serves_the_trusted_publications_exactly ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm.rs",
+        "old": "            if live_only(pair) {",
+        "new": "            if live_only(pair) { out.left.extend_from_slice(extents); continue; } if false {",
+        "expect": "the load installs all but one and omits one"
+      },
+      "oracle": "Record takeover-history-omits-a-live-only-member-on-the-scripts-witness of verification/obligations.json, whose invariant reads: \"its owner's report reads three entries installed and one omitted\". The test expects the counts from its own publications: three with a trusted reading of the clock and one without.",
+      "status": "open"
     }
   ],
   "excluded": [
