@@ -6014,6 +6014,7 @@ impl<'c> Fleet<'c> {
             for at in displaced {
                 self.end_displaced(at);
             }
+            self.queue_disowned();
             if self.rerun_first
                 && let Some(due) = self.refused_due()
             {
@@ -6503,6 +6504,31 @@ impl<'c> Fleet<'c> {
         // A returned host's held restart completes its return at this rerun.
         if self.held_returns.remove(&(at, member)) {
             self.returning.insert((at, member));
+        }
+    }
+
+    /// Under the rerun arm, queues the restart of each held activation whose shard left its host over the installed
+    /// replacement: a version of the record committed since the hold names another owner, so the marker of the
+    /// activation's retry stands for none, now or under a later version ([`Fleet::fresh_stands`]). The marker is
+    /// cleared and the entry carries its round, so the process runs again in the round its retry was due in
+    /// ([`Fleet::queue_held`]), with the role it then reads. The entry is queued at the first pass of the host loop
+    /// that reads such a version, so it holds the loop open to its turn. A record that names another active volume
+    /// queues nothing here: that replacement's first activation ends the hold ([`Fleet::activate_fresh`]).
+    fn queue_disowned(&mut self) {
+        if self.held_rerun_rounds.is_none() {
+            return;
+        }
+        for at in 0..self.cells.len() {
+            let cell = &self.cells[at];
+            let Some((ended, volume, member)) = cell.fresh_unread else {
+                continue;
+            };
+            let holds = (cell.held.iter()).any(|(of, held)| *of == member && held.activation);
+            let record = self.record_now(at);
+            if holds && record.active == volume && !self.fresh_stands(at, &record) {
+                self.cells[at].fresh_unread = None;
+                self.queue_held(at, member, ended);
+            }
         }
     }
 

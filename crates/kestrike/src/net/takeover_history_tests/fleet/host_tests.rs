@@ -6954,6 +6954,41 @@ fn a_marked_retry_of_an_activation_with_no_free_slot_is_counted_once_a_pass_and_
     }
 }
 
+/// A held activation whose shard leaves its host inside the rerun arm's backoff restarts in the round its retry was
+/// due in, as the arm's field states ([`Fleet::held_rerun_rounds`]). On a seeded fleet with no episode left the retry
+/// of s3's activation is due eight rounds behind the hold, and a version of the record that names s3's standby host
+/// owner is committed four rounds short of it, so the retry's marker stands for none. The host loop runs on to the
+/// due round, gives the process its one turn there and ends: the hold and the marker are gone. Without the queued
+/// restart nothing is due, so the loop ends in its first pass with the hold standing and no incarnation run.
+#[test]
+fn a_held_activation_whose_shard_leaves_its_host_restarts_in_the_round_its_retry_was_due_in() {
+    let config = Config::stall(1);
+    let (mut fleet, (at, member)) = activation_held_over_a_replacement(&config);
+    fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    fleet.recon.settled = true;
+    let due = fleet.host_start + hosts::TAIL_ROUNDS + HELD_RERUN_ROUNDS;
+    fleet.queue_held(at, member, due - 1);
+    fleet.round = due - HELD_RERUN_ROUNDS / 2;
+    let record = fleet.record_now(at);
+    let standby = fleet.topology.members[fleet.cells[at].placement.standby].host;
+    let taken = ShardRecord {
+        owner: standby,
+        standby: None,
+        attempts: record.attempts + 1,
+        ..record
+    };
+    commit_shard(&fleet, &taken);
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        assert_eq!(fleet.run_hosts(live, slots), Ok(()));
+        let ran = (fleet.log.refused_reruns, fleet.round);
+        assert_eq!(ran, (1, due), "the process runs again in its due round");
+        let cell = &fleet.cells[at];
+        assert_eq!((cell.held.len(), cell.fresh_unread), (0, None));
+    });
+}
+
 /// The host-loss layout on root 1 under the rerun arm with no episode scripted, driven by `then` once every shard has
 /// served [`hosts::TAIL_ROUNDS`] rounds.
 fn driven_under_the_arm(
