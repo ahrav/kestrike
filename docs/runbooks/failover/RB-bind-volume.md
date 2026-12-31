@@ -2186,7 +2186,9 @@ What the read does not see:
     where the refusal stays, escalate to `{escalation_owner}` with the output and that of
     `ls -lna <directory>`.
   - `kestrike-bind: Eni(Names(NamesRefusal { file: "<path>", line: <n>, row: "<rule>" }))`, with exit 1, for a
-    bind that takes the ENI and for a release of a record of this boot that names an ENI: a names file of `ip` on
+    bind that takes the ENI and for a release of a record of this boot that names an ENI, unless that release
+    took the ENI's function as gone ahead of its device locks, as this step's Rollback states for a record
+    of format 5: a names file of `ip` on
     `{bind_host}`, or a drop-in directory of such files, lies outside the form the tool accepts, which
     `kestrike-bind --help` states. The line names that entry by its path on the host, the line of the file
     counted from 1, or `0` where the file or the directory itself is refused, and the rule that failed, and
@@ -2195,11 +2197,10 @@ What the read does not see:
     `{bind_state_dir}` and, in a bind that takes the volume too, made its first check of the volume; it had
     taken no device lock, written no record and no driver attribute, set no block size and started no `ip`
     process, so the controller has not moved and step 1 is not run again on its account. A release judges
-    them under the lock of `{bind_state_dir}` and the lock of each recorded device, but for a device whose
-    function it took as gone ahead of its device locks, as this step's Rollback states for a record of
-    format 5, behind its check of the other owners' records and ahead of its device check, of every open of
-    a VFIO group file, of every driver write and of every `ip` process: it restored nothing and kept the
-    record. No step of this
+    them under the lock of `{bind_state_dir}` and the lock of each recorded device, but for a controller
+    whose function it took as gone in the same way, behind its check of the other owners' records and ahead
+    of its device check, of every open of a VFIO group file, of every driver write and of every `ip`
+    process: it restored nothing and kept the record. No step of this
     runbook edits, moves or removes a names file: the names files belong to the host's image, and a name
     under another value can be another tool's own configuration, so its cure is the image owner's. Keep
     `{bind_host}` as it stands, keep the services stopped, and escalate to `{escalation_owner}` with the
