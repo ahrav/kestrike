@@ -4855,36 +4855,77 @@ fn a_loom_test_of_a_loom_only_keeper_in_a_list_outside_loom_is_a_problem() {
 }
 
 /// A name under a Loom-only keeper is refused in every place outside Loom that puts it in the
-/// library's target, though a `loom` entry names it too. The name of `credit_model` that the
-/// entry of `loom` holds is planted in one place at a time: each place of [`placements`] that
-/// names a test in a lane's list or record, which are the Miri sweep's list, the Miri lane's
-/// tests, the test of one of its controls, an `ordinary` row of the registry and a hardware
-/// profile, and the callers of the barrier scan's record. The entry of the orderings record that
-/// `placements` writes is of the lane `loom`, the one place among them that runs the Loom build,
-/// and it passes.
+/// library's target, though a `loom` entry names it too: `storage/mod.rs` declares `credit_model`
+/// under `#[cfg(all(test, loom))]` alone. The name of `credit_model` that the entry of `loom` holds
+/// is planted in one place at a time: each place of [`placements`] and the callers of the barrier
+/// scan's record. The library's required modules take the keeper's module in the name's place. The
+/// entry of the orderings record that `placements` writes is of the lane `loom`, the one place
+/// among them that runs the Loom build, and it passes.
 #[test]
 fn a_loom_test_of_a_loom_only_keeper_is_a_problem_in_each_place_outside_loom() {
     const NAME: &str = "storage::credit_model::two_returns_are_conserved_and_never_hidden";
     const ORDERINGS: &str = "verification/orderings/expected.json";
     defined("kestrike/src/storage/credit_model.rs", NAME);
-    let refused = vec![format!("the test {NAME}{LOOM_ALONE}")];
+    let builder = "the Loom build alone";
     let named = format!(
-        "the test {NAME} of storage that a lane runs in the library's target by name builds in storage_unit"
+        "the test {NAME} of storage that a lane runs in the library's target by name builds in {builder}"
     );
-    let mut rows: Vec<Row> = placements(NAME, "storage::credit_model", "storage", "storage_unit")
+    let mut rows: Vec<Row> = placements(NAME, "storage::credit_model", "storage", builder)
         .into_iter()
-        .filter(|(_, _, problem)| *problem == named)
-        .map(|(file, change, _)| match file {
+        .map(|(file, change, problem)| match file {
             ORDERINGS => (file, change, vec![]),
-            _ => (file, change, refused.clone()),
+            _ if problem == named => (file, change, vec![format!("the test {NAME}{LOOM_ALONE}")]),
+            _ => (file, change, vec![problem]),
         })
         .collect();
-    assert_eq!(rows.len(), 6);
     rows.push((
         "verification/barriers/expected.json",
         Box::new(|record| push_name(record, &["callers"], NAME)),
-        refused,
+        vec![format!("the test {NAME}{LOOM_ALONE}")],
     ));
+    let (found, expected) = placed(rows, super::storage_unit_cited);
+    assert_eq!(found, expected);
+}
+
+/// Four rules read the library's lists and the registry's rows, one for each target's trees. A
+/// name that the Loom build alone compiles in one of them is a problem of `storage_unit`'s rule,
+/// whose tree holds it, and of no other, so the check prints its refusal once.
+#[test]
+fn a_loom_test_in_the_library_s_lists_or_a_registry_row_is_no_problem_of_another_tree_s_rule() {
+    const NAME: &str = "storage::credit_model::two_returns_are_conserved_and_never_hidden";
+    let others: [super::Rule; 3] = [
+        super::failover_unit_cited,
+        super::host_cited,
+        super::cell_unit_cited,
+    ];
+    for other in others {
+        let rows: Vec<Row> = placements(NAME, "storage::credit_model", "storage", "")
+            .into_iter()
+            .filter(|(_, _, problem)| !problem.starts_with("the test "))
+            .map(|(file, change, _)| (file, change, vec![]))
+            .collect();
+        assert_eq!(rows.len(), 5);
+        let (found, expected) = placed(rows, other);
+        assert_eq!(found, expected);
+    }
+}
+
+/// The library's required modules hold a module where the ordinary build keeps a test below it in
+/// the library's target, also where a Loom-only keeper stands below it too: `storage::volume` holds
+/// the ordinary keeper `lifecycle_tests` beside three Loom-only ones. `storage::volume::warm_model`
+/// is one of those three and holds no other test.
+#[test]
+fn a_required_module_is_refused_only_where_no_ordinary_keeper_builds_a_test_below_it() {
+    let path = &["ordinary", "kestrike", "required", "kestrike", "modules"];
+    let row = |module: &'static str, problems: Vec<String>| -> Row {
+        let change = Box::new(move |inventory: &mut Value| push_name(inventory, path, module));
+        ("scripts/test-inventory.json", change, problems)
+    };
+    let refused = "the library's modules in scripts/test-inventory.json name storage::volume::warm_model, which the Loom build alone builds";
+    let rows = vec![
+        row("storage::volume", vec![]),
+        row("storage::volume::warm_model", vec![refused.to_owned()]),
+    ];
     let (found, expected) = placed(rows, super::storage_unit_cited);
     assert_eq!(found, expected);
 }
@@ -8910,10 +8951,10 @@ type Read = Vec<(usize, Vec<String>)>;
 
 /// `placements` gives each place that puts a name in the library's target, with the problem the
 /// rule of `tree` gives for it where `target` builds the name: a lane's list, the Miri lane's
-/// tests, the test of one of its controls, an entry of the orderings record, an `ordinary` and a
-/// `miri` row of the registry, a hardware profile, and the library's `tests`, `modules` and asan
-/// `tests` in the inventory. `name` is a test of `tree` that `target` builds, and `module` a
-/// module of such tests.
+/// tests, the test of one of its controls, an entry of the orderings record, an `ordinary`, a
+/// `miri` and an `asan` row of the registry, a hardware profile, and the library's `tests`,
+/// `modules` and asan `tests` in the inventory. `name` is a test of `tree` that `target` builds,
+/// and `module` a module of such tests.
 fn placements(name: &'static str, module: &'static str, tree: &str, target: &str) -> Vec<Placed> {
     const INVENTORY: &str = "scripts/test-inventory.json";
     const REGISTRY: &str = "scripts/test-registry.json";
@@ -8929,6 +8970,11 @@ fn placements(name: &'static str, module: &'static str, tree: &str, target: &str
             set(&mut row, "id", name);
             rows(registry).push(row);
         })
+    };
+    let bound = |cfg: &str| {
+        format!(
+            "the registry's {cfg} row of {name} binds a test of {target} to the library's target"
+        )
     };
     let pushed = |path: &'static [&'static str], held: &'static str| -> Change {
         Box::new(move |inventory| push_name(inventory, path, held))
@@ -8976,13 +9022,8 @@ fn placements(name: &'static str, module: &'static str, tree: &str, target: &str
             named.clone(),
         ),
         (REGISTRY, row("ordinary"), named.clone()),
-        (
-            REGISTRY,
-            row("miri"),
-            format!(
-                "the registry's miri row of {name} binds a test of {target} to the library's target"
-            ),
-        ),
+        (REGISTRY, row("miri"), bound("miri")),
+        (REGISTRY, row("asan"), bound("asan")),
         ("scripts/hardware-profiles.json", profile, named),
         (
             INVENTORY,
