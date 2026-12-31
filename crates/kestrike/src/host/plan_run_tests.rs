@@ -195,9 +195,10 @@ fn beside_a_mix() -> Beside {
 
 /// The bound: at its long interval a pass moves 1 MiB a second to its slot and 1 MiB back, one visit each, and each
 /// of the two parts at most one visit of the mix. Runs of 512 KiB make four visits of their own a second, and a write
-/// of 1 MiB read back in transfers makes five.
+/// of 1 MiB read back in transfers makes five. A read-back leaves beside the next write, so the pass comes between two
+/// commands of the mix once a second, and twice where each leaves alone.
 #[test]
-fn a_pass_beside_a_mix_on_a_rotating_disk_makes_two_visits_a_second_and_parts_as_many_of_the_mix_at_the_most()
+fn a_pass_beside_a_mix_on_a_rotating_disk_makes_two_visits_a_second_and_comes_between_the_mix_once_a_second()
  {
     let beside = beside_a_mix();
     let seconds = WINDOW_US / SECOND_US;
@@ -225,6 +226,19 @@ fn a_pass_beside_a_mix_on_a_rotating_disk_makes_two_visits_a_second_and_parts_as
         beside.fills
     );
     let cost = whole - mix;
+    let ahead = [false]
+        .into_iter()
+        .chain(beside.sent.iter().map(|(_, pass)| *pass));
+    let comes = beside
+        .sent
+        .iter()
+        .zip(ahead)
+        .filter(|((_, pass), ahead)| *pass && !ahead);
+    let comes = comes.count() as u64;
+    assert!(
+        comes <= seconds + 1,
+        "the pass comes between the mix's commands {comes} times in {seconds} s"
+    );
     assert!(
         own <= 2 * (seconds + 1) && cost <= 2 * own,
         "the pass costs {cost} visits in {seconds} s beside the mix's {mix}, {own} of them its own commands'"
@@ -244,6 +258,8 @@ enum Plant {
     Torn(u32),
     /// The third transfer of the first read-back fails, and the fourth stays out for [`HELD`] rounds.
     FailedRead,
+    /// The third transfer of each read-back of the first run fails.
+    Unread,
     /// The third transfer of the first write fails.
     FailedWrite,
     /// The pass is the tenure's second, and a restart is asked this many rounds behind its first turn at the device.
@@ -349,6 +365,10 @@ fn pass(plant: Plant) -> Ran {
                 _ => ran.commands.push((rounds, operation, unit, units)),
             }
             let third = unit == 2 * TRANSFER && !planted;
+            if plant == Plant::Unread && operation == Operation::Read && unit == 2 * TRANSFER {
+                let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                round.control.fault(token, failed);
+            }
             match (plant, operation) {
                 (Plant::Torn(torn), Operation::Read)
                     if unit <= torn && torn < unit + units && !planted =>
@@ -381,7 +401,9 @@ fn pass(plant: Plant) -> Ran {
                     ask(&volume, 1);
                 }
             }
-            _ if volume.shard().checkpoint.is_some() => {
+            _ if volume.shard().checkpoint.is_some()
+                || plant == Plant::Unread && ran.commands.len() > 1 && !run.running =>
+            {
                 round.stop.store(true, Ordering::Relaxed);
             }
             _ => {}
@@ -420,9 +442,8 @@ fn pass(plant: Plant) -> Ran {
 
 const WRITE: Operation = Operation::Write;
 const READ: Operation = Operation::Read;
-/// The commands behind the first run.
-const REST: [(Operation, u32, u32); 4] = [
-    (WRITE, RUN, RUN),
+/// The commands behind the first run's own and the second run's write.
+const REST: [(Operation, u32, u32); 3] = [
     (READ, RUN, RUN),
     (WRITE, 2 * RUN, STAGE - 2 * RUN),
     (READ, 2 * RUN, STAGE - 2 * RUN),
@@ -435,13 +456,19 @@ fn behind(first: &[(Operation, u32, u32)]) -> Vec<(Operation, u32, u32)> {
 #[test]
 fn a_pass_on_a_rotating_disk_sends_each_run_of_1_mib_at_once_and_moves_64_units_of_it_a_turn() {
     let ran = pass(Plant::Nothing);
-    assert_eq!(ran.sent(), behind(&[(WRITE, 0, RUN), (READ, 0, RUN)]));
+    let first = [(WRITE, 0, RUN), (READ, 0, RUN), (WRITE, RUN, RUN)];
+    assert_eq!(ran.sent(), behind(&first));
     assert_eq!((ran.published, ran.whole), (true, STAGE), "{ran:?}");
     let given = ran.given.expect("the pass ran");
     let at: Vec<u64> = ran.commands.iter().map(|command| command.0).collect();
     assert!(
-        at[0] - given >= 4 && at[2] - at[1] >= 4 + 4,
+        at[0] - given >= 4 && at[5] - at[4] > 4,
         "four turns fill the buffer of a write, and four compare a read-back ahead of the next: {ran:?}"
+    );
+    assert_eq!(
+        (at[1], at[3]),
+        (at[2], at[4]),
+        "a read-back leaves in the turn of the write behind it, and ahead of it: {ran:?}"
     );
 }
 
@@ -454,6 +481,7 @@ fn a_unit_that_changed_in_any_transfer_of_a_run_is_found_and_written_again_alone
         let first = [
             (WRITE, 0, RUN),
             (READ, 0, RUN),
+            (WRITE, RUN, RUN),
             (WRITE, torn, 1),
             (READ, torn, RUN - torn),
         ];
@@ -465,27 +493,51 @@ fn a_unit_that_changed_in_any_transfer_of_a_run_is_found_and_written_again_alone
 #[test]
 fn a_transfer_that_fails_fails_its_whole_run_once_every_other_transfer_has_ended() {
     let ran = pass(Plant::FailedRead);
-    let first = [(WRITE, 0, RUN), (READ, 0, RUN), (READ, 0, RUN)];
+    let first = [
+        (WRITE, 0, RUN),
+        (READ, 0, RUN),
+        (WRITE, RUN, RUN),
+        (READ, 0, RUN),
+    ];
     assert_eq!(ran.sent(), behind(&first));
     let at: Vec<u64> = ran.commands.iter().map(|command| command.0).collect();
     assert!(
-        at[2] - at[1] >= HELD,
+        at[3] - at[1] >= HELD,
         "the run is read again behind the transfer that stayed out: {ran:?}"
     );
     assert_eq!((ran.published, ran.whole), (true, STAGE), "{ran:?}");
 
     let ran = pass(Plant::FailedWrite);
-    let first = [(WRITE, 0, RUN), (WRITE, 0, RUN), (READ, 0, RUN)];
+    let first = [
+        (WRITE, 0, RUN),
+        (WRITE, 0, RUN),
+        (READ, 0, RUN),
+        (WRITE, RUN, RUN),
+    ];
     assert_eq!(ran.sent(), behind(&first));
     assert_eq!((ran.published, ran.whole), (true, STAGE), "{ran:?}");
 }
 
+/// The write of the second run stands on the device when the first run's read-back fails for good.
+#[test]
+fn a_run_that_never_reads_back_ends_the_pass_behind_the_next_run_s_write_and_publishes_nothing() {
+    let ran = pass(Plant::Unread);
+    let read = (READ, 0, RUN);
+    assert_eq!(
+        ran.sent(),
+        [(WRITE, 0, RUN), read, (WRITE, RUN, RUN), read, read, read],
+        "three tries more, and no further run"
+    );
+    assert!(!ran.published, "{ran:?}");
+}
+
 /// A restart that finds the pass under way takes the checkpoint that stands and drops the pass. The requests fall in
-/// each turn of the pass's first run: while its buffer fills, while its write is out, while its read-back is, and
-/// between the turns that compare it.
+/// each turn of the pass's first run: while its buffer fills, while its write is out, while its read-back waits and is
+/// out, and between the turns that compare it. A second run's write that is staged by then goes out as well.
 #[test]
 fn a_restart_asked_at_any_turn_of_a_run_ends_behind_that_run_and_publishes_no_part_of_the_pass() {
-    let whole = pass(Plant::Restart(1_000));
+    // At the long interval the second run is due 10,000 rounds behind the first.
+    let whole = pass(Plant::Restart(12_000));
     let given = whole.given.expect("the pass ran");
     let at = |nth: usize| whole.commands[nth].0 - given;
     let asked: Vec<u64> = (0..=at(0) + 1).chain(at(1) - 1..=at(1) + 6).collect();
@@ -499,7 +551,8 @@ fn a_restart_asked_at_any_turn_of_a_run_ends_behind_that_run_and_publishes_no_pa
             [
                 &[][..],
                 &[(WRITE, 0, RUN)],
-                &[(WRITE, 0, RUN), (READ, 0, RUN)]
+                &[(WRITE, 0, RUN), (WRITE, RUN, RUN)],
+                &[(WRITE, 0, RUN), (READ, 0, RUN), (WRITE, RUN, RUN)]
             ]
             .contains(&&runs[..]),
             "asked {rounds} rounds behind: {ran:?}"
@@ -507,7 +560,7 @@ fn a_restart_asked_at_any_turn_of_a_run_ends_behind_that_run_and_publishes_no_pa
         runs.len()
     });
     assert!(
-        sent.is_sorted() && [1, 2].iter().all(|count| sent.contains(count)),
+        [1, 2, 3].iter().all(|count| sent.contains(count)),
         "premise: the requests fall ahead of the read-back and behind it: {sent:?}"
     );
 }

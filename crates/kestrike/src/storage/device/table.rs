@@ -730,11 +730,6 @@ impl<'a> ListRun<'a> {
         (self.bytes, self.front) = (0, 0);
         self.holds.clear();
     }
-
-    /// `fronts` returns `true` if the pending header length is zero or the first reference accepts a header of that length ([`NicHold::fronts`]).
-    pub fn fronts(&self) -> bool {
-        self.front == 0 || (self.holds.first()).is_some_and(|first| first.fronts(self.front))
-    }
 }
 
 /// [`Listing`] caches whether the run's recorded pools are compatible with the table's pools across calls to [`list`](Self::list) and [`list_padded`](Self::list_padded).
@@ -767,11 +762,6 @@ impl<'r, 'a> Listing<'r, 'a> {
     #[inline]
     pub(crate) fn list_padded(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
         self.add(hold, true)
-    }
-
-    pub(crate) fn drain(self) -> std::vec::Drain<'r, NicHold<'a>> {
-        (*self.words.0, *self.words.1) = (0, 0);
-        self.holds.drain(..)
     }
 
     #[inline(always)]
@@ -1121,7 +1111,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Forwards a gate pass, the volume's or the fresh fencer's, to the driver while the table still reaches it; see
     /// [`Disk::admit_medium`]. A stopped table forwards nothing.
-    pub(crate) fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
+    pub(crate) fn admit_medium(&mut self, gate: &super::Fenced) {
         if custody::reaches_driver(self.admission) {
             self.disk.admit_medium(gate);
         }

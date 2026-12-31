@@ -1453,11 +1453,9 @@ fn earlier_tlc_run(lane: &crate::rust_lane::Lane) -> (std::path::PathBuf, std::p
 
 #[cfg(target_os = "linux")]
 fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
-    use std::time::Duration;
-
     use crate::judge_tlc::fixture::top;
     use crate::restart::executable;
-    use crate::rust_lane::Lane;
+    use crate::rust_lane::{LIMIT, Lane};
     use crate::verify_tlc::capture;
 
     let lane = Lane::new();
@@ -1478,7 +1476,9 @@ fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
         .args(["tlc", "pr"])
         .current_dir(&top)
         .env("HOME", home);
-    let run = capture(command, Duration::from_secs(15));
+    // The lane cases' own limit must not pass: the lane fails at its start-up, and the limit
+    // stops a lane that hangs where it should fail.
+    let run = capture(command, LIMIT);
     assert_ne!(run.code, Some(0), "{options:?}: {run}");
     assert!(run.out().contains(expected), "{options:?}: {run}");
     for name in old {

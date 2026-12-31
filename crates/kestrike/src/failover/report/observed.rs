@@ -7,12 +7,12 @@
 //! [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
 
 use super::{
-    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Exceeded, Gauge, Hold,
-    Holdings, PutRefusals, RecoveryStatus, RecoveryTimes, Registrants, Retention, StoreOutcomes,
-    Watermark, wide_count,
+    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Exceeded, Gauge,
+    GetRefusals, Hold, Holdings, PutRefusals, RecoveryStatus, RecoveryTimes, Registrants,
+    Retention, StoreOutcomes, Watermark, wide_count,
 };
 use crate::failover::attachments::Mismatch;
-use crate::net::PutReport;
+use crate::net::{ParkedReport, PressureRefusals, PutReport, ServeReport};
 use crate::storage::checkpoint::UnitDamage;
 use crate::storage::portable::{Absent, AbsentCounts};
 use crate::storage::store::{Alarm, Tallied, Tally};
@@ -219,6 +219,26 @@ impl Exceeded {
             volume_throughput_us: counters.volume_exceeded_throughput_us,
             instance_iops_us: counters.instance_exceeded_iops_us,
             instance_throughput_us: counters.instance_exceeded_throughput_us,
+        }
+    }
+}
+
+impl GetRefusals {
+    pub fn of(serve: &ServeReport, parked: &ParkedReport) -> Self {
+        let PressureRefusals {
+            busy,
+            peer,
+            table,
+            reads,
+        } = serve.refused_pressure;
+        let count = |refusals| Some(wide_count(refusals));
+        Self {
+            busy: count(busy),
+            peer: count(peer),
+            table: count(table),
+            reads: count(reads),
+            deadline: count(serve.refused_deadline),
+            followers: count(parked.refused()),
         }
     }
 }
