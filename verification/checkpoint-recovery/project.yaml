@@ -64,24 +64,26 @@ frozen_paths:
   - crates/kestrike/src/storage/record/key_bits_tests.rs
   - crates/kestrike/src/storage/recovery/capture.rs
   - crates/kestrike/src/storage/recovery/checkpoint.rs
+  - crates/kestrike/src/storage/recovery/delta.rs
   - crates/kestrike/src/storage/recovery/delta_replay.rs
   - crates/kestrike/src/storage/recovery/delta_replay_tests.rs
   - crates/kestrike/src/storage/recovery/delta_tests.rs
+  - crates/kestrike/src/storage/recovery/suffix.rs
   - crates/kestrike/src/storage/release.rs
-  - crates/kestrike/src/storage/saturation_tests.rs
   - crates/kestrike/src/storage/store/client.rs
   - crates/kestrike/src/storage/store/watermark.rs
   - crates/kestrike/src/storage/store_crash_tests.rs
   - crates/kestrike/src/storage/volume/authority_tests.rs
   - crates/kestrike/src/storage/volume/lifecycle_tests.rs
+  - crates/kestrike/src/storage/volume/placement_tests.rs
   - crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs
   - crates/kestrike/src/storage/volume/suffix_sim_tests.rs
+  - crates/kestrike/src/storage/volume/tick.rs
   - crates/kestrike/src/storage/volume/warm.rs
   - crates/kestrike/src/storage/volume/warm_read_tests.rs
   - crates/kestrike/src/storage/volume/warm_tests.rs
   - crates/kestrike/src/storage/volume/write.rs
   - crates/kestrike/src/storage/volume/write_tests.rs
-  - crates/kestrike/src/storage/writable.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage/write_right_interval_tests.rs
   - scripts/rust-lane.sh
