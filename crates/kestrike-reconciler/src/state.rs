@@ -194,7 +194,10 @@ impl LockedState {
     ///
     /// # Errors
     ///
-    /// [`StateError::Io`] for a failed open or metadata read, a symlink or a non-directory at `path` included, then
+    /// [`StateError::Absent`] where the open of `path` fails with `NotFound`, a missing directory above `path`
+    /// included.
+    /// [`StateError::Io`] for an open that fails with another error or a failed metadata read, a symlink or a
+    /// non-directory at `path` included, then
     /// [`StateError::Shared`], then [`StateError::Busy`] or the lock call's [`StateError::Io`].
     /// `open` returns the `InvalidData` error of `reaches_held` as [`StateError::Io`], ahead of the lock.
     /// `reaches_held` fails when `/proc/thread-self/fd/<n>/.` reaches another directory than the opened one.
