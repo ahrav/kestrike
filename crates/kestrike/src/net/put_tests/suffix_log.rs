@@ -4,8 +4,10 @@
 //! log, a widest record of the PUT's count of extents that would end at or past the tenure's bound; behind it the
 //! read gives the journal's room, for which a PUT of one extent waits and a PUT of several extents ends. A required
 //! log that never opened, the capacity the log holds and a reserved or certified end below it refuse nothing at the
-//! PREPARE by themselves: each leaves the journal short of room. What else the log refuses, it refuses at the shard
-//! hold of several extents or at the publication.
+//! PREPARE by themselves: each leaves the journal short of room. A full queue leaves the journal short of room as
+//! well, at a PREPARE as at the publication, and the shard hold does not ask for it. A stalled block, a membership
+//! whose projected replay bound exceeds the log's entry cap and a record whose body the log refuses stay with the
+//! publication. What else the log refuses, it refuses at the shard hold of several extents or at the publication.
 //!
 //! Each case runs one scene on one thread over the simulated link, device and clock. The scene's volume attaches
 //! under its storage's prefix layout, whose delta region holds [`REGION`] blocks, and a case opens the tenure's
