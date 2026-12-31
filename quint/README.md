@@ -529,6 +529,11 @@ start the last of them inside those 605 minutes. The tools come first
 because two shards that both find the tool
 cache empty, or an entry that differs from its declaration, would both
 install into one staging directory.
+The TLC tools come first as well, by
+`EVIDENCE=TOOLS bash scripts/rust-lane.sh tlctools`: each shard checks their
+cache entry ahead of its cases, and `tlc_install` of `scripts/rust-lane.sh`
+installs an absent or differing entry, under `GH_TOKEN`, through one staging
+directory.
 
 A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its
