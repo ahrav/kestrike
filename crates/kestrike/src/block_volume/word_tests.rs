@@ -121,7 +121,7 @@ fn drawn_blocks_have_the_words_of_the_bitwise_reference() {
     }
 }
 
-/// The plain sums are held against the kernel's at each count of pairs left behind its groups of eight.
+/// The plain sums are held against the kernel's at each count of pairs left behind its groups of eight, from each start of the words and of the weights modulo 16 bytes.
 /// Check the features available to this process, not the flags printed for a host CPU.
 #[test]
 fn the_kernel_is_taken_where_the_cpu_has_it_and_gives_the_plain_sums() {
@@ -129,13 +129,20 @@ fn the_kernel_is_taken_where_the_cpu_has_it_and_gives_the_plain_sums() {
     let capable = std::arch::is_aarch64_feature_detected!("pmull")
         && std::arch::is_aarch64_feature_detected!("aes")
         && std::arch::is_aarch64_feature_detected!("neon");
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(target_arch = "x86_64")]
+    let capable = std::arch::is_x86_feature_detected!("pclmulqdq");
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     let capable = false;
     let mut next = draws(0x6b65_7374_7269_6b65);
     for pairs in (0..=17).chain([BLOCK / 8]) {
-        let weights: Vec<_> = (0..pairs).map(|_| next()).collect();
-        let words: Vec<_> = (0..pairs).map(|_| next().to_le_bytes()).collect();
-        let sum = capable.then(|| plain(&weights, &words));
-        assert_eq!(carryless::sum(&weights, &words), sum, "{pairs} pairs");
+        let weights: Vec<_> = (0..=pairs).map(|_| next()).collect();
+        let bytes: Vec<_> = (0..8 * pairs + 16).map(|_| next() as u8).collect();
+        for start in 0..16 {
+            let weights = &weights[start % 2..][..pairs];
+            let words = &bytes[start..].as_chunks().0[..pairs];
+            let sum = capable.then(|| plain(weights, words));
+            let found = carryless::sum(weights, words);
+            assert_eq!(found, sum, "{pairs} pairs from byte {start}");
+        }
     }
 }
