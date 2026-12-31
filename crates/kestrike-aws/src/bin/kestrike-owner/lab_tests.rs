@@ -2335,6 +2335,15 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(fresh(), (Some(REFUSED), String::new(), unpaged.to_owned()));
     let kept = "keys with no pages: nothing is removed and the table is sent no request";
     assert_eq!((snapshot([&files, &state]), table.calls()), stood, "{kept}");
+    // The sizing stands ahead of the lock: under a held lock the word ends on the sizing's line again,
+    // behind one open of the table. A seed word that sized its pages under the lock would end on the held
+    // lock's line with status 1.
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let opens = table.opens();
+    let ended = (fresh(), table.opens() - opens, table.calls());
+    let sized = (Some(REFUSED), String::new(), unpaged.to_owned());
+    assert_eq!(ended, (sized, 1, stood.1), "under the held lock");
+    drop(held);
     std::fs::write(&path, text).expect("the configuration");
     // A mapping the seed refuses: bound again while the table opens, here inside the injected open, and
     // then of a single reach. A seed word that ran its reset ahead of the check would print the entries
