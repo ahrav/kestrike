@@ -1088,7 +1088,14 @@ impl Fixture {
         for path in self.reports() {
             fs::remove_file(path).expect("a stale report is removed");
         }
-        for name in ["ready", "terminated", "terminating", "release", "calls"] {
+        for name in [
+            "grandchild.pid",
+            "ready",
+            "terminated",
+            "terminating",
+            "release",
+            "calls",
+        ] {
             let _ = fs::remove_file(self.state.join(name));
         }
     }
