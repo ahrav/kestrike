@@ -45,8 +45,15 @@ handed over and retries as a lost one does. `Client::close` ends when
 no frame is due, with every CANCEL consumed and none sent.
 
 Two stops were weighed and not taken. A stop that counts every frame
-the poll has left as lost at the first refusal changes no number for a
-transport that keeps the `Datagrams` contract. It saves calls that
+the poll has left as lost at the first refusal leaves the poll's
+report as it is for a transport that keeps the `Datagrams` contract:
+the same count sent, the same error, no frame due, and the same
+retries of its GETs. It is not without effect on a put. The client
+tells a frame that some call carried from one that no call carried,
+and an upload whose first BEGIN lies behind the datagrams of the first
+call would then count as never handed over: where its session ends
+before a later send carries a frame of it, the upload would end
+`NotStarted` where today it ends `Unknown`. The stop saves calls that
 each end at the transport's early check, in a turn whose device awaits
 its recovery, and it costs a second error arm in the loop. A stop that
 leaves the frames behind the leading datagram due changes what a
