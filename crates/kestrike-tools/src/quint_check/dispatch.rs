@@ -78,6 +78,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["shell"],
     &["following"],
     &["tails"],
+    &["writer"],
 ];
 
 pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
@@ -179,6 +180,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("watchdog", &super::watchdog::FAMILY),
     ("watermark", &super::watermark::FAMILY),
     ("window", &super::window::FAMILY),
+    ("writer", &super::writer::FAMILY),
 ]);
 
 /// Ordered cases and the normalized witness texts from their load.

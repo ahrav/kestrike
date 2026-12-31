@@ -21919,6 +21919,128 @@
       "reference": "the cases' own log of each owner's begin, mapped arena, served status, told word and ended clean-up with the reading of the cases' clock, written by the owners' bodies and the holder of the cases outside the loop; the teardown times, the grace of 60 s and the drain bound of 30 s written in the cases by hand; the Scripted fixture's call log; the uploaded objects' bytes, which the second client's read is compared with; the registration fake's call list and the arena's release; each control runs its case's arrangement in the form the case refuses: both owners on one stop word, a body that returns ahead of its clean-up, and an owner that publishes at every reading; a twin storage's count of close steps and the test platform's log of mappings; the simulated medium's bytes outside a range and the objects' payloads, written by the case; the fourth control records an invalidation that its tenure never made"
     },
     {
+      "id": "one-writer-submits-for-every-fill-thread-model",
+      "property": "one-writer-of-one-owner-in-the-finite-model; sentUnderItsWord; drainedHoldsNothing; countIsTrue; endsGoHome; publishedIsWhole; journalInItsOrder; fateIsShared; removedStaysRemoved; hitReadsItsOwnWrite; oneHostServes; withdrawalEnds",
+      "transition": "the steps of quint/writer.qnt for one owner whose fill threads hand every command to one writer thread, beside another host: a fill thread's count of an upload that arrives, its look at the intake with the hand-over of the first order, the hand-over of the next one, the last check of the body with either outcome, an end that it takes, the end of an upload with no publication, its read of the word for a publication, the publication with the append of the record, the hand-over and the end of the record's block, an answer that rests on the record, and its answer to the drain; the writer's take of a write or a block with its read of the word, its submit, a Report and that Report's answer; the end of a write or a block at the device with either outcome; the end of the window, the end of the intake, a withdrawal at any step, the end of the tenure behind the drain, the next tenure, an INVALIDATE, a failed queue pair or the end of a thread, and the hand-over of the volume by a transfer or by a flip; the takeover fence, the preempt, the fence of the page, a write and an INVALIDATE of the other host; every state judges each hit that a thread can answer in it",
+      "invariant": "class: a finite check of the model alone, of the whole state graph of each instance and not up to a depth. In every state, with two fill threads of one write set each and one write order an upload, and with one fill thread and two orders an upload, and with any number of uploads and tenures: the writer read a word that admits it for each order that it took to submit (sentUnderItsWord); where the tenure has ended no order, end, upload or Report stands in any ring, in the writer's hand or at the device (drainedHoldsNothing); each thread's own count is the number of its orders and ends that stand (countIsTrue); no upload takes an effect from an end of an earlier upload in its write set (endsGoHome); a published object's bytes stand on its place as long as the host holds, and the word was read for its publication behind its last passed end and its body's check (publishedIsWhole); the blocks pass in the order of their numbers, one is open at a time, and no answer that rests on a record goes ahead of its block's passed end (journalInItsOrder); behind a failed pair nothing is submitted, and behind any failure no read of the word admits an order, a publication, an answer or a hit (fateIsShared); no thread can answer a hit with an object that an acknowledged INVALIDATE removed (removedStaysRemoved); a hit reads the object that its owner holds, at either host (hitReadsItsOwnWrite); at most one host answers hits (oneHostServes). Under fairness of each thread, of the writer and of each order at the device, a withdrawal comes to its end or the owner fails (withdrawalEnds, with one fill thread). The rules that keep them: a thread counts an upload ahead of its look at the intake, and the count holds the upload as well as its orders; the intake ends ahead of the drain, each thread answers the drain itself, and the tenure ends behind every thread's answer and the last Report's; the volume is handed over and the next tenure opens behind that end alone; an order and its end name the thread, the write set and the set's generation; a set takes its next upload once no order of it stands in a ring, in the hand or at the device, and its thread drops an earlier end by its name; a publication asks for a passed end of each order, the last check, and in its own step that no INVALIDATE removed the upload on its way; the writer takes the block of the next number once no other is at the device, writes a block that did not pass again under its number, and ends each block of a withdrawn tenure unsent; the window counts from the writer's clock ahead of the Report's submit. The word is read one step ahead of the submit and of the publication, and the owner can withdraw between the two. Each control changes the model's copy and ends in its violation. PREMISES: NEW-EXCLUSION, a host that does not hold submits nothing; FENCE-EXCLUSION with a settle time that outlasts every serving window; an order that ended changes its place no more, which COMPLETED-LANDS-NO-LATER states for a success and nothing promises for a write that the device ended with an error, whose place and whose undrained tenure two-owners-share-one-controller-model holds. LIMITS: no code of the tree runs this design, so no case holds an implementation to it; one write set a thread, one block a record and one block of a thread at a time; a write set has one place, which comes back with the set, so nothing is stated of a place that is given to another set while an order for it stands at the device; no clock; no read is an order, and no checkpoint unit; the other host's owner starts cold, so a warm hand-over is outside; behind a failure the search ends; the bytes of a buffer that the writer submits and an end that a thread reads cross between threads by the ring's own ordering, which no step here speaks of; the end of the owner's process with work open, and what a later start finds behind one, are outside",
+      "job": "quint",
+      "controls": [
+        {
+          "test": "writer-control-word-read-at-the-hand-over",
+          "violation": "violation sentUnderItsWord"
+        },
+        {
+          "test": "writer-control-drain-counts-the-device-alone",
+          "violation": "violation drainedHoldsNothing"
+        },
+        {
+          "test": "writer-control-drain-forgets-one-ring",
+          "violation": "violation drainedHoldsNothing"
+        },
+        {
+          "test": "writer-control-drain-forgets-the-Report",
+          "violation": "violation drainedHoldsNothing"
+        },
+        {
+          "test": "writer-control-intake-open-behind-the-count",
+          "violation": "violation drainedHoldsNothing"
+        },
+        {
+          "test": "writer-control-drain-counts-no-upload",
+          "violation": "violation drainedHoldsNothing"
+        },
+        {
+          "test": "writer-control-count-raised-behind-the-look-at-the-intake",
+          "violation": "violation hitReadsItsOwnWrite"
+        },
+        {
+          "test": "writer-control-count-falls-at-the-submit",
+          "violation": "violation countIsTrue"
+        },
+        {
+          "test": "writer-control-end-without-its-generation",
+          "violation": "violation endsGoHome"
+        },
+        {
+          "test": "writer-control-upload-published-by-an-earlier-one-s-end",
+          "violation": "violation hitReadsItsOwnWrite"
+        },
+        {
+          "test": "writer-control-next-upload-beside-an-order-at-the-device",
+          "violation": "violation publishedIsWhole"
+        },
+        {
+          "test": "writer-control-ends-counted-by-their-number",
+          "violation": "violation publishedIsWhole"
+        },
+        {
+          "test": "writer-control-publication-by-a-word-ahead-of-the-last-end",
+          "violation": "violation publishedIsWhole"
+        },
+        {
+          "test": "writer-control-publication-ahead-of-the-body-s-check",
+          "violation": "violation publishedIsWhole"
+        },
+        {
+          "test": "writer-control-publication-behind-an-INVALIDATE",
+          "violation": "violation removedStaysRemoved"
+        },
+        {
+          "test": "writer-control-blocks-leave-as-they-come",
+          "violation": "violation journalInItsOrder"
+        },
+        {
+          "test": "writer-control-answer-ahead-of-its-block",
+          "violation": "violation journalInItsOrder"
+        },
+        {
+          "test": "writer-control-thread-publishes-behind-a-failure",
+          "violation": "violation fateIsShared"
+        },
+        {
+          "test": "writer-control-writer-goes-on-by-the-other-pair",
+          "violation": "violation fateIsShared"
+        },
+        {
+          "test": "writer-control-thread-serves-behind-a-failure",
+          "violation": "violation fateIsShared"
+        },
+        {
+          "test": "writer-control-window-counts-from-the-answer-s-arrival",
+          "violation": "violation oneHostServes"
+        },
+        {
+          "test": "writer-control-INVALIDATE-passed-over-in-such-a-window",
+          "violation": "violation removedStaysRemoved"
+        },
+        {
+          "test": "writer-control-block-of-a-withdrawn-tenure-stays-in-its-ring",
+          "violation": "violation withdrawalEnds"
+        }
+      ],
+      "tests": [
+        "writer-typecheck",
+        "writer-safety",
+        "writer-two-orders-safety",
+        "writer-withdrawal-ends",
+        "writer-reach-answer-rests-on-its-block",
+        "writer-reach-earlier-end-meets-the-set-s-next-upload",
+        "writer-reach-later-block-waits-for-the-earlier-one",
+        "writer-reach-failed-block-is-written-again-under-its-number",
+        "writer-reach-order-goes-out-behind-the-withdrawal-and-the-drain-waits",
+        "writer-reach-publication-behind-the-withdrawal-and-the-drain-waits",
+        "writer-reach-volume-handed-over-behind-the-drain",
+        "writer-reach-flip-that-the-host-asked-for",
+        "writer-reach-next-tenure-serves-behind-the-drain",
+        "writer-reach-detached-host-s-orders-reach-no-device",
+        "writer-reach-order-goes-out-behind-a-thread-s-end",
+        "writer-reach-INVALIDATE-on-the-way-ends-the-upload",
+        "writer-reach-window-ends-and-a-Report-opens-it",
+        "writer-reach-publication-behind-both-orders"
+      ],
+      "reference": "quint/writer.qnt at the constants of crates/kestrike-tools/src/quint_check/writer.rs; BOUND 0 searches every reachable state, with each write set's generation held as its present upload or an earlier one and each block's number counted from the last block that passed, and a recipe's BOUND is its length; writer-safety and writer-two-orders-safety are whole searches and writer-withdrawal-ends is a temporal check; each reach case takes one recipe to a stated end, and the recipes take each action of the model's step together; each control is one to three text replacements of the model's copy; the typecheck checks the model's types and no schedule"
+    },
+    {
       "id": "oracle-rejects-each-corrupted-history-by-its-named-rule",
       "property": "P-CHC-N2; P-CHC-N3",
       "transition": "one passing recorded history with one edit of its rows, judged by oracle::check",
