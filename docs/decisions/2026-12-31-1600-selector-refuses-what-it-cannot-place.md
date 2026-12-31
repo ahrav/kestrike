@@ -32,7 +32,14 @@ line was then missed or read in part. `cfg_value` of
 `crates/kestrike-tools/src/control_text/cfg.rs` reads the value, the one
 decoder of a Rust string in the crate. A `concat!` of literals in the
 driver is a fault that names its line: the check joins no pieces, and a
-piece is no name.
+piece is no name. A byte string whose escapes name bytes above 0x7f has
+no value as a string: it is searched as it is written, a limit.
+
+**The replay constant is credited as the replay runs it.** The entry of
+the same day on the constant credits a literal whose value is one test
+path. The literal now also has to end the declaration, so a call behind
+it, as `.split_at(1).1`, leaves the path unread; and the name has to be
+an ignored test's, since the replay's command passes `--ignored`.
 
 **A fault that several rules return is one line.** Four rules read the
 same placement sources, and a failed read printed four equal lines.
@@ -66,9 +73,39 @@ the walk leaves 760 unread: 392 below 19 `mod` items under attributes
 outside the check's three lists, 334 in 41 scopes that hold a macro call
 whose expansion can make a test, and 34 whose `fn` stands under a `cfg`
 or a `cfg_attr`. Of 1,185 module filters with a test in their target, 58
-have no test that the walk reads. No rule asks whether a test's whole
-name exists, and a filter on several targets passes where one of them
-builds a test that it opens.
+have no test that the walk reads. No rule asks whether the test exists
+whose whole name a command or a declaration of the lane script gives, and
+a filter on several targets passes where one of them builds a test that
+it opens.
+
+**A lane line that can leave its named test unrun earns no credit.** Four
+forms did, with every lane green:
+
+- a command behind a `#` that Bash can take for a comment's start and that
+  the reader keeps as code, as in `seen[0]=1 # cargo test ...`: the
+  command and its names are read ahead of that `#` alone;
+- a filter beside a `--skip` on a command of the kernel package without
+  `--exact`. The entry of 2026-12-21 refused such a command only where the
+  skip's value "is held in the name closed with `::`"; a skip can leave
+  out each test that the filter opens. The ThreadSanitizer lane of
+  `scripts/rust-lane.sh` hands such a line its filters through the
+  declaration `TSAN_FILTERS`, which keeps its credit, since
+  `select-tests sections` (`crates/kestrike-tools/src/selector/sections.rs`)
+  refuses a run that passed no test of a filter, and the lane then ends
+  red;
+- a path in a declaration of the lane script's tests in the form of a
+  documentation case's entry, as `"x.rs - PATH:1"`: the lane hands on the
+  entry's text, which is no test's name;
+- a required module of the library below which the Loom build alone keeps
+  tests, as `storage::readiness`.
+
+Limits, each weighed against that measure. The check takes a `--test`
+value or a feature that the package does not have, and Cargo then ends the
+lane red ahead of any test. It refuses three forms that would run a test,
+and names each: a filter that a test's name holds and does not open, the
+bare module of a tree of `cell_unit` on the library's target with
+`--ignored`, and a `#[path]` in an inline module whose name is a tree's,
+in a file that its own name mounts.
 
 **A filter that is an inner tree's module whole goes to that tree.** So
 `storage::device::spdk::hardware_tests::cell` is refused by the name of

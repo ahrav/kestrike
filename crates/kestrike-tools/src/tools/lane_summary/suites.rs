@@ -10,7 +10,7 @@ use super::report::{Summary, at, line, red};
 use super::values::{Number, at_most, holds, members_of, shown, sorted_items, sum};
 use crate::json::{Integer, Object, Value};
 use crate::python::{self, same, truthy, type_name};
-use crate::selector::{Pattern, STARTED};
+use crate::selector::{Line, Pattern, STARTED};
 use crate::text::{Text, newlines, text};
 use crate::tools::json_field::document::{
     Stop, backslashed, get, iterate, join, member, members, parse, string,
@@ -443,9 +443,10 @@ fn qualified(
         for printed in Text::from(run.as_str()).splitlines() {
             let printed = printed.strip();
             // Without capture, libtest leaves a case's start line open, so the case's first output line
-            // stands behind its name.
+            // stands behind its name. What stands there on an outcome line is libtest's own verdict.
             let behind = printed
                 .to_str()
+                .filter(|line| !matches!(Line::read(line, false), Line::Outcome(..)))
                 .and_then(|line| STARTED.captures(line)?.get(3))
                 .map(|output| Text::from(output.as_str()));
             for read in std::iter::once(printed).chain(behind) {

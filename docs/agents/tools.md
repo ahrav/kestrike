@@ -4132,7 +4132,7 @@ failed inventory read print the lines of no `pins.txt`.
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
-`git`, `cargo` and the launcher. Nine differences stand beside those of
+`git`, `cargo` and the launcher. Ten differences stand beside those of
 [The lane's reads](#the-lanes-reads). The tool opens `failure.txt` as the receipt verifier opens a file
 of the evidence: the evidence directory as it is spelled, then the name on that directory's descriptor
 with no link followed, an entry that is no regular file held without a read; on Linux that open reads
@@ -4171,6 +4171,9 @@ matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose gra
 16,777,216 steps, `MAX_STEPS` of the same file, and a search that needs more is refused, where Python's
 `re` searched with no bound. A witness behind a case's name on its start line prints without the name,
 where the program searched the whole line alone and printed nothing for a pattern anchored at its start.
+The closing line of an architecture lane says that a row's witness line names its kernel's count with the
+predicate or the verdict its case read, where the program called each one a kernel's count; the case
+exchanges that one sentence in the two recorded rows that hold it.
 A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
 where the program read the name as a glob. In the Kani summary's ten slowest, a harness whose seconds
 are `NaN` ranks behind every harness whose seconds are a number, and such harnesses keep the report's

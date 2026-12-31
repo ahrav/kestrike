@@ -4924,9 +4924,11 @@ fn a_required_module_is_refused_only_where_no_ordinary_keeper_builds_a_test_belo
         ("scripts/test-inventory.json", change, problems)
     };
     let refused = "the library's modules in scripts/test-inventory.json name storage::volume::warm_model, which the Loom build alone builds";
+    let above = "the library's modules in scripts/test-inventory.json name storage::readiness, which storage_unit builds";
     let rows = vec![
         row("storage::volume", vec![]),
         row("storage::volume::warm_model", vec![refused.to_owned()]),
+        row("storage::readiness", vec![above.to_owned()]),
     ];
     let (found, expected) = placed(rows, super::storage_unit_cited);
     assert_eq!(found, expected);
@@ -5109,9 +5111,14 @@ fn a_name_in_a_string_of_the_keyops_driver_is_read_by_the_string_s_value() {
     ] {
         let scratch = Top::new();
         with_storage(&scratch);
+        let kind = if literal.starts_with('b') {
+            "&[u8]"
+        } else {
+            "&str"
+        };
         append_to(
             &scratch.scratch.0.join(DRIVER),
-            &format!("const EXTRA: &str = {literal};\n"),
+            &format!("const EXTRA: {kind} = {literal};\n"),
         );
         assert_eq!(
             rule(&scratch, super::storage_unit_cited),
@@ -9339,9 +9346,9 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// form of the lane's step `lab-doc` alone keeps `host::lab`, the name that the step has in the
 /// lane. The first table says of each line whether its path is read.
 ///
-/// The first seven rows of `read` hold a line that the reader follows otherwise than Bash: a quote,
-/// a line's end, four times a `#` that starts no comment behind a form that the reader does not
-/// follow, and a word `--=oops` that is no separator. Each other row of `read` stands for one part
+/// The rows of `read` up to the one with the word `--=oops` hold a line that the reader follows
+/// otherwise than Bash: a quote, a line's end, a `#` that starts no comment behind a form that the
+/// reader does not follow, and that word, which is no separator. Each other row of `read` stands for one part
 /// of a form, which it breaks. Bash hands the path of many of them to a test executable; the
 /// others, as the quoted path, the quoted `--doc` and the array as `[*]`, hold a part of the form
 /// and show no path that passed wrongly. The row with a path ahead of `--doc` holds a second one
@@ -10688,6 +10695,14 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
             vec![unnamed.clone(), unread_of("storage::churn_tests")],
         ),
         (
+            "-p kestrike --lib -- storage::churn_tests::pins_return --skip reader_records"
+                .to_owned(),
+            vec![
+                unnamed.clone(),
+                unread_of("storage::churn_tests::pins_return"),
+            ],
+        ),
+        (
             format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip {CHURN_CASE}"),
             vec![unnamed.clone(), unread.clone(), unread.clone()],
         ),
@@ -10738,8 +10753,14 @@ fn a_filter_answers_for_a_keeper_only_where_the_lists_place_a_test_below_it() {
     let judged = format!("{BATCH_MODULE}::judged::");
     let unnamed = format!("the module {judged} of {BATCH_MODULE}{NO_LANE}");
     let filters = [
-        (format!("-- --exact {judged}judged"), vec![]),
-        (format!("-- {judged}judged"), vec![unnamed]),
+        (
+            format!("-- --include-ignored --exact {judged}judged"),
+            vec![],
+        ),
+        (
+            format!("-- --include-ignored {judged}judged"),
+            vec![unnamed],
+        ),
     ];
     defined(
         "kestrike/src/storage/device/spdk/hardware_tests/batch/judged.rs",
@@ -10818,7 +10839,7 @@ fn a_filter_that_opens_no_test_of_its_command_s_targets_is_a_problem() {
 
 /// The sources of a crate of one tree for the walk below a filter, beside its `mod.rs`. `kept.rs` keeps
 /// its tests in the library's target.
-const WALKED: [(&str, &str); 19] = [
+const WALKED: [(&str, &str); 20] = [
     (
         "tree/mod.rs",
         r#"mod plain;
@@ -10839,6 +10860,7 @@ mod made;
 mod braced;
 mod called;
 mod quiet;
+mod late;
 mod standard;
 mod cycle;
 mod inner {
@@ -10890,6 +10912,10 @@ fn outer() {
         "macro_rules! table { ($n:ident) => { const $n: u8 = 0; }; }\ntable!(A);\n",
     ),
     (
+        "tree/late.rs",
+        "later!(A);\nmacro_rules! later { ($n:ident) => { const $n: u8 = 0; }; }\n",
+    ),
+    (
         "tree/standard.rs",
         "thread_local! { static A: Vec<u8> = vec![]; }\n",
     ),
@@ -10911,7 +10937,8 @@ const CASE: &str = "#[test]\nfn case() {}\n";
 ///   of that file load from the file's directory;
 /// - a module of the Loom build holds no test of another build. One under a `cfg` outside the lists is
 ///   unread, and so is one whose file does not stand or mounts itself again, where the walk ends;
-/// - a macro call is unread where the file does not define the macro, and where a test attribute stands
+/// - a macro call is unread where the file does not define the macro ahead of it in a scope around it,
+///   and where a test attribute stands
 ///   in the call's arguments or in the definition. The standard library's `thread_local!` makes none.
 #[test]
 fn the_walk_below_a_filter_tells_no_test_from_a_form_it_does_not_read() {
@@ -10954,6 +10981,7 @@ fn the_walk_below_a_filter_tells_no_test_from_a_form_it_does_not_read() {
         ("tree::braced::", OWN, Unread),
         ("tree::called::", OWN, Unread),
         ("tree::quiet::", OWN, Nothing),
+        ("tree::late::", OWN, Unread),
         ("tree::standard::", OWN, Nothing),
         ("tree::cycle::", OWN, Unread),
         ("tree::inner::deep::", OWN, Test),
@@ -11335,6 +11363,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         (CHURN_CASE.to_owned(), vec![]),
         (format!("\" {CHURN_CASE} fill\""), label.clone()),
         (format!("\"{CHURN_CASE}\tfill\""), label.clone()),
+        (format!("\n  \"x.rs - {CHURN_CASE}:1\"\n"), label.clone()),
         (
             format!("\"{CHURN_CASE} {CHURN_CASE}\""),
             label[1..].to_vec(),
@@ -11349,36 +11378,106 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         .collect();
     assert_eq!(found, entries);
     const REPLAYED: &str = "storage::keyops_replay_tests::generated_keyops_traces_replay";
+    const COMMITTED: &str = "storage::keyops_replay_tests::committed_keyops_traces_replay";
+    let unnamed = format!("the module storage::keyops_replay_tests:: of storage{NO_LANE}");
     let padded = vec![
-        format!("the module storage::keyops_replay_tests:: of storage{NO_LANE}"),
+        unnamed.clone(),
         format!(
             "{DRIVER} names {REPLAYED} outside a Cargo test command and a declaration that this check reads"
         ),
     ];
+    let unrun = format!(
+        "{DRIVER} names {COMMITTED} on a command that runs the ignored tests alone, and no ignored test has that name: the command runs no test of it"
+    );
     let values = [
-        (REPLAYED.to_owned(), vec![]),
-        (REPLAYED.replacen('s', "\\x73", 1), vec![]),
-        (format!("replay {REPLAYED}"), padded.clone()),
-        (format!("{REPLAYED} replay"), padded.clone()),
-        (format!("{REPLAYED} "), padded),
+        (format!("\"{REPLAYED}\""), vec![]),
+        (
+            format!("\"{}\"", REPLAYED.replacen('s', "\\x73", 1)),
+            vec![],
+        ),
+        (format!("\"replay {REPLAYED}\""), padded.clone()),
+        (format!("\"{REPLAYED} replay\""), padded.clone()),
+        (format!("\"{REPLAYED} \""), padded.clone()),
+        (format!("\"{REPLAYED}\".split_at(1).1"), padded),
+        (format!("\"{COMMITTED}\""), vec![unnamed, unrun]),
     ];
+    defined("kestrike/src/storage/keyops_replay_tests.rs", COMMITTED);
     let found: Vec<_> = values
         .iter()
         .map(|(value, _)| {
             let scratch = Top::new();
             with_storage(&scratch);
             scratch.edit("scripts/test-registry.json", |registry| {
-                let kept =
-                    |row: &Value| field(row, "cfg") != "ordinary" || field(row, "id") != REPLAYED;
-                self::rows(registry).retain(kept);
+                for row in self::rows(registry) {
+                    if field(row, "cfg") == "ordinary" && field(row, "id") == REPLAYED {
+                        set(row, "target", "storage_unit");
+                    }
+                }
             });
-            let quoted = |value: &str| format!("\"{value}\"");
             let driver = scratch.scratch.0.join(DRIVER);
-            replace_in(&driver, &quoted(REPLAYED), &quoted(value));
+            replace_in(&driver, &format!("\"{REPLAYED}\""), value);
             (value.clone(), rule(&scratch, super::storage_unit_cited))
         })
         .collect();
     assert_eq!(found, values);
+}
+
+/// Behind a form that keeps the reader from cutting a comment, a `#` that starts a shell word can open
+/// one, also where it stands directly behind an operator or a parenthesis or in what the reader takes
+/// for an expansion or a quote. With the registry's rows of
+/// the keeper of [`CHURN_CASE`] gone, a command that stands behind such a `#`, and a name that stands
+/// behind it on a command ahead of it, answer for no keeper and are refused. A command and its name
+/// ahead of the `#` answer for the keeper, but not where the `#` is text and Bash hands on the
+/// `--skip` behind it.
+#[test]
+fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
+    const COMMAND: &str = "cargo test -p kestrike --lib -- --exact";
+    let refused = vec![
+        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+        format!(
+            "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+        ),
+    ];
+    let rows = [
+        (
+            format!("seen[0]=1 # {COMMAND} {CHURN_CASE}\n"),
+            refused.clone(),
+        ),
+        (
+            format!("seen[0]=1;# {COMMAND} {CHURN_CASE}\n"),
+            refused.clone(),
+        ),
+        (format!("(true)# {COMMAND} {CHURN_CASE}\n"), refused.clone()),
+        (
+            format!("seen=${{1:-{{}} # {COMMAND} {CHURN_CASE}\n"),
+            refused.clone(),
+        ),
+        (
+            format!("echo $'\\'' # it's {COMMAND} {CHURN_CASE}\n"),
+            refused.clone(),
+        ),
+        (
+            format!("{COMMAND} {CHURN_CASE} \\ # --skip {CHURN_CASE}\n"),
+            [&refused[..], &refused[1..]].concat(),
+        ),
+        (
+            format!("{COMMAND} {CHURN_CASE} $'a\\'b # ' --skip {CHURN_CASE}\n"),
+            [&refused[..], &refused[1..]].concat(),
+        ),
+        (
+            format!("seen[0]=1; {COMMAND} {GATE_CASE} # {CHURN_CASE}\n"),
+            refused,
+        ),
+        (
+            format!("seen[0]=1; {COMMAND} {CHURN_CASE} # a note\n"),
+            vec![],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(line, _)| (line.clone(), sole_line(line)))
+        .collect();
+    assert_eq!(found, rows);
 }
 
 /// Two ends of a segment whose last character continues a Rust identifier and is no letter, no
@@ -11486,7 +11585,7 @@ fn the_shell_reader_ends_a_line_at_the_first_hash_that_starts_a_word_outside_quo
     ];
     let found: Vec<&str> = rows
         .iter()
-        .map(|(line, _)| super::shell_code(line))
+        .map(|(line, _)| super::shell_code(line).0)
         .collect();
     let expected: Vec<&str> = rows.iter().map(|(_, code)| *code).collect();
     assert_eq!(found, expected);
@@ -12514,7 +12613,8 @@ fn a_keeper_of_failover_that_host_mounts_is_a_problem() {
     let found = || rules.map(|judge| rule(&scratch, judge));
     assert_eq!(found(), [[""; 0]; 3]);
     let keeper = "failover/report/sha256_tests.rs";
-    assert!(source.join(keeper).is_file());
+    let body = format!("{KEEPER}{CASE}");
+    fs::write(source.join(keeper), body).expect("the keeper is written");
     append_to(
         &source.join("host/mod.rs"),
         &format!("\n#[cfg(test)]\n#[path = \"../{keeper}\"]\nmod again_tests;\n"),

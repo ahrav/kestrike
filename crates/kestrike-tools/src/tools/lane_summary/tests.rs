@@ -101,10 +101,16 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
 /// Each recorded row holds what the lane script's summary program printed under Python 3.9.25
 /// for a lane, its evidence directory and its module, with stand-ins for `git`, for the
 /// launcher's `select-tests inventory` and for `cargo`, and the tool's `report` word prints the
-/// same bytes and ends alike.
+/// same bytes and ends alike. One sentence differs, in the two rows of an architecture lane: the
+/// program called each witness line a kernel's count, and the tool names a case's verdict beside it.
 #[test]
 fn each_recorded_lane_summary_prints_the_program_s_lines() {
-    replay(include_str!("report_recorded.json"), ended);
+    const PROGRAM: &str =
+        "each kernel's count and detected predicate in its witness line; release-build code";
+    const TOOL: &str = "a row's witness line names either its kernel's count and detected predicate, or the verdict its case read; release-build code";
+    let recorded = include_str!("report_recorded.json");
+    assert_eq!(recorded.matches(PROGRAM).count(), 2);
+    replay(&recorded.replace(PROGRAM, TOOL), ended);
 }
 
 /// A case's first output line stands behind its name on the start line, where a witness anchored at
@@ -136,6 +142,27 @@ fn a_witness_behind_a_case_s_name_prints_alone() {
         ],
         "{printed}"
     );
+}
+
+/// A silent case's outcome line is libtest's own. A witness that is libtest's verdict word finds no
+/// output there, and it finds the same word on a line of its own.
+#[test]
+fn an_outcome_line_holds_no_witness_behind_the_case_s_name() {
+    let name = "isa-aarch64: the architecture lane's lines";
+    let printed = |run: &str| {
+        with_row(include_str!("report_recorded.json"), name, |row| {
+            let inventory = row.dir.join("inventory.json");
+            let text = fs::read_to_string(&inventory).expect("the inventory reads");
+            let witness = r"^isa: crc32 ran (?:[1-9]\\d*) times$";
+            assert_eq!(text.matches(witness).count(), 1);
+            fs::write(&inventory, text.replace(witness, "^ok$")).expect("the inventory is written");
+            fs::write(row.dir.join("evidence/run.txt"), run).expect("the run is written");
+            let printed = ended(row).expect("the summary prints");
+            printed.lines().filter(|line| *line == "- ok").count()
+        })
+    };
+    assert_eq!(printed("test a::b ... ok\n"), 0);
+    assert_eq!(printed("test a::b ... a line\nok\n"), 1);
 }
 
 #[test]
