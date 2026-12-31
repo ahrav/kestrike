@@ -32,16 +32,21 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::linux::{
-    End, Markers, end_of, ended_by, parent_by, pieces, read_of, run_tool, section, send,
+    End, Markers, carried, end_of, ended, ended_by, parent_by, pieces, read_of, run_tool, section,
+    send,
 };
 use super::runner::{
     appended, appended_within, caller_refusal_by, ends_line, entered, home_refusal, leaf_refusal,
 };
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
-use crate::process_support::{Pinned, answering, call_answered, raw, room_reported, value};
+use crate::process_support::{
+    Pinned, answering, argument_answered, call_answered, no_room_reports, polls_refused, raw,
+    room_reported, value,
+};
 use crate::restart::not_run;
 use crate::selector;
+use crate::tla_check::second_open;
 use crate::verify_receipts::{on_procfs, open_at};
 
 /// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
@@ -695,10 +700,50 @@ fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
 /// that makes no second open in either state sleeps in its write.
 #[test]
 fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() {
-    if !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll") {
+    if no_room_reports()
+        || !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll")
+    {
         return;
     }
     let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    let held = filled(&writer);
+    let (polls, ahead) = polls_counted();
+    let ended = one_line(&writer, ahead).0;
+    assert_eq!((ended, polls.load(Ordering::Relaxed)), (Ok(1), 0));
+    let mut left = vec![0; held + 1];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
+}
+
+/// The same run drops its line where it has no second open of a full pipe and its `poll` is refused: with
+/// no word on the pipe's room, a write on the descriptor it was given would sleep there. The kernel refuses
+/// each second open and each `poll` of the run's thread.
+#[test]
+fn a_run_with_no_second_open_drops_its_one_line_where_the_poll_is_refused() {
+    if !alone("a_run_with_no_second_open_drops_its_one_line_where_the_poll_is_refused") {
+        return;
+    }
+    let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    let held = filled(&writer);
+    let (ended, _) = one_line(&writer, || {
+        let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        argument_answered(libc::SYS_openat, 2, flags.cast_unsigned(), libc::EMFILE)
+            .expect("premise: the kernel refuses each second open");
+        let second = second_open(io::stderr().as_fd());
+        assert!(
+            second.is_none(),
+            "premise: standard error has no second open"
+        );
+        polls_refused().expect("premise: the kernel refuses each poll");
+    });
+    assert_eq!(ended, Ok(1));
+    let mut left = vec![0; held + 1];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
+}
+
+/// Fills the pipe of `writer` through an open of its own and returns the count of its bytes.
+fn filled(writer: &io::PipeWriter) -> usize {
     let mut filler = File::options()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -708,7 +753,28 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
     while let Ok(count) = filler.write(&[b'.'; libc::PIPE_BUF]) {
         held += count;
     }
-    drop(filler);
+    held
+}
+
+/// A count of the `poll` calls of a thread that has run the returned step, each of which reports room.
+fn polls_counted() -> (Arc<AtomicUsize>, impl FnOnce() + Send) {
+    let polled = Arc::new(AtomicUsize::new(0));
+    let polls = Arc::clone(&polled);
+    let step = move || {
+        room_reported(move |_| {
+            polls.fetch_add(1, Ordering::Relaxed);
+        });
+    };
+    (polled, step)
+}
+
+/// Runs the tool with a `TMPDIR` that resolves to nothing, a stop signal recorded and the pipe of `writer` as
+/// the process's two streams, on a thread of its own behind `ahead`. It returns the status, or an error for a
+/// run that has not ended in 20 seconds, and the one line that such a run has to write.
+fn one_line(
+    writer: &io::PipeWriter,
+    ahead: impl FnOnce() + Send + 'static,
+) -> (Result<u8, RecvTimeoutError>, String) {
     turned(writer.as_fd(), 2);
     let own = io::stdout()
         .as_fd()
@@ -717,26 +783,46 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
     turned(writer.as_fd(), 1);
     crate::process::INTERRUPT.record(libc::SIGTERM);
     let absent = Scratch::new("suite-no-reader").0.join("absent");
+    let line = format!(
+        "suite-with-selection: the work directory's parent {} cannot be resolved: No such file or \
+         directory (os error 2)\n",
+        absent.display()
+    );
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || {
-        let polled = Arc::new(AtomicUsize::new(0));
-        let polls = Arc::clone(&polled);
-        let _polls = room_reported(move |_| {
-            polls.fetch_add(1, Ordering::Relaxed);
-        });
-        let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
-        let _ = done.send((status, polled.load(Ordering::Relaxed)));
+        ahead();
+        let _ = done.send(run_tool(Path::new("."), &[], Some(absent.as_os_str())));
     });
     let ended = ended.recv_timeout(Duration::from_secs(20));
     turned(own.as_fd(), 1);
-    assert_eq!(
-        ended,
-        Ok((1, 0)),
-        "the run ends with no byte read and no poll"
-    );
-    let mut left = vec![0; held + 1];
-    let read = reader.read(&mut left).expect("the pipe is read");
-    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
+    (ended, line)
+}
+
+/// The copy of the markers into the judge's text ends at a recorded stop, ahead of its next piece, and so it
+/// does for a file with no byte: the tool starts its first listing behind that copy. A copy that asks for no
+/// stop hands the markers over, whatever their size, and the listing starts.
+#[test]
+fn a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listing() {
+    if !alone("a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listing") {
+        return;
+    }
+    let scratch = Scratch::new("suite-carried");
+    let [spool, judged] = ["markers.txt", "run.txt"].map(|name| scratch.0.join(name));
+    let copied = |held: &str| {
+        fs::write(&spool, held).expect("the markers' file is written");
+        let mut spool = File::open(&spool).expect("the markers' file opens");
+        let mut judged = File::create(&judged).expect("the judge's text is made");
+        carried(&mut spool, &mut judged)
+    };
+    let stands = || fs::read_to_string(&judged).expect("the judge's text is read");
+    copied("\nKilled\n").expect("no stop is recorded");
+    assert_eq!(stands(), "\nKilled\n");
+    crate::process::INTERRUPT.record(libc::SIGTERM);
+    for held in ["\nKilled\n", ""] {
+        let ended = copied(held);
+        assert!(matches!(ended, Err(End::Stop(libc::SIGTERM))), "{ended:?}");
+        assert_eq!(stands(), "");
+    }
 }
 
 /// The entry takes its file's last line as ended at each line break of the judge's reader, whole:
@@ -1500,6 +1586,35 @@ fn sleeps_beside() -> Command {
     beside.arg("60").stdout(Stdio::null()).stderr(Stdio::null());
     acts_on_sigterm(&mut beside);
     beside
+}
+
+/// A host whose kernel refuses the look for a traced command's threads has it said once, and each command
+/// is waited for as before. The kernel refuses each `waitid` of the case's thread: behind two runs of a command
+/// that the tool looks at more than once, standard error holds one line, and each run returns its command's status.
+#[test]
+fn a_refused_look_for_a_traced_command_s_threads_is_said_once() {
+    if !alone("a_refused_look_for_a_traced_command_s_threads_is_said_once") {
+        return;
+    }
+    sole_waiter();
+    let scratch = Scratch::new("suite-refused-look");
+    let said = scratch.0.join("said.txt");
+    let sink = File::create(&said).expect("the case's file is made");
+    turned(sink.as_fd(), 2);
+    let run = aside(|| {
+        call_answered(libc::SYS_waitid, libc::EPERM);
+        [3, 0].map(|status| {
+            let mut call = Command::new("sh");
+            call.args(["-c", &format!("sleep 0.1; exit {status}")]);
+            ended(&mut [(vec![call], None)], |_| Ok(())).ok()
+        })
+    });
+    let statuses = returned(&run, "the tool's wait");
+    assert_eq!(statuses, [Some(vec![3]), Some(vec![0])]);
+    let line = "suite-with-selection: cannot look for the threads of a traced command: \
+                Operation not permitted (os error 1)\n";
+    let said = fs::read_to_string(&said).expect("the case's file is read");
+    assert_eq!(said, line);
 }
 
 /// A command that stopped under a trace stays the tool's where the kernel refuses to kill it, and the

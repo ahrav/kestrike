@@ -301,8 +301,12 @@
 //! the SIGTERM of each other command, and
 //! waits all the same until the command has ended by another hand. It sets no bound on that wait, and none
 //! on its wait for a command whose first thread runs on while another thread stops under a trace: it drops
-//! the report of that stop, and the thread stands. A job
+//! the report of that stop, and the thread stands. Nor has its wait a bound for a command that another
+//! hand has stopped, by SIGSTOP or by a job control stop: such a command leaves the signal that the tool
+//! forwards pending, so the caller has to resume it or to kill it. A job
 //! that runs the tool keeps a time limit of its own.
+//! Where the kernel refuses the look for a traced command's threads, as a system call filter does, the tool
+//! says so once in one line and goes on with its looks at its own commands.
 //! Where the kernel refuses a stop signal, the fault's SIGTERM or that SIGKILL, the tool
 //! writes one line on standard error that names the signal, the command and the error, behind every send
 //! of that pass, does not
@@ -351,8 +355,9 @@
 //! and a stop signal that arrives during such a write is read at the tool's next look at the stop
 //! record. A stop gives up
 //! what is left to write: it reaches the commands that run as above, and where it arrives behind the last
-//! command it ends the tool the same way. The tool reads the stop record at three places alone: a
-//! pass over the commands that run, a write, and the wait behind a fault. A caller that has stopped
+//! command it ends the tool the same way. The tool reads the stop record at four places alone: a
+//! pass over the commands that run, a write, the end of the markers' copy into the judge's text, and
+//! the wait behind a fault. A caller that has stopped
 //! reading does hold the run back: the one loop that looks at the calls also writes, so while a write
 //! waits for the caller the tool reads no call's end and starts no chain's next call. A stop that
 //! arrives behind the tool's last write, while it
@@ -360,7 +365,9 @@
 //! the tool ends with the status that line names. A stream that reports an error or a hang-up and a
 //! stream opened for reading alone do not wait: the write that follows fails, with the
 //! end stated below. A `poll` that fails does not wait either, and says nothing of the write behind it:
-//! that write takes the piece, fails, or finds a second open full and is tried again behind a pause.
+//! that write takes the piece, fails, or finds a second open full and is tried again behind a pause. The
+//! one-line messages stated next are the exception: without a second open such a message is dropped where
+//! its `poll` fails.
 //!
 //! The one line of a refusal, of a stop, of a fault and of a failed removal is written to standard error
 //! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once and through the same
@@ -378,7 +385,7 @@
 //! reader takes of an input, which the tool does not read as a line with no marker, a line there
 //! being what stands between two line breaks that the reader knows, U+0085, U+2028 and U+2029
 //! in their whole UTF-8 forms among them, and
-//! held to the bound also as it reads once decoded, and a `uname`
+//! held to the bound also as it reads once decoded, and a `uname` that ends with another status than 0 or
 //! whose output is no UTF-8
 //! text or holds more than 256 bytes, behind which the tool starts no judge. The tool first sends
 //! SIGTERM to each command that
@@ -422,7 +429,7 @@ mod linux {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::slice::IterMut;
-    use std::sync::OnceLock;
+    use std::sync::{Once, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -457,7 +464,8 @@ mod linux {
         /// A stop signal arrived, and each command that ran then has ended or no command ran.
         Stop(i32),
         /// A write to a caller's stream failed; a command did not start, or the look at a running command
-        /// failed; `uname` printed no UTF-8 text or more than the tool takes of it; the system did not
+        /// failed; `uname` ended with another status than 0, or printed no UTF-8 text or more than the tool
+        /// takes of it; the system did not
         /// name the tools binary; the path of
         /// the tools binary, of the top level or of the work directory is no UTF-8 text; a work file's
         /// name held an entry; a line of a standard-error file held more bytes than the selector's
@@ -692,8 +700,13 @@ mod linux {
     /// taken the call's by then. An end and a stop are both dropped: a thread that stops while its
     /// command's first thread does not is let stand, and its command is waited for with no bound.
     ///
+    /// Where the kernel refuses this look, as a system call filter does, `drained` keeps one line on it for
+    /// the tool's life among those of the first chain, and the looks at the calls go on: they read a call's
+    /// end by its id, but for a call whose thread is not read.
+    ///
     /// The calling thread has started the calls of `running` and no other child that a wait still needs.
-    fn drained(running: &[Running<'_>]) {
+    fn drained(running: &mut [Running<'_>]) {
+        static SAID: Once = Once::new();
         loop {
             // SAFETY: the zeroed bytes are a valid `siginfo_t`.
             let mut report: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -707,6 +720,15 @@ mod linux {
             let id = if asked == 0 {
                 unsafe { report.si_pid() }
             } else {
+                let error = io::Error::last_os_error();
+                if !matches!(error.raw_os_error(), Some(libc::EINTR | libc::ECHILD))
+                    && let Some(chain) = running.first_mut()
+                {
+                    let line = format!(
+                        "{NAME}: cannot look for the threads of a traced command: {error}\n"
+                    );
+                    SAID.call_once(|| chain.refused.push(line));
+                }
                 0
             };
             let is_call = |chain: &Running<'_>| {
@@ -808,7 +830,7 @@ mod linux {
                 let stopped = INTERRUPT
                     .recorded()
                     .filter(|&signal| signal != libc::SIGTERM);
-                drained(&running);
+                drained(&mut running);
                 for chain in &mut running {
                     if let Err(error) = chain.look(stopped)
                         && chain.child.is_none()
@@ -891,6 +913,13 @@ mod linux {
             .as_ref()
     }
 
+    /// The stop signal that the tool has recorded, as the end it asks for.
+    fn unstopped() -> Result<(), End> {
+        INTERRUPT
+            .check()
+            .map_err(|Interrupted(signal)| End::Stop(signal))
+    }
+
     /// Writes `data` to the descriptor `sink`, one of the caller's two streams, through [`put_all`] and the
     /// stream's [`outlet`], and returns [`End::Stop`] where a stop signal has arrived before the stream took
     /// all of it. It looks for a stop ahead of each `PIPE_BUF` bytes and while they wait for room, and not
@@ -903,15 +932,12 @@ mod linux {
         } else {
             err.as_fd()
         };
-        let stop = |Interrupted(signal)| End::Stop(signal);
         for piece in data.chunks(libc::PIPE_BUF) {
-            INTERRUPT.check().map_err(stop)?;
-            put_all(own, outlet(own), piece, || INTERRUPT.check()).map_err(|unwritten| {
-                match unwritten {
-                    Unwritten::Stopped(signal) => stop(signal),
-                    Unwritten::Failed(error) => {
-                        End::Fault(format!("cannot write to descriptor {sink}: {error}"))
-                    }
+            unstopped()?;
+            put_all(own, outlet(own), piece, unstopped).map_err(|unwritten| match unwritten {
+                Unwritten::Stopped(stop) => stop,
+                Unwritten::Failed(error) => {
+                    End::Fault(format!("cannot write to descriptor {sink}: {error}"))
                 }
             })?;
         }
@@ -1397,7 +1423,8 @@ mod linux {
     /// What `uname -m` prints, without the space around it. The tool starts `uname` with the null
     /// device as its standard input and a file of the directory `work` as its standard output, and waits
     /// for it as [`ended`] waits for a call: a stop signal is sent to it once, and the tool then ends
-    /// with the stop. Output of more than [`ARCH_BYTES`] bytes and output that is no UTF-8 are faults:
+    /// with the stop. An end of `uname` with another status than 0, output of more than [`ARCH_BYTES`]
+    /// bytes and output that is no UTF-8 are faults:
     /// the judge is asked for the architecture `uname` printed and for no other. The tool looks at
     /// the file's length every [`TICK`] while `uname` runs, and a length above the bound is the
     /// fault then: `uname` gets SIGTERM and is waited for, as a call is behind any fault, so a
@@ -1413,12 +1440,15 @@ mod linux {
         let long = || End::Fault(format!("uname printed more than {ARCH_BYTES} bytes"));
         let mut call = Command::new("uname");
         call.arg("-m").stdin(Stdio::null()).stdout(sink);
-        ended(&mut [(vec![call], None)], |_| {
+        let status = ended(&mut [(vec![call], None)], |_| {
             if printed.metadata().map_err(unread)?.len() > ARCH_BYTES {
                 return Err(long());
             }
             Ok(())
-        })?;
+        })?[0];
+        if status != 0 {
+            return Err(End::Fault(format!("uname ended {status}")));
+        }
         let mut bytes = Vec::new();
         (&printed)
             .take(ARCH_BYTES + 1)
@@ -1483,10 +1513,18 @@ mod linux {
         spool
             .rewind()
             .map_err(|error| End::Fault(format!("cannot read {}: {error}", path.display())))?;
-        pieces(&mut spool, |piece| {
+        carried(&mut spool, judged)?;
+        Ok(status)
+    }
+
+    /// Appends what `spool` holds to `judged`. The spool has no bound of its own, so this looks for a stop
+    /// ahead of each piece, and once behind the last, ahead of the listing that the tool starts next.
+    pub(super) fn carried(spool: &mut File, judged: &mut File) -> Result<(), End> {
+        pieces(spool, |piece| {
+            unstopped()?;
             judged.write_all(piece).map_err(unjudged)
         })?;
-        Ok(status)
+        unstopped()
     }
 
     /// Runs the suite, the listings and the judge with their files under `work`, and returns the tool's status.
@@ -1619,9 +1657,11 @@ mod linux {
     }
 
     /// Writes `line` to standard error through [`put_all`] and the [`outlet`] that [`put`] writes through,
-    /// and drops what is left of it where the stream has no room or a write fails: no write to a pipe waits
-    /// for a reader. Where there is no outlet, a write on the caller's own descriptor can wait until the
-    /// stream's reader takes data.
+    /// and drops what is left of it where the stream has no room, where a write fails, takes a part alone or
+    /// is interrupted: no write to a pipe waits
+    /// for a reader. Where there is no outlet, `say` asks once whether the stream has room and drops the line
+    /// where it has none or the question fails; behind a report of room that another writer took, a write on
+    /// the caller's own descriptor can wait until the stream's reader takes data.
     /// `say` looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
     /// failed removal, the tool has its end, and no step behind the line reads the stop record; where it
     /// writes the line of a signal that the kernel refused, calls still run, and [`refusal`] states
@@ -1629,7 +1669,19 @@ mod linux {
     fn say(line: &str) {
         let err = io::stderr();
         let own = err.as_fd();
-        let _ = put_all(own, outlet(own), line.as_bytes(), || Err(()));
+        let second = outlet(own);
+        if second.is_none() {
+            let mut polled = libc::pollfd {
+                fd: own.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+            if unsafe { libc::poll(&raw mut polled, 1, 0) } != 1 {
+                return;
+            }
+        }
+        let _ = put_all(own, second, line.as_bytes(), || Err(()));
     }
 
     /// The directory the work directory is made in, as an absolute path with its links resolved:

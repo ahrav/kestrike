@@ -406,6 +406,9 @@ fn a_progress_line_whose_pipe_fills_behind_the_poll_ends_on_a_recorded_signal() 
 #[test]
 fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() {
     use std::io::Read;
+    if crate::process_support::no_room_reports() {
+        return;
+    }
     let scratch = crate::paths::tests::Scratch::new("progress-refilled");
     let (mut pipe, path) = Pipe::at(&scratch, libc::O_WRONLY);
     let mut expected = vec![b'x'; Pipe::filled(&path)];

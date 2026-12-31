@@ -1227,14 +1227,21 @@ fn refused_at(output: &File, write: File) -> usize {
 }
 
 /// The bytes at which the empty pipe between `output` and `write` refuses more data where it is filled
-/// as the tool fills it, in pieces of `PIPE_BUF` bytes, each once the pipe reports room. The pipe is
+/// as the tool fills it, in pieces of `PIPE_BUF` bytes, until one is refused. A pipe's last page can take a
+/// piece although no slot is free, where a page is longer than a piece. The pipe is
 /// empty again at the return.
-fn holds(mut output: &File, mut write: &File) -> usize {
-    while takes(write) {
-        write
-            .write_all(&[0; libc::PIPE_BUF])
-            .expect("the pipe takes a piece");
-    }
+fn holds(mut output: &File, write: &File) -> usize {
+    let mut filler = File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", write.as_raw_fd()))
+        .expect("the pipe opens a second time");
+    let refused = loop {
+        if let Err(error) = filler.write_all(&[0; libc::PIPE_BUF]) {
+            break error.kind();
+        }
+    };
+    assert_eq!(refused, io::ErrorKind::WouldBlock);
     let held = unread(output);
     output
         .read_exact(&mut vec![0; held])
@@ -3649,6 +3656,19 @@ fn uname_output_of_more_than_256_bytes_ends_the_tool_1_and_starts_no_judge() {
         ended.err
     );
     assert_eq!(ended.out, planned.printed());
+}
+
+/// A `uname` that fails is a fault, also where it printed an architecture first: the tool ends 1 behind the
+/// line that names its status, and no judge is asked for what a failed command printed.
+#[test]
+fn a_uname_that_ends_above_0_ends_the_tool_1_with_no_report() {
+    let case = Case::new();
+    case.stand_in("uname", &format!("#!/bin/sh\necho {ARCH}\nexit 3\n"));
+    let planned = passing();
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.err, "suite-with-selection: uname ended 3\n");
+    assert_eq!((ended.code, ended.out), (1, planned.printed()));
+    assert_eq!(sorted_steps(&ended.records), whole());
 }
 
 /// The stand-in `uname` of the case below: it prints 300 digits and a line end, and then runs on

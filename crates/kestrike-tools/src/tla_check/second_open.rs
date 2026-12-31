@@ -23,7 +23,8 @@ pub(crate) const REFUSED_PAUSE: Duration = Duration::from_millis(20);
 
 /// Why [`put_all`] left the rest of a text unwritten.
 pub(crate) enum Unwritten<E> {
-    /// The caller's check ended the wait for room.
+    /// The caller's check ended the wait for room, or the text behind a write that took a part of its piece or
+    /// that a signal ended.
     Stopped(E),
     /// A write failed.
     Failed(io::Error),
@@ -40,8 +41,11 @@ pub(crate) enum Unwritten<E> {
 /// behind the wait; where another writer takes the room between the two, the write waits until the pipe's
 /// reader takes data, with no check.
 ///
-/// `check` runs while `put_all` waits for room and at no other time, so a stream with room takes the whole
-/// text whatever `check` answers. A write that is refused behind a `poll` is made again behind a pause of
+/// `check` runs while `put_all` waits for room, behind a write that took a part of its piece and behind one
+/// that a signal ended, and at no other time, so a stream with room takes the whole
+/// text whatever `check` answers. A write that takes a part, as one does at a file's size limit, can be
+/// followed by one that fails: a stop that stands by then is the end, and not that failure. A write that is
+/// refused behind a `poll` is made again behind a pause of
 /// [`REFUSED_PAUSE`]. `check` runs behind each refusal and its pause, so a stop that arrives in the pause
 /// ends the wait ahead of the next try.
 ///
@@ -62,13 +66,19 @@ pub(crate) fn put_all<E>(
         if waits {
             writable(through, &mut check).map_err(Unwritten::Stopped)?;
         }
-        match Unbuffered(through).write(piece(left)) {
+        let piece = piece(left);
+        match Unbuffered(through).write(piece) {
             Ok(0) => return Err(Unwritten::Failed(io::ErrorKind::WriteZero.into())),
             Ok(count) => {
                 left = &left[count..];
                 waits = second.is_none();
+                if count < piece.len() {
+                    check().map_err(Unwritten::Stopped)?;
+                }
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                check().map_err(Unwritten::Stopped)?;
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 if waits {
                     std::thread::sleep(REFUSED_PAUSE);

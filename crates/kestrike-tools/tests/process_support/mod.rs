@@ -1686,6 +1686,30 @@ pub(crate) fn answering(
     answering_notice(call, 0, move |index, _| answer(index))
 }
 
+/// The flags of the filter that [`room_reported`] installs.
+const ROOM_FLAGS: libc::c_ulong =
+    libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+
+/// Whether the kernel takes a filter with [`ROOM_FLAGS`], as Linux does since 5.19. The question names no
+/// filter, so none is installed: a kernel that knows the flags fails to read it, and another refuses them
+/// ahead of that.
+fn takes_room_flags() -> bool {
+    let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
+    let flags = libc::c_long::try_from(ROOM_FLAGS).expect("the flags");
+    // SAFETY: `seccomp` with a null program reads nothing and installs nothing.
+    let answer = unsafe { raw(libc::SYS_seccomp, [mode, flags, 0, 0, 0, 0]) };
+    answer < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+}
+
+/// Whether [`room_reported`] has no kernel to ask: the case that calls it ends as not run then.
+pub(crate) fn no_room_reports() -> bool {
+    let known = takes_room_flags();
+    if !known {
+        crate::restart::not_run("the kernel has no SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV");
+    }
+    !known
+}
+
 /// Has each `poll` of the calling thread report room at once, whatever its descriptors hold: `POLLOUT`
 /// stands in the `revents` of each entry that asks for it, and the call returns the count of those.
 /// `ahead` runs ahead of each report and gets the call's index. The returned receiver gets one unit for
@@ -1696,7 +1720,8 @@ pub(crate) fn answering(
 ///
 /// # Panics
 ///
-/// The kernel refuses the filter, as one before Linux 5.19 does, which knows no such wait.
+/// The kernel refuses the filter, as one before Linux 5.19 does, which knows no such wait. A case asks
+/// [`no_room_reports`] first.
 pub(crate) fn room_reported(
     mut ahead: impl FnMut(usize) + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
@@ -1861,6 +1886,19 @@ fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
     }
 }
 
+/// A kernel that refuses the flags of [`room_reported`]'s filter is told ahead of the filter. The case has the
+/// kernel refuse them on a thread of its own, as one that does not know them.
+#[test]
+fn a_kernel_without_the_wait_of_a_reported_poll_is_told_ahead_of_its_filter() {
+    let told = std::thread::spawn(|| {
+        let flags = u32::try_from(ROOM_FLAGS).expect("the flags");
+        argument_answered(libc::SYS_seccomp, 1, flags, libc::EINVAL)
+            .expect("premise: the kernel takes the filter");
+        takes_room_flags()
+    });
+    assert!(!told.join().expect("the asking thread ends"));
+}
+
 /// A `poll` that is reported to have room returns the count of the entries that ask for room and names
 /// `POLLOUT` in each of them and in no other. The entries name the read end of an empty pipe, for which
 /// the kernel reports neither room nor data. A signal reaches the polling thread behind the listener's
@@ -1869,6 +1907,9 @@ fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
 #[test]
 fn a_poll_that_is_reported_to_have_room_names_it_in_each_entry_that_asks() {
     extern "C" fn nothing(_: libc::c_int) {}
+    if no_room_reports() {
+        return;
+    }
     let handler = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: the handler touches nothing. A process ignores SIGWINCH by default, so the handler changes
     // nothing for another case that gets the signal.
