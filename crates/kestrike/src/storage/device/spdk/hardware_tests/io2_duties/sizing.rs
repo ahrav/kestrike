@@ -387,12 +387,14 @@ impl Plan {
     }
 
     /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
-    /// `planner`, whose storage poll is the plan's, and its `arena`, whose pools are the plan's in count and length, whose
-    /// response buffers are all free at this reading, as the owner's start asks, and which has a receive buffer free, as
-    /// the fencer asks. The volume's attach, that start and the fencer refuse a rig short of these as well, but behind the
-    /// store's first records and the driver, and they take a larger pool and any poll with no zero field. The rig runs at
+    /// `planner`, whose storage poll is the plan's, and its `arena`. That arena lies on the plan's memory nodes and on huge
+    /// pages of the plan's size, its pools are the plan's in count and length, its response buffers are all free at this
+    /// reading, as the owner's start asks, and it has a receive buffer free, as the fencer asks. The volume's attach, that
+    /// start and the fencer refuse a rig short of these as well, but behind the store's first records and the driver, and
+    /// they take a larger pool, any poll with no zero field and an arena on any node and of any page size. The rig runs at
     /// the depth and the buffer lengths that the shape's record states and at the poll and the pools that the plan states,
-    /// so a run's record names what it ran at.
+    /// so a run's record names what it ran at. A record names neither the nodes nor the page size, so this check alone holds
+    /// the arena to the plan's.
     ///
     /// # Errors
     ///
@@ -432,8 +434,17 @@ impl Plan {
                 planner.tick, self.host.poll
             ));
         }
-        let pools = arena.config();
-        for asked in PoolKind::ALL.map(|kind| self.host.arena.pool(kind)) {
+        let (planned, pools) = (&self.host.arena, arena.config());
+        let [asked, held] = [planned, pools].map(|config| {
+            let nodes: Vec<usize> = config.nodes().nodes().collect();
+            (nodes, config.hugepage())
+        });
+        if held != asked {
+            return Err(format!(
+                "arena: the plan asks nodes and pages of {asked:?}, and the rig holds {held:?}"
+            ));
+        }
+        for asked in PoolKind::ALL.map(|kind| planned.pool(kind)) {
             let held = pools.pool(asked.kind);
             if held != asked {
                 return Err(format!(

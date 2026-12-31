@@ -17,8 +17,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{
-    BufferConfig, CpuSet, Decision, IO_UNIT, NodeMask, PoolKind, PoolSpec, ReservationLimits,
-    TickConfig, WorkBudget, test_volume_with,
+    BufferConfig, CpuSet, Decision, HugepageSize, IO_UNIT, NodeMask, PoolKind, PoolSpec,
+    ReservationLimits, TickConfig, WorkBudget, test_volume_with,
 };
 
 /// What the module's cases state of their volume and driver: the two rates that a volume of the kind is provisioned at,
@@ -57,11 +57,22 @@ impl Plan {
 
     /// This plan with each pool of its arena as `change` gives it.
     pub(super) fn repooled(&self, change: impl Fn(PoolSpec) -> PoolSpec) -> Self {
+        self.relaid(&[0], self.host.arena.hugepage(), change)
+    }
+
+    /// This plan with its arena on the memory nodes `nodes`, on huge pages of the size `hugepage`, and with each pool as
+    /// `change` gives it.
+    pub(super) fn relaid(
+        &self,
+        nodes: &[usize],
+        hugepage: HugepageSize,
+        change: impl Fn(PoolSpec) -> PoolSpec,
+    ) -> Self {
         let pools = PoolKind::ALL.map(|kind| self.host.arena.pool(kind));
         let pools = pools.into_iter().filter(|pool| pool.count > 0).map(change);
         let config = BufferConfig {
-            hugepage: self.host.arena.hugepage(),
-            nodes: NodeMask::from_nodes(&[0]).unwrap(),
+            hugepage,
+            nodes: NodeMask::from_nodes(nodes).unwrap(),
             pools: &pools.collect::<Vec<_>>(),
         };
         let mut plan = self.clone();
@@ -499,6 +510,40 @@ fn a_rig_with_one_buffer_more_than_the_plan_in_a_pool_is_refused() {
         let planner = Sim::shaped(&arena, plan.shape()).planner();
         let carried = plan.carried((shape.bytes, &planner), &arena, limits());
         let why = format!("arena: the plan asks {asked:?}, and the rig holds {held:?}");
+        assert_eq!(carried, Err(why));
+    }
+}
+
+/// A rig whose arena lies on other memory nodes than the plan's is refused with both sets of nodes, and so is one on huge
+/// pages of another size, where every pool of the arena is the plan's in count and length. The owner takes its buffers from
+/// the rig's arena, so on other nodes it would run at another distance from its memory than the plan's owner does, and no
+/// member of a record would show it. For the pages the case gives the plan the other size and keeps the rig's arena, since
+/// an arena on pages of 1 GiB takes a whole one.
+#[test]
+fn a_rig_whose_arena_lies_elsewhere_or_on_other_pages_than_the_plan_s_is_refused() {
+    let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let pages = plan.host.arena.hugepage();
+    let others = match pages {
+        HugepageSize::TwoMiB => HugepageSize::OneGiB,
+        HugepageSize::OneGiB => HugepageSize::TwoMiB,
+    };
+    let apart = plan.relaid(&[0, 1], pages, |pool| pool);
+    let resized = plan.relaid(&[0], others, |pool| pool);
+    let [own, apart] = [&plan, &apart].map(|plan| plan.arena(TestPlatform::heap(4096)).unwrap());
+    let planner = Sim::shaped(&own, plan.shape()).planner();
+    for (plan, arena, asked, held) in [
+        (&plan, &apart, (vec![0], pages), (vec![0, 1], pages)),
+        (&resized, &own, (vec![0], others), (vec![0], pages)),
+    ] {
+        for kind in PoolKind::ALL {
+            let pools = (arena.config().pool(kind), plan.host.arena.pool(kind));
+            assert_eq!(pools.0, pools.1, "premise: one set of pools");
+        }
+        let carried = plan.carried((shape.bytes, &planner), arena, limits());
+        let why = format!(
+            "arena: the plan asks nodes and pages of {asked:?}, and the rig holds {held:?}"
+        );
         assert_eq!(carried, Err(why));
     }
 }

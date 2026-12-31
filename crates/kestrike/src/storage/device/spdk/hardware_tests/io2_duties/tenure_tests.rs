@@ -526,7 +526,8 @@ fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
 ///   a third reservation command fills as well, and a table of 7 under the poll's burst, where a plan of 2 reads leaves a
 ///   write 2 slots of it;
 /// - the arena that the cell gives a shape with no record, whose pools are short of the plan's, the plan's arena with
-///   response buffers of half the length, and the plan's arena with one buffer held;
+///   response buffers of half the length, the plan's arena on one memory node more, and the plan's arena with one buffer
+///   held;
 /// - a driver of 3 reservation commands over the arena's 2 reservation buffers;
 /// - an attach budget of one byte;
 /// - an endpoint of no datagram a poll, whose batch the wire client's set-up takes and the product's client refuses;
@@ -665,6 +666,9 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let short = short.arena(TestPlatform::heap(4096)).unwrap();
     let lengths = format!("arena: the plan asks {asked:?}, and the rig holds {held:?}");
     refused(doubled(), &short, |_| {}, &lengths);
+    let apart = plan.relaid(&[0, 1], plan.host.arena.hugepage(), |pool| pool);
+    let apart = apart.arena(TestPlatform::heap(4096)).unwrap();
+    refused(doubled(), &apart, |_| {}, "arena: the plan asks nodes ");
     refused(three(), &arena, |_| {}, "arena: 3 commands ");
     let held = arena.pools().acquire(PoolKind::ReadResponse).unwrap();
     let count = asked.count;
