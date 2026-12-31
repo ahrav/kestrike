@@ -814,20 +814,24 @@ pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     })
 }
 
-/// The text of `module` in `joins`. A second header of it is refused, whatever white space stands between its parts and
-/// in a comment as well, since no reader here tells the live one of the two.
+/// The text of `module` in `joins`, whose header stands once in the whole text, comments included and whatever white space
+/// stands between its parts, and once as the line `module <name> {` outside the comments.
 pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
+    let refused = |what: String| Err(Refusal(format!("joins.qnt {what}")));
     let name = regex::escape(module);
     let headers = classes::compiled(&format!(r"\bmodule\s+{name}\s*\{{"));
     if headers.find_iter(joins).count() > 1 {
-        let refusal = format!("joins.qnt opens the module {module} more than once");
-        return Err(Refusal(refusal));
+        return refused(format!("opens the module {module} more than once"));
     }
     let pattern = classes::compiled(&format!(r"(?ms)^module {name} \{{\n.*?^\}}\n"));
-    pattern
-        .find(joins)
-        .map(|found| found.as_str().to_owned())
-        .ok_or_else(|| Refusal(format!("joins.qnt declares no module {module}")))
+    let Some(found) = pattern.find(joins) else {
+        return refused(format!("declares no module {module}"));
+    };
+    let opening = format!("module {module} {{");
+    if !forms::quint_code(joins).lines().any(|line| line == opening) {
+        return refused(format!("opens the module {module} in a comment alone"));
+    }
+    Ok(found.as_str().to_owned())
 }
 
 /// The text of `module`, the module of `row`, as the module `main` with its bound set and `extra` ahead of its closing
