@@ -359,6 +359,7 @@ impl Seated {
         std::iter::once(self.turn as usize).chain(self.peers.iter().copied())
     }
 
+    #[cfg(any(test, kestrike_lab))]
     fn named(&self) -> impl Iterator<Item = usize> + '_ {
         self.own().chain(self.recovery.iter().copied())
     }
