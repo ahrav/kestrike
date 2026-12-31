@@ -26,7 +26,8 @@ use crate::failover::retire::Target;
 use crate::failover::standbys::tests::listing;
 use crate::failover::standbys::{Census, Entry, Refusal, Zone};
 use crate::failover::takeover::tests::{
-    c_host, d_host, fence_page_zero, holder_of, instance_of, successor_record, taken, volume_now,
+    c_host, d_host, fence_page_zero, fence_page_zero_of, holder_of, instance_of, successor_record,
+    taken, volume_now,
 };
 use crate::host::fencer_tests::{commands, shared_table};
 use crate::host::recover::Role;
@@ -1253,11 +1254,15 @@ type LostWriteBack<'r> = (&'r str, usize, &'r [(Key, bool)], &'r [Revalidated]);
 /// then writes the shard's record back and the mark. A nomination that wrote the fence again with no new
 /// read of the target reaches its mark behind one witness.
 ///
-/// In the third row page 0 holds no fence, so the attach
-/// record's check of the owner's service fails with `Conflict` behind a write-back that the store took:
-/// the nomination ends with that refusal. One that retried every `Conflict`, or every one behind which
-/// the shard record's version had moved, writes the attach record without end, each time raising that
-/// version itself.
+/// The third row runs over the same records, in which page 0 is fenced in the record's generation. Ahead
+/// of the attach record's write-back, the nomination's first write of the shard's record, the fixture
+/// raises page 0's fence to the next generation's, as a later tenure's fencing leaves it. The store takes
+/// the attach entry and the write-back, and the check of the owner's service behind the write-back fails
+/// with `Conflict`: the nomination ends with that refusal, with its entry and its write-back standing and
+/// three requests on the shard's record, its first read, the attach record's read and the write-back.
+/// One that retried every `Conflict`, or every one behind which the shard record's version had moved,
+/// as its own write-back moved it here, makes a second attempt, which asks for the shard's record again
+/// and is refused at its first check.
 #[test]
 fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cause_ends_it() {
     let (volume, record) = (Key::Volume(volume_id()), Key::Shard(shard()));
@@ -1326,21 +1331,35 @@ fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cau
         assert_eq!(*wrote.borrow(), writes, "{row} write-back");
         assert_eq!(beheld.witnesses, witnesses, "{row} write-back");
     }
-    let volume = volume_record_of(volume_id(), owner_host(), owner_pair());
-    let unfenced = store(shard_record(ATTEMPTS), volume);
+    let store = served();
+    let beside = store.clone();
+    let raised = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&raised);
+    let raise = move || {
+        let next = shard_record(ATTEMPTS).generation.get() + 1;
+        fence_page_zero_of(&beside, shard(), next);
+        seen.set(true);
+    };
+    let wrote = Rc::default();
     let over = BackedWrites {
-        inner: unfenced.clone(),
-        ahead: usize::MAX,
+        inner: store.clone(),
+        ahead: 0,
         seen: 0,
         asked: 0,
-        then: None,
-        wrote: Rc::default(),
+        then: Some(Box::new(raise)),
+        wrote: Rc::clone(&wrote),
     };
+    let asked = |store: &Shared| store.0.borrow().requests(&record);
+    let before = asked(&store);
     let ended = short(&standby(&bounds_of(limits())), over);
     assert!(
         matches!(&ended, Err(Unnominated::Attach(ReconcileError::Conflict))),
         "{ended:?}"
     );
+    assert!(raised.get(), "the fence of page 0 was raised");
+    assert_eq!(*wrote.borrow(), [(volume, true), (record, true)]);
+    assert!(volume_now(&store).attach_key(d_host()).is_some());
+    assert_eq!(asked(&store) - before, 3, "one attempt");
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report
