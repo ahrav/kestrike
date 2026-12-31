@@ -24,7 +24,7 @@ pub(crate) use count::{Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, t
 pub(crate) use delay::{Delayed, instant_us};
 pub(crate) use form::{Form, SETTLE, Settled, digest, unreached, unstated};
 pub(crate) use rig::{Kept, Start, boot_micros, kept};
-pub(crate) use waits::{SETTLE_RESERVE, Waiting, quieting, settling, wall_us};
+pub(crate) use waits::{SETTLE_RESERVE, Waiting, disagreeing, quieting, settling, stated, wall_us};
 
 #[test]
 #[ignore = "needs a cell: root, a bound EBS volume whose owner a gated start launched with the instant late, a state directory of this cell alone that holds, in the form settled, the cell's delay record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SETTLE"]

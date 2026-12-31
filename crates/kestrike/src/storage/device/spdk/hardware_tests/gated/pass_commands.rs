@@ -404,7 +404,7 @@ fn settled<C: Call>(
     held.stands().map_err(met)?;
     let limit_us = window(clock, at.1.limit_s).map_err(met)?;
     let release = ordering(at.0, at.1, last, Some(Order::Release)).map_err(met)?;
-    answered((at, release), session, (&mut *clock, limit_us), &mut *pause).map_err(met)?;
+    answered(at, (release, session), (&mut *clock, limit_us), &mut *pause).map_err(met)?;
     let stage = |record: &Record| record.pass.and_then(|pass| pass.stage);
     let ended = |record: &Record| stage(record) == Some(Stage::Idle);
     let (record, over) = asked_until(at, session, limit_us, (clock, pause), &ended).map_err(met)?;
