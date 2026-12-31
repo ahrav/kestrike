@@ -15,8 +15,8 @@ use super::volume_fixture::{
 };
 use super::writable_tests::{bytes, locator_of, reserve};
 use super::{
-    ClientWrites, EXTENT_PAYLOAD, FULL_FROM_US, FULL_STEP_US, FillPublishError, LookupError,
-    ReadStatus, Storage, StorageConfig, WritableFill,
+    ClientWrites, EXTENT_PAYLOAD, FULL_FROM_US, FULL_MOST_US, FULL_STEP_US, FillPublishError,
+    LookupError, ReadStatus, Storage, StorageConfig, WritableFill,
 };
 use crate::index::IndexConfig;
 
@@ -878,7 +878,8 @@ fn a_copied_body_chosen_for_one_command_joins_no_run_ahead_of_it() {
     }
 }
 
-/// The count is read as the body's second 32,768 bytes begin. Places that come free or go behind that change nothing.
+/// The count is read as the body's second 32,768 bytes begin. Places that come free or go behind that change nothing, and
+/// no more do the turns that begin so for a time.
 #[test]
 fn a_body_keeps_the_form_that_it_read_while_the_free_places_change_behind_it() {
     for (free, ends, form) in [(4, 40, &ONE[..]), (5, 0, &FOUR)] {
@@ -903,6 +904,7 @@ fn a_body_keeps_the_form_that_it_read_while_the_free_places_change_behind_it() {
         }
         let now = u32::from(free) + ends as u32 - u32::from(ends == 0);
         assert_eq!(dev.volume.write_room(), now, "{row}: premise");
+        turns(&mut dev, FULL_FROM_US, FULL_FROM_US + 2 * FULL_MOST_US);
         body.offer(&mut dev, LEN);
         assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
         for small in &open {
