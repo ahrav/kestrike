@@ -15,6 +15,7 @@ use super::{
 };
 use crate::failover::records::NamedCheckpoint;
 use crate::failover::report::ExitStatus;
+use crate::net::DrainStage;
 use crate::storage::WorkBudget;
 use crate::storage::warm_sim::object_key;
 
@@ -66,8 +67,8 @@ struct Met {
     pass: Option<PassEnd>,
     /// The counter of the pass that walked at the end of the turn whose exit asked for its drop.
     dropped: Option<u32>,
-    /// The counter of the pass that walked at the end of the turn that stopped fills, `None` inside for no walk.
-    at_stop: Option<Option<u32>>,
+    /// The stage that the drain entered first, and the counter of the pass that walked at the end of that turn.
+    at_stop: Option<(DrainStage, Option<u32>)>,
     /// The last two passes of the tenure that ended.
     ends: Vec<PassEnd>,
 }
@@ -110,8 +111,8 @@ fn transfer_over_a_walk(
             if capture.dropped {
                 met.dropped = met.dropped.or(walks);
             }
-            if turn.owner.draining().is_some() {
-                met.at_stop.get_or_insert(walks);
+            if let Some(stage) = turn.owner.draining() {
+                met.at_stop.get_or_insert((stage, walks));
             }
             return;
         }
@@ -179,7 +180,8 @@ fn a_transfer_that_waits_for_a_walking_pass_hands_its_standby_exactly_the_member
     ];
     let (left, met) = transfer_over_a_walk(None, beside);
     let pass = met.pass.expect("premise: the request met a pass");
-    assert_eq!(met.at_stop, Some(Some(pass.capture)), "in its walk");
+    let stopped_fills = (DrainStage::Fills, Some(pass.capture));
+    assert_eq!(met.at_stop, Some(stopped_fills), "in its walk");
     assert_eq!(met.dropped, None, "the exit waits for the pass");
     let ended = met.ends.last().map(|end| (end.capture, end.published));
     assert_eq!(ended, Some((pass.capture, Ok(()))));
@@ -202,7 +204,8 @@ fn a_transfer_that_drops_a_walking_pass_hands_its_standby_exactly_the_membership
     let (named, cut) = met.standing.expect("premise: a checkpoint stood");
     assert!(named.capture < pass.capture && cut < pass.cut, "{pass:?}");
     assert_eq!(met.dropped, Some(pass.capture), "dropped in its walk");
-    assert_eq!(met.at_stop, Some(None), "fills stop behind the drop");
+    let stopped_fills = (DrainStage::Fills, None);
+    assert_eq!(met.at_stop, Some(stopped_fills), "behind the drop");
     let ended = met.ends.last().map(|end| (end.capture, end.published));
     assert_eq!(ended, Some((pass.capture, Err(Unpublished::Dropped))));
     assert_eq!(left.status, Some(ExitStatus::Exited));
