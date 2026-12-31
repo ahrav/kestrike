@@ -5,7 +5,7 @@
 //! excuse it. The row accounts for no other member.
 
 use super::checker::check;
-use super::evidence::{Evidence, Qualified};
+use super::evidence::Evidence;
 use super::golden::*;
 use super::history::History;
 use super::ids::{ClockSample, KeyId, Label, OpId, Tenure};
@@ -287,23 +287,18 @@ fn a_tenure_that_saturates_a_page_has_used_the_cut_that_it_drops() {
     assert_eq!((account.members, account.dropped), (0, 2));
 }
 
-/// The row counts for an activation of its own scope alone, and under a qualified profile only where its evidence
-/// observed the profile's boundary: a page write that was submitted and never completed saturates no page.
+/// The row counts for an activation of its own hypothesis alone. A row of qualified evidence accounts for no member,
+/// also where the activation carries the same evidence: the retention judgment does not ask what the recovery ledger
+/// asks of a qualified write, its incarnation and its predecessor commands among it.
 #[test]
-fn a_saturated_page_row_counts_in_the_scope_of_its_activation_and_behind_its_boundary() {
+fn a_saturated_page_row_counts_under_the_hypothesis_of_its_activation_alone() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
     let written = qualified(1, None, 0);
-    let boundary = "submission";
-    let submitted = Qualified {
-        boundary,
-        ..written
-    };
-    let cases: [(Evidence, Evidence, bool); 5] = [
+    let cases: [(Evidence, Evidence, bool); 4] = [
         (RECOVERED.into(), RECOVERED.into(), true),
         (B_OR_MISS.into(), RECOVERED.into(), false),
-        (submitted.into(), RECOVERED.into(), false),
-        (submitted.into(), written.into(), false),
-        (written.into(), written.into(), true),
+        (written.into(), RECOVERED.into(), false),
+        (written.into(), written.into(), false),
     ];
     for (row, load, counts) in cases {
         let mut s = Script::new();
@@ -318,6 +313,27 @@ fn a_saturated_page_row_counts_in_the_scope_of_its_activation_and_behind_its_bou
             false => assert_lost(&s.finish(), lost, first, &format!("{row:?} {load:?}")),
         }
     }
+}
+
+/// The hypothesis is that of the row that activated the tenure. A restart that records nothing, of the same operation
+/// and under the page's hypothesis, lends its own to no activation.
+#[test]
+fn a_saturated_page_row_takes_no_hypothesis_of_a_restart_that_activated_nothing() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let mut s = Script::new();
+    let [first, _] = captured(&mut s);
+    saturated(&mut s, K);
+    s.without_information_next();
+    let unread = s.activate(RECOVERED, Some(T1), Some(CUT));
+    let restart = s.activate(B_OR_MISS, Some(T1), Some(CUT));
+    s.restore(J, C, CUT);
+    s.lookup(K, MISSING, None);
+    hit(&mut s, J, C);
+    let history = edited(&s.finish(), |rows| {
+        let row = rows.iter_mut().find(|row| row.op == restart);
+        row.expect("the activation's row").op = unread;
+    });
+    assert_lost(&history, lost, first, "two restarts of one operation");
 }
 
 /// A load that refused or dropped its cut converted no entry, so it omitted none for a saturated page, also where the

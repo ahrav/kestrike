@@ -202,10 +202,10 @@
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 //!
 //! A `PageSaturated` row records that a tenure stored the coverage page of the row's key saturated. A later tenure's
-//! warm load omits every version of a key on such a page, so a captured entry of the key that no row of the tenure
-//! shows resident is an omission: retained and eligible at the cut, omitted at the warm load for the saturated page,
-//! and counted ([`omitted`]). The entry stays in the retained set. The row accounts for no entry that the tenure
-//! restored, read or ended: such an entry is judged as it is with no row.
+//! warm load omits every version of a key on such a page, so a retained member of the key is an omission where the load
+//! kept its cut and no row of the tenure shows the member resident: retained and eligible at the cut,
+//! omitted at the warm load for the saturated page, and counted ([`omitted`]). The entry stays in the retained set. A
+//! member that the tenure restored, read or ended is judged as it is with no row.
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
@@ -766,35 +766,33 @@ pub(super) fn damages(
 }
 
 /// Whether `activation`'s load omitted captured `entry` for its saturated
-/// coverage page: a `PageSaturated` row of the entry's key stands ahead of
-/// the activation, and so names an earlier tenure, and no row of the
-/// activated tenure shows the entry resident: a restore of it from the cut,
-/// a hit or an expired lookup of it, or an end of it, as an eviction is.
-/// No row of the tenure says that the load gave its cut up, by a refusal or a
-/// drop, since such a load converted no entry.
-/// The row counts under the hypothesis or the profile and identity of the
-/// activation's own row, as the recovery ledger judges a fact within one
-/// scope, and a qualified row counts where its evidence observed its
-/// profile's boundary.
+/// coverage page: a `PageSaturated` row of the entry's key, under the
+/// hypothesis of the row that activated the tenure, stands ahead of the
+/// activation, and so names an earlier tenure. No row of the activated tenure
+/// says that the load gave its cut up, by a refusal or a drop, since such a
+/// load converted no entry. And no row of the tenure shows the entry
+/// resident: a restore of it from the cut, a hit or an expired lookup of it,
+/// or an end of it, as an eviction is. A row of qualified evidence counts for
+/// no activation: this does not ask what the recovery ledger asks of a
+/// qualified write.
 pub(super) fn omitted(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
 ) -> bool {
-    let activated = |row: &&&Row| row.kind == ActionKind::Restart && Some(row.op) == activation.op;
-    let scope = (rows.iter().find(activated)).and_then(|row| row.evidence.scope());
-    let counts = |row: &Row| match row.evidence {
-        Evidence::Qualified(qualified) => qualified.accepted(),
-        _ => true,
+    let activated = rows
+        .iter()
+        .find(|row| row.kind == ActionKind::Restart && row.responded == Some(activation.at));
+    let Some(Evidence::Abstract(hypothesis)) = activated.map(|row| row.evidence) else {
+        return false;
     };
     let saturated = rows.iter().any(|row| {
         row.kind == ActionKind::PageSaturated
             && row.records_event()
             && row.key() == entry.key()
             && row.responded < Some(activation.at)
-            && row.evidence.scope() == scope
-            && counts(row)
+            && row.evidence == Evidence::Abstract(hypothesis)
     });
     let given_up = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped)
