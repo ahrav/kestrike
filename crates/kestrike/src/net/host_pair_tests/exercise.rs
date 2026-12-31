@@ -580,16 +580,36 @@
 //! no state that is retained: each place they read holds this cycle's state alone. They are of the
 //! owner's state directory, each file read as a bounded regular file with no wait. The supervisor's
 //! record holds one child, the readiness line's: the cycle's reset emptied the record, and this child
-//! is the cycle's first start. The open file names that child and reads `opened fresh` at tenure 1.2,
+//! is the cycle's first start. That child's process holds the owner lock of the state directory, the
+//! exclusive lock of its `bind.lock`, through one of its descriptors, by that descriptor's `fdinfo`: the
+//! watermark log and the local record are written under that lock alone, so behind the child's lock
+//! this child is their one writer. The open file names that child and reads `opened fresh` at tenure 1.2,
 //! the first tenure of the seed's generation: the child loaded nothing that an earlier tenure or cycle
 //! wrote, so the volume's cache state is this cycle's. The registrant file names that child, and its
 //! `holder=` digest is its `own=` digest: the reservation's holder is the child's own pair. No kill
 //! file stands, and the file store's directory links nothing or is empty. So a kill is sent once in a
 //! cycle, to the cycle's first owner, behind the cycle's own seed: behind a warm or a cold open the
 //! kill is skipped. The check prints one line, `observe: retained state: none: ...`, which names what
-//! it did not read: the bytes of the watermark log and of the local record, which stand behind the
-//! same reset as the record's one child; the store's table; and what the volume held ahead of the
-//! fresh open, which stays the premise of the profile and of the run's own evidence.
+//! it does not show and what it did not read: that no other process held the owner lock between the
+//! look ahead of the start and the child's own lock, where the bind tool of the case's own `start`
+//! takes that lock and gives it back; the store's table; and what the volume held ahead of the fresh
+//! open, which stays the premise of the profile and of the run's own evidence.
+//!
+//! One read of retained state stands ahead of the case's own `start`, with nothing bound: a look at the
+//! state directory's watermark log and at its local records, which the reads at the kill cannot make,
+//! since the serving child writes both. The log, read as a bounded regular file, decodes and holds the
+//! reset's first record alone, the empty watermark, or that record raised by the seed alone: its one
+//! shard mark is shard 1's at generation 1 with no attempt, and its other marks are that shard's
+//! coverage pages. A tenure that opened under the log leaves an attempt in that mark, and a seed over a
+//! table that kept an earlier cycle's record leaves that record's generation and attempt, so the look
+//! ends there too. That is what the look shows of the store's table, by the case's own read: the
+//! shard's record stood at generation 1 with no attempt when the seed's session ended. The volume's
+//! record and the table's other records stay unread by the case. No entry of the directory opens with
+//! `authority`, the name of the volume's local record and the stem of its refusal, unconfirmed and
+//! staging entries. The look prints `observe: retained state ahead of the start: ...`. Where it does
+//! not show both, the case prints `start skipped: the state directory is not shown to hold this
+//! cycle's state alone: <why>` and fails ahead of its `start`. The first owner-side case and the
+//! standby's case of a takeover make no such look.
 //!
 //! The case then writes the marker `kill-<unit>.json` into the custody directory, in the form of the
 //! lane's own custody markers: one JSON object with the running boot's id, a null `pgid`, the profile,
@@ -610,7 +630,8 @@
 //! the read found>`, or `kill skipped: the state the kill could alter is not shown to be this cycle's
 //! alone: <what did not read>`. It masks nothing, sends no signal and fails with that line: the run is
 //! no pass, and the host stands as a case that ends ahead of its kill leaves it, with its unit serving
-//! and its binding held.
+//! and its binding held. A case that the look ahead of its `start` ended has bound nothing and started
+//! no unit.
 //!
 //! The reads are of one instant. The reservation binds the lane's sweeps and controllers: a program that
 //! takes no lock of the lane and reads no marker is not excluded by it, and a process that starts behind
@@ -3693,6 +3714,10 @@ fn supervised(beside: Beside) {
     // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
     // stands behind it; the file's absence behind the release is then a change that the case saw.
     assert!(absent(), "a mappings file stands ahead of `start`");
+    if kill {
+        // A kill form starts only over a state directory that holds this cycle's state alone.
+        looked_ahead(std::path::Path::new(&state));
+    }
     let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
     let (status, out) = ran(&binary, &start);
     assert_eq!(status, Some(0), "start: {out}");
@@ -4284,6 +4309,9 @@ struct Retained<'r> {
     /// The children of the supervisor's record, in the record's order, `None` for a record that did not
     /// read.
     runs: Option<&'r [crate::bind::supervise::Run]>,
+    /// Whether the process of the record's newest child holds the owner lock of the state directory
+    /// ([`holds_lock`]), `None` where the table lists no such process or the lock's file has no path.
+    lock: Option<bool>,
     /// The bytes of the state directory's open file and of its registrant file, `None` for one that did
     /// not read.
     files: [Option<&'r [u8]>; 2],
@@ -4298,11 +4326,13 @@ impl Retained<'_> {
     /// The line of a check that shows the kill, and a next start that is refused behind it, to alter no
     /// state that is retained: each place the check reads holds this cycle's state alone. The
     /// supervisor's record holds one child, the readiness line's: the cycle's reset emptied the record,
-    /// and this child is the cycle's first start. The open file names that child and reads `opened fresh`
+    /// and this child is the cycle's first start. That child's process holds the owner lock of the
+    /// state directory, under which alone the watermark log and the local record are written. The open
+    /// file names that child and reads `opened fresh`
     /// at tenure 1.2, the first tenure of the seed's generation: the child loaded nothing that an
     /// earlier tenure wrote, so the volume's cache state is this cycle's. The registrant file names that
     /// child, and its holder is the child's own pair. No kill file and no entry of a file store stand.
-    /// The line names what the check did not read.
+    /// The line names what the check does not show and what it did not read.
     ///
     /// # Errors
     ///
@@ -4337,6 +4367,16 @@ impl Retained<'_> {
                      line, or more than one ({children})"
                 )));
             }
+        }
+        match self.lock {
+            Some(true) => {}
+            Some(false) => {
+                return Err(altered(
+                    "the record's one child does not hold the owner lock of the state directory"
+                        .to_owned(),
+                ));
+            }
+            None => return Err(unshown("the holder of the owner lock does not read")),
         }
         let [open, registrant] = self.files;
         let open = open.ok_or_else(|| unshown("the open file does not read"))?;
@@ -4379,12 +4419,159 @@ impl Retained<'_> {
         Ok(format!(
             "observe: retained state: none: the supervisor's record holds the one child of the \
              readiness line, volume={volume} incarnation={incarnation}; its open is a fresh one at \
-             tenure 1.2; the reservation's holder is its own pair; no kill file and no file store \
-             stand; not read: the bytes of the watermark log and of the local record, which stand \
-             behind the same reset as the record's one child, the store's table, and what the volume \
-             held ahead of the fresh open, which stays the premise of the profile and of the run's \
-             own evidence"
+             tenure 1.2; the reservation's holder is its own pair; it holds the owner lock of the \
+             state directory; no kill file and no file store stand; not shown: that no other process \
+             held that lock between the look ahead of the start and this child's own lock, where the \
+             bind tool of the case's start takes it and gives it back; not read: the store's table, \
+             and what the volume held ahead of the fresh open, which stays the premise of the profile \
+             and of the run's own evidence"
         ))
+    }
+}
+
+/// Whether the process `child` holds the exclusive lock of the file `lock` through one of its
+/// descriptors: a descriptor of it names that file, and the descriptor's `fdinfo` text, which `fdinfo`
+/// gives by the descriptor's number, shows the lock ([`flocked`]).
+fn holds_lock(
+    child: &Process,
+    lock: &std::path::Path,
+    fdinfo: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let held = |(number, file): &(String, std::path::PathBuf)| {
+        file == lock && fdinfo(number).is_some_and(|text| flocked(&text))
+    };
+    child.fds.iter().any(held)
+}
+
+/// What a read found of one place that a kill can alter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// What the cycle's reset left, with nothing behind it.
+    New,
+    /// This cycle's state alone, behind its reset.
+    ThisCycle,
+    /// State of another origin, or state that the read cannot hold to this cycle.
+    Other,
+    /// The read failed or was not made.
+    Unread,
+}
+
+/// What the look ahead of a kill form's `start` read of the owner's state directory.
+#[derive(Clone, Copy)]
+struct Ahead<'a> {
+    /// The bytes of the watermark log, `None` for a log that did not read as a bounded regular file.
+    log: Option<&'a [u8]>,
+    /// The names of the state directory's entries, `None` for a directory that did not list.
+    entries: Option<&'a [String]>,
+}
+
+impl Ahead<'_> {
+    /// What the watermark log holds: [`Place::New`] for the reset's first record alone, the empty
+    /// watermark, as on a host that seeds nothing; [`Place::ThisCycle`] for that record raised by the
+    /// seed alone, whose one shard mark is shard 1's at generation 1 with no attempt and whose other
+    /// marks are that shard's coverage pages, so that no tenure has opened under the log since the seed;
+    /// [`Place::Other`] for every other log that decodes; and [`Place::Unread`] for one that did not
+    /// read or does not decode.
+    fn log(&self) -> Place {
+        use crate::storage::store::Watermark;
+        let Some((bytes, mark)) =
+            (self.log).and_then(|bytes| Some((bytes, Watermark::decode(bytes).ok()?)))
+        else {
+            return Place::Unread;
+        };
+        if mark == Watermark::default() {
+            return Place::New;
+        }
+        let shard = crate::net::ownership::Shard::new(1).expect("shard 1");
+        let seeded = mark.shard_mark(shard).map(|(_, value)| value) == Some((1, 0));
+        let own = |line: &String| line.starts_with("shard 1: ") || line.starts_with("page 1#");
+        let marks = Watermark::listed(bytes).unwrap_or_default();
+        match seeded && marks.iter().skip(1).all(own) {
+            true => Place::ThisCycle,
+            false => Place::Other,
+        }
+    }
+
+    /// Whether a local record of the volume stands: [`Place::New`] where no entry of the state
+    /// directory opens with the record's name, which its refusal, unconfirmed and staging entries open
+    /// with as well; [`Place::Other`] where one does; [`Place::Unread`] for a directory that did not
+    /// list.
+    fn record(&self) -> Place {
+        let local = |name: &String| name.starts_with(crate::bind::AUTHORITY_NAME);
+        match self.entries {
+            None => Place::Unread,
+            Some(names) if names.iter().any(local) => Place::Other,
+            Some(_) => Place::New,
+        }
+    }
+
+    /// The line of a look that shows the state directory to hold this cycle's state alone ahead of the
+    /// cycle's first start: the log holds what the reset recorded, or that raised by the seed alone,
+    /// and no local record stands.
+    ///
+    /// # Errors
+    ///
+    /// Why the look does not show it, for the line of a start that is skipped.
+    fn shown(&self) -> Result<String, String> {
+        let log = match self.log() {
+            Place::New => "the watermark log holds the reset's first record alone",
+            Place::ThisCycle => {
+                "the watermark log holds, behind the reset's first record, the seed's marks of shard \
+                 1 at generation 1 with no attempt and of its coverage pages alone"
+            }
+            Place::Other => {
+                return Err(
+                    "the watermark log holds a mark beyond the reset's first record and the seed's"
+                        .to_owned(),
+                );
+            }
+            Place::Unread => {
+                return Err(
+                    "the watermark log does not read as a bounded regular file that decodes"
+                        .to_owned(),
+                );
+            }
+        };
+        match self.record() {
+            Place::New => Ok(format!(
+                "observe: retained state ahead of the start: {log}; no local record stands"
+            )),
+            Place::Unread => Err("the state directory does not list".to_owned()),
+            Place::ThisCycle | Place::Other => {
+                Err("a local record stands ahead of the cycle's first start".to_owned())
+            }
+        }
+    }
+}
+
+/// The look ahead of a kill form's `start` at the state directory `state` ([`Ahead::shown`]), whose line
+/// it prints: the watermark log read as a bounded regular file with no wait, and the directory's listing.
+///
+/// # Panics
+///
+/// With the line `start skipped: ...` and why the look does not show it, printed first. Its caller has
+/// bound nothing and started no unit.
+fn looked_ahead(state: &std::path::Path) {
+    let log = state.join(crate::host::owner_store::WATERMARK_NAME);
+    let log = crate::bind::Host::bytes_of(&log, crate::storage::store::Watermark::FILE_MAX);
+    let named = |entry: std::io::Result<std::fs::DirEntry>| {
+        entry.map(|entry| entry.file_name().to_string_lossy().into_owned())
+    };
+    let entries = std::fs::read_dir(state)
+        .and_then(|entries| entries.map(named).collect::<std::io::Result<Vec<String>>>());
+    let ahead = Ahead {
+        log: log.as_deref(),
+        entries: entries.as_deref().ok(),
+    };
+    match ahead.shown() {
+        Ok(line) => eprintln!("{line}"),
+        Err(why) => {
+            let line = format!(
+                "start skipped: the state directory is not shown to hold this cycle's state alone: {why}"
+            );
+            eprintln!("{line}");
+            panic!("{line}");
+        }
     }
 }
 
@@ -4553,6 +4740,16 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str) {
         read(crate::bind::supervise::REGISTRANT_NAME),
     ];
     let runs = crate::bind::supervise::recorded(state).ok();
+    // The owner lock's holder: the process of the record's newest child, by the walk's reading of its
+    // descriptors and each one's `fdinfo` now.
+    let lock = std::fs::canonicalize(state.join(crate::bind::LOCK_NAME)).ok();
+    let newest = (runs.as_deref()).and_then(|runs| runs.last());
+    let child = newest.and_then(|run| table.iter().find(|process| process.pid == run.start.pid));
+    let lock = child.zip(lock.as_deref()).map(|(child, lock)| {
+        let pid = child.pid;
+        let theirs = |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
+        holds_lock(child, lock, &theirs)
+    });
     let stored = match std::fs::read_dir(state.join(crate::soak::store::STORE_DIR)) {
         Ok(entries) => Some(entries.count()),
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Some(0),
@@ -4561,6 +4758,7 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str) {
     let kept = Retained {
         serving,
         runs: runs.as_deref(),
+        lock,
         files: files.each_ref().map(Option::as_deref),
         kill: (crate::bind::supervise::killed(state).ok()).map(|note| note.is_some()),
         stored,
@@ -4658,6 +4856,11 @@ fn succeeded(side: Side) {
         eprintln!("{differs}");
     }
     assert!(absent(), "a mappings file stands ahead of `start`");
+    if matches!(side, Side::Owner) {
+        // The owner's side is a kill form: it starts only over a state directory that holds this
+        // cycle's state alone.
+        looked_ahead(std::path::Path::new(&state));
+    }
     let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
     let (status, out) = ran(&binary, &start);
     assert_eq!(status, Some(0), "start: {out}");
@@ -5366,17 +5569,26 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
 /// The check of retained state ahead of a kill ([`Retained::shown`]): the kill, and a next start that is
 /// refused behind it, alter no state that is retained where each place the check reads holds this
 /// cycle's state alone. The first row is the cycle's first owner behind the cycle's own seed: the
-/// supervisor's record holds its one child, its open file reads `opened fresh` at tenure 1.2, its
+/// supervisor's record holds its one child, whose process holds the owner lock, its open file reads
+/// `opened fresh` at tenure 1.2, its
 /// registrant file names its own pair as the reservation's holder, and neither a kill file nor an entry
-/// of a file store stands; the line names what the check did not read. Each other row changes one
+/// of a file store stands; the line names what the check does not show and what it did not read. Each
+/// other row changes one
 /// reading and gives the clause of a skipped kill: state that is retained, for a record with an earlier
-/// child, with another child or with none, an open that is warm, cold, of a later generation's first
+/// child, with another child or with none, a child that does not hold the owner lock, an open that is
+/// warm, cold, of a later generation's first
 /// tenure, of another child, refused or absent from the file, a holder that is another pair or none, a
 /// registrant of another child, a kill file, and a file store that holds entries; and state that is not
-/// shown to be this cycle's alone, for each file, record or look that did not read and for a readiness
+/// shown to be this cycle's alone, for each file, record or look that did not read, for a lock whose
+/// holder did not read, and for a readiness
 /// line that names no child. A check that held the open file to `opened fresh` alone admits the first
-/// tenure behind a flip, and one that took a file that did not read for an empty one admits a host
-/// whose records it never saw.
+/// tenure behind a flip, one that took a file that did not read for an empty one admits a host
+/// whose records it never saw, and one that took the lock's holder unread admits a log that another
+/// process writes.
+///
+/// The lock's holder is read on this host's kernel ([`holds_lock`]): this process holds the exclusive
+/// lock of a file through its descriptor, and holds it no longer behind the unlock; a shared lock, a
+/// file of that name in another directory and a descriptor whose `fdinfo` does not read are no hold.
 #[test]
 fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_alone() {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
@@ -5411,6 +5623,7 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let shown = Retained {
         serving,
         runs: Some(&one),
+        lock: Some(true),
         files: [Some(&fresh), Some(&own)],
         kill: Some(false),
         stored: Some(0),
@@ -5419,9 +5632,11 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let opening = "observe: retained state: none: the supervisor's record holds the one child of the \
                    readiness line, volume=vol-0a incarnation=2; its open is a fresh one at tenure 1.2; ";
     assert!(line.starts_with(opening), "{line}");
-    let unread = "not read: the bytes of the watermark log and of the local record, which stand behind \
-                  the same reset as the record's one child, the store's table, and what the volume held \
-                  ahead of the fresh open";
+    let unread = "it holds the owner lock of the state directory; no kill file and no file store \
+                  stand; not shown: that no other process held that lock between the look ahead of \
+                  the start and this child's own lock, where the bind tool of the case's start takes \
+                  it and gives it back; not read: the store's table, and what the volume held ahead \
+                  of the fresh open";
     assert!(line.contains(unread), "{line}");
 
     let altered = "the kill could alter state that is retained: ";
@@ -5463,6 +5678,22 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         (with_runs(Some(&earlier)), format!("{altered}{record} (2)")),
         (with_runs(Some(&other)), format!("{altered}{record} (1)")),
         (with_runs(Some(&none)), format!("{altered}{record} (0)")),
+        (
+            Retained {
+                lock: Some(false),
+                ..shown
+            },
+            format!(
+                "{altered}the record's one child does not hold the owner lock of the state directory"
+            ),
+        ),
+        (
+            Retained {
+                lock: None,
+                ..shown
+            },
+            format!("{unshown}the holder of the owner lock does not read"),
+        ),
         (
             with_open(None),
             format!("{unshown}the open file does not read"),
@@ -5562,6 +5793,137 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     for (read, clause) in rows {
         assert_eq!(read.shown(), Err(clause));
     }
+
+    // The lock's holder, on this host's kernel.
+    let dir = std::env::temp_dir().join(format!("kestrike-owner-lock-{}", std::process::id()));
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let lock = dir.join(crate::bind::LOCK_NAME);
+    let file = std::fs::File::create(&lock).unwrap();
+    let pid = std::process::id();
+    let own = || {
+        let table = processes(std::path::Path::new("/proc")).expect("the process table");
+        let own = table.into_iter().find(|process| process.pid == pid);
+        own.expect("this process")
+    };
+    let fdinfo = |number: &str| std::fs::read_to_string(format!("/proc/self/fdinfo/{number}")).ok();
+    let holds = |lock: &std::path::Path| holds_lock(&own(), lock, &fdinfo);
+    assert!(!holds(&lock), "a descriptor with no lock");
+    file.lock_shared().unwrap();
+    assert!(!holds(&lock), "a shared lock");
+    file.unlock().unwrap();
+    file.lock().unwrap();
+    assert!(holds(&lock), "the exclusive lock");
+    assert!(!holds(&elsewhere.join(crate::bind::LOCK_NAME)));
+    assert!(!holds_lock(&own(), &lock, &|_| None), "an fdinfo that does not read");
+    file.unlock().unwrap();
+    assert!(!holds(&lock), "behind the unlock");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The look ahead of a kill form's `start` ([`Ahead::shown`]): the case starts only over a state
+/// directory whose watermark log holds what the cycle's reset recorded, or that raised by the seed
+/// alone, and that holds no local record. The logs are the store's own: each is the log of a client of
+/// the store's test double behind its create of a shard's record, as the seed's session writes it. The
+/// empty watermark passes, as on a host that seeds nothing, and so does the log behind the create of
+/// shard 1's record at generation 1 with no attempt, each beside the entries a reset leaves. Each other
+/// row ends the look with its reason: that log behind the bump of a first tenure, the log of a record
+/// at a later generation, of another shard, and of another shard beside the seed's; bytes that do not
+/// decode and a log that did not read; an entry named as the local record, as a refusal record, as an
+/// unconfirmed one and as a staging entry; and a directory that did not list. A look that admitted the
+/// empty log alone ends every cycle on the host that seeds; one that read shard 1's mark alone passes
+/// the log that holds another shard's beside it; and one that took an unread log for the reset's
+/// passes a host whose log it never saw.
+#[test]
+fn a_kill_form_starts_only_over_a_log_of_the_reset_and_the_seed_alone_and_no_local_record() {
+    use crate::failover::records::ShardRecord;
+    use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::storage::store::sim::{MemLog, Shared};
+    use crate::storage::store::{Client, Watermark};
+    // The log of one session behind its creates of `records`, and behind a bump of the last where
+    // `bumped`.
+    let logged = |records: &[ShardRecord], bumped: bool| {
+        let log = MemLog::default();
+        let mut client = Client::open(Shared::new(), log.clone()).expect("a session");
+        for record in records {
+            let read = client.create_shard(*record).expect("the create");
+            if bumped {
+                client.bump(&read).expect("the bump");
+            }
+        }
+        log.held().encode().expect("the log's bytes")
+    };
+    let other = crate::storage::store_tests::record();
+    let seed = ShardRecord {
+        shard: Shard::new(1).unwrap(),
+        generation: ShardGeneration::new(1).unwrap(),
+        ..other
+    };
+    let later = ShardRecord {
+        generation: ShardGeneration::new(2).unwrap(),
+        ..seed
+    };
+    let empty = Watermark::default().encode().unwrap();
+    let (seeded, opened) = (logged(&[seed], false), logged(&[seed], true));
+    let (flipped, elsewhere) = (logged(&[later], false), logged(&[other], false));
+    let beside = logged(&[seed, other], false);
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let reset = names(&["bind.lock", "watermark", "supervisor", "open", "registrant"]);
+    let look = |log: Option<&Vec<u8>>, entries: Option<&Vec<String>>| {
+        let (log, entries) = (log.map(Vec::as_slice), entries.map(Vec::as_slice));
+        Ahead { log, entries }.shown()
+    };
+    let line = |log: &str| {
+        Ok(format!(
+            "observe: retained state ahead of the start: the watermark log holds{log}; no local \
+             record stands"
+        ))
+    };
+    assert_eq!(
+        look(Some(&empty), Some(&reset)),
+        line(" the reset's first record alone")
+    );
+    assert_eq!(
+        look(Some(&seeded), Some(&reset)),
+        line(
+            ", behind the reset's first record, the seed's marks of shard 1 at generation 1 with no \
+             attempt and of its coverage pages alone"
+        )
+    );
+    let beyond = "the watermark log holds a mark beyond the reset's first record and the seed's";
+    let undecoded = "the watermark log does not read as a bounded regular file that decodes";
+    for log in [&opened, &flipped, &elsewhere, &beside] {
+        assert_eq!(look(Some(log), Some(&reset)), Err(beyond.to_owned()));
+    }
+    let (torn, unformed) = (seeded[..seeded.len() - 1].to_vec(), b"watermark".to_vec());
+    for log in [Some(&torn), Some(&unformed), None] {
+        assert_eq!(look(log, Some(&reset)), Err(undecoded.to_owned()));
+    }
+    let digest = "a".repeat(64);
+    let local = [
+        "authority".to_owned(),
+        format!("authority-refused-{digest}"),
+        format!("authority-unconfirmed-{digest}"),
+        "authority.tmp".to_owned(),
+    ];
+    for name in local {
+        let entries = names(&["bind.lock", "watermark", &name]);
+        assert_eq!(
+            look(Some(&seeded), Some(&entries)),
+            Err("a local record stands ahead of the cycle's first start".to_owned()),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        look(Some(&seeded), None),
+        Err("the state directory does not list".to_owned())
+    );
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
