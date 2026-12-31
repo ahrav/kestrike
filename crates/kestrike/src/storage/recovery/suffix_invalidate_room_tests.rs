@@ -58,6 +58,59 @@ fn a_grant_and_a_removal_are_each_refused_from_the_block_at_which_the_invalidate
     assert_eq!((removes(33), removes(34)), (false, true), "no grant");
 }
 
+/// A step raises the reserved end within its margin of 128 blocks, or, where it certifies, wherever 256 blocks past
+/// the head lie above that end. Over a region of 4,096 blocks both end at the same records: the last PUT finds 38
+/// blocks left, and the INVALIDATEs take the 37 behind it. The reserved end stands at most 256 blocks past the head and
+/// at most at the capacity, in a log that turns and in one that its region ends.
+#[test]
+fn a_region_takes_the_same_last_put_and_invalidates_however_early_a_step_raises_the_reserved_end() {
+    const J: u64 = 4_096;
+    const STEP: u64 = 256;
+    for (turns, spent) in [
+        (false, SuffixRefusal::Exhausted),
+        (true, SuffixRefusal::Capacity),
+    ] {
+        for margin in [128, STEP] {
+            let row = format!("turns {turns}, margin {margin}");
+            let mut log = opened((limits(STEP), J), (0, STEP), 0);
+            if turns {
+                log.turns();
+            }
+            let (mut n, mut puts) = (0, None);
+            let refused = loop {
+                if puts.is_none() && !log.admits_puts(1) {
+                    puts = Some(log.head());
+                }
+                let record = match puts {
+                    None => log.append(0, &Record::Insert(resident(n))),
+                    Some(_) => invalidated(&mut log, 0, n),
+                };
+                if let Err(refused) = record {
+                    break refused;
+                }
+                n += 1;
+                log.seal();
+                while let Some((lsn, _)) = take(&mut log) {
+                    log.written(lsn);
+                }
+                let (head, durable) = (log.head(), log.durable());
+                let end = log.extension_at((head, durable), STEP, margin);
+                log.certified(durable);
+                if let Some(end) = end {
+                    log.extend(end);
+                }
+                let end = log.recorded().end;
+                assert!(end <= J && end <= head + STEP, "{row}: {end} at {head}");
+            };
+            assert_eq!(
+                (puts, log.head(), refused),
+                (Some(J - 37), J, spent),
+                "{row}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_removal_refused_below_the_capacity_makes_a_step_due_that_reserves_its_room() {
     let mut log = opened((limits(256), 4_096), (0, 64), 0);

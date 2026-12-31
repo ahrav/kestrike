@@ -34,7 +34,7 @@ use super::super::super::checkpoint::tests::{
     suffix_step, suffix_step_under_refused_bounds,
 };
 use super::super::super::checkpoint::{
-    LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
+    LostTries, PossiblyNamed, SUBMITTED, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
 };
 use super::super::super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::super::super::device::sim::{Fault, SimControl};
@@ -4349,6 +4349,110 @@ fn a_retired_slot_waiting_for_its_block_is_visited_once_until_the_prefix_moves()
     );
     assert!(units(&storage).0 > free);
     assert!(!service().pending, "nothing is left to return");
+}
+
+/// A step that certifies raises the reserved end in the same write, `step` blocks past the head of its sample, where
+/// four steps and four margins, 20 blocks, lie between that head and the capacity of 22. A step with nothing to certify,
+/// and one nearer to the capacity, leave the reserved end until the head lies within `margin` blocks of it.
+///
+/// The steps run twice: once as each is sampled, and once `late`, where the log takes the next row's blocks between a
+/// step's sample and its run, as beside a slow store. The ends are those of the sample.
+///
+/// Five wrong forms fail. One raises the end in a step that certifies nothing: the record behind the first then holds 5.
+/// One raises it within the margin alone: behind the second step it stands at the 4 blocks of the open, for 6. One counts
+/// the blocks from the durable end, for 5. One leaves less room, four steps alone: the record behind the third then
+/// holds 7. One reads the room at the head of the run: behind the second step that ran late it stands at 4.
+#[test]
+fn a_step_that_certifies_raises_the_reserved_end_in_the_same_write_and_one_with_nothing_to_certify_does_not()
+ {
+    for late in [false, true] {
+        steps_by_row(late);
+    }
+}
+
+fn steps_by_row(late: bool) {
+    let storage = atomic(storage(1));
+    let (records, mut possible) = named_store();
+    let mut host = client(&records);
+    let record = super::super::super::store::Key::Shard(shard());
+    let read = host.read::<ShardRecord>(record).unwrap();
+    let own = Own::of(read.value());
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 4,
+        margin: 1,
+    };
+    let (mut read, opened) = open_suffix_under_refused_bounds(
+        &mut host,
+        &mut possible,
+        (read, own),
+        (&storage, &[]),
+        bounds,
+    )
+    .0
+    .unwrap();
+    assert!(opened);
+    let remove = Record::Remove {
+        identity: super::super::super::recovery::delta::Identity {
+            key: key(1),
+            allocation: 1,
+            session: predecessor_session().get(),
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    let commits = || records.0.borrow().commit_count(&record);
+    // Appends blocks, lands the writes of the oldest and reads the head and the durable end.
+    let moved = |(appends, lands): (u64, u64)| {
+        storage
+            .with_suffix(|log| {
+                for _ in 0..appends {
+                    log.append(1, &remove).expect("a block below both ends");
+                    log.seal_cut();
+                }
+                for _ in 0..lands {
+                    let (lsn, _) = take(log).expect("a sealed block");
+                    log.written(lsn);
+                }
+                (log.head(), log.durable())
+            })
+            .unwrap()
+    };
+    // Each row names the blocks that the log appends and lands ahead of the step, the head and the durable end that the
+    // step samples, the certified and the reserved end that it leaves, and its commits.
+    let rows = [
+        ((1, 0), (1, 0), (0, 4), 0),
+        ((1, 1), (2, 1), (1, 6), 1),
+        ((1, 1), (3, 2), (2, 6), 1),
+        ((2, 3), (5, 5), (5, 9), 1),
+    ];
+    let mut sampled = moved(rows[0].0);
+    for (row, (_, sample, ends, commit)) in rows.into_iter().enumerate() {
+        assert_eq!(sampled, sample, "premise: late {late}, row {row}");
+        let next = rows.get(row + 1).map(|next| next.0);
+        if late {
+            SUBMITTED.set(Some(sampled));
+            sampled = next.map_or(sampled, moved);
+        }
+        let before = commits();
+        let stepped = suffix_step_under_refused_bounds(
+            &mut host,
+            &mut possible,
+            (read, own),
+            &storage,
+            bounds,
+        );
+        read = stepped.0.expect("the store takes the step");
+        let kept = read.value().ancestry.as_slice()[0];
+        let row = format!("late {late}, row {row}");
+        assert_eq!((kept.certified, kept.end), ends, "{row}");
+        assert_eq!(commits() - before, commit, "{row}: the step's writes");
+        let log = storage.with_suffix(|log| log.recorded()).unwrap();
+        assert_eq!((log.certified, log.end), ends, "{row}: the log's ends");
+        if !late {
+            sampled = next.map_or(sampled, moved);
+        }
+    }
 }
 
 /// The store step clamps every extension to the log's capacity, so the store never refuses one; the
