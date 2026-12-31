@@ -65,7 +65,8 @@
 //! initialization with no stop of the port proven, by a refused stage, a
 //! held release or an unwind, the runner has the function's bus mastering shown
 //! off, with no request of its own pending, before the case fails, as a
-//! hosted start does where its bring-up returns. Where that is not shown,
+//! hosted start does where its bring-up returns or unwinds. Where that is
+//! not shown,
 //! the case's thread parks for good in
 //! place of failing, through the storage side's `hold`: the park attempts
 //! its notice on standard error at once and again 60 seconds behind the
@@ -851,7 +852,8 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// release gives back, and a stop that is not shown holds the release
 /// there. Where the bring-up's call ends, the runner
 /// asks whether the function is in reach, by the reading a hosted start
-/// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
+/// makes where its bring-up returns or unwinds ([`in_reach`]): nothing is
+/// asked for a
 /// start that ended ahead of its environment's native initialization,
 /// whose release shows the port's stop proven or whose release asked the
 /// claim's stop itself, and every other end gets
