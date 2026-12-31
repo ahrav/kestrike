@@ -2380,6 +2380,8 @@ impl Fencing {
             if fencing.complete() {
                 return Ok(fencing);
             }
+            // `whole` as the pass began it: the pass then paid a read of every unfenced page.
+            let began = whole;
             let rose = passed.prefixed && !whole;
             whole = passed.prefixed || (whole && !passed.every);
             // Failed reads narrow `most` while it bounds a pass's reads. They say nothing of the store's writes, so
@@ -2409,8 +2411,10 @@ impl Fencing {
             }
             if held == 0 {
                 most = most.saturating_mul(2);
-                // The next pass reads every unfenced page again, so the limit stands ahead of it, with no wait.
-                if whole
+                // A pass under `whole` paid a read of every unfenced page, and so does the next where `whole` still
+                // holds: the limit stands behind the one and ahead of the other, with no wait. The pass that
+                // lowered `whole` is such a pass too.
+                if (began || whole)
                     && let (Some(begun), Some(now)) = (started, client.pause(0))
                     && now.saturating_sub(begun) >= FENCE_LIMIT_US
                 {

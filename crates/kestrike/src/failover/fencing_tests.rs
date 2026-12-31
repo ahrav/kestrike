@@ -1970,33 +1970,58 @@ fn a_pass_under_the_whole_read_is_charged_its_read_calls_and_the_write_calls_it_
 /// unresolved at page 41. A loop that went on as it does behind any pass with nothing held would double its width
 /// through ten passes more, each a read of the whole shard, and return fenced thirteen seconds behind the limit
 /// the host holds its progress window to.
+///
+/// The second row holds the same history over a shard whose pages 0 to 40 alone stand in format 1. The passes are
+/// the same, since each writes the format-1 pages it read first, and the call of two at 600.789 s fences the last
+/// two of them: that pass read every unfenced page and left none of format 1, so the whole read ends with it. It
+/// began under the whole read and paid its price, so the limit is tested behind it all the same, and the start
+/// ends unresolved at page 41. A loop that tested the limit only where the whole read still holds behind the
+/// pass would carry on by its page limit through ten passes begun behind the limit.
 #[test]
 fn a_start_under_the_whole_read_begins_no_pass_behind_its_limit() {
     const PAGES: u16 = 2_400;
     const SINGLE_UNTIL_US: u64 = 599_000_000;
-    let store = blank_in_format_1(PAGES);
-    let single_until = |asked: Asked| {
-        let held = asked.write && asked.pages.len() > 1 && asked.now < SINGLE_UNTIL_US;
-        let say = match held {
-            true => Say::Held,
-            false => Say::Table,
+    let mut mixed = vec![2; usize::from(PAGES)];
+    mixed[..41].fill(1);
+    let rows = [
+        ("every page in format 1", blank_in_format_1(PAGES)),
+        ("pages 0 to 40 in format 1", blank_in(&mixed)),
+    ];
+    for (row, store) in rows {
+        let single_until = |asked: Asked| {
+            let held = asked.write && asked.pages.len() > 1 && asked.now < SINGLE_UNTIL_US;
+            let say = match held {
+                true => Say::Held,
+                false => Say::Table,
+            };
+            vec![say; asked.pages.len()]
         };
-        vec![say; asked.pages.len()]
-    };
-    let wide = Wide {
-        call_us: 50_000,
-        ..Wide::ruled(&store, single_until)
-    };
-    let run = started_over(wide, &record_of(PAGES), 0);
-    assert_eq!(run.held(), Err(FenceRefused::Unresolved { page: 41 }));
-    assert_eq!(run.under(run.session), (0..41).collect::<Vec<u16>>());
-    assert_eq!(run.elapsed_us, 600_839_000);
-    // The last pass read 2,361 pages in 148 calls; its first read call is the instant it began.
-    let began = run.read_at[run.read_at.len() - 148];
-    assert_eq!(began, 593_389_000);
-    assert!(began < FENCE_LIMIT_US && run.elapsed_us >= FENCE_LIMIT_US);
-    assert_eq!(run.writes.len(), 150 + 2 * 39);
-    assert_eq!(run.waits, vec![FENCE_PACE_US as usize; 39]);
+        let wide = Wide {
+            call_us: 50_000,
+            ..Wide::ruled(&store, single_until)
+        };
+        let run = started_over(wide, &record_of(PAGES), 0);
+        assert_eq!(
+            run.held(),
+            Err(FenceRefused::Unresolved { page: 41 }),
+            "{row}"
+        );
+        assert_eq!(
+            run.under(run.session),
+            (0..41).collect::<Vec<u16>>(),
+            "{row}"
+        );
+        assert_eq!(run.elapsed_us, 600_839_000, "{row}");
+        // The last pass read 2,361 pages in 148 calls; its first read call is the instant it began.
+        let began = run.read_at[run.read_at.len() - 148];
+        assert_eq!(began, 593_389_000, "{row}");
+        assert!(
+            began < FENCE_LIMIT_US && run.elapsed_us >= FENCE_LIMIT_US,
+            "{row}"
+        );
+        assert_eq!(run.writes.len(), 150 + 2 * 39, "{row}");
+        assert_eq!(run.waits, vec![FENCE_PACE_US as usize; 39], "{row}");
+    }
 }
 
 /// A pass that its width cuts writes the format-1 pages it read ahead of the others. The shard holds five empty
