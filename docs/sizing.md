@@ -1469,9 +1469,9 @@ each body itself was read to carry 2,980 MB of fills a second on a full
 volume, so a lower rate asks no thread. One thread checks 10,600 MB a second,
 and 4,194,304,000 bytes a second take 0.40 of it. The thread
 holds its CPU at every load, so an owner whose file states fewer operations asks
-none, whatever bytes it states. It checks each body on its own thread, which is
-then its limit where large bodies fill the volume. Permit an owner that asks the
-thread three CPUs: its own, one for recovery and one for the checks. The start takes the
+none, whatever bytes it states. It checks each body on its own thread, which can
+then be its limit where the load and the volume sustain more. Permit an owner that
+asks the thread three CPUs: its own, one for recovery and one for the checks. The start takes the
 thread's CPU in the host's table of owner budgets, as on `nvme`
 ([On a local NVMe device](#on-a-local-nvme-device)): one that no running
 owner polls on and no running owner's check file names. So owners of such

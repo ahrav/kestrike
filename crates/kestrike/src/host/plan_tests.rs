@@ -816,15 +816,14 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     };
     let stated = |recovery: &[usize], bytes: u64| stated_at(recovery, 256_000, bytes);
     let most = 4_194_304_000;
-    let bound = AttachShape::BODY_CHECK_OPERATIONS;
-    for (operations, checks) in [
-        (16_000, vec![]),
-        (55_000, vec![]),
-        (bound - 1, vec![]),
-        (bound, vec![9]),
-        (256_000, vec![9]),
+    for (operations, bytes, checks) in [
+        (16_000, most, vec![]),
+        (55_000, most, vec![]),
+        (63_999, 4_000_000_000, vec![]),
+        (64_000, 4_000_000_000, vec![9]),
+        (256_000, most, vec![9]),
     ] {
-        let (asked, _, lacks) = stated_at(&[3, 5, 9], operations, most);
+        let (asked, _, lacks) = stated_at(&[3, 5, 9], operations, bytes);
         assert_eq!(
             (asked, lacks),
             (checks, None),
@@ -847,7 +846,7 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     let lacks = lacks.expect("no thread of one");
     assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
     let least = Config {
-        volume_iops: Some(bound),
+        volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(most),
         ..configured()
     };

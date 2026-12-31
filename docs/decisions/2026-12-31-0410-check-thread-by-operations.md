@@ -10,12 +10,14 @@ Reason: the thread polls without rest, so it holds a second processor at every
 load. The gain was read on a volume whose stated operations lie far above the
 bound, record held by the campaign. A file states the same bytes for a volume of
 16,000 operations, whose owner held that processor too while the bytes alone
-decided. The host's table of owner budgets names each owner's check processors:
-it keeps two owners off one processor and gives none back.
+decided. The host's table of owner budgets names each owner's check processors, so
+a later start takes others while its permitted set has them, and shares one where
+no other is free. The table gives none back while its owner runs.
 
 What a volume below the bound pays: its owner's thread checks each body itself.
-Where large bodies fill a volume that states more than those bytes, that thread
-is the limit and not the volume.
+That thread can be the limit where the load is of large bodies and the volume
+sustains more than the thread carries.
 
-What a host sees: such an owner needs two permitted processors for three, its
-line reads `body_check_threads=0`, and it names no lack of a thread.
+What a host sees: such an owner asks for no third processor, its line reads
+`body_check_threads=0`, and it names no lack of a thread. An owner that is
+permitted two processors starts as it did.
