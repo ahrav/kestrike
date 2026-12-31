@@ -30,11 +30,11 @@ mod checkout;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
-mod outputs;
+pub(crate) mod outputs;
 #[cfg(target_os = "linux")]
-mod prints;
+pub(crate) mod prints;
 #[cfg(target_os = "linux")]
-mod record;
+pub(crate) mod record;
 
 #[cfg(target_os = "linux")]
 pub use command::{USAGE, answer, run};
@@ -61,11 +61,11 @@ const PACKAGES: [(&str, &[&str]); 3] = [
 
 /// The program whose default build refuses every command line and so prints no set.
 #[cfg(target_os = "linux")]
-const OWNER: &str = "kestrike-owner";
+pub(crate) const OWNER: &str = "kestrike-owner";
 
 /// The program whose print stands in the record for the owner's file.
 #[cfg(target_os = "linux")]
-const INSPECTOR: &str = "kestrike-inspect";
+pub(crate) const INSPECTOR: &str = "kestrike-inspect";
 
 /// `run` refuses the tool on a host other than Linux, where the reader of Cargo's configuration
 /// is built.

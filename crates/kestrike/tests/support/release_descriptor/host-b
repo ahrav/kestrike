@@ -1,0 +1,6 @@
+host-record=1
+deployment=rehearsal-one
+host=host-b
+reported=d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c state=stale
+startable=3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca
+startable=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a

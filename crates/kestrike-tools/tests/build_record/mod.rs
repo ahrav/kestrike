@@ -27,7 +27,7 @@ use crate::scratch_support::scratch_root;
 use crate::stand_in::executable_private;
 
 #[path = "../../../kestrike/tests/support/build_record/programs.rs"]
-mod programs;
+pub(crate) mod programs;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -98,13 +98,13 @@ printf '{"reason":"build-finished","success":true}\n'
 "#;
 
 /// The fixture's directory in the checkout.
-fn fixture() -> PathBuf {
+pub(crate) fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/tests/support/build_record")
 }
 
 /// The SHA-256 of the file at `path` as `/usr/bin/sha256sum` prints it, which no code of the
 /// tool computes.
-fn sha256sum(path: &Path) -> String {
+pub(crate) fn sha256sum(path: &Path) -> String {
     let summed = Command::new("/usr/bin/sha256sum").arg(path).output();
     let summed = summed.expect("sha256sum starts");
     assert!(summed.status.success(), "sha256sum {path:?}: {summed:?}");

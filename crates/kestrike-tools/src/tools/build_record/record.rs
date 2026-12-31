@@ -57,11 +57,13 @@ pub(super) fn text(commit: &str, outputs: &[Output], prints: &[(&str, String)]) 
     text
 }
 
-/// The name under which the record's text is written, beside the record's own name.
-const WRITING: &str = "build-record.writing";
+/// The ending of the name under which a text is written first, beside the name it is given
+/// last: the record's first name is `build-record.writing`.
+const WRITING: &str = ".writing";
 
 /// Writes `text` as the record at `path` and returns the SHA-256 of the text. The text is
-/// written to a new file of the name [`WRITING`] in the record's directory and synced there,
+/// written to a new file in the record's directory, under the record's name with [`WRITING`]
+/// behind it, and synced there;
 /// that file is given the record's name by a hard link, which refuses a name at which an entry
 /// stands, the first name is removed, and the directory is synced: the record's name stands
 /// only behind a whole write whose bytes were synced, and a call that returns the digest has
@@ -71,18 +73,24 @@ const WRITING: &str = "build-record.writing";
 /// name; a record that it leaves is whole, beside the first name or alone. The file's sync is
 /// [`Files::fsync`] of `files`, and the directory's open and sync are those of
 /// [`sync_directory`] through `files`; the first name's open, the write, the link and the
-/// removal are the system's own.
+/// removal are the system's own. The tool `release-descriptor` writes its descriptor by this
+/// function, under the descriptor's name.
 ///
 /// # Errors
 ///
-/// The error of the first name's open, an entry that stands there among its causes, of the
-/// write, of the file's sync, of the link, an entry that stands at `path` among its causes, of
-/// the removal, and of the directory's open or sync. A failed write or a failed sync of the
-/// file can leave the first name with a part of the text or with all of it, a failed removal
-/// leaves it beside the whole record, and a failed open or sync of the directory leaves the
-/// whole record alone, its name not known to be synced.
-pub(super) fn write(files: &impl Files, path: &Path, text: &str) -> io::Result<String> {
-    let writing = path.with_file_name(WRITING);
+/// A `path` with no last name; the error of the first name's open, an entry that stands there
+/// among its causes, of the write, of the file's sync, of the link, an entry that stands at
+/// `path` among its causes, of the removal, and of the directory's open or sync. A failed
+/// write or a failed sync of the file can leave the first name with a part of the text or
+/// with all of it, a failed removal leaves it beside the whole record, and a failed open or
+/// sync of the directory leaves the whole record alone, its name not known to be synced.
+pub(crate) fn write(files: &impl Files, path: &Path, text: &str) -> io::Result<String> {
+    let name = path.file_name();
+    let mut writing = name
+        .ok_or_else(|| io::Error::other("the path names no file"))?
+        .to_owned();
+    writing.push(WRITING);
+    let writing = path.with_file_name(writing);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

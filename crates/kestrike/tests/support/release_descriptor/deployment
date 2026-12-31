@@ -1,0 +1,9 @@
+deployment-record=1
+deployment=rehearsal-one
+customers=none
+revision=4203e75750356301cee51d23affda72c71fe6414
+release-id=41
+policy=7
+color-order=3,1,2
+host=host-b
+host=host-a

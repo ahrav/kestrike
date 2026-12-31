@@ -6,7 +6,7 @@
 //! named by the SHA-256 this module computes over its file.
 
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -62,9 +62,9 @@ fn messages(
     Ok(String::from_utf8_lossy(&built.stdout).into_owned())
 }
 
-/// The SHA-256 of the regular file at `path`. The open waits for no pipe's writer, and a file
-/// of another kind is refused by the kind of the opened descriptor, ahead of the read.
-fn digest(path: &Path) -> io::Result<String> {
+/// The regular file at `path`, opened for reading. The open waits for no pipe's writer, and a
+/// file of another kind is refused by the kind of the opened descriptor, ahead of a read.
+pub(crate) fn regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     let file = options
         .read(true)
@@ -73,7 +73,12 @@ fn digest(path: &Path) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }
-    sha256(file)
+    Ok(file)
+}
+
+/// The SHA-256 of the regular file at `path`, which [`regular`] opens.
+pub(crate) fn digest(path: &Path) -> io::Result<String> {
+    sha256(regular(path)?)
 }
 
 /// The output of `program` that the executables `named` for it give, where `named` are the
