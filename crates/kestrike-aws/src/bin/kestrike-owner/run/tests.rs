@@ -2826,8 +2826,13 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
                  or under its floor of 250000 us";
     let reclocked = "the file names another clock source than the serving owner's: a change of the key \
                      `clock` needs a stopped owner and a new cycle on a wiped volume";
+    let oversized = "the values of object_bytes are refused: the largest object of 253889 bytes passes its \
+                     limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 \
+                     bytes holds an object with the 64 bytes of its metadata; set object_bytes to the \
+                     limit, and over a volume that a larger value laid out set keys_max to the count the \
+                     start then names for the volume's record";
     type Row<'a> = (&'a [(&'a str, &'a str)], Result<(), &'a str>);
-    let rows: [Row<'_>; 9] = [
+    let rows: [Row<'_>; 11] = [
         (
             &[("table=kestrike-lab\n", "table=kestrike-cell-2\n")],
             Err(moved),
@@ -2863,6 +2868,18 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
                 "store_request_deadline_us=250000\n",
             )],
             Err(floor),
+        ),
+        // The two judgments at the reader's ends, each by its words: a file with no `keys_max` line,
+        // which the loader refuses, and a largest object one byte above the plan's limit, which every
+        // judgment ahead of the plan passes. A reader that gave no refusal of the loader, or that
+        // ignored the plan's, would admit the one or the other.
+        (
+            &[("keys_max=1024\n", "")],
+            Err("Missing(Field(\"keys_max\"))"),
+        ),
+        (
+            &[("object_bytes=253888\n", "object_bytes=253889\n")],
+            Err(oversized),
         ),
     ];
     for (lines, judgment) in rows {
