@@ -48,7 +48,7 @@
 //! command's marks is refused, so a line holds a member of a mark's name only as its mark.
 //!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
-//! `{"phase":NAME,"begin_us":N,"counters":C,"handle_counters":H}` and closed by
+//! `{"phase":NAME,"begin_us":N,"counters":C,"handle_counters":H,"poll_turns":T}` and closed by
 //! the same line with `end_us` in the place of `begin_us`, with
 //! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner,order,
 //! in_flight,engine_us]` between the two. `C` is what the client counted of its port at that
@@ -58,10 +58,11 @@
 //! number or `null` where the client gave none. `H` is the client's own counters at that
 //! bound, an object of whole numbers under the names the client gives them; a counter the
 //! client does not have is absent, and the reader takes every name but the one of the count
-//! of turns below.
-//! Behind those two a phase line
+//! of turns. `T` is that count, the first of the three readings below, which a file offered
+//! for a candidate states on both lines of each of the three phases.
+//! Behind `C` and `H` a phase line
 //! may state three readings of the thread that turns the client's poll, each a whole number
-//! read at the line's bound: `poll_turns`, the cumulative count of the thread's turns;
+//! read at the line's bound: `T`, the cumulative count of the thread's turns;
 //! `poll_cpu_us`, its cumulative CPU time in microseconds; and, on a closing line alone,
 //! `poll_longest_us`, its longest turn of the phase in microseconds. A line that has no such
 //! reading states no such member, and a header whose `members` name one of the three is
@@ -460,12 +461,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                     let (begins, ends) = (edge("begin_us"), edge("end_us"));
                     // The count of the poll's turns stands beside the two maps of a phase line
                     // and inside neither, whether the line states it beside them or not.
-                    let inside = |(_, counted): &(u64, Option<Counted>)| {
-                        let named = |(name, _): &(String, u64)| name == POLL_TURNS;
-                        let handle = |(counters, _): &Counted| counters.handle.iter().any(named);
-                        counted.as_ref().is_some_and(handle)
-                    };
-                    if begins.iter().chain(&ends).any(inside) {
+                    let bounds = begins.iter().chain(&ends);
+                    let mut names = bounds
+                        .filter_map(|(_, held)| held.as_ref())
+                        .flat_map(|(counters, _)| &counters.handle);
+                    if names.any(|(name, _)| name == POLL_TURNS) {
                         return Err(refuse(INSIDE));
                     }
                     // Whether the line bounds a phase of rows, whose lines alone have to state
@@ -478,8 +478,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                             }
                             counted = Some(ahead.is_some());
                             let (ahead, polled) = ahead.unzip();
-                            let stated = polled.unwrap_or_default();
-                            opening = (number, stated.turns);
+                            let Thread {
+                                turns: stated,
+                                cpu_us,
+                                ..
+                            } = polled.unwrap_or_default();
+                            opening = (number, stated);
                             edges.extend(polled.map(|polled| Edge {
                                 line: number,
                                 rows,
@@ -493,8 +497,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                                 entries: Vec::new(),
                                 counters: ahead.map(|ahead| [ahead, Snapshot::default()]),
                                 poll: Polled {
-                                    turns: [stated.turns, None],
-                                    cpu_us: [stated.cpu_us, None],
+                                    turns: [stated, None],
+                                    cpu_us: [cpu_us, None],
                                     longest_us: None,
                                 },
                             });

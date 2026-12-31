@@ -1165,19 +1165,22 @@ fn one_time_on_one_line_puts_the_whole_file_under_the_rule_of_the_two_times() {
 /// `poll_turns`, at exit 1, with one sentence on standard error that names the file, the line
 /// and the member, an empty standard output and no entry at the record's path, with
 /// `--record` and without it. Each of the fixture's eight phase lines, the read-back's two
-/// among them, is refused so with the name inside its map, beside the count that the line
-/// states behind the maps and with that count taken off the line.
+/// among them, is refused so with the name between the client's two counters, beside the
+/// count that the line states behind the maps and with that count taken off the line. A
+/// counter whose name holds the count's name as a part is another counter: the fixture with
+/// `fetch.poll_turns` and `poll_turns_seen` among the counters of its load's opening line
+/// ends as the fixture does.
 ///
 /// The case rejects a command that takes every name of the client's counters, which gives the
-/// file whose line states its count beside the maps its seven lines at exit 0, and one that
-/// refuses the name only on a line that states no count beside the maps.
+/// file whose line states its count beside the maps its seven lines at exit 0, one that
+/// refuses the name only on a line that states no count beside the maps, one that looks at
+/// the map's first or its last name alone, and one that refuses a counter by a part of its
+/// name.
 #[test]
 fn the_command_refuses_a_phase_line_whose_handle_counters_name_the_count_of_the_poll_s_turns() {
     let desk = Desk::new();
     let driver = driver();
     let path = desk.path("samples.jsonl");
-    let record = desk.path("refused.json");
-    let recorded_at = ["--record", record.to_str().expect("UTF-8")];
     let bounds = (0..driver.len()).filter(|at| driver[*at].starts_with("{\"phase\":"));
     let bounds: Vec<usize> = bounds.collect();
     assert_eq!(
@@ -1185,12 +1188,15 @@ fn the_command_refuses_a_phase_line_whose_handle_counters_name_the_count_of_the_
         8,
         "the two lines of three phases and of the read-back"
     );
-    for at in bounds {
+    // The client's second counter, which closes the map of each phase line: the case puts its
+    // names ahead of it.
+    let second = ",\"refusals.no_session\":0}";
+    for at in bounds.iter().copied() {
         let (maps, count) = driver[at]
-            .split_once("},\"poll_turns\":")
+            .rsplit_once(",\"poll_turns\":")
             .expect("the line states its count behind the client's counters");
         let count = count.strip_suffix('}').expect("the count ends the line");
-        let inside = format!("{maps},\"poll_turns\":{count}}}");
+        let named = format!(",\"poll_turns\":{count}{second}");
         let refusal = format!(
             "measure-pair: {path:?}: line {}: is a phase line whose handle_counters name \
              poll_turns, a count that stands beside counters and handle_counters and inside \
@@ -1198,19 +1204,21 @@ fn the_command_refuses_a_phase_line_whose_handle_counters_name_the_count_of_the_
             at + 1
         );
         for line in [
-            format!("{inside},\"poll_turns\":{count}}}"),
-            format!("{inside}}}"),
+            stating(&driver[at], second, &named),
+            format!("{}}}", stating(maps, second, &named)),
         ] {
             let mut lines = driver.clone();
             lines[at] = line;
-            for words in [&[][..], &recorded_at[..]] {
-                let ended = desk.lines(&lines, words);
-                assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-                assert_eq!(ended.err, std::slice::from_ref(&refusal));
-                let entry =
-                    fs::symlink_metadata(&record).expect_err("a refused input creates no record");
-                assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
-            }
+            let ended = desk.lines(&lines, &[]);
+            assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+            assert_eq!(ended.err, std::slice::from_ref(&refusal));
+            desk.unrecorded(&text(&lines), &ended);
         }
     }
+    let taken = desk.lines(&driver, &[]);
+    assert_eq!(taken.code, 0, "{:?}", taken.err);
+    let near = format!(",\"fetch.poll_turns\":1,\"poll_turns_seen\":2{second}");
+    let mut lines = driver.clone();
+    lines[bounds[0]] = stating(&lines[bounds[0]], second, &near);
+    assert_eq!(desk.lines(&lines, &[]), taken);
 }
