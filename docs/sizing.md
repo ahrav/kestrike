@@ -2795,8 +2795,8 @@ every reach:
   60 seconds starts a pass once a restart would replay more blocks from the
   tenure's own checkpoint than the delta region holds for each slot, a
   quarter of the layout's delta blocks (`serving` in
-  `crates/kestrike/src/host/plan.rs`): 4,096 at 4,096 keys or more, 256 at
-  256 keys and 64 at 64 keys. Four passes that far apart span the region, so
+  `crates/kestrike/src/host/plan.rs`): 4,096 of 16,387 blocks, 16,384 of
+  65,539 and 65,536 of 262,147, 256 at 256 keys and 64 at 64 keys. Four passes that far apart span the region, so
   the delta blocks end a tenure and its slots outlast them. A tenure on an
   empty volume publishes at its open, and so does one that opens with its
   capacity more than 1,024 blocks under its last block. In a delta region of
@@ -2808,8 +2808,8 @@ every reach:
   Publish returns the omitted entries' units to the free set. A pass that
   the suffix asks takes a slot as well. An owner with no change behind its
   last checkpoint starts no pass, apart from that pass at an open.
-  At 4,096 keys or more and changes of a block each a tenure ends 15,362
-  blocks behind its open, 2,560.3 s at 6 blocks a second.
+  Over a region of 16,387 blocks and at changes of a block each a tenure
+  ends 15,362 blocks behind its open, 2,560.3 s at 6 blocks a second.
   Runs of five tenures in a row on a simulated store and device, on a build
   whose roll came due 32 blocks ahead of the last, for a
   sizing of 4,096 keys and changes of a block each, ended every tenure
@@ -2854,8 +2854,8 @@ every reach:
   small uploads a large one may wait up to about 1 millisecond longer for
   its room than with blocks sealed at once, on a journal write of 0.4
   milliseconds of a simulated device. While no block fills, an
-  owner on an EBS volume writes 500 blocks a second at the most, so the
-  16,387 blocks of 4,096 keys or more last about 33 s. Behind a crash the
+  owner on an EBS volume writes 500 blocks a second at the most, so a
+  region of 16,387 blocks lasts about 33 s. Behind a crash the
   changes acknowledged inside the last two milliseconds and up to two
   journal writes can be gone, inside the last 10 milliseconds where the
   pace of a long pass holds the block, as the entry on a block that gathers
@@ -3205,7 +3205,7 @@ roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
 A roll that finds no checkpoint of its tenure within half the delta blocks of
-the journal's head, 8,193 at 4,096 keys or more, runs the pass itself and
+the journal's head, 8,193 of a region of 16,387, runs the pass itself and
 refuses each PUT for its length. A tenure whose pass lets in more changes
 than those blocks hold, and no more than the whole region, starts it where
 its cut lies half the delta blocks
@@ -3237,11 +3237,11 @@ behind such a write:
 
 - **With a standby named** a tenure's blocks bound no rate. The owner takes
   changes at the pace of its device and its store, and each 15,363 blocks
-  end a tenure in a restart, which fences every page of the shard's
+  of a region of 16,387 end a tenure in a restart, which fences every page of the shard's
   coverage again.
 - **With no standby named**, on a shard of shared reach whose owner holds a
   composition of its next start, a tenure's blocks are all the
-  owner records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
+  owner records in 50 seconds: 327 blocks a second over 16,387 blocks, 81 at
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
   10 of those changes a second. Changes that share a block raise those
@@ -3575,7 +3575,7 @@ load of its own, and one such write costs it one roll. The next sentence
 holds for an owner whose every tenure meets such a write.
 So an owner that rolls under a steady load restarts once for each region of
 delta blocks that its changes fill ([How a tenure ends](#how-a-tenure-ends)):
-each 43 minutes at 6 blocks a second and 4,096 keys or more, and about every
+each 43 minutes at 6 blocks a second over 16,387 blocks, and about every
 50 seconds where no standby is named and each tenure fills its blocks. No
 document bounds the whole time an owner is dark across a restart. On one host
 with a full `io2` volume of 8 GiB, a restart by hand with no load took about
@@ -3636,8 +3636,9 @@ over the volume's rate: for the 700 commands 0.04 s where the device answers
 owner charges these reads, and a part of 64 MiB a second admits the
 183,328,768 bytes in 2.7 s. Sixteen commands keep up with that part on a
 device that answers 262,144 bytes inside 62.5 ms, so the charge lengthens the
-read on such a device and leaves it as it is on a slower one. The delta blocks
-add at most 67,121,152 bytes in 257 commands of the same kind, and the
+read on such a device and leaves it as it is on a slower one. A region of
+16,387 delta blocks adds at most 67,121,152 bytes in 257 commands of the same
+kind, and one of 262,147 blocks 1,073,754,112 in 4,097. The
 commands at and behind the journal's first unwritten block are issued a second
 time.
 
@@ -3646,11 +3647,11 @@ objects that rest and one unit more: one of 8,000,000 objects is 799,223,808
 bytes in 3,049 commands, 0.2 s where the device answers a command in 1 ms and
 1.9 s where it takes 10 ms, and one of 20,000,000 objects is 1,998,053,376
 bytes in 7,623 commands, 0.5 s and 4.8 s. A volume of 1,000,000,000 bytes a
-second takes 0.8 s and 2.0 s at the least. With the 257 commands of a full
-delta region behind it, at 10 ms a command the two reads pass the 60 seconds
-that the agent gives a restart from 251,231,847 objects on. Under a share that
+second takes 0.8 s and 2.0 s at the least. With the 4,097 commands of the
+longest delta region, full, behind it, at 10 ms a command the two reads pass the 60 seconds
+that the agent gives a restart from 241,155,687 objects on. Under a share that
 its host divides, the same bytes go over the part: 11.9 s and 29.8 s at a part
-of 64 MiB a second, and past the 60 seconds from 39,632,733 objects on.
+of 64 MiB a second, and past the 60 seconds from 29,556,573 objects on.
 
 `host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_sixteen_at_a_time`
 holds the commands' count and the sixteen outstanding for 131,072 objects on a
@@ -3875,8 +3876,8 @@ The tenure behind that roll takes them again. The figures below are of an
 owner whose every tenure meets such a write, and they bound what such
 writes can cost. A tenure behind such a write ends by its delta
 blocks ([How a tenure ends](#how-a-tenure-ends)), so an owner starts once
-for each region of blocks that its changes fill: 15,362 blocks at 4,096
-keys or more. The two rules multiply: `B` page writes of the pages' size
+for each region of blocks that its changes fill: 15,362 blocks of a
+region of 16,387. The two rules multiply: `B` page writes of the pages' size
 for each region.
 
 Runs of five tenures in a row on a simulated store and device, of an owner

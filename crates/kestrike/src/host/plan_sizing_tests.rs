@@ -3390,7 +3390,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let a_second = 1_000_000_000 / gather;
     let seconds = (delta + a_second / 2) / a_second;
     page.states(&format!(
-        "writes {a_second} blocks a second at the most, so the {} blocks of 4,096 keys or more last about \
+        "writes {a_second} blocks a second at the most, so a region of {} blocks lasts about \
          {seconds} s",
         grouped(delta)
     ));
@@ -3878,15 +3878,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
          1,481,201",
     );
     page.states(&format!(
-        "each {} blocks end a tenure in a restart",
-        grouped(delta - margin)
+        "each {} blocks of a region of {} end a tenure in a restart",
+        grouped(delta - margin),
+        grouped(delta)
     ));
     let least_s = ROLL_LEAST_US / 1_000_000;
     let rates = [delta, lab, least].map(|blocks| blocks / least_s);
     page.states(&format!(
-        "records in {least_s} seconds: {} blocks a second at 4,096 keys or more, {} at 1,024 keys and {} at 256 \
-         keys",
-        rates[0], rates[1], rates[2]
+        "records in {least_s} seconds: {} blocks a second over {} blocks, {} at 1,024 keys and {} at 256 keys",
+        rates[0],
+        grouped(delta),
+        rates[1],
+        rates[2]
     ));
     let halves = [delta, lab, least].map(|blocks| blocks / (2 * least_s));
     page.states(&format!(
@@ -3915,8 +3918,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          blocks"
     ));
     page.states(&format!(
-        "{} at 4,096 keys or more, {} at 256 keys and {} at 64 keys.",
+        "{} of {} blocks, {} of 65,539 and {} of 262,147, {} at 256 keys and {} at 64 keys.",
         grouped(delta / slots),
+        grouped(delta),
+        grouped(65_539 / slots),
+        grouped(262_147 / slots),
         least / slots,
         few / slots
     ));
@@ -3932,9 +3938,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let tenure_s = format!("{}.{}", grouped(tenths_s / 10), tenths_s % 10);
     page.states(&format!(
         "So an owner that rolls under a steady load restarts once for each region of delta blocks that its \
-         changes fill ([How a tenure ends](#how-a-tenure-ends)): each {} minutes at 6 blocks a second and 4,096 \
-         keys or more, and about every {} seconds where no standby is named and each tenure fills its blocks.",
+         changes fill ([How a tenure ends](#how-a-tenure-ends)): each {} minutes at 6 blocks a second over {} blocks, \
+         and about every {} seconds where no standby is named and each tenure fills its blocks.",
         (tenure / 6 + 30) / 60,
+        grouped(delta),
         ROLL_LEAST_US / 1_000_000
     ));
     page.states(
@@ -3945,8 +3952,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          answered for 11.9 ms",
     );
     page.states(&format!(
-        "At 4,096 keys or more and changes of a block each a tenure ends {} blocks behind its open, {tenure_s} s \
-         at 6 blocks a second.",
+        "Over a region of {} blocks and at changes of a block each a tenure ends {} blocks behind its open, \
+         {tenure_s} s at 6 blocks a second.",
+        grouped(delta),
         grouped(tenure)
     ));
     let earlier = delta - super::super::SUFFIX_SMALL.margin - 1;
@@ -4348,8 +4356,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
-         at 4,096 keys or more, runs the pass itself",
-        grouped(delta / 2)
+         of a region of {}, runs the pass itself",
+        grouped(delta / 2),
+        grouped(delta)
     ));
 
     page.states(&format!("an entry of {ENTRY_LEN} bytes (`ENTRY_LEN`"));
@@ -4460,8 +4469,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(4096)
     ));
     page.states(&format!(
-        "so an owner starts once for each region of blocks that its changes fill: {} blocks at 4,096 keys or more",
-        grouped(tenure)
+        "so an owner starts once for each region of blocks that its changes fill: {} blocks of a region of {}",
+        grouped(tenure),
+        grouped(delta)
     ));
     page.states("`B` page writes of the pages' size for each region.");
     let starts = 86_400 * 6 / tenure;
@@ -4793,6 +4803,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(long)
     ));
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
+    let (longest, longest_commands) = (262_147 * unit, (262_147 * unit).div_ceil(long));
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
          {} bytes, sixteen outstanding.",
@@ -4800,8 +4811,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(long)
     ));
     page.states(&format!(
-        "The delta blocks add at most {} bytes in {commands} commands of the same kind",
-        grouped(journal)
+        "A region of {} delta blocks adds at most {} bytes in {commands} commands of the same kind, and one of \
+         {} blocks {} in {}.",
+        grouped(delta),
+        grouped(journal),
+        grouped(262_147),
+        grouped(longest),
+        grouped(longest_commands)
     ));
     let ((eight, eight_commands), (twenty, twenty_commands)) = (read(8_000_000), read(20_000_000));
     let sixteen_ms = |commands: u64, answer_ms: u64| commands * answer_ms / 16;
@@ -4824,10 +4840,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(twenty),
         grouped(twenty_commands)
     ));
-    let slow = |objects: u64| sixteen_ms(read(objects).1 + commands, 10) <= 60_000;
+    let slow = |objects: u64| sixteen_ms(read(objects).1 + longest_commands, 10) <= 60_000;
     page.states(&format!(
-        "With the {commands} commands of a full delta region behind it, at 10 ms a command the two reads pass \
+        "With the {} commands of the longest delta region, full, behind it, at 10 ms a command the two reads pass \
          the 60 seconds that the agent gives a restart from {} objects on.",
+        grouped(longest_commands),
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
     // The delta region of a local volume: a new volume's plan on each local kind beside the plan by a record of
@@ -5340,7 +5357,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(4_000 * 262_144),
         grouped(4_000)
     ));
-    let parted = |objects: u64| read(objects).0 + journal <= 60 * share.bytes;
+    let parted = |objects: u64| read(objects).0 + longest <= 60 * share.bytes;
     assert_eq!(
         (eight * 1_000 / share.bytes, twenty * 1_000 / share.bytes),
         (11_909, 29_773)
