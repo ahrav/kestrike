@@ -6293,7 +6293,7 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
     assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 
-/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Nine rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule; under a guest IOMMU or with VFIO's mode off it leaves the roads unread and calls the start once. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory by that directory's own name: the covering rule opens each entry under `proc` as spelled with no link to a held place followed, so a `proc` base spelled through a descriptor's link answers for no entry. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Nine rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule; under a guest IOMMU or with VFIO's mode off it leaves the roads unread and calls the start once. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
 #[test]
 fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
     use std::io::ErrorKind::NotFound;
@@ -6330,7 +6330,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
     let scratch = Scratch::new();
     let mappings = Record::sample();
     let (instance, boot) = mappings.pair();
-    let host = made_host(&scratch.anchored().join("now"), instance, boot);
+    let host = made_host(&scratch.path().join("now"), instance, boot);
     host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
     let (held, _) = mappings.standing(Check::Current).unwrap();
     // The head form's `pooled` claims the recorded function ahead of its checks, so the host shows that function with the record's PCI pair.
@@ -6698,7 +6698,7 @@ fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
         let scratch = Scratch::new();
         let mappings = Record::sample();
         let (instance, boot) = mappings.pair();
-        let host = made_host(&scratch.anchored().join("now"), instance, boot);
+        let host = made_host(&scratch.path().join("now"), instance, boot);
         host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
         let host = std::sync::Arc::new(host);
         let (held, _) = mappings.standing(Check::Current).unwrap();
