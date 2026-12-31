@@ -1443,65 +1443,65 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         (
             restart_over(suffixed),
             Meets::Nothing,
-            (C::SuffixOnly, 3),
+            (C::SuffixOnly, 3, "transport"),
             (Restart, RecoveryCheck::SuffixOnly, None),
         ),
         (
             checkpointed(another),
             Meets::Nothing,
-            (C::Named, 3),
+            (C::Named, 3, "transport"),
             (Restart, RecoveryCheck::Named, None),
         ),
         (
             under_the_hold(),
             Meets::Nothing,
-            (C::Unconfirmed, 3),
+            (C::Unconfirmed, 3, "transport"),
             (Restart, RecoveryCheck::Named, None),
         ),
         (
             past_the_last_lsn(),
             Meets::Nothing,
-            (C::PastLimit(past), 3),
+            (C::PastLimit(past), 3, "transport"),
             (Restart, RecoveryCheck::Records, None),
         ),
         (
             (restart_at(instance()).0, Locals::default()),
             Meets::Nothing,
-            (C::Local(Local::Absent), 3),
+            (C::Local(Local::Absent), 3, "transport"),
             (Restart, RecoveryCheck::Local, None),
         ),
         (
             restart_over(capped),
             Meets::Nothing,
-            (C::Coverage(page_cap), 3),
+            (C::Coverage(page_cap), 3, "transport"),
             (Restart, RecoveryCheck::Coverage, None),
         ),
         (
             restart_at(instance()),
             Meets::Config,
-            (C::Attach(SpdkAttachError::Config), 3),
+            (C::Attach(SpdkAttachError::Config), 3, "refused"),
             (Restart, RecoveryCheck::Driver, None),
         ),
         (
             at_e_zero(),
             Meets::Nothing,
-            (C::Named, 0),
+            (C::Named, 0, "transport"),
             (Fresh, RecoveryCheck::Named, None),
         ),
         (
             fresh_at(instance()),
             Meets::Behind(raced),
-            (C::Named, 1),
+            (C::Named, 1, "driver"),
             (Fresh, RecoveryCheck::Named, None),
         ),
         (
             fresh_at(instance()),
             Meets::Behind(raced_page_cap),
-            (C::Reread(successor), 1),
+            (C::Reread(successor), 1, "driver"),
             (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Successor)),
         ),
     ];
-    for ((store, mut local), meets, (check, attempts), entry) in rows {
+    for ((store, mut local), meets, (check, attempts, custody), entry) in rows {
         let arm = format!("{check:?} at E = {attempts}");
         let (device, behind) = (media(MEDIA), store.clone());
         let connector = |disk: SimDisk, own: Pair, connects: Rc<Cell<u32>>| {
@@ -1522,13 +1522,26 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         assert_eq!(ran.exit, exit, "{arm}: {:?}", ran.open);
         assert_eq!(shard_now(&store).attempts, attempts, "{arm}");
         reads_its_entry(&ran, entry, &arm);
-        if let Meets::Config = meets {
-            assert_eq!(
-                ran.custody,
-                Some("refused"),
-                "{arm}: the stop is handed the custody of a connect that ran and refused"
-            );
-        }
+        // Each row's stop is handed what its fencer released: the transport alone where the sequence refused
+        // ahead of its connect, the custody of a refused connect where the connect returned an attach error,
+        // and the driver where the sequence refused behind a connect that attached.
+        assert_eq!(
+            ran.custody,
+            Some(custody),
+            "{arm}: the custody the stop was handed"
+        );
+        // The connector counts each call ahead of its result. The count is the row's own, by what its connect
+        // meets, and not read from the custody: none where the sequence refused ahead of its connect, one
+        // where the connect refused or attached.
+        let connects = match meets {
+            Meets::Nothing => 0,
+            Meets::Config | Meets::Behind(_) => 1,
+        };
+        assert_eq!(ran.connects, connects, "{arm}: the connector's calls");
+        assert!(
+            !ran.told_ahead,
+            "{arm}: no parked status stood in the cell as the stop ran"
+        );
     }
 }
 
