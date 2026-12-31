@@ -502,22 +502,25 @@ fn a_fifo_at_an_output_s_name_is_the_step_s_fault_and_its_read_waits_for_no_writ
 /// `rejected input`, where the entry of an attempt that a signal ends reads `interrupted`. A
 /// link stands at the name of the attempt's standard output. The attempt is refused with the
 /// code of a rejected input and the artifact directory's words, and the link's target is not
-/// made; an entry that reads `interrupted` there names a signal that never came.
+/// made, which the case asks while the run's directory stands; an entry that reads
+/// `interrupted` there names a signal that never came.
 #[test]
 fn an_attempt_that_the_open_of_its_output_refuses_records_a_rejected_input_and_no_interruption() {
     use crate::test_run::{REJECTED, attempt};
 
-    let ((outcome, entry), directory) = sized("test-run-attempt-refused", 0, "", |run, program| {
-        let directory = run.dir.clone().expect("the run has its directory");
-        let link = directory.join("attempt-1.stdout");
-        std::os::unix::fs::symlink(directory.join("target"), link).expect("the link is made");
-        let outcome = attempt(run, program, 1, false, 60.0);
-        let entry = match run.record().get("attempts") {
-            Some(Value::Array(attempts)) => attempts.first().cloned(),
-            _ => None,
-        };
-        (outcome, entry)
-    });
+    let ((outcome, entry, made), directory) =
+        sized("test-run-attempt-refused", 0, "", |run, program| {
+            let directory = run.dir.clone().expect("the run has its directory");
+            let link = directory.join("attempt-1.stdout");
+            let target = directory.join("target");
+            std::os::unix::fs::symlink(&target, link).expect("the link is made");
+            let outcome = attempt(run, program, 1, false, 60.0);
+            let entry = match run.record().get("attempts") {
+                Some(Value::Array(attempts)) => attempts.first().cloned(),
+                _ => None,
+            };
+            (outcome, entry, target.exists())
+        });
     let link = directory.join("attempt-1.stdout");
     let refused = text!(
         "the artifact directory refused ",
@@ -539,5 +542,5 @@ fn an_attempt_that_the_open_of_its_output_refuses_records_a_rejected_input_and_n
         "the entry holds its seconds"
     );
     assert!(entry.get("exit").is_none(), "no child ran");
-    assert!(!directory.join("target").exists());
+    assert!(!made, "the link's target is not made");
 }

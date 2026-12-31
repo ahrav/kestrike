@@ -2719,10 +2719,11 @@ fn a_turn_searches_the_bytes_behind_the_turn_before_it_and_notes_a_text_two_turn
 /// budget finds no text, also in the bytes within the budget, and the stream is searched no
 /// more. A stream of exactly the budget is searched to its end. Each stream of the case reaches
 /// its length between two turns, with the text in the bytes of the second: the first holds it
-/// right behind the first turn's bytes and is one byte longer than the budget, the second holds
-/// it as its last bytes and is of the budget's length. A search that reads the budget's count of
-/// bytes behind its place notes the first; one that stops a stream at the budget's last byte
-/// misses the second.
+/// right behind the first turn's bytes and is one byte longer than the budget, the second is of
+/// the budget's length and holds it so that the text's last byte is the stream's last. A search
+/// that reads the budget's count of bytes behind its place notes the first; one that takes a
+/// stream of the budget for one past it, and one that stops a byte short of the budget, miss
+/// the second.
 #[test]
 fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_searched_to_its_end()
 {
@@ -2740,7 +2741,7 @@ fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_se
         let file = fs::File::options().write(true).open(&stream);
         let file = file.expect("the stream opens");
         crate::hit_gate::test_support::sparse(&file, length);
-        file.write_all_at(b"READY\n", at)
+        file.write_all_at(b"READY", at)
             .expect("the text is written");
         let found = sought.holds(&ready);
         crate::hit_gate::test_support::sparse(&file, length + 6);
@@ -2754,9 +2755,9 @@ fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_se
         "a stream past the budget: the text within the budget, then one behind it"
     );
     assert_eq!(
-        turns("whole", budget, budget - 6),
+        turns("whole", budget, budget - 5),
         (true, false),
-        "a stream of the budget: the text at its end, then one behind the budget"
+        "a stream of the budget: the text ends at its last byte, then one behind the budget"
     );
 }
 
