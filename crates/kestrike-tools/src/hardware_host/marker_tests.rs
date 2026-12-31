@@ -829,3 +829,62 @@ fn a_new_marker_takes_mode_0666() {
     assert_eq!(mode("control"), 0o666);
     assert_eq!(mode("made.json"), 0o666);
 }
+
+/// The marker by which a kill form's case of the host pair's exercise reserves its host is one that the
+/// lane reads as holding it, under the lane's own custody directory. The marker's line is the one kept
+/// among that exercise's fixtures, which the exercise's own case compares with what its writer gives.
+/// The lane's writer gives the same bytes for the same members, so the exercise writes the lane's form.
+/// Under the boot the marker records, a sweep's read gives the host as held, with the marker's custody
+/// and release texts, and the marker stands; under another boot it holds nothing and is removed. The
+/// exercise module names the custody directory once, and that path is the lane's constant: an exercise
+/// that wrote its marker under another directory would leave a host that no sweep reads as held.
+#[test]
+fn the_exercise_s_kill_marker_holds_its_host_to_the_boot_under_the_lane_s_custody_directory() {
+    let kept = include_str!("../../../kestrike/src/net/host_pair_tests/fixtures/kill-marker.json");
+    let kept_boot = "6f2a9a1c-0000-4000-8000-000000000001";
+    let scratch = Scratch::new("marker-kill");
+    let (custody, boot) = (scratch.0.join("custody"), scratch.0.join("boot"));
+    fs::create_dir(scratch.0.join("proc")).expect("made");
+    fs::write(&boot, kept_boot).expect("written");
+    let members = [
+        (
+            "custody",
+            "exclusive use of this host for the kill of kestrike-owner@lab.service",
+        ),
+        ("profile", "owner-standby-takeover"),
+        (
+            "release",
+            "the host has booted; the case that wrote it removes it itself behind a release that gave \
+             its devices back",
+        ),
+        ("role", "owner"),
+    ];
+    let mut record = Object::new();
+    record.insert("pgid", Value::Null);
+    for (member, text) in members {
+        record.insert(member, Value::String(Text::from(text)));
+    }
+    let name = "kill-kestrike-owner@lab.service";
+    write_custody_marker(&custody, name, &record, &boot).expect("written");
+    let marker = custody.join(format!("{name}.json"));
+    assert_eq!(fs::read_to_string(&marker).expect("the marker"), kept);
+    let held = held_custody(&custody, &scratch.0.join("proc"), &boot).expect("judged");
+    let held: Vec<String> = held.iter().map(ToString::to_string).collect();
+    let line = format!(
+        "an unknown group of owner-standby-takeover/owner (episode None): exclusive use of this host \
+         for the kill of kestrike-owner@lab.service; remove {} once the host has booted; the case that \
+         wrote it removes it itself behind a release that gave its devices back",
+        marker.display()
+    );
+    assert_eq!(held, [line]);
+    assert!(marker.exists(), "a marker of the running boot stands");
+    fs::write(&boot, BOOT).expect("written");
+    let held = held_custody(&custody, &scratch.0.join("proc"), &boot).expect("judged");
+    assert!(held.is_empty() && !marker.exists(), "{held:?}");
+
+    let exercise = include_str!("../../../kestrike/src/net/host_pair_tests/exercise.rs");
+    let named = |line: &&str| line.starts_with("const CUSTODY_DIR: &str = ");
+    let named: Vec<&str> = exercise.lines().filter(named).collect();
+    let lane = crate::hardware_lane::CUSTODY_DIR;
+    assert_eq!(named, [format!("const CUSTODY_DIR: &str = \"{lane}\";")]);
+}

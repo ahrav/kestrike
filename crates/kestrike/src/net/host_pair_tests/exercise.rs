@@ -551,6 +551,48 @@
 //! case ends inside it. The kill is sent inside the case, outside the lane's kill custody, and what it
 //! leaves on the owner's host is what the section on the takeover states. Neither case has run on a
 //! host.
+//!
+//! # Exclusive use ahead of a kill
+//!
+//! The two cases that kill an owner, the second owner-side case and the owner's case of a takeover,
+//! verify and reserve exclusive use of their host right ahead of the kill, in a fixed order: the check's
+//! reads, then the marker's write, confirmed, then the signal; in the takeover's case the mask stands
+//! with the signal, behind both. The kill is sent only behind a boot id that read.
+//!
+//! The check reads, in this order: the running boot's id, as the bind tool reads it; the lane's
+//! reservation of the host; the lane's custody directory; the instances of the owner's unit; the host's
+//! processes; and the hugepage directory. The reservation is the exclusive lock of `fis.lock` in the
+//! lane's custody directory, `/var/tmp/kestrike-hardware-custody`, which a sweep or a controller of the
+//! lane takes ahead of a role and hands down to the case's process: the case holds a descriptor of that
+//! file, and the descriptor's `fdinfo` shows the lock. A case that holds no such descriptor, a run by
+//! hand, takes the lock itself and keeps it to its process's end, and is refused where another run
+//! holds it. A case that holds a file named `fis.lock` of another directory is refused: a lane then runs
+//! under another custody directory, where this case reads no marker. The custody directory holds no
+//! marker beside the one of the case's own process group. No instance of the owner's unit beside the
+//! case's own reads another state than `inactive` or `failed`. No other process executes the case's
+//! test executable, and outside the unit's control group no process executes a file of the owner
+//! program's name, holds a node under `/dev/vfio` or holds a file of the hugepage directory that the
+//! configuration names. That directory holds no held pages of another state directory. The check prints
+//! one line, `observe: exclusive use: ...`.
+//!
+//! The case then writes the marker `kill-<unit>.json` into the custody directory, in the form of the
+//! lane's own custody markers: one JSON object with the running boot's id, a null `pgid`, the profile,
+//! the role and two texts. It makes the file itself, syncs it with its directory, reads it back, and
+//! prints `observe: exclusive use reserved: <marker>`. Each sweep and controller of the lane reads such a
+//! marker as a host that is held and starts no role beside it; behind the host's boot it removes the
+//! marker as another boot's. The case removes the marker behind a release that gave its devices back,
+//! and prints `observe: exclusive use ended: <marker> removed`. At the takeover's end with custody kept
+//! to the host's boot it prints `observe: exclusive use kept to the host's boot: <marker>`, and there and
+//! behind every failure from the kill on the marker stays.
+//!
+//! Where a read does not show exclusive use, or the marker's write is not confirmed, the case prints
+//! `kill skipped: exclusive use of this host is not shown: <reason>`, masks nothing, sends no signal and
+//! fails with that line: the run is no pass, and the host stands as a case that ends ahead of its kill
+//! leaves it, with its unit serving and its binding held.
+//!
+//! The reads are of one instant. The reservation binds the lane's sweeps and controllers: a program that
+//! takes no lock of the lane and reads no marker is not excluded by it, and a process that starts behind
+//! the walk of the process table is not read. Nothing of the check has run on a host.
 
 use std::io::Write as _;
 
@@ -3645,6 +3687,9 @@ fn supervised(beside: Beside) {
     let since = Instant::now();
     if kill {
         std::thread::sleep(serve / 2);
+        // Exclusive use of the host, verified and reserved right ahead of the kill: a refusal sends
+        // no signal.
+        reserve_exclusive("owner-supervised-sigkill", &binary, &config);
         let (status, note) = ran(&binary, &["kill", "--config", &config]);
         assert_eq!(status, Some(0), "kill: {note}");
         let (status, restart) = ran(&binary, &["supervised-restart", "--config", &config]);
@@ -3675,6 +3720,10 @@ fn supervised(beside: Beside) {
     assert!(released(&out), "the release's verdict: {out}");
     assert!(absent(), "the release left the mappings file");
     eprintln!("observe: release status 0 with the verdict released and no mappings file");
+    if kill {
+        // The kill's reservation ends behind the release's verdict.
+        exclusive_ended(&config);
+    }
 }
 
 /// The owner side of the profile `owner-supervised` (the module's text states the inputs and the lines).
@@ -3972,6 +4021,425 @@ impl Kept<'_> {
     }
 }
 
+/// The custody directory of the hardware lane, as the lane's own constant names it (`CUSTODY_DIR` of
+/// the tools crate's `hardware_lane`, which a case of that crate holds equal to this one): the lane's
+/// sweeps and controllers take their reservation of a host there and read its markers.
+const CUSTODY_DIR: &str = "/var/tmp/kestrike-hardware-custody";
+
+/// One process of the host's table, as the check of exclusive use reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Process {
+    pid: u32,
+    /// The file the process executes, `None` where its link did not read.
+    exe: Option<std::path::PathBuf>,
+    /// The text of its `cgroup` file, empty where the file did not read.
+    cgroup: String,
+    /// Its descriptors, each as its number and the file its link names.
+    fds: Vec<(String, std::path::PathBuf)>,
+}
+
+/// The processes of the table at `proc`, in the order of their IDs, by one listing: a process that ended
+/// inside the walk reads with what its entry still gave.
+fn processes(proc: &std::path::Path) -> std::io::Result<Vec<Process>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(proc)? {
+        let at = entry?.path();
+        let name = at.file_name().and_then(std::ffi::OsStr::to_str);
+        let Some(pid) = name.and_then(|name| name.parse().ok()) else {
+            continue;
+        };
+        let linked = |fd: std::io::Result<std::fs::DirEntry>| {
+            let fd = fd.ok()?;
+            let number = fd.file_name().to_string_lossy().into_owned();
+            Some((number, std::fs::read_link(fd.path()).ok()?))
+        };
+        let fds = std::fs::read_dir(at.join("fd"));
+        found.push(Process {
+            pid,
+            exe: std::fs::read_link(at.join("exe")).ok(),
+            cgroup: std::fs::read_to_string(at.join("cgroup")).unwrap_or_default(),
+            fds: fds.map_or_else(|_| Vec::new(), |fds| fds.filter_map(linked).collect()),
+        });
+    }
+    found.sort_by_key(|process| process.pid);
+    Ok(found)
+}
+
+/// Whether `cgroup`, the text of a process's `cgroup` file, places the process in the control group of
+/// `unit` or below it: the path of one of its lines holds the unit's name as a part.
+fn in_unit(cgroup: &str, unit: &str) -> bool {
+    let paths = cgroup.lines().filter_map(|line| line.splitn(3, ':').nth(2));
+    paths
+        .flat_map(|path| path.split('/'))
+        .any(|part| part == unit)
+}
+
+/// The process group of the process whose `stat` record is `stat`: the record's fifth field, behind the
+/// command's closing parenthesis.
+fn group_of(stat: &str) -> Option<u32> {
+    let behind = stat.rsplit_once(')')?.1;
+    behind.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// Whether `fdinfo`, the text of a descriptor's `fdinfo` entry, shows an exclusive `flock` held through
+/// the descriptor's open file description.
+fn flocked(fdinfo: &str) -> bool {
+    let held = |line: &str| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.first() == Some(&"lock:") && words.contains(&"FLOCK") && words.contains(&"WRITE")
+    };
+    fdinfo.lines().any(held)
+}
+
+/// How a case holds the lane's reservation of its host through its kill.
+#[derive(Debug)]
+enum Reserved {
+    /// Through a descriptor that the lane's sweep or controller handed down to the case's process.
+    Inherited,
+    /// By the case's own lock, which no run held: a run by hand. The file stays open to the process's
+    /// end.
+    Taken(std::fs::File),
+}
+
+/// Holds the case to the lane's reservation of its host, the exclusive `flock` of `fis.lock` in the
+/// custody directory `custody`. `own` is the case's own process and `fdinfo` gives the `fdinfo` text of
+/// one of its descriptors by its number. Where the process holds a descriptor of that file, the lock is
+/// held through it: the lane that started the case reserved the host. Where it holds none, the case
+/// takes the lock itself, as a run by hand.
+///
+/// # Errors
+///
+/// The reason for which exclusive use is not shown: the process holds a file named `fis.lock` that is
+/// not this directory's, so a lane runs under another custody directory; it holds this directory's
+/// file with no lock through it; or another run holds the lock.
+fn reservation(
+    custody: &std::path::Path,
+    own: &Process,
+    fdinfo: &dyn Fn(&str) -> Option<String>,
+) -> Result<Reserved, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = custody.join("fis.lock");
+    let named = |(_, file): &&(String, std::path::PathBuf)| {
+        file.file_name() == Some(std::ffi::OsStr::new("fis.lock"))
+    };
+    let mut held = None;
+    for (number, file) in own.fds.iter().filter(named) {
+        if *file != lock {
+            return Err(format!(
+                "this process holds {}, the reservation of another custody directory than {}",
+                file.display(),
+                custody.display()
+            ));
+        }
+        held = Some(number);
+    }
+    if let Some(number) = held {
+        return match fdinfo(number).is_some_and(|text| flocked(&text)) {
+            true => Ok(Reserved::Inherited),
+            false => Err(format!(
+                "this process holds {} with no exclusive lock through it",
+                lock.display()
+            )),
+        };
+    }
+    let unusable = |error: std::io::Error| format!("{}: {error}", lock.display());
+    std::fs::create_dir_all(custody).map_err(unusable)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).mode(0o644);
+    let file = options.custom_flags(libc::O_NOFOLLOW).open(&lock);
+    let file = file.map_err(unusable)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Reserved::Taken(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "another run holds this host through {}",
+            lock.display()
+        )),
+        Err(std::fs::TryLockError::Error(error)) => Err(unusable(error)),
+    }
+}
+
+/// What the check of exclusive use read of its host, ahead of a kill.
+#[derive(Clone, Copy)]
+struct Exclusive<'x> {
+    /// The running boot's id, `None` where it did not read.
+    boot: Option<&'x str>,
+    /// How the case holds the lane's reservation, or why it holds none ([`reservation`]).
+    reserved: Result<&'x Reserved, &'x str>,
+    /// The entries of the custody directory, and the case's own process group.
+    markers: (&'x [String], Option<u32>),
+    /// The service manager's listing of the instances of the owner's unit, as
+    /// `systemctl list-units --all --plain --no-legend` prints it, and the case's own unit.
+    units: (&'x str, &'x str),
+    /// The host's processes, the case's own ID, and the file name of the owner program.
+    processes: (&'x [Process], u32, &'x std::ffi::OsStr),
+    /// The hugepage directory, its entries, and the name of the state directory's own directory in it.
+    pool: (&'x std::path::Path, &'x [String], &'x str),
+}
+
+impl Exclusive<'_> {
+    /// The line of a check that shows exclusive use of the host, by its reads in their order. The boot's
+    /// id read: the marker of the reservation needs it, so no kill is sent with none. The case holds the
+    /// lane's reservation. The custody directory holds no marker beside the one of the case's own
+    /// process group. No instance of the owner's unit beside the case's own stands in another state
+    /// than `inactive` or `failed`. No other process executes the case's test executable, and outside
+    /// the unit's control group no process executes the owner program, holds a node under `/dev/vfio`
+    /// or holds a file of the hugepage directory. That directory holds no held directory of another
+    /// state directory.
+    ///
+    /// # Errors
+    ///
+    /// The first read that does not show it, with what it found: the kill is then skipped.
+    fn shown(&self) -> Result<String, String> {
+        let boot = self.boot.ok_or("the running boot's id does not read")?;
+        let reserved = match self.reserved? {
+            Reserved::Inherited => "held through the lane's descriptor",
+            Reserved::Taken(_) => "taken by this case",
+        };
+        let (entries, group) = self.markers;
+        let group = group.ok_or("this process's group does not read")?;
+        let own = format!("{group}.json");
+        let foreign = |name: &&String| name.ends_with(".json") && **name != own;
+        if let Some(marker) = entries.iter().find(foreign) {
+            return Err(format!(
+                "the custody directory holds the marker {marker} of another run"
+            ));
+        }
+        let (listing, unit) = self.units;
+        let stands = |line: &&str| {
+            let mut words = line.split_whitespace();
+            let other = words.next().is_some_and(|named| named != unit);
+            other && !matches!(words.nth(1), Some("inactive" | "failed"))
+        };
+        if let Some(line) = listing.lines().find(stands) {
+            return Err(format!(
+                "another instance of the owner's unit stands: {line}"
+            ));
+        }
+        let (processes, pid, program) = self.processes;
+        let (pool, pools, held) = self.pool;
+        let this = processes.iter().find(|process| process.pid == pid);
+        let this = this.and_then(|process| process.exe.as_deref());
+        let this = this.ok_or("this process's executable does not read")?;
+        for process in processes.iter().filter(|process| process.pid != pid) {
+            let (other, exe) = (process.pid, process.exe.as_deref());
+            if exe == Some(this) {
+                return Err(format!(
+                    "process {other} executes this case's test executable"
+                ));
+            }
+            if in_unit(&process.cgroup, unit) {
+                continue;
+            }
+            if exe.and_then(std::path::Path::file_name) == Some(program) {
+                return Err(format!(
+                    "process {other} executes the owner program outside {unit}"
+                ));
+            }
+            let node = |(_, file): &&(String, std::path::PathBuf)| {
+                file.starts_with("/dev/vfio") || file.starts_with(pool)
+            };
+            if let Some((_, file)) = process.fds.iter().find(node) {
+                return Err(format!("process {other} holds {}", file.display()));
+            }
+        }
+        let another = |name: &&String| name.starts_with("kestrike-held-") && **name != held;
+        if let Some(name) = pools.iter().find(another) {
+            return Err(format!(
+                "the hugepage directory holds {name}, the held pages of another state directory"
+            ));
+        }
+        Ok(format!(
+            "observe: exclusive use: boot {boot}; the lane's reservation {reserved}; no marker of \
+             another run; no other instance of the owner's unit; no other process of this case's \
+             executable, and outside {unit} none of the owner program and no holder of a VFIO node or \
+             of the hugepage directory; no held pages of another state directory"
+        ))
+    }
+}
+
+/// The name of the marker by which a kill form's case reserves its host beyond its own end: one a unit.
+fn marker_name(unit: &str) -> String {
+    format!("kill-{unit}.json")
+}
+
+/// The line of that marker, in the form the lane's own writer gives a custody marker: one JSON object
+/// with its members in order and a line feed. Its `pgid` is null and it holds the running boot's id, so
+/// each sweep and controller of the lane reads the host as held until the marker is removed, and removes
+/// it as another boot's once the host has booted (`held_custody` of the tools crate).
+fn marker_line(boot: &str, profile: &str, unit: &str) -> String {
+    let text = |value: &str| serde_json::to_string(value).expect("a JSON string");
+    let custody = format!("exclusive use of this host for the kill of {unit}");
+    let release = "the host has booted; the case that wrote it removes it itself behind a release \
+                   that gave its devices back";
+    format!(
+        "{{\"boot\": {}, \"custody\": {}, \"pgid\": null, \"profile\": {}, \"release\": {}, \"role\": \"owner\"}}\n",
+        text(boot),
+        text(&custody),
+        text(profile),
+        text(release)
+    )
+}
+
+/// Writes the marker `name` with `line` in the custody directory `custody` and confirms the write: the
+/// file is created by this call alone, synced with its directory, and read back as the line.
+///
+/// # Errors
+///
+/// What failed. No signal follows a marker whose write is not confirmed.
+fn marked(custody: &std::path::Path, name: &str, line: &str) -> Result<std::path::PathBuf, String> {
+    let marker = custody.join(name);
+    let failed = |error: std::io::Error| format!("the marker {}: {error}", marker.display());
+    let mut file = std::fs::File::create_new(&marker).map_err(failed)?;
+    file.write_all(line.as_bytes()).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    let directory = std::fs::File::open(custody).map_err(failed)?;
+    directory.sync_all().map_err(failed)?;
+    match std::fs::read(&marker) {
+        Ok(read) if read == line.as_bytes() => Ok(marker),
+        Ok(_) => Err(format!(
+            "the marker {} does not read back",
+            marker.display()
+        )),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+/// The line of a kill that the check of exclusive use skipped, with its reason.
+fn skipped(reason: &str) -> String {
+    format!("kill skipped: exclusive use of this host is not shown: {reason}")
+}
+
+/// The two acts ahead of a kill's signal, in their fixed order: the check, whose line or refusal is
+/// `shown`, and then the marker's write through `mark`, which is called only behind a check that showed
+/// exclusive use. Gives the two lines of the run's record: the check's, and the reservation's with the
+/// marker's path.
+///
+/// # Errors
+///
+/// The reason for which the kill is skipped: the check's, with no marker written, or that of a marker
+/// whose write was not confirmed. Its caller sends no signal behind an error.
+fn reserved_ahead(
+    shown: Result<String, String>,
+    mark: impl FnOnce() -> Result<std::path::PathBuf, String>,
+) -> Result<[String; 2], String> {
+    let shown = shown?;
+    let marker = mark()?;
+    let reserved = format!("observe: exclusive use reserved: {}", marker.display());
+    Ok([shown, reserved])
+}
+
+/// Verifies and reserves exclusive use of this host right ahead of the kill of the owner whose unit reads
+/// the configuration `config`, for the kill form of `profile`, in this order: the check's reads
+/// ([`Exclusive::shown`]), whose line it prints; then the marker's write, confirmed ([`marked`]), whose
+/// line it prints ([`reserved_ahead`]). Its caller sends its signal only behind this call's return. The lane's reservation,
+/// which the case holds or takes, stands to the end of the case's process; the marker stands until
+/// [`exclusive_ended`] removes it, and behind every other end from the kill on it stays, to the host's
+/// boot.
+///
+/// # Panics
+///
+/// With the line `kill skipped: exclusive use of this host is not shown: ...` and its reason, printed
+/// first ([`skipped`]), where a read does not show exclusive use or the marker's write is not confirmed. No signal
+/// was sent, and the host stands as a case that ends ahead of its kill leaves it.
+fn reserve_exclusive(profile: &str, binary: &str, config: &str) {
+    let skip = |reason: &str| -> ! {
+        let line = skipped(reason);
+        eprintln!("{line}");
+        panic!("{line}");
+    };
+    let unit = unit_of(config).unwrap_or_else(|| skip("the configuration names no unit"));
+    let unit = unit.as_str();
+    let custody = std::path::Path::new(CUSTODY_DIR);
+    let boot = crate::bind::Host::system().shown_instance_and_boot();
+    let boot = boot.map(|(_, boot)| boot);
+    let pid = std::process::id();
+    let table = processes(std::path::Path::new("/proc"));
+    let table = table.unwrap_or_else(|error| skip(&format!("the process table: {error}")));
+    let own = table.iter().find(|process| process.pid == pid);
+    let own = own.unwrap_or_else(|| skip("the process table does not list this process"));
+    let fdinfo = |number: &str| std::fs::read_to_string(format!("/proc/self/fdinfo/{number}")).ok();
+    let reserved = reservation(custody, own, &fdinfo);
+    let listed = |directory: &std::path::Path| -> std::io::Result<Vec<String>> {
+        let names = std::fs::read_dir(directory)?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()));
+        names.collect()
+    };
+    // The reads behind a reservation that is not shown give way to its reason.
+    let markers = match (&reserved, listed(custody)) {
+        (Err(_), _) => Vec::new(),
+        (Ok(_), Ok(names)) => names,
+        (Ok(_), Err(error)) => skip(&format!("{CUSTODY_DIR}: {error}")),
+    };
+    let group = std::fs::read_to_string("/proc/self/stat").ok();
+    let (status, units) = ran(
+        "systemctl",
+        &[
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "kestrike-owner@*.service",
+        ],
+    );
+    if status != Some(0) {
+        skip(&format!(
+            "the listing of the owner's units ended at {status:?}: {units}"
+        ));
+    }
+    let loaded = crate::host::config::Config::load(std::path::Path::new(config));
+    let loaded = loaded.unwrap_or_else(|refused| skip(&format!("{config}: {refused:?}")));
+    let pools = listed(&loaded.hugepages);
+    let pools = pools.unwrap_or_else(|error| skip(&format!("the hugepage directory: {error}")));
+    let held = {
+        use std::os::unix::fs::MetadataExt;
+        let state = std::fs::metadata(&loaded.state);
+        let state = state.unwrap_or_else(|error| skip(&format!("the state directory: {error}")));
+        format!("kestrike-held-{:x}-{:x}", state.dev(), state.ino())
+    };
+    let program = std::path::Path::new(binary).file_name();
+    let program = program.unwrap_or_else(|| skip("KESTRIKE_OWNER_BINARY names no file"));
+    let check = Exclusive {
+        boot: boot.as_deref(),
+        reserved: reserved.as_ref().map_err(String::as_str),
+        markers: (&markers, group.as_deref().and_then(group_of)),
+        units: (&units, unit),
+        processes: (&table, pid, program),
+        pool: (&loaded.hugepages, &pools, &held),
+    };
+    let mark = || -> Result<std::path::PathBuf, String> {
+        let boot = boot
+            .as_deref()
+            .ok_or("the running boot's id does not read")?;
+        marked(
+            custody,
+            &marker_name(unit),
+            &marker_line(boot, profile, unit),
+        )
+    };
+    let lines = reserved_ahead(check.shown(), mark);
+    for line in lines.unwrap_or_else(|reason| skip(&reason)) {
+        eprintln!("{line}");
+    }
+    // A lock that this case took stands to the end of its process.
+    if let Ok(Reserved::Taken(lock)) = reserved {
+        std::mem::forget(lock);
+    }
+}
+
+/// Ends the reservation of [`reserve_exclusive`] behind a release that gave the host's devices back:
+/// removes the marker of the unit that reads the configuration `config` and prints the line of its end.
+///
+/// # Panics
+///
+/// Where the marker is not removed: it then stands, and holds the host.
+fn exclusive_ended(config: &str) {
+    let unit = unit_of(config).expect("the unit that the reservation named");
+    let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(&unit));
+    let removed = std::fs::remove_file(&marker);
+    removed.unwrap_or_else(|error| panic!("the marker {}: {error}", marker.display()));
+    eprintln!("observe: exclusive use ended: {} removed", marker.display());
+}
+
 /// Which owner host of a takeover's cycle a case runs on.
 #[derive(Clone, Copy)]
 enum Side {
@@ -4042,6 +4510,9 @@ fn succeeded(side: Side) {
                     .unwrap_or_else(|unread| panic!("the supervisor's record: {unread}"))
             };
             killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
+            // Exclusive use of the host, verified and reserved right ahead of the hold and the kill: a
+            // refusal masks nothing and sends no signal.
+            reserve_exclusive("owner-standby-takeover", &binary, &config);
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
             // behind it.
             let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
@@ -4100,6 +4571,11 @@ fn succeeded(side: Side) {
                 for line in kept.lines().unwrap_or_else(|failed| panic!("{failed}")) {
                     eprintln!("{line}");
                 }
+                let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(&unit));
+                eprintln!(
+                    "observe: exclusive use kept to the host's boot: {}",
+                    marker.display()
+                );
                 return;
             }
             serving
@@ -4131,6 +4607,10 @@ fn succeeded(side: Side) {
     );
     let witness = release_witnessed(status, &out, absent());
     eprintln!("{}", witness.unwrap_or_else(|failed| panic!("{failed}")));
+    if matches!(side, Side::Owner) {
+        // The kill's reservation ends behind the release's verdict.
+        exclusive_ended(&config);
+    }
 }
 
 /// The owner's side of the profile `owner-standby-takeover` (the module's text states the inputs and the
@@ -4349,6 +4829,348 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
         let refused = read(record, killed).expect_err(record);
         assert!(refused.starts_with(&opening), "{refused}: {record}");
     }
+}
+
+/// The check of exclusive use ahead of a kill, and its reservation.
+///
+/// The check's line stands on its reads in their order ([`Exclusive::shown`]), and each row beside the
+/// first changes one reading and names the reason for which the kill is skipped: a boot id that did not
+/// read, so no kill is sent with no boot for its marker; a reservation that is not shown; a marker of
+/// another run in the custody directory, a kill's marker that an earlier case left among them, beside
+/// the one of the case's own process group; another instance of the owner's unit in another state than
+/// `inactive` or `failed`; another process of the case's test executable; and, outside the unit's control
+/// group, a process of the owner program, a holder of a VFIO node and a holder of a file of the hugepage
+/// directory; and the held pages of another state directory. A check that read the unit's own processes
+/// for another run's, or no process at all, fails the rows of the unit's own owner and of the three
+/// outside it.
+///
+/// The acts ahead of the signal stand in one order ([`reserved_ahead`]): behind a refused check no
+/// marker is written and no signal follows; behind a marker whose write is not confirmed no signal
+/// follows; behind both the two lines are given, and the signal is the caller's next act. The marker's
+/// line is the kept one of `fixtures/kill-marker.json`, which the tools crate gives to the lane's own
+/// reader of custody markers, and its write is confirmed only where this call made the file and read it
+/// back ([`marked`]).
+///
+/// The reservation of the lane is read on this host's own kernel ([`reservation`]): with no descriptor of
+/// the directory's `fis.lock` the case takes the lock, a second taker is refused, the lock reads as held
+/// through this process's descriptor while it stands and as not held once it is unlocked, and a
+/// descriptor of another directory's `fis.lock` is refused, since a lane then runs under another custody
+/// directory. The process table is read by one walk ([`processes`]), here over a tree of three entries.
+#[test]
+fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed_marker() {
+    use std::path::{Path, PathBuf};
+    let boot = "6f2a9a1c-0000-4000-8000-000000000001";
+    let unit = "kestrike-owner@lab.service";
+    let inside = "0::/system.slice/system-kestrike\\x2downer.slice/kestrike-owner@lab.service\n";
+    let outside = "0::/user.slice/user-0.slice/session-3.scope\n";
+    let process = |pid, exe: &str, cgroup: &str, fd: Option<&str>| Process {
+        pid,
+        exe: Some(PathBuf::from(exe)),
+        cgroup: cgroup.to_owned(),
+        fds: fd
+            .map(|fd| ("7".to_owned(), PathBuf::from(fd)))
+            .into_iter()
+            .collect(),
+    };
+    let case = process(4_300, "/target/debug/deps/kestrike-0a", outside, None);
+    let owner = process(
+        51,
+        "/usr/local/bin/kestrike-owner",
+        inside,
+        Some("/dev/vfio/noiommu-0"),
+    );
+    let supervisor = process(50, "/usr/local/bin/kestrike-owner", inside, None);
+    let shell = process(9, "/usr/bin/bash", outside, Some("/dev/pts/0"));
+    let alone = [
+        shell.clone(),
+        supervisor.clone(),
+        owner.clone(),
+        case.clone(),
+    ];
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let markers = names(&["fis.lock", "4242.json"]);
+    let pools = names(&["kestrike-held-fd01-2a", "map_0"]);
+    let listing = "kestrike-owner@lab.service loaded active running Kestrike owner supervisor\n\
+                   kestrike-owner@old.service loaded inactive dead Kestrike owner supervisor\n\
+                   kestrike-owner@bad.service loaded failed failed Kestrike owner supervisor\n";
+    let (inherited, program) = (Reserved::Inherited, std::ffi::OsStr::new("kestrike-owner"));
+    let shown = Exclusive {
+        boot: Some(boot),
+        reserved: Ok(&inherited),
+        markers: (&markers, Some(4_242)),
+        units: (listing, unit),
+        processes: (&alone, 4_300, program),
+        pool: (Path::new("/dev/hugepages"), &pools, "kestrike-held-fd01-2a"),
+    };
+    let line = shown.shown().expect("exclusive use");
+    let opening =
+        format!("observe: exclusive use: boot {boot}; the lane's reservation held through ");
+    assert!(line.starts_with(&opening), "{line}");
+    let beside = |other: Process| {
+        let mut table = alone.to_vec();
+        table.push(other);
+        table
+    };
+    let twin = beside(process(
+        4_301,
+        "/target/debug/deps/kestrike-0a",
+        outside,
+        None,
+    ));
+    let stray = beside(process(60, "/root/kestrike-owner", outside, None));
+    let holder = beside(process(
+        61,
+        "/usr/bin/cat",
+        outside,
+        Some("/dev/vfio/noiommu-0"),
+    ));
+    let mapper = beside(process(
+        62,
+        "/usr/bin/cat",
+        outside,
+        Some("/dev/hugepages/map_0"),
+    ));
+    let unread = [shell, supervisor, owner];
+    let kept = names(&["4242.json", "kill-kestrike-owner@lab.service.json"]);
+    let sentinel = names(&["4242.json", "starting-17.json"]);
+    let others = names(&["kestrike-held-fd01-2a", "kestrike-held-fd01-99"]);
+    let active = format!("{listing}kestrike-owner@two.service loaded active running Kestrike\n");
+    let starting =
+        format!("{listing}kestrike-owner@two.service loaded activating start Kestrike\n");
+    let held = "another run holds this host through /var/tmp/kestrike-hardware-custody/fis.lock";
+    let rows = [
+        (
+            Exclusive {
+                boot: None,
+                ..shown
+            },
+            "the running boot's id does not read",
+        ),
+        (
+            Exclusive {
+                reserved: Err(held),
+                ..shown
+            },
+            held,
+        ),
+        (
+            Exclusive {
+                markers: (&kept, Some(4_242)),
+                ..shown
+            },
+            "the custody directory holds the marker kill-kestrike-owner@lab.service.json of another run",
+        ),
+        (
+            Exclusive {
+                markers: (&sentinel, Some(4_242)),
+                ..shown
+            },
+            "the custody directory holds the marker starting-17.json of another run",
+        ),
+        (
+            Exclusive {
+                markers: (&markers, Some(17)),
+                ..shown
+            },
+            "the custody directory holds the marker 4242.json of another run",
+        ),
+        (
+            Exclusive {
+                markers: (&markers, None),
+                ..shown
+            },
+            "this process's group does not read",
+        ),
+        (
+            Exclusive {
+                units: (&active, unit),
+                ..shown
+            },
+            "another instance of the owner's unit stands: kestrike-owner@two.service loaded active running Kestrike",
+        ),
+        (
+            Exclusive {
+                units: (&starting, unit),
+                ..shown
+            },
+            "another instance of the owner's unit stands: kestrike-owner@two.service loaded activating start Kestrike",
+        ),
+        (
+            Exclusive {
+                processes: (&twin, 4_300, program),
+                ..shown
+            },
+            "process 4301 executes this case's test executable",
+        ),
+        (
+            Exclusive {
+                processes: (&stray, 4_300, program),
+                ..shown
+            },
+            "process 60 executes the owner program outside kestrike-owner@lab.service",
+        ),
+        (
+            Exclusive {
+                processes: (&holder, 4_300, program),
+                ..shown
+            },
+            "process 61 holds /dev/vfio/noiommu-0",
+        ),
+        (
+            Exclusive {
+                processes: (&mapper, 4_300, program),
+                ..shown
+            },
+            "process 62 holds /dev/hugepages/map_0",
+        ),
+        (
+            Exclusive {
+                processes: (&unread, 4_300, program),
+                ..shown
+            },
+            "this process's executable does not read",
+        ),
+        (
+            Exclusive {
+                pool: (
+                    Path::new("/dev/hugepages"),
+                    &others,
+                    "kestrike-held-fd01-2a",
+                ),
+                ..shown
+            },
+            "the hugepage directory holds kestrike-held-fd01-99, the held pages of another state directory",
+        ),
+    ];
+    for (read, reason) in rows {
+        assert_eq!(read.shown(), Err(reason.to_owned()));
+    }
+    assert_eq!(
+        skipped("the running boot's id does not read"),
+        "kill skipped: exclusive use of this host is not shown: the running boot's id does not read"
+    );
+    assert!(in_unit(inside, unit) && !in_unit(outside, unit));
+    assert!(in_unit(
+        &format!("3:pids:/system.slice/{unit}/owner\n"),
+        unit
+    ));
+    assert!(!in_unit(
+        "0::/system.slice/kestrike-owner@lab.service.d\n",
+        unit
+    ));
+    assert_eq!(
+        group_of("4300 (kestrike (0a) x) S 4299 4242 4242 0 -1 4194560"),
+        Some(4_242)
+    );
+    assert_eq!(group_of("4300 kestrike S"), None);
+
+    // The acts ahead of the signal, in their order.
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-custody", 0o700);
+    let dir = std::fs::canonicalize(&dir).expect("the scratch directory");
+    let custody = dir.join("custody");
+    std::fs::create_dir(&custody).unwrap();
+    let marker = marker_line(boot, "owner-standby-takeover", unit);
+    assert_eq!(marker, include_str!("fixtures/kill-marker.json"));
+    let name = marker_name(unit);
+    assert_eq!(name, "kill-kestrike-owner@lab.service.json");
+    let sent = |shown: Result<String, String>, custody: &Path| {
+        reserved_ahead(shown, || marked(custody, &name, &marker)).map(|lines| (lines, "signal"))
+    };
+    let refused = sent(
+        Err("the running boot's id does not read".to_owned()),
+        &custody,
+    );
+    assert_eq!(
+        refused,
+        Err("the running boot's id does not read".to_owned())
+    );
+    assert!(
+        !custody.join(&name).exists(),
+        "a refused check writes no marker"
+    );
+    let unwritten = sent(Ok(line.clone()), &dir.join("absent"));
+    let unwritten = unwritten.expect_err("a marker whose write is not confirmed");
+    assert!(unwritten.starts_with("the marker "), "{unwritten}");
+    let written = custody.join(&name);
+    let reserved = format!("observe: exclusive use reserved: {}", written.display());
+    assert_eq!(
+        sent(Ok(line.clone()), &custody),
+        Ok(([line.clone(), reserved], "signal"))
+    );
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), marker);
+    let again = sent(Ok(line), &custody).expect_err("a marker that stood");
+    assert!(again.starts_with("the marker "), "{again}");
+
+    // The lane's reservation, on this host's kernel.
+    let pid = std::process::id();
+    let own = || {
+        let table = processes(Path::new("/proc")).expect("the process table");
+        let own = table.into_iter().find(|process| process.pid == pid);
+        own.expect("this process")
+    };
+    let fdinfo = |number: &str| std::fs::read_to_string(format!("/proc/self/fdinfo/{number}")).ok();
+    let unheld = Process {
+        fds: Vec::new(),
+        ..own()
+    };
+    let taken = reservation(&custody, &unheld, &fdinfo).expect("a host that no run holds");
+    let Reserved::Taken(lock) = taken else {
+        panic!("a process with no descriptor of the lock takes it: {taken:?}");
+    };
+    let second = reservation(&custody, &unheld, &fdinfo).expect_err("a second taker");
+    let file = custody.join("fis.lock");
+    assert_eq!(
+        second,
+        format!("another run holds this host through {}", file.display())
+    );
+    let through = reservation(&custody, &own(), &fdinfo);
+    assert!(matches!(through, Ok(Reserved::Inherited)), "{through:?}");
+    lock.unlock().unwrap();
+    let unlocked = reservation(&custody, &own(), &fdinfo).expect_err("a descriptor with no lock");
+    let reason = format!(
+        "this process holds {} with no exclusive lock through it",
+        file.display()
+    );
+    assert_eq!(unlocked, reason);
+    let elsewhere = dir.join("elsewhere");
+    let other = reservation(&elsewhere, &own(), &fdinfo).expect_err("another directory's lock");
+    let reason = format!(
+        "this process holds {}, the reservation of another custody directory than {}",
+        file.display(),
+        elsewhere.display()
+    );
+    assert_eq!(other, reason);
+    drop(lock);
+
+    // The walk of a process table.
+    let table = dir.join("proc");
+    for entry in ["41/fd", "77", "self", "sys"] {
+        std::fs::create_dir_all(table.join(entry)).unwrap();
+    }
+    std::os::unix::fs::symlink("/usr/local/bin/kestrike-owner", table.join("41/exe")).unwrap();
+    std::os::unix::fs::symlink("/dev/vfio/noiommu-0", table.join("41/fd/7")).unwrap();
+    std::fs::write(table.join("41/cgroup"), inside).unwrap();
+    let walked = processes(&table).expect("the walk");
+    let ended = Process {
+        pid: 77,
+        exe: None,
+        cgroup: String::new(),
+        fds: Vec::new(),
+    };
+    let listed = process(
+        41,
+        "/usr/local/bin/kestrike-owner",
+        inside,
+        Some("/dev/vfio/noiommu-0"),
+    );
+    assert_eq!(walked, [listed, ended]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
