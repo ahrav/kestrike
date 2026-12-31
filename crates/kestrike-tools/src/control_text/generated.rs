@@ -28,6 +28,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use unicode_ident::is_xid_continue;
+
 use crate::classes::compiled;
 use crate::ownership::PathError;
 use crate::rust_text::code;
@@ -194,7 +196,8 @@ pub(super) fn list_within(
 
 /// One file the build script generates: `includer` is the file of the package that includes it by
 /// the statement `call`, `directory` the directory the script lists for it, with `skip` and
-/// `taken` as it passes them to its `list`, and `public` whether it declares each module `pub`.
+/// `taken` as it passes them to its `list`, `public` whether it declares each module `pub`,
+/// and `bare` the macros that `call` names with no path.
 struct Generated {
     call: &'static str,
     includer: &'static str,
@@ -202,6 +205,7 @@ struct Generated {
     skip: &'static str,
     taken: &'static [&'static str],
     public: bool,
+    bare: &'static [&'static str],
 }
 
 /// The tools package's directory below a checkout's top, which the build script holds as `PLACE`.
@@ -209,10 +213,12 @@ const PACKAGE: &str = "crates/kestrike-tools";
 
 /// The two generated files. `tests/tools.rs` is a root, where a macro that any case module exports
 /// takes a bare `include!`, `concat!` or `env!`, so its call is read by the standard library's
-/// paths alone. The names of the call in `src/tools/mod.rs` are bare, and the reader takes them for
-/// the standard library's: no module of the crate gives them to another macro, which the seal cases
-/// of `tests/measure/above.rs` hold for `macro_use`, for a definition ahead of the module and for
-/// an import of the file.
+/// paths alone. The names of the call in `src/tools/mod.rs` are bare, and the compiler gives a
+/// bare name to the file's own macro of that name ahead of the standard library's. The reader
+/// takes them for the standard library's where the file's own code holds none of them at
+/// another place and no `macro_use` ([`rebound`]). A macro that a text above the file gives
+/// the name, by a definition ahead of the module's declaration or by `macro_use` there, is not
+/// read: the seal cases of `tests/measure/above.rs` hold the committed tree to none.
 const GENERATED: [Generated; 2] = [
     Generated {
         call: r#"include!(concat!(env!("OUT_DIR"), "/tools.rs"));"#,
@@ -221,6 +227,7 @@ const GENERATED: [Generated; 2] = [
         skip: "mod.rs",
         taken: &["std", "tests"],
         public: true,
+        bare: &["include", "concat", "env"],
     },
     Generated {
         call: r#"::core::include!(::core::concat!(::core::env!("OUT_DIR"), "/cases.rs"));"#,
@@ -229,8 +236,45 @@ const GENERATED: [Generated; 2] = [
         skip: "tools.rs",
         taken: &["std", "tools"],
         public: false,
+        bare: &[],
     },
 ];
+
+/// The attributes that bring the macros of another file into a file's textual scope.
+const IMPORTS: [&str; 2] = ["macro_use", "macro_escape"];
+
+/// The first identifier of `code`, a file's masked code, by which the file's own text can
+/// give a macro of `bare`, the names its list's call writes with no path, to another macro
+/// than the standard library's: one of those names at another place than `calls`, the spans
+/// of the list's calls in the code, or a word of [`IMPORTS`] at any place. The answer is the
+/// word with its offset.
+///
+/// The read is of tokens and resolves no name. A raw identifier is the identifier of its
+/// word. A word in a comment or in a literal is blank in the code, and a lifetime and a part
+/// of a longer identifier are no identifier of the word. So a use of the name for another
+/// purpose, as `std::env::var`, answers as a definition or an import of a macro does.
+fn rebound(
+    code: &str,
+    bare: &[&'static str],
+    calls: &[Range<usize>],
+) -> Option<(&'static str, usize)> {
+    let identifier = |at: usize, word: &str| {
+        let head = &code[..at];
+        let head = head.strip_suffix("r#").unwrap_or(head);
+        !head.ends_with(is_xid_continue)
+            && !head.ends_with('\'')
+            && !code[at + word.len()..].starts_with(is_xid_continue)
+    };
+    let called = |at: usize| calls.iter().any(|call| call.contains(&at));
+    let names = bare.iter().map(|word| (*word, true));
+    let words = names.chain(IMPORTS.iter().map(|word| (*word, false)));
+    let first = words.filter_map(|(word, name)| {
+        let mut places = code.match_indices(word).map(|(at, _)| at);
+        let at = places.find(|&at| identifier(at, word) && !(name && called(at)))?;
+        Some((word, at))
+    });
+    first.min_by_key(|&(_, at)| at)
+}
 
 /// Whether the masked code `before` ends, blanks aside, with an outer attribute `#[...]`.
 /// Bracket balance finds the attribute's `[`, so an attribute may span several lines. The
@@ -334,6 +378,37 @@ impl Generated {
         Ok(text)
     }
 
+    /// Whether the macros that this file's call names with no path are the standard
+    /// library's as far as the text of the including file at `path` says, `text` with its
+    /// masked code `masked`: asked ahead of the list, by [`rebound`].
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` with `path`, the word and its line for a file whose code holds a name
+    /// of [`Self::bare`] at another place than a call of the list, or a word of [`IMPORTS`].
+    fn standard(&self, text: &str, masked: &str, path: &Path) -> Result<(), PathError> {
+        if self.bare.is_empty() {
+            return Ok(());
+        }
+        let head = &self.call[..=self.call.find('(').expect("a call opens")];
+        let calls = text.match_indices(self.call);
+        let calls = calls.filter(|(at, _)| masked[*at..].starts_with(head));
+        let calls: Vec<Range<usize>> = calls.map(|(at, call)| at..at + call.len()).collect();
+        let Some((word, at)) = rebound(masked, self.bare, &calls) else {
+            return Ok(());
+        };
+        let reason = format!(
+            "line {}: the identifier `{word}` stands in the file's code beside its include of \
+             the module list of {}, whose call names the macros `{}` with no path: the file \
+             can give such a name to another macro, and the reader cannot tell a rebound name \
+             from a use of the standard library's",
+            1 + text[..at].matches('\n').count(),
+            self.directory,
+            self.bare.join("`, `")
+        );
+        Err(refused(path, reason))
+    }
+
     /// Whether a regular file `build.rs` stands at the script's default place, the top of
     /// `package`, for the including file at `path`: asked ahead of the list. The read asks
     /// for that file alone. It reads neither the manifest's `build` key nor a line of the
@@ -393,8 +468,10 @@ impl Generated {
 /// In the declarations, the attribute would apply only to the first module, so `spliced`
 /// refuses every outer attribute. It refuses the file the same way where the include's path
 /// opens with `::core` and the file gives that name to another crate ([`ALIASING`]), and,
-/// ahead of the listing, where the reader finds no regular file `build.rs` at the script's
-/// default place, the top of the file's package.
+/// ahead of the listing, where the file's code holds a macro name that its call writes with
+/// no path at another place, or `macro_use` or `macro_escape` ([`rebound`]), and where the
+/// reader finds no regular file `build.rs` at the script's default place, the top of the
+/// file's package.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
     spliced_with(text, path, nested)
 }
@@ -453,6 +530,7 @@ fn spliced_with(
         let declarations = match &declared {
             Some(declarations) => declarations,
             None => {
+                generated.standard(&text, &masked, path)?;
                 generated.supplied(package, path)?;
                 let mut written = generated.declarations(package, path, LIMIT)?;
                 // The include's own line feed ends the last declaration.

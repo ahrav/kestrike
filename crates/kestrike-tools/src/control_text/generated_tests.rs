@@ -1004,3 +1004,107 @@ fn each_call_of_the_script_s_list_holds_the_three_arguments_of_its_row_and_no_ot
         assert_eq!(call_words(&text) == call_words(CALLS), same_words, "{to}");
     }
 }
+
+/// The call of `src/tools/mod.rs` names `include`, `concat` and `env` with no path, and the
+/// compiler gives a bare name to the file's own macro of that name ahead of the standard
+/// library's: below `macro_rules! include` the call supplies no module of the list, and a
+/// file's own `concat` or `env` selects another file. The reader resolves no name, so it
+/// refuses the including file whose code holds one of the three as an identifier at another
+/// place than a call of its list, or `macro_use` or `macro_escape` at any place, with the
+/// word and its line. The read is of tokens: a raw identifier is one, and a word in a
+/// comment, in a literal, in a lifetime or inside a longer identifier is none. A reader that
+/// asks for the spelling `macro_rules! include` passes the raw name, the import, a macro of
+/// `concat` or of `env`, and the parameter of a macro that defines one. The rooted call of
+/// `tests/tools.rs` names no macro that the file's own text can take.
+#[test]
+fn an_including_file_whose_code_holds_a_bare_name_of_its_call_elsewhere_is_refused() {
+    let top = planted("generated-rebound");
+    let package = top.0.join("crates").join(TOOLS);
+    let path = package.join("src/tools/mod.rs");
+    let dropped = "{\n    ($($t:tt)*) => {};\n}\n";
+    let spaced =
+        "const SECOND: () = {\n    include! (concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));\n};\n";
+    for (text, word, line) in [
+        (
+            format!("macro_rules! include {dropped}{TOOLS_INCLUDE}"),
+            "include",
+            1,
+        ),
+        (
+            format!("macro_rules! r#include {dropped}{TOOLS_INCLUDE}"),
+            "include",
+            1,
+        ),
+        (
+            format!("macro include($($t:tt)*) {{}}\n{TOOLS_INCLUDE}"),
+            "include",
+            1,
+        ),
+        (
+            format!("use crate::quiet as include;\n{TOOLS_INCLUDE}"),
+            "include",
+            1,
+        ),
+        (
+            format!("use crate::held::{{quiet,\n    include}};\n{TOOLS_INCLUDE}"),
+            "include",
+            2,
+        ),
+        (
+            format!("macro_rules! concat {dropped}{TOOLS_INCLUDE}"),
+            "concat",
+            1,
+        ),
+        (
+            format!("// a note\nmacro_rules! env {dropped}{TOOLS_INCLUDE}"),
+            "env",
+            2,
+        ),
+        (format!("define!(include);\n{TOOLS_INCLUDE}"), "include", 1),
+        (
+            format!("#[macro_use]\nmod held;\n{TOOLS_INCLUDE}"),
+            "macro_use",
+            1,
+        ),
+        (
+            format!("#[macro_escape]\nmod held;\n{TOOLS_INCLUDE}"),
+            "macro_escape",
+            1,
+        ),
+        (
+            format!("{TOOLS_INCLUDE}fn late() {{\n    let _ = std::env::var(\"HOME\");\n}}\n"),
+            "env",
+            3,
+        ),
+        (format!("{TOOLS_INCLUDE}{spaced}"), "include", 3),
+    ] {
+        let refused = spliced(text.clone(), &path).unwrap_err();
+        assert_eq!(refused.path(), path, "{text}");
+        assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{text}");
+        let told = refused.error().to_string();
+        let named = format!("line {line}: the identifier `{word}` ");
+        assert!(told.starts_with(&named), "{text}: {told}");
+        let unresolved = "cannot tell a rebound name from a use of the standard library's";
+        assert!(told.contains(unresolved), "{text}: {told}");
+        fs::write(&path, &text).unwrap();
+        let mut reader = Reader::new(&top.0);
+        let tool = "tools::alpha::tests::holds";
+        let read = reader.declares_test_from(tool, OsStr::new(TOOLS), Start::Library);
+        assert_eq!(read.unwrap_err().path(), path, "{text}");
+    }
+    for head in [
+        "",
+        "// include, concat and env are the standard library's, and no macro_use stands here\n",
+        "const NOTE: &str = \"include concat env macro_use\";\nconst MARK: char = 'e';\n",
+        "fn include_all() {}\nconst CONCAT: u8 = 0;\nmod environment {}\nuse std::include_str as text;\n",
+        "fn held<'env>(_: &'env u8) {}\n",
+    ] {
+        let read = spliced(format!("{head}{TOOLS_INCLUDE}"), &path).unwrap();
+        assert!(read.contains("pub mod alpha;"), "{head}: {read}");
+    }
+    let twice = spliced(format!("{TOOLS_INCLUDE}{TOOLS_INCLUDE}"), &path).unwrap();
+    assert_eq!(twice.matches("pub mod alpha;").count(), 2, "{twice}");
+    let rooted = format!("macro_rules! include {dropped}use std::env;\n{CASES_INCLUDE}");
+    let read = spliced(rooted, &package.join("tests/tools.rs")).unwrap();
+    assert!(read.contains("mod single;"), "{read}");
+}
