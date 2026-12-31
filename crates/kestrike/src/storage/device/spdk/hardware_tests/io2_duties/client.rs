@@ -30,6 +30,7 @@
 //!   client's life. A clock that goes back or does not read is a cut.
 
 use std::cell::RefCell;
+use std::fmt::Debug;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -229,26 +230,29 @@ enum Doing {
 
 impl Flight {
     /// Hands the request to the product's client, once. A client whose slots or whose boxes are taken refuses it, and the
-    /// flight is offered again at the next turn, up to its deadline.
+    /// flight is offered again at the next turn, up to its deadline. `held` says whether the client holds a slot of another
+    /// request, whose end can make room.
     ///
     /// # Errors
     ///
-    /// The cut names a refusal for another cause than room, as one ahead of the session is.
-    fn offered(&mut self, client: &mut Wire<'_>, now_us: u64) -> Result<(), Cut> {
-        if self.id.is_some() || now_us >= self.deadline_us {
+    /// The cut names a refusal for another cause than room, as one ahead of the session is, or that of [`waits`].
+    fn offered(&mut self, client: &mut Wire<'_>, now_us: u64, held: bool) -> Result<(), Cut> {
+        if self.id.is_some() || self.end.is_some() || now_us >= self.deadline_us {
             return Ok(());
         }
         let key = key_bytes(self.request.key);
         let left_us = self.deadline_us - now_us;
         let taken = match &self.doing {
             Doing::Get { caps, .. } => match client.get(key, caps.0, caps.1, now_us, left_us) {
-                Err(GetRefused::ReceivePressure | GetRefused::RequestPressure) => return Ok(()),
+                Err(refused @ (GetRefused::ReceivePressure | GetRefused::RequestPressure)) => {
+                    return waits(&refused, held);
+                }
                 taken => taken.map_err(|refused| format!("{refused:?}")),
             },
             Doing::Fill { .. } => {
                 let version = CacheVersion(self.request.version);
                 match client.put(key, version, now_us, left_us) {
-                    Err(PutRefused::RequestPressure) => return Ok(()),
+                    Err(refused @ PutRefused::RequestPressure) => return waits(&refused, held),
                     taken => taken.map_err(|refused| format!("{refused:?}")),
                 }
             }
@@ -304,6 +308,21 @@ impl Flight {
             }
         }
     }
+}
+
+/// Whether a flight that the product's client `refused` for want of room waits for a later turn. It does where the client
+/// `held` a slot of another request. The client answers one refusal for taken slots and for wire IDs that are spent for its
+/// life. With no slot held none is taken, so there the refusal is for good.
+///
+/// # Errors
+///
+/// The cut names the refusal with no slot held, which each later turn would meet again.
+pub(super) fn waits(refused: &dyn Debug, held: bool) -> Result<(), Cut> {
+    if held {
+        return Ok(());
+    }
+    let why = format!("client: a request, {refused:?} with no request held");
+    Err(Cut::new(why))
 }
 
 /// Whether the product's client has a fill's PREPARE, by its answer to one. It refuses one that comes ahead of the owner's
@@ -588,8 +607,11 @@ impl<'m> TapeClient<'m> {
             client.abandon(id);
             !client.retire(id)
         });
+        let mut held =
+            !self.ended.is_empty() || self.flights.iter().any(|flight| flight.id.is_some());
         for flight in &mut self.flights {
-            flight.offered(client, now_us)?;
+            flight.offered(client, now_us, held)?;
+            held |= flight.id.is_some();
         }
         if let Some(error) = client.poll(now_us).failed {
             return Err(Cut::new(format!("client: the link failed, {error:?}")));
