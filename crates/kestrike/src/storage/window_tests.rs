@@ -1091,23 +1091,24 @@ fn joining_volume(units: usize, keys: usize, write_join: u32) -> Storage<TestPla
 
 /// A volume whose low-unit mark is `marks` times its floor.
 fn marked_volume(units: usize, keys: usize, write_join: u32, marks: u64) -> Storage<TestPlatform> {
-    laid_volume(units, keys, write_join, (marks, 1))
+    laid_volume(units, keys, (write_join, false), (marks, 1))
 }
 
 fn shaped_volume(units: usize, keys: usize, write_join: u32, parts: u32) -> Storage<TestPlatform> {
-    laid_volume(units, keys, write_join, (1, parts))
+    laid_volume(units, keys, (write_join, false), (1, parts))
 }
 
 fn laid_volume(
     units: usize,
     keys: usize,
-    write_join: u32,
+    (write_join, best_fit): (u32, bool),
     (marks, parts): (u64, u32),
 ) -> Storage<TestPlatform> {
     let slots = keys + 64;
     let mut volume = super::test_volume(units * IO_UNIT, slots);
     volume.alloc_search_words = super::work_bound(units as u64, slots, 63);
     volume.write_join = write_join;
+    volume.best_fit = best_fit;
     volume.payload_parts = parts;
     let mut config = StorageConfig {
         engine_budget: (1 << 28).max(keys << 8),
