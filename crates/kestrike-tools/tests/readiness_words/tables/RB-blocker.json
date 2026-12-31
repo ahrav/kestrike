@@ -1070,7 +1070,7 @@
   {"case": "the_committed_blocker_runbook_reads_the_loader_s_words_of_a_roll_held_on_its_configuration",
    "document": "crates/kestrike/src/host/plan.rs",
    "region": [],
-   "in": ["let config = Config::load(path).map_err(|refused| format!(\"{refused:?}\"))?;", "const UNWOUND: &str = \"the judgment of the configuration unwound\";", "let judged = judged.unwrap_or_else(|_| Err(Self::UNWOUND.to_owned()));", "Ok((ask, judged)) => (ask == self.ask).then_some(judged),"]},
+   "in": ["const UNWOUND: &str = \"the judgment of the configuration unwound\";", "let judged = judged.unwrap_or_else(|_| Err(Self::UNWOUND.to_owned()));", "Ok((ask, judged)) => (ask == self.ask).then_some(judged),"]},
   {"case": "the_committed_blocker_runbook_reads_the_loader_s_words_of_a_roll_held_on_its_configuration",
    "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs",
    "region": [],

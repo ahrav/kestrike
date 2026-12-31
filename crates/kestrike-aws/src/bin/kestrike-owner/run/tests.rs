@@ -2841,7 +2841,7 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
     let module = include_str!("tenure.rs");
     let call = "Ok(()) => reread(&file, cpus, &mapped, &serving),";
     assert_eq!(module.matches(call).count(), 1, "the reader's judgment");
-    for once in ["Config::load(", "Plan::starting("] {
+    for once in ["Config::load(", "plan::judged("] {
         assert_eq!(module.matches(once).count(), 1, "{once} inside `reread`");
     }
     for directory in [files, state] {

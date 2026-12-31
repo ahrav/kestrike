@@ -1701,53 +1701,6 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
     open_in(dir, owner, &volume, reach)
 }
 
-/// `recorded_layout` performs a lock-free, read-only lookup of the layout for `nvme.volume` in the store under
-/// `state`.
-///
-/// # Errors
-///
-/// `recorded_layout` returns an error if `VolumeId::new` rejects `nvme.volume`. `recorded_layout` propagates every
-/// state-directory metadata error. It treats `NotFound` as `Ok(None)` when opening the state directory or resolving
-/// the store directory.
-pub fn recorded_layout(
-    state: &Path,
-    nvme: &NvmeBinding,
-) -> Result<Option<crate::failover::records::Layout>, String> {
-    use crate::failover::records::{Record, VolumeRecord};
-    use crate::storage::store::Tracked;
-    const READ: &str = "soak store: the volume record ahead of the plan";
-    let failed = |error: io::Error| format!("{READ}: {}", worded(&error));
-    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    let volume = VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
-    let key = Key::Volume(volume);
-    let state = match HeldDir::open(state) {
-        Ok(state) => state,
-        Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(failed(error)),
-    };
-    let owner = state.0.metadata().map_err(failed)?.uid();
-    let store = (state.held()).and_then(|held| HeldDir::within(&held, STORE_DIR));
-    let store = match store {
-        Ok(store) => store,
-        Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(failed(error)),
-    };
-    let held = store.held().map_err(failed)?;
-    let opened = LocalStore::open_in(&held, owner, &record_name(&key), false);
-    let Some(file) = opened.map_err(failed)? else {
-        return Ok(None);
-    };
-    let (_, item) = record_in(&file).map_err(failed)?;
-    match VolumeRecord::decode(&item.value) {
-        Ok(record) if record.names(&key) => Ok(Some(record.layout)),
-        Ok(_) => Err(format!(
-            "{READ}: the record names another volume than {}",
-            nvme.volume
-        )),
-        Err(error) => Err(format!("{READ}: {error:?}")),
-    }
-}
-
 fn unopened(error: io::Error, store: &Path) -> Unopened {
     // The reload's refusal over an entry at the watermark's displaced name, which it could not show to be a
     // copy of the watermark: its line ends in the place a soak store has for the moved entry.

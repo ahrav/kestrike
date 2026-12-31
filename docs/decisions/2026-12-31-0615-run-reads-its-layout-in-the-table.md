@@ -41,7 +41,8 @@ loads and plans lets the roll go on, also where it differs from the
 running one", and names `plan::judged` as the judgment. In the owner
 program such a file is refused where it names another table, Region, host
 or state directory than the serving owner's or a request deadline that
-the store client does not take, and the reader makes the judgment by the
-loader and `Plan::starting` over one load of the file, where
-`plan::judged` loaded it a second time. The entry's reason for comparing
-the file with no volume stands, and so do its limits.
+the store client does not take. The reader loads the file once and hands
+the loaded configuration to `plan::judged`, which took a path and loaded
+the file itself and takes a loaded configuration with this change. The
+entry's reason for comparing the file with no volume stands, and so do
+its limits.

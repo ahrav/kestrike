@@ -1615,7 +1615,8 @@ one that names none, and over a record that names none the roll starts 50 s or m
 clock, whose every reading is the same trusted interval, so its clock verdict turns only where the host's
 tick sample fails. Over a record that names no standby the program also has the configuration file that the
 next start loads read again ahead of the restart, and judged as that start judges it: the loader, then the
-plan (`Config::load` and `Plan::starting`, which the program's `reread` calls over one load of the file).
+plan (`Config::load` and `judged` of `host::plan`, which the program's `reread` calls over one load of the
+file).
 Between the two the program's reader refuses four files that the plan alone would pass: one that names
 another `table` or `region` than the serving owner's, one that names another `host`, one that names another
 `state` directory, and one whose

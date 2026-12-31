@@ -133,7 +133,7 @@ use kestrike::host::lab::{LabHanded, LabPending};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::panic_note;
-use kestrike::host::plan::{Hosted, Plan};
+use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
@@ -285,7 +285,7 @@ pub(crate) enum Parking {
 /// of a file that names another table or Region, the refusal of a file that names another host, the
 /// refusal of a file that names another state directory, the store client's settings for the file
 /// (`table::settings`), which the next start's open of the table builds its client from and whose refusal
-/// is given as it reads, and the plan of a start with no record (`Plan::starting`), in that plan's words.
+/// is given as it reads, and the plan of a start with no record (`plan::judged`), in that plan's words.
 /// The state directories are compared as the loader holds them, the paths of the two files' `state`
 /// values by their components, so two texts that differ by a separator at the end are one directory and
 /// a link to the serving directory is another. The reader's own three lines name the serving table,
@@ -319,7 +319,7 @@ pub(crate) fn reread(
         ));
     }
     crate::table::settings(&file)?;
-    (Plan::starting(&file, cpus, Some(mapped)).map(drop)).map_err(|refused| refused.to_string())
+    plan::judged(&file, cpus, Some(mapped))
 }
 
 /// The step of a failed turn clock, in microseconds: each reading of one sleeps the step and counts it.

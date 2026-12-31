@@ -111,7 +111,7 @@ pub(crate) use store::{
 pub(crate) use store::{
     Draw, Records, RecordsRefused, Tenancy, bounded_limits, draw, draw_bounded,
 };
-pub use store::{Locked, STORE_DIR, recorded_layout};
+pub use store::{Locked, STORE_DIR};
 
 use std::io::Write;
 use std::num::NonZeroU8;
