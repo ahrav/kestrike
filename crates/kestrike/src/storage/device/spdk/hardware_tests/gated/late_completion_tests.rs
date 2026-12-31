@@ -3750,6 +3750,92 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
         "an acknowledged refill behind no exact hit: {refused:?}"
     );
 
+    // The names of `unanswered` and of `unacked` decide which exact hits a record credits, so each is held to
+    // the record's one read of its key, as a miss and the hit with other bytes are: a key of the record's
+    // list, named once in the four lists. Each record below reads three exact hits with one refill
+    // acknowledged and holds counts that a `reuse` writes, and each is refused for the name alone: its keys
+    // read, and the keys it names as missed, as hit with other bytes, as left unanswered and as left
+    // unacknowledged.
+    let naming = |keys: &[u64], [missed, other, unanswered, unacked]: [&[u64]; 4]| {
+        let mut record = equal.clone();
+        (record.keys, record.read) = (keys.to_vec(), keys.len() as u64);
+        (record.missed, record.other) = (missed.to_vec(), other.to_vec());
+        (record.unanswered, record.unacked) = (unanswered.to_vec(), unacked.to_vec());
+        record
+    };
+    let misnamed = [
+        (
+            "a key outside the list as left unacknowledged, twice",
+            naming(&[0, 1, 2], [&[], &[], &[], &[7, 7]]),
+            7,
+        ),
+        (
+            "a key outside the list as left unacknowledged",
+            naming(&[0, 1, 2], [&[], &[], &[], &[0, 7]]),
+            7,
+        ),
+        (
+            "a key of the list as left unacknowledged, twice",
+            naming(&[0, 1, 2], [&[], &[], &[], &[1, 1]]),
+            1,
+        ),
+        (
+            "a key outside the list as left unanswered",
+            naming(&[0, 1, 2, 6], [&[], &[], &[7], &[0, 1]]),
+            7,
+        ),
+        (
+            "a key of the list as left unanswered, twice",
+            naming(&[0, 1, 2, 6, 8], [&[], &[], &[6, 6], &[0, 1]]),
+            6,
+        ),
+        (
+            "a key as missed and as left unanswered",
+            naming(&[0, 6, 1, 2, 8], [&[6], &[], &[6], &[0, 1]]),
+            6,
+        ),
+        (
+            "a key as missed and as left unacknowledged",
+            naming(&[0, 6, 1, 2], [&[6], &[], &[], &[0, 6]]),
+            6,
+        ),
+        (
+            "the key with other bytes as left unanswered",
+            naming(&[0, 1, 2, 6, 9], [&[], &[9], &[9], &[0, 1]]),
+            9,
+        ),
+        (
+            "the key with other bytes as left unacknowledged",
+            naming(&[0, 1, 2, 9], [&[], &[9], &[], &[0, 9]]),
+            9,
+        ),
+        (
+            "a key as left unanswered and as left unacknowledged",
+            naming(&[0, 1, 2, 6], [&[], &[], &[6], &[0, 6]]),
+            6,
+        ),
+    ];
+    for (what, record, key) in &misnamed {
+        let wanted = format!(
+            "the reuse record names key {key} as missed, as hit with other bytes, as left unanswered or as \
+             left unacknowledged outside its one read of that key, which no reuse writes"
+        );
+        assert_eq!(
+            admitted(&cycle, Some(record), None).map(drop),
+            Err(wanted),
+            "a record that names {what}: {record:?}"
+        );
+    }
+    // The first of them, over the ledger with the row of a refill of key 0: it would credit key 0, the first
+    // key that it does not name, and the cycle is no result for the name.
+    let forged = judged(&misnamed[0].1, &refilled_rows(0, &[0]), passing());
+    assert!(
+        forged
+            .as_ref()
+            .is_err_and(|why| why.contains("names key 7 as missed")),
+        "a record that names a key outside its list credits no key: {forged:?}"
+    );
+
     // The count of acknowledged refills is held to the ledger's fills under the judged start's session. A credit
     // is bound to its own key: the credited keys are the first keys of the record's list, as many as it counts
     // refills acknowledged, that it names neither missed nor unanswered nor left with no acknowledgment. A cycle

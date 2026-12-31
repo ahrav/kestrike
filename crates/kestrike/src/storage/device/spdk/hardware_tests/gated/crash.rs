@@ -2068,7 +2068,11 @@ fn unrecorded(interrupted: &Interrupted) -> Option<String> {
 /// which it names in `unacked`. So for a record that holds `acked` the count of keys read is the exact hits,
 /// the misses and the unanswered reads, or one more beside a key with other bytes or a read's own error; and a
 /// record that holds no `acked` names no unanswered read and no unacknowledged refill. For a record whose three
-/// late members read nothing the sums are those of the paragraph above.
+/// late members read nothing the sums are those of the paragraph above. A pass notes a key under `unanswered`
+/// at its read and under `unacked` at its refill, which follows an exact hit, so each key of those two lists
+/// is a key of the record's list as well, and no key stands twice in the four lists of misses, of the hit with
+/// other bytes, of unanswered reads and of unacknowledged refills: [`credited`] reads the credited keys from
+/// those names.
 ///
 /// Each hit with exact bytes takes one refill, which the owner acknowledges or leaves with no acknowledgment.
 /// So for a record that holds `acked`, that count and the keys of `unacked` number the exact hits. They number
@@ -2144,13 +2148,21 @@ fn written(reused: &Reused, filled: Option<&BTreeSet<u64>>) -> Result<(), String
              ledger"
         ));
     }
+    // A pass notes a key in one place at most: as a miss, as the hit with other bytes, as a read left
+    // unanswered or as a refill left with no acknowledgment.
     let mut named = BTreeSet::new();
-    let unread = (reused.missed.iter().chain(&reused.other))
-        .find(|key| !listed.contains(key) || !named.insert(**key));
+    let lists = [
+        &reused.missed,
+        &reused.other,
+        &reused.unanswered,
+        &reused.unacked,
+    ];
+    let unread =
+        (lists.into_iter().flatten()).find(|key| !listed.contains(key) || !named.insert(**key));
     if let Some(key) = unread {
         return Err(format!(
-            "the reuse record names key {key} as missed or as hit with other bytes outside its one read of \
-             that key, which no reuse writes"
+            "the reuse record names key {key} as missed, as hit with other bytes, as left unanswered or as \
+             left unacknowledged outside its one read of that key, which no reuse writes"
         ));
     }
     // A pass notes a miss at its read, so the misses stand in the order of the keys read.
