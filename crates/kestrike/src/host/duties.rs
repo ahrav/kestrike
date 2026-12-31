@@ -81,8 +81,8 @@
 //! `page_single` is true and at most `page_most` requests otherwise. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
 //! the write's entries only on its acknowledged commit. An unresolved write with no value of the page from the
-//! store, an unknown outcome or an unavailable re-read, holds its own page for a thirty-second of the view period
-//! where another reply of its job answered, and the page's next request reads it; where no
+//! store, an unknown outcome, a write that was not sent or an unavailable re-read, holds its own page for a
+//! thirty-second of the view period where another reply of its job answered, and the page's next request reads it; where no
 //! reply of the job answered, it holds every page job for one view period. A page job, and
 //! the end of a waiting page's hold, are due on the turn's sample (TURN-SAMPLE). A coverage
 //! withdrawal ends the incarnation with the exit the authority names, which is [`Exit::Deposed`] for a page fence

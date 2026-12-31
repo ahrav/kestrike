@@ -45,8 +45,12 @@ pub enum Exit {
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
     /// suffix-only record, a named checkpoint the volume's layout cannot hold, nobody holding the reservation
     /// beside recorded registrants, or a coverage page that fails
-    /// the fencing checks (a malformed page, a record that does not decode, no record, or a newer fence that is no
-    /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes,
+    /// the fencing checks (a malformed page, a page refused for its placement, a record that does not decode, no
+    /// record, or a newer fence that is no activated session), and a `C_page` below the encoded empty page. A record
+    /// that does not decode and no record park as `StoreError::Codec` and `StoreError::Absent`. Where the store client
+    /// holds a mark for the page, an absent record, or bytes at or below the held version that do not decode, are the
+    /// client's own regression instead: the sequence's split decides the exit, and on a restart with a recovery target
+    /// and no flip request that is [`Exit::Held`], which does not park. The process parks until its role changes,
     /// or, behind a shared-reach restart's refusal of a named checkpoint the layout cannot hold or of such a
     /// `C_page`, until a read of the restart role returns a record that passes the checks of
     /// `restart::completable`.

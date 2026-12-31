@@ -1882,14 +1882,16 @@ pub enum Withdraw {
     /// Page `page` holds `fence`, above the tenure's session: a later tenure's session, which deposes the tenure, or
     /// the seal of a later generation, which names no tenure.
     NewerFence { page: u16, fence: u64 },
-    /// Every store-client error a step treats as terminal. The steps answer an unavailable read, an unknown
-    /// outcome, a throttled write, a failed condition and the merged coverage write's size rejection themselves. The
+    /// Every store-client error a step treats as terminal, and the [`StoreError::Regression`] that the fencing builds
+    /// for a page a re-read returned ([`Fencing::cover_end`]). The steps answer an unavailable read, an unknown
+    /// outcome, a write that was not sent, a throttled write, a failed condition and the merged coverage write's size
+    /// rejection themselves. The
     /// steps treat all remaining store-client errors as terminal, including rejections of fence writes and saturated
     /// writes.
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
-    /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
-    /// entries.
+    /// than `C_page`, more intervals of one key than the tenure's interval bound, which counts as 1 where it is 0, or a
+    /// set saturation flag beside entries.
     Malformed { page: u16 },
     /// Page `page` is stored in format 1 and would mean something else under format 2, by which the tenure places
     /// every key ([`keeps_meaning`]): the shard has more than one page, and the page holds an entry or is
@@ -2169,8 +2171,8 @@ enum Answer {
 pub enum Cover {
     /// The step's write committed with an acknowledged success, the acknowledgment point of every entry it carried.
     Done,
-    /// The step ended with no acknowledged commit and no value of the page from the store, an unknown outcome or an
-    /// unavailable re-read; its entries stay in the coverage, and a later step writes them.
+    /// The step ended with no acknowledged commit and no value of the page from the store, an unknown outcome, a write
+    /// that was not sent or an unavailable re-read; its entries stay in the coverage, and a later step writes them.
     Unresolved,
     /// The store throttled the step's write, which may have committed. The page keeps its known value as the basis
     /// of a later step, and the entries stay in the coverage for that step's write.
