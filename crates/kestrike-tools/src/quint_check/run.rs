@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
@@ -296,10 +296,23 @@ fn replay_environment(
     Ok(environ)
 }
 
-/// The `java` shim prepends the jar from `TLA_TOOLS_JAR` to each `-cp` argument for `tlc2.TLC`
-/// invocations.
-fn tlc_environment(directory: &Path, environ: &Environ) -> Result<Environ, String> {
-    let jar = crate::tla_check::command::environment_jar(environ)?;
+/// The TLA+ tools jar that `TLA_TOOLS_JAR` names, whose SHA-256 equals the one that
+/// `verification/tlc/expected.json` declares.
+pub(super) struct ToolsJar {
+    path: PathBuf,
+    digest: String,
+}
+
+impl ToolsJar {
+    pub(super) fn pinned(top: &Path, environ: &Environ) -> Result<Self, String> {
+        let path = crate::tla_check::command::environment_jar(environ)?;
+        let digest = crate::judge_tlc::held_jar(top, &path).map_err(|error| error.to_string())?;
+        Ok(Self { path, digest })
+    }
+}
+
+/// The `java` shim prepends `jar` to each `-cp` argument for `tlc2.TLC` invocations.
+fn tlc_environment(directory: &Path, jar: &Path, environ: &Environ) -> Result<Environ, String> {
     let jar = shell::join([&Text::from_os(jar.as_os_str())]);
     let script = text!(
         "#!/bin/sh\ncase \" $* \" in *' tlc2.TLC '*) jar=",
@@ -368,6 +381,7 @@ pub struct Runner<'a> {
     pub(crate) environ: &'a Environ,
     pub(crate) interrupt: &'a Interrupt,
     out: &'a mut dyn Write,
+    jar: Option<&'a ToolsJar>,
     seconds: u64,
     grace: Duration,
     #[cfg(test)]
@@ -382,6 +396,7 @@ impl<'a> Runner<'a> {
             environ,
             interrupt,
             out,
+            jar: None,
             seconds: CASE_SECONDS,
             grace: KILL_GRACE,
             #[cfg(test)]
@@ -389,6 +404,12 @@ impl<'a> Runner<'a> {
             #[cfg(test)]
             start_hook: None,
         }
+    }
+
+    /// A case with a temporal property runs under `jar`, and fails ahead of its start without one.
+    pub(super) fn with_jar(mut self, jar: Option<&'a ToolsJar>) -> Self {
+        self.jar = jar;
+        self
     }
 
     #[cfg(test)]
@@ -479,10 +500,15 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
-        let mut uncolored = if f.command == Command::Tlc && f.temporal.is_some() {
-            tlc_environment(&directory, self.environ).map_err(|e| format!("{}: {e}", f.name))?
-        } else {
-            self.environ.clone()
+        let jar = match self.jar {
+            _ if f.temporal.is_none() => None,
+            None => return Err(format!("{}: the run holds no TLA+ tools jar", f.name).into()),
+            held => held,
+        };
+        let mut uncolored = match jar {
+            Some(jar) => tlc_environment(&directory, &jar.path, self.environ)
+                .map_err(|e| format!("{}: {e}", f.name))?,
+            None => self.environ.clone(),
         };
         environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
         let (cwd, environ) = replay
@@ -603,6 +629,9 @@ impl<'a> Runner<'a> {
                 Value::Integer(Integer::from(u64::from(port)))
             }),
         );
+        if let Some(jar) = jar {
+            record.insert("tools_jar", string(&jar.digest));
+        }
         let (member, stated) = dispatch.stated(case).map_err(|e| e.0)?;
         record.insert(member, Value::Object(stated));
         for (key, value) in facts.into_members() {

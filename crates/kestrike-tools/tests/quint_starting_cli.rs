@@ -13,7 +13,7 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, ended, scratch, start, tool, tree};
+use crate::quint_check::{Outcome, checkout, ended, scratch, start, tool, tree};
 use crate::quint_endbind_cli::listed_as_registered;
 use crate::quint_family_cli::member;
 use crate::restart::{bounded, executable};
@@ -33,7 +33,7 @@ const GIT: &str =
 pub(super) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
     let dir = scratch(quint);
     executable(&dir.0.join("bin/git"), GIT);
-    let mut command = tool(&tree());
+    let mut command = tool(&checkout(&dir.0));
     command
         .env("LC_ALL", "C.UTF-8")
         .env_remove("GITHUB_RUN_ID")
@@ -47,6 +47,31 @@ pub(super) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
         words.map(|word| stated(&word, place)).collect()
     };
     (outcome, argv.as_deref().map(words))
+}
+
+#[test]
+fn a_run_that_selects_a_temporal_case_refuses_another_jar_ahead_of_its_first_case() {
+    let dir = scratch(SILENT);
+    executable(&dir.0.join("bin/git"), GIT);
+    let registry = fs::read_to_string(tree().join("verification/tlc/expected.json"));
+    let Ok(Value::Object(registry)) = json::parse_unique(&registry.expect("the registry reads"))
+    else {
+        panic!("the registry is an object");
+    };
+    let Value::Object(jar) = member(&registry, "jar") else {
+        panic!("the registry declares its jar");
+    };
+    let mut command = tool(&tree());
+    command.args(["--case", "starting-typecheck"]);
+    let outcome = ended(start(command, &dir.0, "1", "following-progress"), &dir.0);
+    assert_eq!(outcome.code, Some(1), "{outcome:?}");
+    let refused = format!(
+        "quint-check: the jar {{dir}}/tla2tools.jar digests to {}, declared {}\n",
+        hexdigest(b""),
+        json::text(member(jar, "sha256")).trim_matches('"')
+    );
+    assert_eq!(outcome.err, refused);
+    assert!(outcome.files.is_empty(), "{:?}", outcome.files);
 }
 
 /// The arguments of one recorded command: each ends in a NUL byte, so an argument keeps its spaces and two

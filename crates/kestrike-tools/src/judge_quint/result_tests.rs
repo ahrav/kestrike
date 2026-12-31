@@ -80,7 +80,7 @@ fn stated(kind: &str) -> (&'static str, &'static str) {
         "violation" => ("40000", r#"{"states": [9, 7, 1], "trace": 4}"#),
         "loop" => (
             "40000",
-            r#"{"states": [9, 7, 1], "depth": 5, "trace": 4, "lasso": [2, 3]}"#,
+            r#"{"tools_jar": "ee", "states": [9, 7, 1], "depth": 5, "trace": 4, "lasso": [2, 3]}"#,
         ),
         other => panic!("no kind {other}"),
     }
@@ -134,6 +134,10 @@ impl RunnerView for View {
         judged.push((log.to_owned(), returncode.to_string()));
         fs::write(&self.log, "written behind the judgment\n").expect("the log is written again");
         self.answer("judge", self.facts.clone())
+    }
+
+    fn tools_jar(&self) -> Result<Value, Error> {
+        self.answer("tools_jar", Value::String("ee".into()))
     }
 
     fn constants(&self, _: &Case) -> Result<Object, Error> {
@@ -400,6 +404,21 @@ fn a_port_other_than_a_tlc_case_s_own_integer_is_a_mismatch() {
         let command = format!(r#"["run", "{ROOT}", "{port}"]"#);
         let judged = edited("passing", &[("port", port), ("command", &command)]);
         assert_eq!(judged.as_deref(), Ok(r#""distinct": 7, "depth": 5"#));
+    }
+}
+
+#[test]
+fn a_jar_other_than_the_declared_one_of_a_temporal_case_and_any_of_another_case_is_a_tool_failure()
+{
+    for (kind, jar, ran, declared) in [
+        ("loop", "", "None", "'ee'"),
+        ("loop", r#""ff""#, "'ff'", "'ee'"),
+        ("passing", r#""ee""#, "'ee'", "None"),
+        ("typecheck", r#""ee""#, "'ee'", "None"),
+    ] {
+        let refusal =
+            format!("tool failure: {kind} ran under the TLA+ tools jar {ran}, declared {declared}");
+        assert_eq!(edited(kind, &[("tools_jar", jar)]), Err(refusal), "{kind}");
     }
 }
 
