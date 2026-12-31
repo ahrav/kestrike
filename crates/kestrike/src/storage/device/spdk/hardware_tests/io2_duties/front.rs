@@ -11,8 +11,10 @@
 //!   time whatever its start. The rows start in their order, so a tape is refused where a row is due ahead of the one before
 //!   it: that row's sample would hold a wait that no owner caused. [`Tape::checked`] walks the rows for that. A caller runs
 //!   it ahead of the reading that the span begins at, so that no sample holds the walk, and nothing here holds it to that.
-//!   A get that misses is answered by a fill of its object, which starts ahead of the tape's next row and whose sample
-//!   holds the get's intended time.
+//!   Nor does anything here hold the first step to the begin: what a caller does between the two stands in the samples of
+//!   the rows that are due by then. A get that misses is answered by a fill of its object, which is started ahead of the
+//!   tape's next row and whose sample holds the get's intended time. That is the order of the starts. Where a flight is free
+//!   for the row as well, one turn sends both, and the product's client puts a get's frame ahead of a fill's.
 //! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front's limit, which is one at the least and the
 //!   client's places for large PUTs at the owner at the most. A row that is due then waits, and the wait stands inside its
 //!   sample.
@@ -23,8 +25,10 @@
 //!   which it read the request's end. One reading ends each request of that poll, and each start of a step has a reading of
 //!   its own directly ahead of it. Where the front is stepped in both calls of the watch, a request is timed from its
 //!   intended time to the client's first read behind the owner's send of its reply. A duties' turn that the request waits
-//!   out ahead of its service stands inside that interval, as it does for a caller on another machine. No duties' turn
-//!   behind the send does, and nothing else that the owner does there but the rest of the poll that sent the reply.
+//!   out ahead of its service stands inside that interval, as it does for a caller on another machine. A duties' turn
+//!   behind the send does not. The rest of the poll that sent the reply does, and so does what the watch's caller does on
+//!   the thread between that poll and the front's step, a reading of the owner's report among it. A request that ends at
+//!   its deadline with no reply has no such send.
 //! - CLIENT-INSIDE: the client works on the owner's thread, so its own work stands inside a sample too, where a caller on
 //!   another machine has it on a processor of its own. Two intervals end at the reading that ends a request. The first
 //!   begins at its flight's construction, at the reading that the step takes directly ahead of it, and the request's
@@ -156,8 +160,8 @@ impl<'r> Front<'r> {
     }
 
     /// The open-loop tape: each row of `tape` is due its offset behind `begin_us`, a reading of the clock that the steps
-    /// take, over as many flights as the load of `plan`. The work between that reading and the first step is one sum,
-    /// however long the tape is. No step's reading stands ahead of `begin_us`, or it is a cut.
+    /// take, over as many flights as the load of `plan`. The work of this call between that reading and the first step does
+    /// not grow with the tape. No step's reading stands ahead of `begin_us`, or it is a cut.
     ///
     /// # Errors
     ///
@@ -181,9 +185,10 @@ impl<'r> Front<'r> {
     ///
     /// # Panics
     ///
-    /// Where the front started a row, since its rows would then have run under two limits.
+    /// Where the front took a row to start, also one that it was then cut at and that has no flight, since the rows behind
+    /// it would run under another limit.
     pub(super) fn limited(self, flights: u32) -> Self {
-        assert!(self.next == 0, "a front that started a row keeps its limit");
+        assert!(self.next == 0, "a front that took a row keeps its limit");
         Self { flights, ..self }
     }
 

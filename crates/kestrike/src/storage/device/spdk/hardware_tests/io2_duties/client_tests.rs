@@ -292,7 +292,9 @@ fn a_request_that_the_client_refuses_for_good_ends_at_its_deadline() {
 
 /// The client holds its requests to the longest wait of its own owner's endpoint. Over a wait of 7 s a fill and a get that
 /// the owner leaves with no answer stand a microsecond ahead of 7 s behind their start and end failed in the turn that
-/// opens there. The product's client is given the resends of a fill's control frame for the same wait, one each 3 ms. It
+/// opens there. The wait is the most that a request stands, and no get's life: with a poll at each of its resends, which the
+/// case leaves out, a get that hears nothing ends behind the last of them. The product's client is given the resends of a
+/// fill's control frame for the same wait, one each 3 ms. It
 /// counts them in 32 bits, so the longest wait that a client is made for is one of 4,294,967,295 resends. A longer one is
 /// refused: a count cut to those bits would be 0 at 3 ms more, and each fill would end at its first resend.
 #[test]

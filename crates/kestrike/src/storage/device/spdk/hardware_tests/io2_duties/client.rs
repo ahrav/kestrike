@@ -49,9 +49,11 @@ use crate::net::{
 use crate::storage::owner_fixture::{TestPlatform, arena};
 use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, PoolKind, contain};
 
-/// The bytes of a receive buffer at either end of the link.
+/// The bytes of a receive buffer at the client's end of the link. The start commit's form gives the owner's end the same
+/// length. In this tree the owner receives into the pool of its plan, whose length is the host's.
 pub(super) const PACKET_LEN: u32 = 16_384;
-/// A fill's time to live, about 49.7 days, so no object of a tape expires while the tape plays.
+/// A fill's time to live, about 49.7 days. An object expires for a tape only where its get comes that long behind its fill:
+/// nothing here holds a tape's offsets under it.
 const TTL_MS: u32 = u32::MAX;
 /// The least bytes of an object: one word of the cell's pattern, which no two versions of a key share.
 const LEAST: usize = size_of::<u64>();
@@ -71,10 +73,12 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 ///
 /// A get whose owner answers nothing is resent 30 times, behind a first wait of 3 ms that doubles to 24 ms, and then ends
 /// as failed. Those waits come to 693 ms where each poll is on time. A fill's control frame is resent each 3 ms up to the
-/// request's deadline: the owner answers a repeated PREPARE only once the fill is ready for its data, and it can hold a
-/// fill in silence until then, while the fill waits for a free run, a write command or a buffer. A resend falls due its
-/// whole wait behind the one ahead of it and once a poll at most, so a stall of the owner's thread spends one resend of a
-/// ladder in the poll behind it, and a further poll spends one only behind a further wait.
+/// request's deadline, since the owner can hold a fill in silence until then, while the fill waits for a free run, a write
+/// command or a buffer. The owner of this tree can also answer a repeated PREPARE with its authority while it claims, places
+/// or primes the fill, and the count of the resends starts anew there. The start commit's owner answers one only once the
+/// fill is ready for its data. No outcome rests on such an answer. A resend falls due its whole wait behind the one ahead of
+/// it and once a poll at most, so a stall of the owner's thread spends one resend of a ladder in the poll behind it, and a
+/// further poll spends one only behind a further wait.
 /// The session's opening gives up behind 50 resends 20 ms apart.
 ///
 /// # Errors
@@ -340,7 +344,8 @@ pub(super) fn waits(refused: &dyn Debug, held: bool) -> Result<(), Cut> {
 }
 
 /// Whether the product's client has a fill's PREPARE, by its answer to one. It refuses one that comes ahead of the owner's
-/// authority for the fill, and a later turn hands it over again.
+/// authority for the fill, and a later turn hands it over again. Where the session offers it, the client takes the PREPARE of
+/// a fill of one fragment ahead of that authority.
 ///
 /// # Errors
 ///

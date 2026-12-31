@@ -206,13 +206,12 @@ struct Played {
 ///
 /// # Panics
 ///
-/// Where the load hands out a sample, or ends without one `PutResult` for a fill of each key or with one for another key,
-/// and where a sample is handed over
-/// that [`Wired::sampled`] refuses, or in a call in which the client received nothing, or that ends at another reading
-/// than the clock's last, or at one that the clock gave ahead of the client's receive. Where a sample is handed over
-/// behind the duties' turn: the owner sends at most eight datagrams a poll, the client receives as many a call, and so the
-/// call ahead of the duties' turn reads all that the owner sent. And where that call is the first to see a new
-/// checkpoint, which the duties' turn alone hands the owner's report, so it did not stand ahead of it.
+/// Where the load hands out a sample, or ends without one `PutResult` for a fill of each key or with one for another key.
+/// Where a sample is handed over that [`Wired::sampled`] refuses, or in a call in which the client received nothing, or that
+/// ends at another reading than the clock's last, or at one that the clock gave ahead of the client's receive. Where a
+/// sample is handed over behind the duties' turn: the client's batch is the owner's, so it receives in a poll all that the
+/// owner sends in one, and the call ahead of the duties' turn reads all that the owner sent. And where that call is the
+/// first to see a new checkpoint, which the duties' turn alone hands the owner's report, so it did not stand ahead of it.
 fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Played {
     let sized = mixed(keys);
     let mut classes = sized.0.classes.clone();
@@ -905,8 +904,8 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
 /// starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
 /// time that it shares with them. The load's first eight fills stand at the owner together in the same way, by the owner's
 /// authority for each. The load starts its fills of one fragment last for that, since an owner that takes such a fill ahead
-/// of its READY sends no authority for it. A pressure error, where the owner sends one, fails the case, and all nine gets
-/// hit in the end. That says nothing of a wait inside the owner.
+/// of its READY sends no authority for it. A pressure error to a get fails the case, and all nine gets hit in the end. One
+/// to a fill of the load does not: the load sends that fill again. The case says nothing of a wait inside the owner.
 #[test]
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);
