@@ -516,6 +516,7 @@ fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed
         fence: (record.generation.get() << 32) | 4,
         saturated: false,
         entries: encode_entries(&[(key, interval)]),
+        ..CoveragePage::default()
     };
     assert_eq!(kept.value(), &fenced);
 }
