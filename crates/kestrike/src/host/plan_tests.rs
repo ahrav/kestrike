@@ -81,7 +81,7 @@ use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{
     LENT, UNPLACED, set_clock, storage_watched, storage_watched_over,
 };
-use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len, page_of};
+use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared, SimStore};
@@ -8378,20 +8378,6 @@ struct Changed {
     record: ShardRecord,
 }
 
-/// [`object_key`] with the four bytes behind its first eight counted up until the key lies on page `n % pages`:
-/// objects in a row take pages in a row. The count stops at 2^20, so a page function that never gives the page
-/// fails the case and does not hold it.
-fn object_key_on(n: u8, pages: NonZeroU16) -> [u8; 32] {
-    let page = u16::from(n) % pages.get();
-    let mut key = object_key(n);
-    let found = (0_u32..1 << 20).any(|salt| {
-        key[8..12].copy_from_slice(&salt.to_le_bytes());
-        page_of(&key, pages) == page
-    });
-    assert!(found, "a key of page {page}");
-    key
-}
-
 fn changed_each(
     config: Config,
     (tenures, seconds): (u64, u64),
@@ -8401,9 +8387,7 @@ fn changed_each(
     let mut volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let changes = seconds * 10_000 / pace;
-    let pages = volume.shard().pages;
-    let keys: Vec<[u8; 32]> = (1..=16).map(|n| object_key_on(n, pages)).collect();
-    let named = |change: u64| (keys[(change % 16) as usize], 1 + change / 16);
+    let named = |change: u64| (object_key((change % 16) as u8 + 1), 1 + change / 16);
     let (mut put_next, mut refused, mut acknowledged) = (0_u64, 0_u64, 0_u64);
     let (mut published, mut late) = (0_u64, 0_u64);
     let mut cached: Vec<u64> = Vec::new();
@@ -9076,50 +9060,28 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert!(bound - sum < 32 << 20, "{sum}");
 }
 
-/// The shard's pages, each full to the record's page cap, as encoded pages: the counted keys in their order, each on
-/// the page of its key. The premise, asserted first: the cap is the encoded empty page and a whole number of
-/// entries, since a page under any other cap ends short of it and is not full to the cap. A cap that holds no entry
-/// gives empty pages with no key drawn. The keys are bounded at
-/// sixteen times the entries the pages hold and 2^20 more, far past the draws that fill the last page at the sizes
-/// the cases use, so a page function that leaves a page short fails the case and does not hold it.
 fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
+    let pages = u64::from(record.pages.get());
     let cap = usize::try_from(record.page_cap.get()).unwrap();
-    let full = cap.saturating_sub(page_len(0)) / ENTRY_LEN * ENTRY_LEN;
-    assert_eq!(
-        page_len(0) + full,
-        cap,
-        "a cap of {cap} bytes is not the empty page and a whole number of entries"
-    );
-    let count = usize::from(record.pages.get());
-    let mut pages: Vec<Vec<u8>> = (0..count).map(|_| Vec::with_capacity(full)).collect();
-    let mut short = if full == 0 { 0 } else { count };
-    let draws = 16 * (count * (full / ENTRY_LEN)) as u64 + (1 << 20);
-    let mut counted = 0..draws;
-    while short != 0 {
-        let Some(n) = counted.next() else {
-            panic!("{short} pages are short behind {draws} keys");
-        };
-        let mut chunk = [0; ENTRY_LEN];
-        chunk[..8].copy_from_slice(&n.to_le_bytes());
-        chunk[32..40].copy_from_slice(&1_u64.to_le_bytes());
-        chunk[40..].copy_from_slice(&1_u64.to_le_bytes());
-        let page = page_of(chunk.first_chunk().unwrap(), record.pages);
-        let entries: &mut Vec<u8> = &mut pages[usize::from(page)];
-        if entries.len() < full {
-            entries.extend_from_slice(&chunk);
-            short -= usize::from(entries.len() == full);
+    let entries = (cap - page_len(0)) / ENTRY_LEN;
+    let full = |page: u64| {
+        let mut bytes = Vec::with_capacity(entries * ENTRY_LEN);
+        for entry in 0..entries as u64 {
+            let mut chunk = [0; ENTRY_LEN];
+            chunk[..8].copy_from_slice(&(entry * pages + page).to_le_bytes());
+            chunk[32..40].copy_from_slice(&1_u64.to_le_bytes());
+            chunk[40..].copy_from_slice(&1_u64.to_le_bytes());
+            bytes.extend_from_slice(&chunk);
         }
-    }
-    let encoded = |(page, entries): (usize, Vec<u8>)| {
         let value = CoveragePage {
-            entries,
+            entries: bytes,
             ..CoveragePage::default()
         };
         let encoded = value.encode();
         assert_eq!(encoded.len(), cap, "page {page} is full");
         encoded
     };
-    pages.into_iter().enumerate().map(encoded).collect()
+    (0..pages).map(full).collect()
 }
 
 #[test]
@@ -9371,24 +9333,16 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         Attached::attach_charge(&storage, &arena, &disk, &*clock, authority, depth, TICK).unwrap()
     };
     let pages = NonZeroU16::new(2_691).unwrap();
-    let covered = |entries: u64| {
-        let mut values = vec![CoveragePage::default(); usize::from(pages.get())];
+    let reserved = |entries: u64| {
+        let mut page = CoveragePage::default();
         for entry in 0..entries {
             let mut bytes = [0; ENTRY_LEN];
             bytes[8..16].copy_from_slice(&entry.to_le_bytes());
-            let page = page_of(bytes.first_chunk().unwrap(), pages);
-            (values[usize::from(page)].entries).extend_from_slice(&bytes);
+            page.entries.extend_from_slice(&bytes);
         }
-        Coverage::of_pages(pages, &values)
+        warm(Coverage::of_pages(pages, &[page]))
     };
-    let (small, doubled) = (covered(3_670_015), covered(3_670_016));
-    assert!(
-        2 * doubled.heap_bytes() > 3 * small.heap_bytes(),
-        "premise: one entry more doubles the coverage's table: {} and {} bytes",
-        small.heap_bytes(),
-        doubled.heap_bytes()
-    );
-    let (held, over) = (warm(small), warm(doubled));
+    let (held, over) = (reserved(3_670_015), reserved(3_670_016));
     let (full, past) = (charge(&held), charge(&over));
     let cold = charge(&ServingAuthority::fixture());
 

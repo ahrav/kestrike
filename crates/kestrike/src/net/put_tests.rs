@@ -12634,22 +12634,13 @@ fn a_withdrawn_or_closed_authority_refuses_invalidates() {
 
 #[test]
 fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
-    use crate::storage::page_coverage::page_of;
-    use crate::storage::store_tests::record;
     crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     scene(&PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let mut budget = WorkBudget::new(1 << 12);
-        // The wire entry's page takes 2,047 local pairs and the other page 2,048.
-        let pages = record().pages;
-        let on = |at: u16| (1..=u16::MAX).filter(move |n| page_of(&wide_key(*n), pages) == at);
-        let wire_page = page_of(&key(100), pages);
-        let local = on(wire_page)
-            .take(2_047)
-            .chain(on(1 - wire_page).take(2_048));
-        for n in local {
+        for n in 1..super::owner::INVALIDATIONS as u16 {
             let mut budget = WorkBudget::new(1 << 12);
             (scene.owner)
                 .invalidate_interval(&wide_key(n), versions(1, 1), 4, &mut budget)
@@ -12666,11 +12657,7 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
             Ok(None),
             "the local INVALIDATE joins the held wire entry"
         );
-        assert_eq!(
-            scene.owner.held_invalidations(),
-            super::owner::INVALIDATIONS,
-            "premise: the queue is full"
-        );
+        assert_eq!(scene.owner.held_invalidations(), 4096);
         let mut acknowledged = Vec::new();
         for _ in 0..32 {
             scene
@@ -12881,14 +12868,9 @@ fn a_page_write_acknowledges_each_carried_entry_once_in_held_order() {
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let pages = record().pages;
-        // Key 1 is the object the fixture published; the held entries name other keys.
-        let on = |at: u16| (2..=u8::MAX).filter(move |&n| page_of(&key(n), pages) == at);
-        let (zero, one): (Vec<u8>, Vec<u8>) = (on(0).take(58).collect(), on(1).take(2).collect());
-        assert_eq!(
-            (zero.len(), one.len()),
-            (58, 2),
-            "premise: the keys of each page"
-        );
+        let on = |at: u16| (1..=u8::MAX).filter(move |&n| page_of(&key(n), pages) == at);
+        let fours = on(0).filter(|n| n % 4 == 0);
+        let (zero, one): (Vec<u8>, Vec<u8>) = (fours.take(58).collect(), on(1).take(2).collect());
         for peer in [0, 1] {
             let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), zero[7], |header| {
                 header.allocation = 3;
@@ -13084,7 +13066,7 @@ pub(super) type Covered = (
     >,
 );
 
-/// In `scene`, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. The keys leave out key 1, the object the fixture published, so it stays resident. One page write then acknowledges them with no poll behind it, so each INVALIDATED stands in peer 1's reply ring or, behind a full ring, with the owner. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
+/// In `scene`, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. One page write then acknowledges them with no poll behind it, so each INVALIDATED stands in peer 1's reply ring or, behind a full ring, with the owner. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
 pub(super) fn acknowledged_answers(
     scene: &mut Scene<'_, '_>,
     count: u16,
@@ -13096,7 +13078,7 @@ pub(super) fn acknowledged_answers(
     let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
     scene.owner.install_coverage(fencing).unwrap();
     let pages = record().pages;
-    let names = (2..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+    let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
     let asked: Vec<(u8, Header)> = (1..=count)
         .zip(names)
         .map(|(slot, name)| (name, wire_invalidate(scene, slot, name)))

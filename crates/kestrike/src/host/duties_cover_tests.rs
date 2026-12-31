@@ -15,7 +15,6 @@ use crate::host::serve::loop_tests::{ROUND_US, Stage, TestOwner, staged};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::DrainStage;
 use crate::net::ownership::session_of;
-pub(super) use crate::storage::page_coverage::key_on;
 use crate::storage::page_coverage::{
     Cover, ENTRY_LEN, Entry, Interval, PageRequest, Withdraw, decode_entries, page_len, page_of,
 };
@@ -163,6 +162,18 @@ pub(super) fn exclusive<S: Store>(duties: &Duties<'_, S, MemLog, TestPlatform>) 
         !duties.paging || duties.lane.outstanding() == 1,
         "a page job beside another unadopted job"
     );
+}
+
+pub(super) fn key_on(page: u16, pages: NonZeroU16, skip: usize) -> [u8; 32] {
+    (0_u64..)
+        .map(|n| {
+            let mut key = [0x5a; 32];
+            key[..8].copy_from_slice(&n.to_le_bytes());
+            key
+        })
+        .filter(|key| page_of(key, pages) == page)
+        .nth(skip)
+        .unwrap()
 }
 
 pub(super) fn entry(key: [u8; 32]) -> Entry {
@@ -1817,7 +1828,7 @@ enum Load {
     },
     InFlight(u64),
     /// `Scattered(n)` counts held and queued INVALIDATEs toward `n`. The odd multiplier permutes the `u64` arrival
-    /// numbers before `numbered_on` encodes them.
+    /// numbers before `numbered` encodes them.
     Scattered(u64),
     ByPage {
         on_page: u64,
@@ -1946,22 +1957,6 @@ fn numbered(n: u64) -> Entry {
     entry(key)
 }
 
-/// [`numbered`] with the four bytes behind the number counted up until the key lies on page `n % pages`: arrivals in
-/// a row take pages in a row, and a permuted number takes the page of its remainder. `key_on` counts its keys from 0
-/// and gives no key for a number it did not count, so it cannot give a permuted number's key. The count stops at
-/// 2^20, a thousand times the keys a page of 1,024 asks on average, so a page function that never gives the page
-/// fails the case and does not hold it.
-fn numbered_on(n: u64, pages: NonZeroU16) -> Entry {
-    let page = (n % u64::from(pages.get())) as u16;
-    let mut key = numbered(n).0;
-    let found = (0_u32..1 << 20).any(|salt| {
-        key[8..12].copy_from_slice(&salt.to_le_bytes());
-        page_of(&key, pages) == page
-    });
-    assert!(found, "a key of page {page}");
-    entry(key)
-}
-
 struct Paced {
     waits: Vec<u64>,
     arrivals: u64,
@@ -2053,7 +2048,7 @@ fn paced_on(page_cap: u32, pages: u16, answers: Answers, load: Load, run_us: u64
                             }
                             _ => arrivals,
                         };
-                        backlog.push_back((numbered_on(key, count), now));
+                        backlog.push_back((numbered(key), now));
                         arrivals += 1;
                     }
                 }
@@ -2345,7 +2340,7 @@ fn one_page_throttled_without_end_leaves_the_invalidates_of_the_other_429_pages_
     let (paced, _) = offered(Answers::Below { page: 1 }, 15, 60);
     let pages = NonZeroU16::new(430).unwrap();
     let on_page_0 = (0..paced.arrivals)
-        .filter(|&arrival| page_of(&numbered_on(arrival, pages).0, pages) == 0)
+        .filter(|&arrival| page_of(&numbered(arrival).0, pages) == 0)
         .count();
     let acknowledged = paced.waits.len();
     assert_eq!(paced.arrivals, 901);

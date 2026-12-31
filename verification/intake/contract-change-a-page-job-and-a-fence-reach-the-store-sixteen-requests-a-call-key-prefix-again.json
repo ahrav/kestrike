@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call-key-prefix-again",
+  "kind": "contract-change",
+  "changed": "One clause of a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call, with its cases, goes: the one of a fence whose pass read a page stored in page format 1. The build writes and reads page format 1 alone, which places a key by its first 8 bytes, so no fence meets pages of two formats, and each pass keeps the page limit that the record gives for its reads and its writes. The transition names Client::replace_all as the fence's write call again. The sixteen cases of failover::fencing_tests over pages of format 1 beside format 2 go with the code that they ran. The page limit, the span, the two waits, the budget of FENCE_ROUNDS passes, the sixteen requests of a call and every page write's exact-version condition are as before.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property stands as the record states it for a fence over pages of one format, which is each fence of this build: the clause that goes spoke of a second format alone, and no reader of that format is left."
+  }
+}

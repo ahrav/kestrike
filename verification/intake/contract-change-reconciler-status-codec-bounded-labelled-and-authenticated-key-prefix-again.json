@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-key-prefix-again",
+  "kind": "contract-change",
+  "changed": "The record reconciler-status-codec-bounded-labelled-and-authenticated of verification/obligations.json. Its invariant lists the format steps that the rollout cases' written list of breaks holds, each with its migration. The list gained the coverage page's step back, from reads of versions 1 to 2 with writes of version 2 to reads and writes of version 1, with its migration owed to the work on format-step migrations, and the invariant names it behind the step that it takes back. No rule text, no case and no model changes: the cases of failover::rollout::tests::landed hold the list as before, with one step more.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property stands as the record states it: the last landed build's table is compatible with this build's in every family outside the written list of breaks, and each break names its migration. The changed words add one break to the invariant's list, which the list in crates/kestrike/src/failover/rollout_tests/landed.rs holds as owed; no migration of it exists, and the gate refuses this build beside a build that writes page format 2."
+  }
+}

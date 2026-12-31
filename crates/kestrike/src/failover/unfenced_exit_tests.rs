@@ -25,9 +25,7 @@ use super::reconcile::{
     StandbyGate,
 };
 use super::record::{Binding, LocalRecord};
-use super::records::{
-    CodecError, CoveragePage, PageFormat, ShardRecord, SuccessorRule, VolumeRecord,
-};
+use super::records::{CoveragePage, ShardRecord, SuccessorRule, VolumeRecord};
 use super::restart::{self, Failed};
 use super::retire::Target;
 use super::sim::{Plane, layout};
@@ -95,7 +93,6 @@ fn completed() -> Shared {
         fence: EARLIER,
         saturated: false,
         entries: encode_entries(&[entry(OLD)]),
-        ..CoveragePage::default()
     };
     seed.replace(&page, served).unwrap();
     let made = Receipt {
@@ -1226,63 +1223,6 @@ fn a_page_0_whose_body_fails_the_form_check_reads_unjudged_and_takes_no_start_se
     assert_eq!(seal(&store), Ok(PageZero::Sealed));
     plant_page(&store, malformed(&store));
     assert_eq!(witness(&store).err(), Some(ReconcileError::Conflict));
-}
-
-/// A saturated page 0 that an earlier generation's session fenced, in a shard of two pages. Stored in format 2 it
-/// reads by its fence, unfenced. Stored in format 1 it blocks the keys that format placed on it, which a judge that
-/// places keys by format 2 cannot name, so it reads unjudged. A form check that asks nothing of the format reads both
-/// alike.
-#[test]
-fn a_saturated_page_0_of_format_1_reads_unjudged_where_one_of_format_2_reads_by_its_fence() {
-    let (store, _) = replaced();
-    let record = shard_now(&store);
-    assert_eq!(record.pages.get(), 2, "premise: a shard of two pages");
-    let judged = |format| {
-        let page = CoveragePage {
-            saturated: true,
-            entries: Vec::new(),
-            format,
-            ..page_now(&store)
-        };
-        PageZero::judge(&page, &record)
-    };
-    assert_eq!(judged(PageFormat::Hashed), PageZero::Unfenced);
-    assert_eq!(judged(PageFormat::Prefix), PageZero::Unjudged);
-}
-
-/// The seal of a page 0 that stands in format 1 ends in the store client's refusal of that format, ahead of the page's
-/// write: the step reads page 0 once and sends no other request of it, the page keeps its version and its bytes, and
-/// the receipt's write-back is the one write the step made. The page is empty, so the table of the formats takes it
-/// and it reads unfenced by its fence. A seal that stored the page in format 2 would write a format that no gate holds
-/// the zone's hosts to read.
-#[test]
-fn a_seal_of_a_format_1_page_0_is_refused_by_the_store_client_and_writes_no_page() {
-    use crate::storage::store::Write;
-    let (store, _raised) = replaced();
-    let planted = crate::storage::store_tests::stored_page(1, EARLIER, false, &[]);
-    let expect = store.0.borrow().current(&page_key()).unwrap().version;
-    let value = planted.clone();
-    let written = store
-        .clone()
-        .write(&page_key(), &Write::Exact { expect, value });
-    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
-    assert_eq!(
-        PageZero::judge(&page_now(&store), &shard_now(&store)),
-        PageZero::Unfenced,
-        "premise: the empty page of format 1 reads by its fence"
-    );
-    let asked = |key: &Key| store.0.borrow().requests(key);
-    let receipt = Key::Replacement(shard());
-    let before = (versions(&store), asked(&page_key()), asked(&receipt));
-    let refused = ReconcileError::Store(StoreError::Codec(CodecError::Version));
-    assert_eq!(seal(&store), Err(refused));
-    let held = store.0.borrow().current(&page_key()).cloned().unwrap();
-    assert_eq!(held.value, planted, "page 0 stands as stored");
-    assert_eq!(
-        (versions(&store), asked(&page_key()), asked(&receipt)),
-        (before.0, before.1 + 1, before.2 + 2),
-        "one read of page 0 and no write of it, behind the receipt's read and its write-back"
-    );
 }
 
 #[test]

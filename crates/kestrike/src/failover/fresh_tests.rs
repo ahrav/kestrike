@@ -923,23 +923,15 @@ fn a_restart_behind_a_first_bump_that_landed_at_once_finds_no_retention_and_nobo
 #[test]
 fn fresh_activation_preserves_inherited_coverage_and_saturation() {
     use crate::storage::CacheVersion;
-    use crate::storage::page_coverage::{Interval, encode_entries, keys_on, page_of};
-    // A key with its last bit flipped: a second key that agrees with the first in every other bit.
-    let twin = |key: &[u8; 32]| {
-        let mut other = *key;
-        other[31] ^= 1;
-        other
-    };
+    use crate::storage::page_coverage::{Interval, encode_entries};
     // An inherited page holds an activated predecessor's session: the first attempt of the generation before.
     let inherited = crate::storage::session_at(2, 0).get();
     for saturated in [false, true] {
         let store = store(shard_record(0), volume_record());
         let mut originals = Vec::new();
-        let pages = shard_record(0).pages;
-        for page in 0..pages.get() {
-            let key = keys_on(page, pages)
-                .find(|key| page_of(&twin(key), pages) == page)
-                .unwrap();
+        for page in 0..shard_record(0).pages.get() {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
             let original = CoveragePage {
                 fence: inherited,
                 saturated: saturated && page == 1,
@@ -951,7 +943,6 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
                         Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
                     )])
                 },
-                ..CoveragePage::default()
             };
             let mut client = client(&store);
             let read = client
@@ -985,8 +976,8 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             }
             assert_eq!(coverage.covers(&key, CacheVersion(4)), original.saturated);
             assert_eq!(coverage.covers(&key, CacheVersion(10)), original.saturated);
-            // The key's twin lies on its page and no entry names it, so only the page's saturation covers it.
-            let other = twin(&key);
+            let mut other = key;
+            other[31] = 1;
             assert_eq!(coverage.covers(&other, CacheVersion(7)), original.saturated);
         }
     }

@@ -3125,7 +3125,8 @@ fn unguarded(
     let (refused, act) = match opened {
         Ok(None) => return staged(Key::Page(shard, 0)),
         Ok(Some(Item { version, value })) => {
-            let empty = CoveragePage::decode(&value).is_ok_and(|page| page.blank());
+            let empty =
+                CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
             if version == Version::FIRST && empty {
                 return staged(Key::Page(shard, 0));
             }

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-warm-load-handed-a-saturated-coverage-page-omits-its-members-key-prefix-again",
+  "kind": "contract-change",
+  "changed": "The record a-warm-load-handed-a-saturated-coverage-page-omits-its-members of verification/obligations.json. page_of of crates/kestrike/src/storage/cache/coverage.rs places a key by its first 8 bytes again where it placed it by a hash of its 32 bytes, so the cases hand two pages: key 1 lies on page 1 with keys 3 and 5, and key 2 on page 0 with keys 4 and 6. The transition, the invariant and the reference name those pages, keys and the two page values. The loads, their counts, the judge's two rules and the three controls stand as they were. No rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property stands as the record states it: a warm load omits each captured entry whose key lies on a saturated page, though no invalidation named the key, and serves the others. The changed words are the page numbers and the key numbers of its fixture."
+  }
+}

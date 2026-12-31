@@ -303,11 +303,7 @@ fn a_target_that_writes_a_coverage_page_this_build_cannot_read_is_refused_and_ad
     let family = Family::CoveragePage;
     let own = current.versions(family);
     let (low, high) = own.reads;
-    assert_eq!(
-        (low, high),
-        (1, 2),
-        "this build reads page versions 1 and 2"
-    );
+    assert_eq!((low, high), (1, 1), "this build reads page version 1 alone");
     let page = |reads: (u32, u32), writes: (u32, u32)| {
         with_row(current, family, Versions { reads, writes })
     };

@@ -15,7 +15,7 @@ use crate::failover::report::{
 };
 use crate::failover::serving::{Cause, Event};
 use crate::sim::round::Actor;
-use crate::storage::page_coverage::{Cover, PageReply, PageRequest, Withdraw, key_on, page_of};
+use crate::storage::page_coverage::{Cover, PageReply, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key};
 use crate::storage::store_tests::{client, seeded};
@@ -350,12 +350,11 @@ fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
     });
 }
 
-/// Re-reads the coverage page of a key of page 1 in one page job, under a tenure whose one store client fenced every
-/// page and stored an acknowledged interval of that key. The store then holds the page as `planted` gives it, above
-/// the client's mark, so the job's write is refused and the page re-read. With `latched` the job holds page 0 ahead of
-/// it, under a key of that page and planted with that interval, which is not the page's own: the fencing latches that
-/// re-read as malformed, and the authority takes no cause from it. The reply of the first key's page is left for the
-/// caller, with the client. The two keys are drawn by their pages, since a job holds its pages in page order.
+/// Re-reads the coverage page of `key(1)` in one page job, under a tenure whose one store client fenced every page and
+/// stored an acknowledged interval of that key. The store then holds the page as `planted` gives it, above the client's
+/// mark, so the job's write is refused and the page re-read. With `latched` the job holds the other page ahead of it,
+/// planted with that interval, which is not the page's own: the fencing latches that re-read as malformed, and the
+/// authority takes no cause from it. The reply of `key(1)`'s page is left for the caller, with the client.
 fn reread(
     scene: &mut Scene<'_, '_>,
     now: u64,
@@ -364,22 +363,21 @@ fn reread(
 ) -> (Client<Shared, MemLog>, PageReply) {
     let store = store_tests::seeded_under(scene.owner.tenure());
     let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-    let keys = [1, 0].map(|page| key_on(page, fencing.pages(), 0));
-    let [page, other] = keys.map(|key| page_of(&key, fencing.pages()));
+    let [page, other] = [1, 2].map(|n| page_of(&key(n), fencing.pages()));
     scene.owner.install_coverage(fencing).unwrap();
-    acknowledged(scene, &mut tenure, keys[0], versions(1, 1));
+    acknowledged(scene, &mut tenure, key(1), versions(1, 1));
     let stored = store_tests::page(&store, page);
     assert_eq!(stored.fence, scene.owner.tenure().get(), "the own fence");
-    let mut pages = vec![(keys[0], page, planted(&stored))];
+    let mut pages = vec![(1, page, planted(&stored))];
     if latched {
         assert!(other < page, "a job holds its pages in page order");
-        pages.push((keys[1], other, stored));
+        pages.push((2, other, stored));
     }
     let mut budget = WorkBudget::new(1 << 12);
-    for (key, page, planted) in &pages {
+    for (n, page, planted) in &pages {
         store_tests::plant_page(&store, Key::Page(store_tests::shard(), *page), planted);
         (scene.owner)
-            .invalidate_interval(key, versions(5, 9), 4, &mut budget)
+            .invalidate_interval(&key(*n), versions(5, 9), 4, &mut budget)
             .unwrap();
     }
     let mut writes = Vec::new();

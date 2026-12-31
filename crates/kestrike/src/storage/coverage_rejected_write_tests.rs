@@ -44,7 +44,9 @@ fn session() -> Session {
 
 /// A key on page `page` of the seeded record's two pages; `tail` tells keys of one page apart.
 fn key_on(page: u16, tail: u8) -> [u8; 32] {
-    crate::storage::page_coverage::key_on(page, record().pages, usize::from(tail))
+    let mut key = [tail; 32];
+    key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
+    key
 }
 
 /// The entry that blocks versions 5 through 9 of `key`.

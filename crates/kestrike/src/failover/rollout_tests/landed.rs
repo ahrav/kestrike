@@ -23,7 +23,7 @@ type Row = (&'static str, (u32, u32), (u32, u32));
 const LANDED: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
-    ("CoveragePage", (1, 1), (1, 1)),
+    ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
@@ -56,7 +56,7 @@ const ENTERED: &[Row] = &[];
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
-    ("CoveragePage", (1, 2), (2, 2)),
+    ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
@@ -175,7 +175,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 45] = [
+const BREAKS: [Break; 46] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -653,6 +653,18 @@ const BREAKS: [Break; 45] = [
                 reads: (1, 2),
                 writes: (2, 2),
             },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CoveragePage",
+        change: "coverage-page-by-key-prefix",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (1, 2),
+                writes: (2, 2),
+            },
+            after: Versions::one(1),
             work: "format-step-migrations",
         },
     },

@@ -435,7 +435,6 @@ fn withdraw_store(withdraw: &Withdraw) -> Option<&StoreError> {
         Withdraw::Store(error) => Some(error),
         Withdraw::NewerFence { .. }
         | Withdraw::Malformed { .. }
-        | Withdraw::Placement { .. }
         | Withdraw::NoPage { .. }
         | Withdraw::Unpaired => None,
     }
