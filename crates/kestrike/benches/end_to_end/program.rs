@@ -5,7 +5,8 @@
 //! `version::answer`, with that answer's status: no file is read and nothing is started.
 //!
 //! A run sets its core limit, reads its settings file, its plan and its tape, starts the two
-//! children of `page_command` where the settings file names one, starts the hosted
+//! children of `page_command` where the settings file names one, sets the three signals of a
+//! refused write ignored, starts the hosted
 //! client, waits for the first active session, creates the samples file and drives the tape
 //! through the adapter.
 //! Behind the driver's return it prints one line for each measured phase the driver began,
@@ -60,7 +61,8 @@
 //! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a line
 //! that is not written whole and for a run's sentence that the error stream does not take
 //! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input,
-//! of a child that was not made or of a start that was refused and not contained. Among the
+//! of a child that was not made, of the write signals where the system does not set them
+//! ignored, or of a start that was refused and not contained. Among the
 //! driver's stops at status 1 is a read-back of other bytes, also where a read-back of its
 //! turn was no hit: the driver gives the other bytes as that turn's stop, in whichever order
 //! the two were decided. Another is an open of the saturation's span that got no answer, under
@@ -110,7 +112,8 @@
 //!   what such an end leaves. A thread
 //!   of the runtime that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole
 //!   process, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to ignore for it ahead
-//!   of its sentence of a containment, and at no other place.
+//!   of its client's start, as THE WRITE SIGNALS ARE IGNORED AHEAD OF THE CLIENT holds it, and
+//!   at no other place.
 //! - THE THREE FILES ARE READ WHOLE: the settings file, the plan and the tape are each read
 //!   into memory to their end, with no check of the file's owner, mode or kind and no bound on
 //!   its size.
@@ -128,9 +131,24 @@
 //! - CHILDREN FIRST, AND NONE LEFT: the program makes its two children in [`started`], ahead
 //!   of its call of the client's start, and makes no process from that call on: an ask turns
 //!   a waiting shell into the command. Both children end as [`ran`] returns, at every end of
-//!   a run that returns or unwinds, and inside [`started`] where the start is refused or
+//!   a run that returns or unwinds, and inside [`started`] where the write signals are not
+//!   set ignored or the start is refused or
 //!   unwinds, so they end ahead of the client's stop and of each park of the program. A
 //!   signal that ends the process is no such end, as the second limit above states.
+//! - THE WRITE SIGNALS ARE IGNORED AHEAD OF THE CLIENT: in [`started`], behind its two
+//!   children and directly ahead of its call of the client's start, the program sets
+//!   `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, through the library's
+//!   `native::ignore_write_signals`. The driver writes the samples file, and the program its
+//!   lines and its sentence, while the client runs, ahead of the stop. A write that starts at
+//!   or past the file size limit, or to a pipe whose reader has closed, then fails as a write:
+//!   the run ends at status 1 and the client is stopped, where the signal's default action
+//!   would end the process with no stop. A write to the controlling terminal from the
+//!   background goes through, where `SIGTTOU` would stop the process with its client
+//!   running. A program that the process starts behind the call inherits the three
+//!   dispositions, so the children are made ahead of it and `page_command` starts with the
+//!   dispositions the program was started with. Where the system refuses the call, the run
+//!   ends at status 2 with the system's word, both children have ended and no client is
+//!   started.
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
 //!   only behind a read of the handle's counters in which a peer row shows an active session
 //!   and behind which the clock still reads less than `start_wait_us` past the wait's begin.
@@ -141,9 +159,9 @@
 //!   and behind a stop whose report holds no release, the device is not shown stopped and no
 //!   release is known to have run, so the program gives no exit status: [`behind`] decides it
 //!   from the start's refusal or the stop's report, and the program then parks its thread for
-//!   good behind one attempt at its sentence on the error stream. It sets the three signals of
-//!   a refused write ignored ahead of that attempt, through the library's own call, and makes
-//!   no attempt where that call is refused: the sentence's write does not end the process.
+//!   good behind one attempt at its sentence on the error stream. The three signals of a
+//!   refused write stand ignored since ahead of the client's start, so the sentence's write
+//!   does not end the process.
 //! - NO KEY IN A CORE FILE: ahead of its first read of the settings file, which holds the
 //!   credential, the program sets both limits of the process's core file to one byte through
 //!   the library's `soak::core_bounded`. A hard limit of zero that the process may not raise
@@ -352,6 +370,9 @@ pub(super) enum Unstarted {
     /// A child of `page_command` was not made, and no client was started: the run's end, at
     /// status 2, whose sentence names the setting and holds the system's word.
     Children(Ended),
+    /// The write signals were not set ignored, and no client was started: the run's end, at
+    /// status 2, whose sentence holds the system's word. Both children have ended.
+    Signals(Ended),
     /// The client's start was refused, and both children have ended.
     Client(StartError),
 }
@@ -359,13 +380,18 @@ pub(super) enum Unstarted {
 /// The program's starts in their order: the two children of `page_command`, where the
 /// settings name one, and only behind them the client, through `start`, so the program
 /// creates no process behind its client's start. A run with no `page_command` has no child.
+/// Between the two it calls `ignore`, which sets the three signals of a refused write ignored
+/// as the library's `native::ignore_write_signals` does, as THE WRITE SIGNALS ARE IGNORED
+/// AHEAD OF THE CLIENT holds it.
 ///
 /// # Errors
 ///
-/// A child that was not made, ahead of any call of `start`; and the refusal of `start`,
-/// behind the end of both children, which the return drops.
+/// A child that was not made, ahead of any call of `ignore` and of `start`; the refusal of
+/// `ignore`, ahead of any call of `start`; and the refusal of `start`. Behind either refusal
+/// both children have ended: the return drops them.
 pub(super) fn started<R>(
     order: &Order,
+    ignore: impl FnOnce() -> io::Result<()>,
     start: impl FnOnce(Config) -> Result<R, StartError>,
 ) -> Result<(R, Option<Children>), Unstarted> {
     let run = order.tape.plan().run();
@@ -374,6 +400,10 @@ pub(super) fn started<R>(
     let children = children.transpose().map_err(|error| {
         let reason = format!("page_command did not start: {error}");
         Unstarted::Children((2, Some(reason)))
+    })?;
+    ignore().map_err(|error| {
+        let reason = format!("the write signals: {error}");
+        Unstarted::Signals((2, Some(reason)))
     })?;
     let client = start(order.settings.config.clone()).map_err(Unstarted::Client)?;
     Ok((client, children))
@@ -514,14 +544,11 @@ pub(super) fn behind(client: Result<(&StopReport, u8), &StartError>) -> Behind {
 
 /// Keeps the process for good behind one attempt at `why` on `err`: it parks the calling
 /// thread as the guard's arm does. The sentence is a constant, so nothing is formed between
-/// the runtime's notice and the park.
+/// the runtime's notice and the park. A stay follows a client's start, ahead of which
+/// [`started`] set the signals of a refused write ignored: a write that starts at or past the
+/// file size limit fails as a write, and ends neither the process nor the hold with it.
 fn stay(why: &str, err: &mut dyn Write) -> ! {
-    // A write that starts at or past the file size limit raises a signal whose action ends
-    // the process, and the hold with it. The library's call sets the signals of a refused
-    // write ignored first; where the kernel refuses that call, the sentence is not attempted.
-    if kestrike::native::ignore_write_signals().is_ok() {
-        let _ = writeln!(err, "{NAME}: {why}").and_then(|()| err.flush());
-    }
+    let _ = writeln!(err, "{NAME}: {why}").and_then(|()| err.flush());
     loop {
         std::thread::park();
     }
@@ -554,7 +581,8 @@ impl Running for Runtime {
 /// `--version` or `-V` among the words is answered through `answer` with the program's name,
 /// its build's revision and its formats, ahead of everything else: `bound` and `start` are
 /// not called, and no file is read. Every other list of words is a run: the entry as
-/// [`entered`] reads it under `bound`, the starts as [`started`] orders them around `start`,
+/// [`entered`] reads it under `bound`, the starts as [`started`] orders them around the
+/// library's `native::ignore_write_signals` and `start`,
 /// the run of the order over the client's handle with the children of `page_command`, which
 /// writes its lines on `out`, and the client's stop. Each sentence goes to `err`.
 ///
@@ -577,9 +605,12 @@ pub(super) fn run<R: Running>(
         Ok(order) => order,
         Err(ended) => return Behind::Ends(closed(ended, err)),
     };
-    let (running, children) = match started(&order, start) {
+    let ignore = kestrike::native::ignore_write_signals;
+    let (running, children) = match started(&order, ignore, start) {
         Ok(started) => started,
-        Err(Unstarted::Children(ended)) => return Behind::Ends(closed(ended, err)),
+        Err(Unstarted::Children(ended) | Unstarted::Signals(ended)) => {
+            return Behind::Ends(closed(ended, err));
+        }
         Err(Unstarted::Client(refused)) => {
             return match behind(Err(&refused)) {
                 Behind::Stays(why) => Behind::Stays(why),

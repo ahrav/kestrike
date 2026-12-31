@@ -2,11 +2,14 @@
 //! the driver and the adapter, the lines the program prints and its exit status; and with no
 //! double, the entry ahead of the client's start, the words, a sentence's delivery and what the
 //! program does behind its client's start and stop, by the decision alone: no case starts a
-//! runtime. The tape is the fixture's: `fixture/workload.json` with the plan and the tape that
+//! runtime. A case that changes a signal's action and a limit of its process runs the
+//! program's body in a child of its own, through `kept_threads::child`. The tape is the
+//! fixture's: `fixture/workload.json` with the plan and the tape that
 //! the tools crate's `measure-drive plan` and `measure-tape tape` give for it at seed 1. Its
 //! steady section holds 40 GETs, 35 of them of the eight keys of the load and one of each of
 //! five new keys.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
@@ -14,6 +17,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use kestrike::failover::rollout::{Family, Versions};
 use kestrike::native::hosted::{
@@ -102,6 +106,27 @@ pub(super) fn scratch(name: &str) -> CaseDirectory {
 fn tape() -> Tape {
     let plan = Plan::read(PLAN).expect("the fixture's plan reads");
     Tape::read(TAPE, plan).expect("the fixture's tape reads")
+}
+
+/// The files of a run of the fixture's tape in `dir`: the plan, the tape and, each under the
+/// name of `leg`, a settings file that names them and a samples file of that directory.
+/// Returns the words of the run `word` over that settings file and the samples file's path.
+fn worded(dir: &CaseDirectory, word: &str, leg: &str) -> (Vec<OsString>, PathBuf) {
+    let path = |name: String| dir.0.join(name).display().to_string();
+    let (plan, tape) = (path("plan".to_owned()), path("tape".to_owned()));
+    let settings = path(format!("settings-{leg}"));
+    let samples = path(format!("samples-{leg}"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        "samples" => (name, &samples[..]),
+        _ => (name, value),
+    });
+    fs::write(&settings, text(&lines)).expect("the settings file");
+    let words = [word, &settings].map(OsString::from);
+    (words.to_vec(), PathBuf::from(samples))
 }
 
 /// An order of the fixture's tape with the settings of the reader's cases, the samples file at
@@ -1026,23 +1051,44 @@ fn a_page_command_that_leads_to_no_file_to_run_is_refused_by_its_setting_at_stat
 
 /// NO PROCESS BEHIND THE START: with no `page_command` the program's starts make no child.
 /// With one, the client's start finds both children waiting, one of each edge, and the
-/// command has not run; the children that no ask reached end at their drop. A start that is
+/// command has not run; the children that no ask reached end at their drop. THE WRITE
+/// SIGNALS ARE IGNORED AHEAD OF THE CLIENT: the call that sets them ignored finds both
+/// children waiting as well, and stands ahead of the start. A refusal of that call ends the
+/// run at status 2 with the system's word and calls no start. That refusal, a start that is
 /// refused and one that unwinds each leave no child at the return: as the drop, the refusal
-/// and the unwinding each return, the system holds no entry of a child that the start saw, a
+/// and the unwinding each return, the system holds no entry of a child that the call saw, a
 /// zombie's among them. A child that is not made ends the run at status 2 with the setting's
 /// name and the system's word, here for a path longer than one word of a command line, and
-/// calls no start. A program that started its client first, kept a child across a refused
-/// start, killed a child and left it unreaped or named the path fails.
+/// calls neither the signals' call nor a start. A program that started its client first, set
+/// the signals ahead of its children or behind its start, started a client behind a refusal
+/// of that call, kept a child across a refused start, killed a child and left it unreaped or
+/// named the path fails.
 #[test]
 fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails() {
     let dir = scratch("started");
     let command = command(&dir.0, "exit 0", "exit 0");
     let mut order = ordered(false, &dir.0.join("samples"));
-    assert!(matches!(started(&order, |_| Ok(())), Ok(((), None))));
+    let ignored = || -> io::Result<()> { Ok(()) };
+    assert!(matches!(
+        started(&order, ignored, |_| Ok(())),
+        Ok(((), None))
+    ));
     order.settings.page_command = Some(command.clone());
-    let Ok((born, children)) = started(&order, |_| Ok(living(&dir.0))) else {
+    // Each call with the count of the children that wait as it is made.
+    let calls = RefCell::new(Vec::new());
+    let called = |call: &'static str| calls.borrow_mut().push((call, living(&dir.0).len()));
+    let ignore = || {
+        called("signals");
+        Ok(())
+    };
+    let start = |_| {
+        called("start");
+        Ok(living(&dir.0))
+    };
+    let Ok((born, children)) = started(&order, ignore, start) else {
         panic!("the children and the client start");
     };
+    assert_eq!(calls.into_inner(), [("signals", 2), ("start", 2)]);
     let edges: Vec<&str> = born.iter().map(|child| &child.words[4][..]).collect();
     assert_eq!(
         BTreeSet::from_iter(edges),
@@ -1053,7 +1099,20 @@ fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails()
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
 
     let mut born = Vec::new();
-    let refused = started(&order, |_| -> Result<(), StartError> {
+    let refuses = || {
+        born = living(&dir.0);
+        Err(io::Error::other("refused"))
+    };
+    let unsigned = started(&order, refuses, |_| -> Result<(), StartError> {
+        panic!("no client is started")
+    });
+    assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
+    let said = "the write signals: refused";
+    assert!(matches!(unsigned, Err(Unstarted::Signals((2, Some(reason)))) if reason == said));
+    assert_eq!(born.len(), 2);
+
+    let mut born = Vec::new();
+    let refused = started(&order, ignored, |_| -> Result<(), StartError> {
         born = living(&dir.0);
         Err(StartError::Started)
     });
@@ -1068,16 +1127,20 @@ fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails()
         born = living(&dir.0);
         panic!("the start unwinds")
     };
-    let unwound = catch_unwind(AssertUnwindSafe(|| started(&order, unwinds).is_ok()));
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        started(&order, ignored, unwinds).is_ok()
+    }));
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
     assert!(unwound.is_err() && born.len() == 2);
 
     // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
     let long = format!("{}/{}", dir.0.display(), "k".repeat(4 << 20));
     order.settings.page_command = Some(PathBuf::from(long));
-    let unmade = started(&order, |_| -> Result<(), StartError> {
-        panic!("no client is started")
-    });
+    let unmade = started(
+        &order,
+        || panic!("the write signals are not set"),
+        |_| -> Result<(), StartError> { panic!("no client is started") },
+    );
     // The system's word for a list of words that is too long, E2BIG.
     let said = format!(
         "page_command did not start: {}",
@@ -1417,6 +1480,83 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
     let printed = String::from_utf8(out).expect("the lines are text");
     assert!(printed.ends_with(&format!("\nsamples_sha256 {digest}\n")));
     assert!(living(&dir.0).is_empty());
+}
+
+/// The soft file size limit of the case below, in bytes: under the length of the samples file
+/// that a run of the fixture's tape writes.
+const LIMIT: libc::rlim_t = 4096;
+
+/// Sets the soft limit of this process's file size to `bytes` and returns the one it replaced.
+fn file_size_limit(bytes: libc::rlim_t) -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the call to write the process's limit to.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert_eq!(read, 0, "the file size limit reads");
+    let replaced = limit.rlim_cur;
+    limit.rlim_cur = bytes;
+    // SAFETY: `limit` is a valid limit for the call to read.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+    assert_eq!(set, 0, "the file size limit is set");
+    replaced
+}
+
+/// Sets `signal` to its default action for this process and opens it on the calling thread.
+fn at_its_default_and_open(signal: libc::c_int) {
+    let mut open = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone. `sigemptyset`
+    // initializes `open` ahead of every read of it, and a null old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        assert_eq!(libc::sigemptyset(open.as_mut_ptr()), 0);
+        assert_eq!(libc::sigaddset(open.as_mut_ptr(), signal), 0);
+        let opened = libc::pthread_sigmask(libc::SIG_UNBLOCK, open.as_ptr(), std::ptr::null_mut());
+        assert_eq!(opened, 0, "signal {signal} is open on this thread");
+    }
+}
+
+/// THE WRITE SIGNALS ARE IGNORED AHEAD OF THE CLIENT: a run whose samples file meets the
+/// process's file size limit ends at status 1, with the driver's sentence of a file that is
+/// not written whole and the system's word for a file too large, and its client is stopped.
+/// The case runs in a child of its own, where `SIGXFSZ` stands at its default action, which
+/// ends the process, and open on the case's thread, as where a program is started. The soft
+/// limit is 4,096 bytes, and the file holds that many at the end, so the limit cut a write of
+/// the file. The program's body runs whole over the double. A body that leaves the signal at
+/// its default action ends the child by the signal at the first write past the limit, with
+/// its client unstopped, and the parent then credits no passed case.
+#[test]
+fn a_samples_file_at_the_file_size_limit_stops_the_run_at_status_1_and_ends_no_process() {
+    const ID: &str = "end_to_end::program_tests::\
+                      a_samples_file_at_the_file_size_limit_stops_the_run_at_status_1_and_ends_no_process";
+    kept_threads::child::run(ID, Duration::from_secs(60), || {
+        let dir = scratch("limit");
+        let (words, samples) = worded(&dir, "measure", "limit");
+        let double = serving(&[Some(true)]);
+        // No core file of this child where the signal ends it.
+        let _ = kestrike::soak::core_bounded();
+        at_its_default_and_open(libc::SIGXFSZ);
+        let replaced = file_size_limit(LIMIT);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let ended = run(
+            &words,
+            |_, _, _| panic!("the words hold no version word"),
+            || Ok(true),
+            |_| Ok(double.clone()),
+            &mut out,
+            &mut err,
+        );
+        file_size_limit(replaced);
+        assert_eq!(ended, Behind::Ends(1));
+        assert!(double.0.borrow().stopped, "the client is stopped");
+        // The system's word for a write at the file size limit, EFBIG.
+        let large = io::Error::from_raw_os_error(libc::EFBIG);
+        let said = format!("kestrike-end-to-end: the samples file is not written whole: {large}\n");
+        assert_eq!(String::from_utf8(err).as_deref(), Ok(&said[..]));
+        let written = fs::metadata(&samples).expect("the run created its samples file");
+        assert_eq!(written.len(), LIMIT);
+    });
 }
 
 /// The program's own dispatch of a version word: `--version` and `-V`, alone and behind the
