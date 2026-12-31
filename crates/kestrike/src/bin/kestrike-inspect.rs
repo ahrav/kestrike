@@ -125,7 +125,8 @@ mod clock_probe {
     //! The word takes one of two modes. `--wait-ms <n>` gives a bound, and `--no-wait-bound`, which takes no value
     //! and is refused beside `--wait-ms`, says that the change supplied none. With no bound the word takes one
     //! reading and prints reads 1 and 2 as that reading observed them. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
-    //! which stands and can end 0.
+    //! which stands. It is the first reading of the word's reader, which sets that reader's floor and is trusted on
+    //! neither target, so the run does not end 0.
     //!
     //! Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
@@ -2311,7 +2312,7 @@ mod clock_probe_tests {
     //! lines `report` prints with the exit status they stand for, how long `take` goes on reading, what `words`
     //! takes from a command line, the wait that `wait` builds from it, the word `time_ns` gives for a process's `ns`
     //! directory, and the report `reported` writes over two
-    //! inputs that give nothing and over a fresh segment that the case writes behind the reader's construction.
+    //! inputs that give nothing and over a fresh body that the case stores behind its reader's first reading.
 
     use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
@@ -3373,9 +3374,13 @@ mod clock_probe_tests {
     const BOUND: u64 = 500_000;
     const MARKER: u64 = 0xD15C;
 
-    /// A fresh segment with an equal marker, through the word's own report, in one thread and with no pause. The
+    /// A fresh body with an equal marker, through the word's own report, in one thread and with no pause. The
+    /// case's reader takes its first reading ahead of the report: that reading sets the reader's floor and trusts
+    /// nothing, so the report's one reading is the first that can be trusted. The daemon's stand-in then stores
+    /// the fresh body through a shared mapping that stored before the reader opened, as the daemon stores it: a
+    /// write call moves the file's status-change time, across which an x86-64 reader trusts no body. The
     /// bound of zero and a clock that stands still. The bracket limit it gives the reader is an hour, wider than any
-    /// pause of the host, so neither the bracket of the reader's construction nor that of its reading rests on how
+    /// pause of the host, so neither the bracket of the reader's construction nor that of a reading rests on how
     /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
     /// bound wide: with that width given the run ends 0 as inside, and with a width one nanosecond short it ends 1
     /// as wider. A third run is given no bound, by `--no-wait-bound`, beside the first as its numeric control: the
@@ -3386,6 +3391,9 @@ mod clock_probe_tests {
     fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64()
      {
         use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::fs::MetadataExt;
+
+        use kestrike::storage::PhysicalClock;
 
         let anonymous = |name: &std::ffi::CStr| {
             // SAFETY: `name` ends in a NUL byte, and the descriptor the call returns belongs to the file made of it alone.
@@ -3409,6 +3417,37 @@ mod clock_probe_tests {
             let names = std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(path).unwrap());
             assert_eq!(names, 0, "{}", path.display());
         }
+        let access = libc::PROT_READ | libc::PROT_WRITE;
+        // SAFETY: the call maps the 80 bytes that the write above laid in the segment's file, at an address the
+        // kernel chooses.
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                80,
+                access,
+                libc::MAP_SHARED,
+                held.0.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(mapped, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+        let store = |image: Vec<u8>| {
+            assert_eq!(image.len(), 80);
+            // SAFETY: `mapped` is the writable mapping of 80 bytes made above, `image` holds 80 bytes, and no
+            // reference is made into the mapping.
+            unsafe { std::ptr::copy_nonoverlapping(image.as_ptr(), mapped.cast::<u8>(), 80) };
+        };
+        let changed = || {
+            let meta = std::fs::metadata(&segment).unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        // The mapping's first store precedes every reader of the case. The reader on x86-64 asks the coarse clock
+        // whether a later change could share the file's last stamp, so 30 ms pass behind that store.
+        store(fresh_segment(monotonic_ns()));
+        let stored = monotonic_ns();
+        while monotonic_ns() < stored + 30_000_000 {
+            std::hint::spin_loop();
+        }
         let arch = std::env::consts::ARCH;
         for (width, inside, mode, bound) in [
             (2 * BOUND, true, "--wait-ms 0", "wait-ms=0"),
@@ -3431,19 +3470,19 @@ mod clock_probe_tests {
                     .chain(settings.split(' ').map(OsString::from)),
             )
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (reader, inputs, written) = (0..8)
-                .find_map(|_| {
-                    let written = monotonic_ns();
-                    let as_of = written + 50_000_000;
-                    std::fs::write(&segment, fresh_segment(as_of)).unwrap();
-                    let (reader, inputs) =
-                        reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
-                    (monotonic_ns() < as_of).then_some((reader, inputs, written))
-                })
-                .expect("premise: a reader opens within 50 ms of the segment's write");
-            while monotonic_ns() < written + 80_000_000 {
-                std::hint::spin_loop();
-            }
+            let (mut reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            assert_eq!(
+                reader.read().trust,
+                Trust::Untrusted(Untrusted::NoWriterUpdate),
+                "premise: the reader's first reading reads the body stored before it opened"
+            );
+            let before = changed();
+            store(fresh_segment(monotonic_ns()));
+            assert_eq!(
+                changed(),
+                before,
+                "premise: a store through a mapping that stored before leaves the file's status-change time"
+            );
             let mut out = Vec::new();
             let status = reported(
                 &words,
@@ -3493,6 +3532,8 @@ mod clock_probe_tests {
                 assert_eq!(status, 1);
             }
         }
+        // SAFETY: `mapped` is the mapping made above, which nothing else holds.
+        assert_eq!(unsafe { libc::munmap(mapped, 80) }, 0);
     }
 }
 
