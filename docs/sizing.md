@@ -1453,13 +1453,17 @@ count chose was not read. One run each, by builds that cut every large put alike
 
 Where such a volume has stood full of writes for a time, a put of such a record
 leaves in one command in place of four: where at most one in 13 of the owner's
-write slots is free, 4 of its 62, and more than one part in 5 of the owner's time
-has begun so of late. A turn that begins so adds 4 times the time since the turn
-before it to a sum of at most 64,000 microseconds, each other turn takes that
-time away once, and the sum stands at 16,000 or more. Every part of the put would
-wait there for a slot of its own. A burst that fills the slots for less leaves
-each put its parts, since the volume ends one long command later than it ends
-short ones. The owner reads the slots at the same place in a put, and the put
+write slots is free, 4 of its 62, and the volume's score of full time stands at
+16,000 or more. Each turn of the owner that begins with that few slots free adds
+to the score 4 times the microseconds since the turn before it, each other turn
+takes them away once, and one turn counts 1,000 of them at the most. The score
+stays between 0 and 64,000. So it rises while more than one part in 5 of the
+counted time begins full, falls under that part, keeps its place at it, and moves
+over a pause of the owner as over 1,000 microseconds. Every part of the put would
+wait there for a slot of its own. A burst that finds a low score leaves each put
+its parts, since the volume ends one long command later than it ends short ones.
+The owner reads the free slots and the score at the same place in a put, where it
+counts the commands that puts in eight have still to send as taken, and the put
 keeps the form. A client's part of the write slots counts commands, so one that
 sends large bodies to a full volume holds 241,664 bytes in a slot for 65,536.
 
