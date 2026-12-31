@@ -1811,3 +1811,64 @@ fn a_run_whose_guard_of_the_stop_signals_is_refused_starts_nothing_and_ends_at_s
     assert_eq!(String::from_utf8(err).as_deref(), Ok(said));
     assert!(out.is_empty() && living(&dir.0).is_empty() && runs(&command).is_empty());
 }
+
+/// The ignored arm of the case below, in a process that was started with `SIGCHLD` ignored,
+/// where the system reaps each child by itself: with no `page_command` the program's starts
+/// call the client's start once, and with one they refuse at status 2 with the setting's
+/// name and the reason, call no start and make no child. The command's file stands in
+/// `room`, where the plain arm wrote it: this arm waits for no child, since a wait answers
+/// here that no child stands.
+fn reaping(room: &Path) {
+    let mut order = ordered(false, &room.join("samples"));
+    let mut starts = 0;
+    let unasked = started(&order, |_| {
+        starts += 1;
+        Ok(())
+    });
+    assert!(matches!(unasked, Ok(((), None))) && starts == 1);
+    order.settings.page_command = Some(room.join("command"));
+    let mut starts = 0;
+    let refused = started(&order, |_| -> Result<(), StartError> {
+        starts += 1;
+        Ok(())
+    });
+    let said = match refused {
+        Err(Unstarted::Children((2, said))) => said,
+        _ => None,
+    };
+    let reaped = "page_command did not start: SIGCHLD is ignored or set with SA_NOCLDWAIT, so \
+                  a child's end cannot be read";
+    assert_eq!((starts, said.as_deref()), (0, Some(reaped)));
+    assert!(living(room).is_empty());
+}
+
+/// A CHILD'S END IS READ, OR NO CHILD IS MADE: with `page_command` set, the program's starts
+/// make their two children and call the client's start once in a process whose `SIGCHLD`
+/// has its default action, the plain arm, which runs here. The ignored arm is this
+/// executable started again on this case alone under `/usr/bin/env --ignore-signal=CHLD`,
+/// and its assertions are those of [`reaping`]. A program that made its children under such
+/// a disposition calls the start once there: each ask of it then reads an ended command as
+/// ended with another status than 0, and the drop of a child can signal a number that the
+/// system gave to another process.
+#[test]
+fn page_command_starts_no_child_where_sigchld_reaps_by_itself() {
+    const CASE: &str = "page_command_starts_no_child_where_sigchld_reaps_by_itself";
+    if let Some(room) = std::env::var_os(ROOM) {
+        return reaping(Path::new(&room));
+    }
+    let dir = scratch("reaping");
+    let command = command(&dir.0, "exit 0", "exit 0");
+    let mut order = ordered(false, &dir.0.join("samples"));
+    order.settings.page_command = Some(command);
+    let mut starts = 0;
+    let both = started(&order, |_| {
+        starts += 1;
+        Ok(living(&dir.0).len())
+    });
+    assert!(matches!(both, Ok((2, Some(_)))) && starts == 1);
+    drop(both);
+    let ended = again(CASE, &["--ignore-signal=CHLD"], "", &dir.0);
+    let printed = fs::read_to_string(dir.0.join("stdout")).unwrap_or_default();
+    let passed = printed.contains("test result: ok. 1 passed");
+    assert!(ended == (Some(0), None) && passed, "{ended:?}: {printed}");
+}

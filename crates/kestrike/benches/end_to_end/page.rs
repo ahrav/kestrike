@@ -33,6 +33,13 @@
 //! - NO PROCESS BEHIND THE START: [`Children::start`] creates both children, and the program
 //!   calls it ahead of its client's start. An ask creates none: the shell that waited becomes
 //!   the command. So the program copies its address space at no time from that start on.
+//! - A CHILD THAT A WAIT CAN READ: the program calls [`Children::start`] only behind a read
+//!   of the disposition of `SIGCHLD` that shows it neither ignored nor set with
+//!   `SA_NOCLDWAIT`, which its `started` makes ahead of the first child: under either the
+//!   system reaps an ended child by itself, no wait reads its status, and its number can
+//!   name another process. The read is of that instant. A disposition that is set behind
+//!   it, and a child that another wait of the process reaped, leave a wait with no child to
+//!   read, and [`waited`] states what an ask and a drop make of that answer.
 //! - NO CHILD OUTLIVES ITS RUN: this holds for a run that returns or unwinds. A child whose
 //!   ask gave no answer is killed, where a wait finds it running, and reaped as the ask
 //!   returns. The drop of a child that was not asked closes its pipe, which ends a shell
@@ -214,9 +221,11 @@ pub(super) struct Waited {
 
 /// What `answer`, the answer of a child's wait that does not block, makes of an ask. A child
 /// that the system no longer holds has ended, and its status, which nothing gives, is not
-/// shown to be 0: the system reaps a child by itself where the program was started with
-/// `SIGCHLD` ignored, and the wait then answers that no child stands. Every other status
-/// that is not read is none, and the command counts as running.
+/// shown to be 0: the system reaps a child by itself where `SIGCHLD` is ignored or set with
+/// `SA_NOCLDWAIT`, and the wait then answers that no child stands. The program makes its
+/// children only where a read ahead of the first shows neither, so that answer is of a
+/// disposition that was set behind the read, or of a child that another wait of the process
+/// reaped. Every other status that is not read is none, and the command counts as running.
 pub(super) fn waited(answer: io::Result<Option<ExitStatus>>) -> Waited {
     let (reaped, ended) = match answer {
         Ok(None) => (false, None),

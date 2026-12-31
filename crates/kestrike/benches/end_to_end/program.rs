@@ -61,7 +61,8 @@
 //! that asked the program to stop, for a line that is not written whole and for a run's
 //! sentence that the error stream does not take where the status would be 0; and 2 for a
 //! fault of the words, of the core limit, of an input, of the guard of the stop signals, of
-//! a child that was not made or of a start that was refused and not contained. Among the
+//! a child that was not made, of a `SIGCHLD` under which a run with `page_command` makes no
+//! child, or of a start that was refused and not contained. Among the
 //! driver's stops at status 1 is an open of the saturation's span that got no answer, under
 //! `load` as well: its sentence is `the run stopped ahead of saturation: ` and the reason.
 //! Behind such an open the driver flushes the samples file, and a flush that fails is the
@@ -86,10 +87,13 @@
 //! A fault of the plan, of the tape, of the command or of the samples file is named by its
 //! setting and never by its path: a path is a value of the settings file, which holds the
 //! credential. Behind the setting stands one of two kinds of word. The system's own word
-//! stands for a file that is not read or not created and for a child that is not made. A
+//! stands for a file that is not read or not created, for a child that is not made and for
+//! a disposition of `SIGCHLD` that is not read. A
 //! word of the program or of its readers stands for the rest: the refusal of a plan or of a
 //! tape by its reader, `no regular file with an execute bit` for a command of another kind
-//! or mode, and the four reasons of an ask. The claim holds for the sentences and the lines
+//! or mode, `SIGCHLD is ignored or set with SA_NOCLDWAIT, so a child's end cannot be read`
+//! for a disposition under which the program makes no child, and the four reasons of an
+//! ask. The claim holds for the sentences and the lines
 //! that the program itself forms, and `page.rs` states the two places that hold the
 //! command's path all the same: a command's own lines, and the command lines of the children.
 //!
@@ -162,6 +166,18 @@
 //!   a run that returns or unwinds, and inside [`started`] where the start is refused or
 //!   unwinds, so they end ahead of the client's stop and of each park of the program. A
 //!   signal whose action ends the process is no such end, as the second limit above states.
+//! - A CHILD'S END IS READ, OR NO CHILD IS MADE: with `page_command` set, [`started`] reads
+//!   the disposition of `SIGCHLD` ahead of its first child, through the library's
+//!   `bind::children_stay_waitable`. Where `SIGCHLD` is ignored or set with `SA_NOCLDWAIT`,
+//!   the system reaps each child by itself: a wait then answers that no child stands, which
+//!   an ask reads as an end with another status than 0, and the number of a child that the
+//!   system took back can name another process where a drop kills. So the run ends there at
+//!   status 2 with `page_command did not start: ` and the reason, with no child made and no
+//!   start of its client called; a disposition that is not read ends it the same way, with
+//!   the system's word. The guard of the stop signals stands ahead of this read, in [`run`],
+//!   so it covers each child from its start to its end. The read is one read: a disposition
+//!   that the process changes behind it is not seen, and an ask then reads as `page.rs`
+//!   states. A run with no `page_command` makes no child and no such read.
 //! - A STOP SIGNAL REACHES THE CLIENT'S STOP: the program takes the guard of its stop
 //!   signals ahead of its children and of its client's start, and keeps it until that
 //!   client's stop has returned. A guard that is refused ends the run at status 2 with
@@ -391,32 +407,52 @@ pub(super) fn entered(
 
 /// Why a run has no client.
 pub(super) enum Unstarted {
-    /// A child of `page_command` was not made, and no client was started: the run's end, at
-    /// status 2, whose sentence names the setting and holds the system's word.
+    /// A child of `page_command` was not made, or none was attempted under a disposition of
+    /// `SIGCHLD` that lets no end of a child be read, and no client was started: the run's
+    /// end, at status 2, whose sentence names the setting and holds the reason, the system's
+    /// word where a call failed.
     Children(Ended),
     /// The client's start was refused, and both children have ended.
     Client(StartError),
 }
 
+/// Why the program makes no child under a disposition of `SIGCHLD` that lets the system
+/// reap a child by itself.
+const REAPED: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so a child's end cannot be read";
+
 /// The program's starts in their order: the two children of `page_command`, where the
 /// settings name one, and only behind them the client, through `start`, so the program
 /// creates no process behind its client's start. A run with no `page_command` has no child.
 ///
+/// A CHILD'S END IS READ, OR NO CHILD IS MADE: a run with `page_command` reads the
+/// disposition of `SIGCHLD` ahead of its first child, through the library's reader of it,
+/// and makes its children only where the system keeps an ended child until a wait reaps it.
+/// A run with no `page_command` makes no such read.
+///
 /// # Errors
 ///
-/// A child that was not made, ahead of any call of `start`; and the refusal of `start`,
-/// behind the end of both children, which the return drops.
+/// With `page_command`, ahead of any child and of any call of `start`: a `SIGCHLD` that is
+/// ignored or set with `SA_NOCLDWAIT`, and a disposition that is not read, with the system's
+/// word. A child that was not made, ahead of any call of `start`; and the refusal of
+/// `start`, behind the end of both children, which the return drops.
 pub(super) fn started<R>(
     order: &Order,
     start: impl FnOnce(Config) -> Result<R, StartError>,
 ) -> Result<(R, Option<Children>), Unstarted> {
     let run = order.tape.plan().run();
     let command = order.settings.page_command.as_deref();
-    let children = command.map(|command| Children::start(command, run, page::WAIT_US));
-    let children = children.transpose().map_err(|error| {
-        let reason = format!("page_command did not start: {error}");
+    let unmade = |reason: &dyn Display| {
+        let reason = format!("page_command did not start: {reason}");
         Unstarted::Children((2, Some(reason)))
-    })?;
+    };
+    if command.is_some() {
+        let waitable = kestrike::bind::children_stay_waitable();
+        if !waitable.map_err(|error| unmade(&error))? {
+            return Err(unmade(&REAPED));
+        }
+    }
+    let children = command.map(|command| Children::start(command, run, page::WAIT_US));
+    let children = children.transpose().map_err(|error| unmade(&error))?;
     let client = start(order.settings.config.clone()).map_err(Unstarted::Client)?;
     Ok((client, children))
 }
