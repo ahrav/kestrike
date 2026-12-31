@@ -719,6 +719,12 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
     assert_eq!(opened("cold", "opened cold"), failed("damage-open"));
     let refusal = "LoadRefusal::StaleWrite cause=Saved";
     assert_eq!(opened("refused", refusal), failed("open"));
+    let unnamed = behind.changed(&[("gated", 2, &naming(false))], &behind.served);
+    assert_eq!(
+        unnamed,
+        failed("damage-open"),
+        "a warm start over no checkpoint"
+    );
 
     let control = Behind::of(Left::Slot, Word::None);
     holds(&control, "opened warm", Value::Null);
@@ -744,7 +750,8 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
 /// record, and the report says so. The control is the same cycle under `none`.
 ///
 /// Rejects a check that passes a warm open that applied the records behind the damaged one, a cold start behind a
-/// start that recorded no refusal, and any refused open whose status holds no entry.
+/// start that recorded no refusal, any refused open whose status holds no entry, and a cold start that lost a checkpoint
+/// which its shard record still named.
 #[test]
 fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     let refused = |change: fn(&mut Value)| move |text: &str| edited(text, change);
@@ -810,6 +817,20 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             failed("damage-account"),
             "{word:?}: a warm load of the cold start"
         );
+        let restored = status(3, |status, _| {
+            let times = &mut status.entry.as_mut().unwrap().times;
+            times.retained_us = times.live_us;
+        });
+        assert_eq!(
+            restored,
+            failed("damage-account"),
+            "{word:?}: bindings that the cold start restored"
+        );
+        assert_eq!(
+            judged(&[("gated", 3, &naming(true))]),
+            failed("damage-open"),
+            "{word:?}: a cold start over a checkpoint that the drop left named"
+        );
 
         let mut revived = behind.served.clone();
         let last = behind
@@ -827,6 +848,11 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     }
     let control = Behind::of(Left::Suffix, Word::None);
     holds(&control, "opened warm", Value::Null);
+}
+
+/// The gated record of a start changed to state whether the shard record named a checkpoint as the start began.
+fn naming(named: bool) -> impl Fn(&str) -> Option<String> {
+    move |text| edited(text, |gated| gated["checkpoint_named"] = named.into())
 }
 
 /// The tenure of `epoch` in the shard's one generation: the starts of a cycle take the epochs 2, 4 and 6 in their order.
@@ -962,7 +988,10 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
         retention: Some(CLEAN),
         ..fell
     };
+    let mut live = fell;
+    live.times.retained_us = live.times.live_us;
     for (what, first, second) in [
+        ("bindings that the second start restored", refused, live),
         ("no cold fallback", refused, own),
         ("a warm load", warm, fell),
         ("the counts beside open metadata, a fallback's", open, fell),

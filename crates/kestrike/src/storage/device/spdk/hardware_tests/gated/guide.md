@@ -3781,7 +3781,8 @@ The check runs the cell's standing check inside its own, over the same connectio
 one that fails. Behind a warm open it sends reads alone. A warm load with a failed data unit holds the fills that
 it is sent until its next checkpoint is named, so a fill ahead of the verdict could wait.
 
-**What it reads of the owner.** For each start behind the step it takes the open record's word, reason code and
+**What it reads of the owner.** For each start behind the step it takes `checkpoint_named` of the start's gated
+record, which tells whether the shard record named a checkpoint as it began, the open record's word, reason code and
 `fallback`, and the owner's entry of its volume from the bytes of `cell-status.<ordinal>`, through the cache's own
 decoder: the attach's metadata outcome, the class of the first damage, the counts of failed units, of unread units
 and of damaged suffixes, the other losses of the rules below, and the load's refusal with its cause. The report
@@ -3793,8 +3794,8 @@ one that a committed drop leaves.
 | Code | What failed |
 | --- | --- |
 | `check:damage-bytes` | under every word: a key answered other bytes than those of its last acknowledged fill, an earlier version's among them |
-| the standing check's own code | under every word: that check's rule, but for `check:3` behind damage. Its rule 3 asks for a warm start that answers every fill, and the word's rule takes its place |
-| `check:damage-open` | the start is not the one that the word asks for: warm behind `checkpoint-unit` and `none`; behind a journal word first refused, with the reason code `LoadRefusal::StaleWrite cause=Saved`, and then cold |
+| the standing check's own code | under every word: that check's rule, but for `check:3` behind damage. Its rule 3 asks for a warm start that answers every fill, and the word's rule takes its place, which asks why the start is cold or lacks a fill |
+| `check:damage-open` | the start is not the one that the word asks for: warm behind `checkpoint-unit` and `none`; behind a journal word first refused, with the reason code `LoadRefusal::StaleWrite cause=Saved`, and then cold. A warm start also needs `checkpoint_named` true in its `cell-gated.<ordinal>`, and the cold one false: a cold open over a checkpoint that the record still names lost it |
 | `check:damage-fallback` | the refused start's `fallback` is another word than `dropped`; the report states it |
 | `check:damage-account` | the owner's entry states another load than the word's |
 | `check:damage-kept` | `checkpoint-unit`: a key of `takes` that no record of a suffix fills again answered a hit |
@@ -3813,7 +3814,8 @@ phase `Starting` and with no entry, and the second start's entry states no refus
 `account` then reads `open record, counts unread`: that the damage was one block is the step's word alone.
 `account` is null for every other cycle. Where the refused start's status holds an entry, that entry has to state
 the metadata `Unloadable`, the refusal, its cause, one damaged suffix and none of the other losses above, and the
-second start's entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load. The cache records a fallback in the entry of the attach that opened cold behind it (`fell_back`
+second start's entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load.
+On either road the second start's entry states no bindings that it restored (`retained_us`). The cache records a fallback in the entry of the attach that opened cold behind it (`fell_back`
 in `crates/kestrike/src/failover/report.rs` asks for open metadata), so it is the second start's.
 
 **No verdict.** The check exits 2, prints no `RESULT` and publishes no report where the damage is not shown for the

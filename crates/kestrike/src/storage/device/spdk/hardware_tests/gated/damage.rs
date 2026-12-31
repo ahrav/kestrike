@@ -40,8 +40,8 @@ use super::super::cell::device::{
     self, Lent, Spdk, arena, finish, limits, no_iommu_allowed, state_of, unbound,
 };
 use super::super::cell::exercise::{
-    Exercise, identity_serial, in_host_time, last_start, opening, ordinals, record_name, started,
-    stoppable,
+    Exercise, composed, identity_serial, in_host_time, last_start, opening, ordinals, record_name,
+    started, stoppable,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger};
@@ -1348,12 +1348,18 @@ struct Account {
 }
 
 impl Account {
-    /// The account of start `ordinal` for the shard and the volume that `record` names.
-    fn read(dir: &Path, base: &Base, ordinal: u64, record: &Damaged) -> Result<Self, String> {
+    /// The account of start `ordinal` for the shard and the volume that `record` names, with the word of the start's
+    /// gated record on whether the shard record named a checkpoint ahead of it.
+    fn read(exercise: &Exercise, ordinal: u64, record: &Damaged) -> Result<Self, String> {
+        let (base, dir) = (&exercise.base, exercise.base.state.as_path());
         started(dir, ordinal, base)?;
         let name = record_name("open", ordinal);
         let read = opening(dir, ordinal, base)?;
         let (open, line) = read.ok_or_else(|| format!("{name} is missing"))?;
+        // The standing check asks this record of the last start and gives no verdict where the two do not go together.
+        // Of an earlier start no rule asks it, so there the open record stands alone.
+        let named = composed(dir, ordinal, open.clone(), base, (exercise.seed, exercise.keys));
+        let open = named.unwrap_or(open);
         let stated: Value =
             serde_json::from_str(&line).map_err(|error| format!("{name}: {error}"))?;
         let status = record_name(status::STATUS, ordinal);
@@ -1422,16 +1428,34 @@ impl Account {
             "open": self.open.open.word(),
             "reason_code": self.open.reason_code,
             "fallback": self.fallback,
+            "checkpoint_named": self.named(),
             "entry": self.load().map(|load| load.json()),
             "bare": self.bare,
         })
     }
 
-    /// The failure of a start that did not open as `open`.
+    /// Whether the shard record named a checkpoint as the start began, where the start's gated record tells.
+    fn named(&self) -> Option<bool> {
+        match self.open.composition {
+            Composition::Cache { named } => named,
+            Composition::Fixture => None,
+        }
+    }
+
+    /// The failure of a start that did not open as `open`. A warm open stands over a shard record that named a
+    /// checkpoint, and a cold one over a record that named none: a cold open over a named one lost what it names.
     fn opened(&self, open: Opened) -> Failing {
-        let (stands, code) = (self.open.open.word(), &self.open.reason_code);
-        let why = format!("start {} is {stands} as {code}", self.ordinal);
-        (self.open.open != open).then_some(("check:damage-open", why))
+        let (stands, code, named) = (self.open.open.word(), &self.open.reason_code, self.named());
+        let over = match open {
+            Opened::Warm => named == Some(true),
+            Opened::Cold => named == Some(false),
+            Opened::Refused => true,
+        };
+        let why = format!(
+            "start {} is {stands} as {code}, with a checkpoint named ahead of it: {named:?}",
+            self.ordinal
+        );
+        (self.open.open != open || !over).then_some(("check:damage-open", why))
     }
 
     /// The failure of a start whose entry states another load than `load`.
@@ -1442,6 +1466,24 @@ impl Account {
             self.ordinal
         );
         (stands != Some(load)).then_some(("check:damage-account", why))
+    }
+
+    /// The failure of a cold start whose entry states another refusal than `refused`, a warm load or bindings that it
+    /// restored. With a refusal it is the entry of a cold fallback, as `VolumeEntry::fell_back` reads one: the refusal
+    /// beside open metadata.
+    fn cooled(&self, refused: (Option<LoadRefusal>, Option<LoadCause>)) -> Failing {
+        let entry = self.entry.as_ref().ok();
+        let restored = entry.and_then(|entry| entry.times.retained_us);
+        let load = Load {
+            metadata: Some(Metadata::Open),
+            kept: None,
+            refused,
+        };
+        let warm = restored.map(|at| {
+            let why = format!("start {} restored bindings, live at {at} us", self.ordinal);
+            ("check:damage-account", why)
+        });
+        self.stated(load).or(warm)
     }
 }
 
@@ -1653,15 +1695,8 @@ impl Judging<'_> {
             return Ok((refusal, None));
         }
         let road = refused.bare;
-        // An entry reads as a cold fallback, by `VolumeEntry::fell_back`, where it states the refusal beside open
-        // metadata, so it is the cold start's.
-        let cooled = |refused| Load {
-            metadata: Some(Metadata::Open),
-            kept: None,
-            refused,
-        };
         let account = match road {
-            true => cold.stated(cooled((None, None))),
+            true => cold.cooled((None, None)),
             false => {
                 refused.entered()?;
                 let stale = (Some(STALE.0), Some(STALE.1));
@@ -1673,7 +1708,7 @@ impl Judging<'_> {
                     }),
                     refused: stale,
                 };
-                (refused.stated(load)).or_else(|| cold.stated(cooled(stale)))
+                refused.stated(load).or_else(|| cold.cooled(stale))
             }
         };
         let own = |key: &u64| self.filled(*key).map(|(session, ..)| session) == cold.open.session;
@@ -1692,10 +1727,10 @@ impl Judging<'_> {
 /// # Errors
 ///
 /// The reason why the cycle gets no verdict: a cycle that is not [`plain`], too few starts for the word, a start ahead
-/// of the step with no [`accepted`] open, a record of the step that is absent, that
-/// [`Damaged::read`] refuses or that does not stand ahead of the starts its word asks for, another record of the step
-/// in the cycle, an attempt of the step other than the one of a record that states damage, a start whose open record does not read, and a warm start over a reading of the clock by which the
-/// cache holds no entry of an earlier process.
+/// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses or that
+/// does not stand ahead of the starts its word asks for, another record of the step in the cycle, an attempt of the
+/// step other than the one of a record that states damage, a start whose open record does not read, and
+/// a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     plain(exercise)?;
@@ -1728,7 +1763,7 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
             word.word()
         ));
     }
-    let starts = (first..=last).map(|ordinal| Account::read(dir, base, ordinal, &record));
+    let starts = (first..=last).map(|ordinal| Account::read(exercise, ordinal, &record));
     let mut starts: Vec<Account> = starts.collect::<Result<_, _>>()?;
     let mut next = None;
     for start in starts.iter_mut().rev() {
