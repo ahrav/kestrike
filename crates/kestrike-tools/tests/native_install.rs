@@ -1198,10 +1198,13 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
 
 /// A stand-in program of `bin` for the word `lookups`: it appends the names of its variables,
 /// sorted and on one line, to the file `starts` beside `bin`, without the names a shell sets
-/// for itself. It exits 1 for a start whose words hold `-DREFUSED` and, asked whether a package
-/// exists, where a file `unknown` stands beside `bin`; every other start exits 0.
+/// for itself. It prints one line on standard output and one on standard error at every start,
+/// ahead of its exit. It exits 1 for a start whose words hold `-DREFUSED` and, asked whether a
+/// package exists, where a file `unknown` stands beside `bin`; every other start exits 0.
 fn lookup_stand_in(bin: &Path, name: &str) {
     let text = "#!/bin/sh\ncat > /dev/null\n\
+                echo a line of a probe on standard output\n\
+                echo a line of a probe on standard error >&2\n\
                 env | sed 's/=.*//' | grep -v -x -e OLDPWD -e PWD -e SHLVL -e _ | sort | tr '\\n' ' ' \
                 >> \"$(dirname \"$0\")/../starts\"\n\
                 echo >> \"$(dirname \"$0\")/../starts\"\n\
@@ -1217,8 +1220,11 @@ fn lookup_stand_in(bin: &Path, name: &str) {
 /// exits 0 the word prints nothing at exit 0. Where each exits 1 it prints what the host lacks
 /// on standard output, by its kind and in the operands' order, parted by `, ` with no line
 /// feed, at exit 1 and with nothing on standard error. A word that started its probes in its
-/// own environment hands them `PKG_CONFIG_PATH` and the caller's functions. The case compares
-/// the variables' names and not their values.
+/// own environment hands them `PKG_CONFIG_PATH` and the caller's functions. Each probe prints
+/// a line on both of its streams, and neither run of the word shows one: a word that handed its
+/// own standard output to a probe prints that line among the names `build` reads, and one that
+/// handed on its standard error prints it there. The case compares the variables' names and
+/// not their values.
 #[test]
 fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_host_lacks() {
     let case = Case::new();

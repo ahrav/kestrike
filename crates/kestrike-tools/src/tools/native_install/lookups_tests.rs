@@ -15,16 +15,18 @@ fn program(directory: &Path, name: &str, text: &str) {
     crate::stand_in::executable_private(&directory.join(name), &format!("#!/bin/sh\n{text}"));
 }
 
-/// A compiler that appends one line to `$LOG` for each start, its name, its words and the
-/// text it read, and exits 1 where the text names `$NO_HEADER` or a word is `$NO_LINK`.
+/// A compiler that appends to `$LOG` for each start its name, each of its words between
+/// brackets and the text it read, and exits 1 where the text names `$NO_HEADER` or a word is
+/// `$NO_LINK`. The brackets show where one word ends and the next begins.
 const COMPILER: &str = "text=$(cat)\n\
-    printf '%s %s <%s\\n' \"${0##*/}\" \"$*\" \"$text\" >> \"$LOG\"\n\
+    { printf '%s' \"${0##*/}\"; printf ' [%s]' \"$@\"; printf ' <%s\\n' \"$text\"; } >> \"$LOG\"\n\
     case $text in *\"<$NO_HEADER>\"*) exit 1 ;; esac\n\
     for word; do [ \"$word\" != \"$NO_LINK\" ] || exit 1; done\n\
     exit 0\n";
 
-/// A `pkg-config` that appends its words to `$LOG` and knows every package but `$NO_PACKAGE`.
-const PKG_CONFIG: &str = "printf 'pkg-config %s\\n' \"$*\" >> \"$LOG\"\n\
+/// A `pkg-config` that appends its words to `$LOG`, each between brackets, and knows every
+/// package but `$NO_PACKAGE`.
+const PKG_CONFIG: &str = "{ printf 'pkg-config'; printf ' [%s]' \"$@\"; echo; } >> \"$LOG\"\n\
     [ \"$1\" = --exists ] && [ \"$2\" != \"$NO_PACKAGE\" ]\n";
 
 fn names(names: &[&str]) -> Vec<OsString> {
@@ -68,9 +70,10 @@ fn presence(name: &str) -> String {
 /// Each probe is one start with the words and the text of its kind, in the operands' order: a
 /// header is preprocessed from the presence test of `cc.has_header`, the library is linked into
 /// FILE from a program of no statement, and the package is asked of `pkg-config --exists`. No probe takes a word of
-/// `CFLAGS` or of `LDFLAGS`, which the case sets. The lines are written out by hand. A word
-/// that handed either variable to a probe, linked without the program's text or asked
-/// `pkg-config` ahead of the compiler writes other lines.
+/// `CFLAGS` or of `LDFLAGS`, which the case sets. The lines are written out by hand, each word
+/// between its own brackets. A word that handed either variable to a probe, passed the four
+/// words of a header's probe as one, linked without the program's text or asked `pkg-config`
+/// ahead of the compiler writes other lines.
 #[test]
 fn each_probe_starts_with_the_words_and_the_text_of_its_kind_in_the_operands_order() {
     let scratch = Scratch::new("lookups-words");
@@ -85,11 +88,11 @@ fn each_probe_starts_with_the_words_and_the_text_of_its_kind_in_the_operands_ord
     ];
     assert_eq!(asked(&environ(&bin, &log, &flags), &file), [""; 0]);
     let expected = format!(
-        "cc -E -x c - <{}\n\
-         cc -E -x c - <{}\n\
-         cc -E -x c - <{}\n\
-         cc -x c -o {} - -lnuma <int main(void) {{ return 0; }}\n\
-         pkg-config --exists openssl\n",
+        "cc [-E] [-x] [c] [-] <{}\n\
+         cc [-E] [-x] [c] [-] <{}\n\
+         cc [-E] [-x] [c] [-] <{}\n\
+         cc [-x] [c] [-o] [{}] [-] [-lnuma] <int main(void) {{ return 0; }}\n\
+         pkg-config [--exists] [openssl]\n",
         presence("numaif.h"),
         presence("execinfo.h"),
         presence("linux/userfaultfd.h"),
@@ -107,7 +110,7 @@ type Row = (
 
 /// The word names what the host lacks by its kind, in the operands' order, and nothing else.
 /// Each row's compiler refuses one header or the link, or its `pkg-config` knows no `openssl`.
-/// A word that stopped at its first failed probe names one of the last row's four.
+/// A word that stopped at its first failed probe names one of the last row's three.
 #[test]
 fn a_failed_probe_is_named_by_its_kind_in_the_operands_order() {
     let scratch = Scratch::new("lookups-lacking");
@@ -166,7 +169,11 @@ fn a_file_the_host_reaches_through_cflags_or_ldflags_alone_is_one_it_lacks() {
 }
 
 /// The compiler is the first word of `CC` with its further words ahead of the probe's own, and
-/// `cc` where `CC` holds no word. A compiler that does not start has answered nothing: the
+/// `cc` where `CC` holds no word. A `CC` of a wrapper and a compiler starts the wrapper with
+/// the compiler as its first word and each further word as a word of its own, in that order,
+/// as the pinned build's own first call of `$CC` does: a probe that passed `CC` as one word
+/// starts no program of that name, and one that passed the further words as one logs one pair
+/// of brackets for them. A compiler that does not start has answered nothing: the
 /// word stops at its first probe with a sentence that names the program, and names no header
 /// as one the host lacks. A word that read a failed start as a failed lookup tells the builder
 /// of a host with no compiler to install four development files.
@@ -175,13 +182,16 @@ fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_has_answered
     let scratch = Scratch::new("lookups-compiler");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
     fs::create_dir(&bin).unwrap();
-    program(&bin, "own-cc", COMPILER);
+    program(&bin, "wrapper", COMPILER);
     program(&bin, "pkg-config", PKG_CONFIG);
     let file = scratch.0.join("probe");
-    let named = environ(&bin, &log, &[("CC", "own-cc --sysroot=/s")]);
+    let named = environ(&bin, &log, &[("CC", "wrapper own-cc\t--sysroot=/s")]);
     assert_eq!(asked(&named, &file), [""; 0]);
     let started = fs::read_to_string(&log).unwrap();
-    let first = format!("own-cc --sysroot=/s -E -x c - <{}\n", presence("numaif.h"));
+    let first = format!(
+        "wrapper [own-cc] [--sysroot=/s] [-E] [-x] [c] [-] <{}\n",
+        presence("numaif.h")
+    );
     assert!(started.starts_with(&first), "{started}");
     for (value, program) in [
         (None, "cc"),
