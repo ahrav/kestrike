@@ -7,12 +7,13 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use super::super::super::cell::exercise::{ended, record_name};
+use super::super::super::cell::exercise::{Ended, end_record, ended, record_name};
 use super::super::super::cell::ledger::{LEDGER, Line};
 use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::ops::Op;
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::Arm;
+use super::super::super::cell::state;
 use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Hosting, tagged, tenure_as, untouched};
 use super::super::instants::{Given, line as line_of, recorded};
@@ -152,9 +153,15 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
             std::fs::write(&named, kept).unwrap();
         }
         let standing = lost(base, Some(BOOT)).unwrap_err();
+        assert!(standing.contains("no end record"), "{standing}");
+        let end = end_record(base, ordinal, Ended::Failed);
+        state::publish(&base.state, &record_name("end", ordinal), end.as_bytes()).unwrap();
+        let standing = lost(base, Some(BOOT)).unwrap_err();
         assert_eq!(standing, "a mappings record stands", "no stop returned it");
         std::fs::remove_file(base.state.join("mappings")).unwrap();
         assert_eq!(lost(base, Some(BOOT)), Ok(()));
+        // A start whose bind was refused leaves no record of its own, and the next one keeps the host's part.
+        assert_eq!(waits(base, ordinal + 1), Ok(Some(code)));
         let report = report.expect("the other host's check");
         assert_eq!(report["result"]["reason_code"], "check:open", "{report}");
     }

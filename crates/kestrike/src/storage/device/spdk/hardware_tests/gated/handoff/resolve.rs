@@ -11,11 +11,12 @@
 //! OTHER-WAITS: the start of the host that does not own has to end refused with the code of its wait. That start then exits
 //! 0, and every other end of it exits 1, a start that serves among them. So does its host's `stop`.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::binding::{Host as Machine, OwnerLock, WAITS};
 use super::super::super::cell::commands::{self, Var, pinned, told};
-use super::super::super::cell::exercise::{last_start, opening, record_name};
+use super::super::super::cell::exercise::{ending, last_start, opening, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{marked, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
@@ -110,31 +111,43 @@ pub(in super::super) fn resolve_command(var: Var<'_>) -> i32 {
     exited(resolving(var))
 }
 
-/// The fault that the transfer of the start ahead of `ordinal` took on `base`'s host, if it took one.
+/// The record of `kind` of the newest start of `base`'s host up to `last` that left one. A start whose bind was refused
+/// leaves none, and the caller may ask it again under the next ordinal.
+fn newest<T: DeserializeOwned + Serialize>(
+    base: &Base,
+    kind: &str,
+    last: u64,
+) -> Result<Option<T>, String> {
+    for ordinal in (1..=last).rev() {
+        if let Some(record) = recorded::<T>(&base.state, kind, ordinal, base)? {
+            return Ok(Some(record));
+        }
+    }
+    Ok(None)
+}
+
+/// The fault that a transfer ahead of the start `ordinal` took on `base`'s host, if one did, by the start that took it.
 ///
 /// # Errors
 ///
 /// A record that does not read.
-pub(super) fn faulted(base: &Base, ordinal: u64) -> Result<Option<Instant>, String> {
-    let Some(before) = ordinal.checked_sub(1).filter(|before| *before > 0) else {
-        return Ok(None);
-    };
-    let taken = recorded::<Taken>(&base.state, TAKEN, before, base)?;
-    Ok(taken.map(|taken| taken.transfer))
+pub(super) fn faulted(base: &Base, ordinal: u64) -> Result<Option<(u64, Instant)>, String> {
+    let taken = newest::<Taken>(base, TAKEN, ordinal.saturating_sub(1))?;
+    Ok(taken.map(|taken| (taken.of.ordinal, taken.transfer)))
 }
 
 /// The code with which the start `ordinal` of `base`'s host has to be refused, or `None` for a start that has to serve.
-/// The first host waits behind a transfer of its last start that committed with no answer, since the store then names the
-/// second host. The second host waits where its `resolve` named the first.
+/// The first host waits behind a transfer that committed with no answer, since the store then names the second host. The
+/// second host waits where its `resolve` named the first.
 ///
 /// # Errors
 ///
 /// A record that does not read.
 pub(super) fn waits(base: &Base, ordinal: u64) -> Result<Option<&'static str>, String> {
-    if faulted(base, ordinal)? == Some(Instant::Unknown) {
+    if faulted(base, ordinal)?.is_some_and(|(_, fault)| fault == Instant::Unknown) {
         return Ok(Some(WAITS));
     }
-    let resolved = recorded::<Resolved>(&base.state, RESOLVED, ordinal, base)?;
+    let resolved = newest::<Resolved>(base, RESOLVED, ordinal)?;
     let first = resolved.is_some_and(|resolved| resolved.owner != successor::host().get());
     Ok(first.then_some(STANDS_BY))
 }
@@ -175,8 +188,9 @@ pub(super) fn judged(exit: i32, base: &Base, before: u64) -> i32 {
     }
 }
 
-/// `lost` holds the last start of `base`'s host to a refused wait that handed the device back: the cell's `stop` removes
-/// the mappings record once the device is returned, and a stop of the driver that is not proven leaves a mark of `boot`.
+/// `lost` holds the last start of `base`'s host to a refused wait whose owner wrote its end and handed the device back: the
+/// cell's `stop` removes the mappings record once the device is returned, and a stop of the driver that is not proven
+/// leaves a mark of `boot`.
 ///
 /// # Errors
 ///
@@ -186,6 +200,9 @@ pub(super) fn lost(base: &Base, boot: Option<&str>) -> Result<(), String> {
     let last = last_start(dir).map_err(|error| format!("{:?}", error.kind()))?;
     let code = waits(base, last)?.ok_or("the last start had to serve")?;
     waited(base, last, code)?;
+    if ending(dir, last, base)?.is_none() {
+        return Err(format!("start {last} left no end record"));
+    }
     match dir.join("mappings").symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("the mappings record: {:?}", error.kind())),

@@ -145,8 +145,8 @@ fn judged(
         ..exercise.clone()
     };
     let (ordinal, open) = last_open(&plain, &workload).map_err(refused)?;
-    let own = exercise.arm == Arm::Control || faulted(base, ordinal).map_err(refused)?.is_some();
-    if own == exercise.peer.is_some() {
+    let faulted = faulted(base, ordinal).map_err(refused)?;
+    if (exercise.arm == Arm::Control || faulted.is_some()) == exercise.peer.is_some() {
         let why = "the event arm judges the second host by the peer's two records. The control arm takes none, and \
                    neither does a first host whose own transfer took a fault";
         return Err(refused(why.to_owned()));
@@ -170,9 +170,9 @@ fn judged(
             }
             let own = Book::open(dir, &exercise.header()).map_err(refused)?;
             let (ledger, book) = own.ok_or_else(|| unmet("the cycle has no ledger".to_owned()))?;
-            // Behind a refused transfer this host's last tenure ended at the boundary that its record states.
-            let handoff = match ordinal.checked_sub(1).filter(|before| *before > 0) {
-                Some(before) => recorded::<Handoff>(dir, HANDOFF, before, base).map_err(refused)?,
+            // Behind a fault this host's faulted tenure ended at the boundary that its record states.
+            let handoff = match faulted {
+                Some((of, _)) => recorded::<Handoff>(dir, HANDOFF, of, base).map_err(refused)?,
                 None => None,
             };
             let inside = match handoff {

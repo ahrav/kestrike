@@ -4044,12 +4044,14 @@ The sibling skips the three marked steps, since B then holds no store to resolve
   transfer leaves names nobody, and that is exit 1.
 - **The two starts.** The start of the host that does not own has to be refused as waiting, A with `Recovery::Waits` and B
   with `Exit::Stopped`, and issues no reservation command. It then exits 0 behind its `OPEN` line. It exits 1 where it
-  serves or is refused with another code. A knows its part by the record of the fault, and B by the record of `resolve`.
-  The other host's start is held to its own open as every gated start.
+  serves or is refused with another code. A knows its part by the record of the fault, and B by the record of `resolve`,
+  each in a start asked again behind a refused bind as well. The other host's start is held to its own open as every gated
+  start.
 - **`handoff_check`** on A behind a fault takes no peer under the event arm. It judges A by its own ledger up to the
   boundary, and `check:late-row` names a row behind it.
 - **`handoff_stop`** is the cell's `stop`. The cell's exits 1 behind a refused start. This one exits 0 there, where that
-  refusal is the one above, the device was handed back and no mark of an unproven stop stands.
+  refusal is the one above, its owner left an end record, the device was handed back and no mark of an unproven stop
+  stands.
 
 ### What decides the result
 
