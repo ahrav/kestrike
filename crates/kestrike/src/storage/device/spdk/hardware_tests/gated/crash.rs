@@ -2198,7 +2198,9 @@ fn backed(reused: &Reused, credited: &BTreeSet<u64>, ledger: &Ledger, opens: &[(
 /// exact hits holds such a row, and with one short it counts as 0 too. A pass that ended on a failed refill
 /// behind a part of its ranges holds one exact hit more than it has rows: that record keeps its count. The
 /// keys are those whose refill the record counts as acknowledged, as [`credited`] reads them, and for a record
-/// that counts none, of a start that was not armed with `late`, each of its exact hits. The rule is a lower
+/// that counts none, of a start that was not armed with `late`, each of its exact hits. A key that the record
+/// names under `unacked` needs no row and takes no credit: its refill left none, so the count of rows asked
+/// and the count of refills credited are one number. The rule is a lower
 /// bound, as [`backed`] states: it does not show that a refill covered the extent of a recorded range.
 fn earned(reused: &Reused, ledger: &Ledger, opens: &[(u64, u64)]) -> u64 {
     if reused.covered == 0 {
@@ -2574,7 +2576,9 @@ pub(super) fn unreached(
         ));
     }
     let ranges = interrupted.ranges();
-    // Only reuse records that `admitted` accepts can contribute coverage or a hit with other bytes.
+    // Only reuse records that `admitted` accepts can contribute coverage or a hit with other bytes. This
+    // admission reads the whole ledger: the judged start's own record sees each row, and the record of an
+    // earlier recovery reaches this call only behind `changed`, which held it to its own start's rows first.
     let filled = domain(ledger);
     let reused = admitted(interrupted, reused, Some(&filled)).ok().flatten();
     let covered = reused.map_or(0, |reused| earned(reused, ledger, opens));
