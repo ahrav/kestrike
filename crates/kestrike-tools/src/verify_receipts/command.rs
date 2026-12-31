@@ -24,7 +24,9 @@ use super::records::{MALFORMED, absent, failing, keyed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::{ID_CHARS, receipt_shape_gap};
-use super::shared::{Crash, READ_LIMIT, cut, dict_of, line_cut, read_json, same_json, spelled};
+use super::shared::{
+    Crash, Link, READ_LIMIT, cut, dict_of, line_cut, open_nowait, read_json, same_json, spelled,
+};
 use super::starts::{REJUDGE, Starts};
 use super::unheld::{
     LAB_CASES, LANE_SCRIPT, MOUNT_CASE, case_lines, listed_cases, passed_once, repeated,
@@ -35,6 +37,7 @@ use crate::args::Values;
 use crate::classes::compiled;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
+use crate::plants::files::strerror;
 use crate::text::text;
 use crate::{hit_gate, python};
 
@@ -409,38 +412,65 @@ fn git_revision(top: &Path, environ: &Environ) -> Result<Text, Fault> {
 }
 
 /// `imported` rejects a symbolic link at `path`. For other paths, `imported` reads the receipt
-/// through [`hit_gate::read_file`] and parses the bytes as UTF-8 JSON.
+/// once through [`unlinked`], parses the bytes as UTF-8 JSON, and returns the parsed
+/// receipt with the SHA-256 of those bytes.
 ///
 /// # Errors
 ///
 /// `imported` returns the crash `unreadable <path>: <reason>` if metadata lookup, UTF-8
 /// decoding or JSON parsing fails, and where the parser's allocator refuses a reservation,
 /// with the reason `<count> more bytes do not fit in memory`, as a crash of
-/// [`Crash::no_room`]. A symbolic link or a
-/// [`hit_gate::read_file`] refusal produces a `Refusal` fault.
-fn imported(path: &OsStr) -> Result<Value, Fault> {
+/// [`Crash::no_room`]. A symbolic link or a refusal of [`unlinked`] produces a `Refusal` fault.
+fn imported(path: &OsStr) -> Result<(Value, String), Fault> {
     let shown = Text::from_os(path);
     let sentence = |reason: String| text!("unreadable ", shown, ": ", reason);
     let unreadable = |reason: String| Fault::from(Crash::new(sentence(reason)));
     let status = std::fs::symlink_metadata(path)
         .map_err(|error| unreadable(super::shared::system(&error, Some(&shown.repr()))))?;
     if status.file_type().is_symlink() {
-        return Err(Fault::new(
-            "Refusal",
-            text!("the imported receipt ", shown.repr(), " is a symbolic link"),
-        ));
+        return Err(linked(path));
     }
-    let bytes = hit_gate::read_file(
-        Path::new(path),
-        hit_gate::Form::Text,
-        &Text::from("the imported receipt"),
-        None,
-    )
-    .map_err(refusal)?;
+    let bytes = unlinked(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
     let parsed = json::try_parse(text)
         .map_err(|unfit| Fault::from(Crash::no_room(sentence(unfit.to_string()))))?;
-    parsed.map_err(|error| unreadable(error.to_string()))
+    let parsed = parsed.map_err(|error| unreadable(error.to_string()))?;
+    Ok((parsed, python::hexdigest(&bytes)))
+}
+
+/// What [`imported`] reads, as its refusals name it.
+const IMPORTED: &str = "the imported receipt";
+
+fn linked(path: &OsStr) -> Fault {
+    let shown = Text::from_os(path).repr();
+    Fault::new(
+        "Refusal",
+        text!(IMPORTED, " ", shown, " is a symbolic link"),
+    )
+}
+
+/// `unlinked` is the bytes of the file at `path`, read by [`hit_gate::read_open`] from the one
+/// open that takes no symbolic link at the path's last component, so a link that is put there
+/// behind a look at the entry is refused as well. A link at a directory above it is followed.
+///
+/// # Errors
+///
+/// The refusal of a symbolic link, of a file that cannot be opened, and each of
+/// [`hit_gate::read_open`].
+fn unlinked(path: &OsStr) -> Result<Vec<u8>, Fault> {
+    let file = open_nowait(Path::new(path), Link::Refused);
+    let file = file.map_err(|error| match error.raw_os_error() {
+        Some(libc::ELOOP) => linked(path),
+        _ => {
+            let (shown, why) = (Text::from_os(path).repr(), strerror(&error));
+            Fault::new(
+                "Refusal",
+                text!(IMPORTED, " ", shown, " is unreadable: ", why),
+            )
+        }
+    })?;
+    let (path, form, what) = (Path::new(path), hit_gate::Form::Text, Text::from(IMPORTED));
+    hit_gate::read_open(file, path, form, &what, None).map_err(refusal)
 }
 
 type Asked = (String, Text, Option<Text>, PathBuf, Option<OsString>, bool);
@@ -467,6 +497,10 @@ pub(super) struct Judged {
     pub records: Vec<Value>,
     pub refusals: Vec<Refused>,
     pub receipt: Value,
+    /// The SHA-256 of the receipt file that the judgment imported, of the bytes it parsed,
+    /// whatever the judgment then held against that receipt, and `None` where it was given no
+    /// receipt to import.
+    pub imported_sha256: Option<String>,
     /// The names the lane's run passed, each list under the target that reported it, as the
     /// receipt derived from the evidence beside an imported one reads them. The receipt
     /// itself lists the names under no target. Empty where the judgment derived no such
@@ -518,9 +552,11 @@ pub(super) fn judged(
     let mut scanned = Vec::new();
     let mut fallback = None;
     let mut passed = Passed::new();
+    let mut imported_sha256 = None;
     let receipt = match receipt_path {
         Some(path) => {
-            let mut receipt = imported(path)?;
+            let (mut receipt, digest) = imported(path)?;
+            imported_sha256 = Some(digest);
             if let Some(gap) = receipt_shape_gap(&receipt) {
                 imported_refusals.push(unbound(text!(
                     "the imported receipt has no receipt's shape: ",
@@ -609,6 +645,7 @@ pub(super) fn judged(
             records: Vec::new(),
             refusals: Vec::new(),
             receipt,
+            imported_sha256,
             passed,
         });
     }
@@ -637,6 +674,7 @@ pub(super) fn judged(
         records,
         refusals: all,
         receipt,
+        imported_sha256,
         passed,
     })
 }
