@@ -54,13 +54,23 @@ What a user of the lane reads differently:
   the kernel's `/proc`.
 - The census reads a marker within 1 MiB (`MARKER_BYTES` of that
   file), through the host module's bounded reader, and the sweep reads
-  a dead supervisor's sentinel within the same bound. A case that runs
+  a dead supervisor's sentinel within a bound of its own, 32 KiB
+  (`SENTINEL_BYTES` of
+  `crates/kestrike-tools/src/hardware_host/marker.rs`). A case that runs
   as the lane's user can write a file of any length at either name,
   and both were read to their end while a sweep or the fault controller
   held the host's reservation. A longer marker reads as one that cannot
   be read and holds the host; a longer sentinel names no case, as an
-  unreadable one does. The number is the lane's own for a listing of a
-  case and stands far above every marker the tools write.
+  unreadable one does. The sentinel's bound stands below the marker's
+  because the sweep writes the sentinel's `case` into the dead
+  supervisor's marker twice, inside `custody` and as `case`, and the
+  marker's line writes a byte outside the printable ASCII as an escape
+  of up to six bytes: under one bound for both, a sentinel within it
+  gave a marker past it, which the next census read as one that cannot
+  be read, with no profile, role or episode in its line. The two copies
+  of a `case` that fills 32 KiB take at most 384 KiB. The marker's
+  number is the lane's own for a listing of a case and stands far above
+  every marker the tools write.
 
 This replaces, in the entry of 2026-12-30 in [Decisions](../DECISIONS.md)
 that opens "The hardware lane's tools make four reads of a run's

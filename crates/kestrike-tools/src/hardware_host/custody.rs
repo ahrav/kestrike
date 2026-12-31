@@ -263,7 +263,8 @@ pub(super) fn pure(path: &Path) -> PathBuf {
     )))
 }
 
-/// The most bytes of a custody marker, and of a supervisor's sentinel, that the lane's tools read.
+/// The most bytes of a custody marker that the lane's tools read; a supervisor's sentinel has a
+/// bound of its own, below this one, in the marker's module.
 /// A marker is one JSON record: names of the lane's or the controller's for a case, a custody
 /// text, the boot identity, a process group and one member for each process of that group, a pid
 /// with its start time. The bound stands far above every marker the tools write. It is the

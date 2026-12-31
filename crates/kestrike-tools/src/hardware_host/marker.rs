@@ -10,7 +10,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::custody::{MARKER_BYTES, boot_id, pure};
+use super::custody::{boot_id, pure};
 use super::observer::nesting;
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
@@ -131,7 +131,8 @@ pub fn write_custody_marker(
 /// Writes `supervisor-<supervisor>.json` under `directory` for the role `label`, `<profile>/<role>`,
 /// with `pgid` null, `supervisor`, `episode`, `profile`, `role` and `custody`, then attempts to remove
 /// the sentinel `starting-<supervisor>.json`. Where the sentinel reads as a JSON object whose `case` is a
-/// text, the marker holds that `case` and its custody gains `; <case> was starting`. `boot` is the path
+/// text, the marker holds that `case` and its custody gains `; <case> was starting`; a sentinel
+/// longer than [`SENTINEL_BYTES`] reads as none. `boot` is the path
 /// of the boot identity.
 ///
 /// The function returns the line `- <label>: the custody marker could not be written under
@@ -232,21 +233,32 @@ pub(super) fn too_deep(value: &Value) -> bool {
     nesting(value) >= json::MAX_DEPTH
 }
 
+/// The most bytes of a supervisor's sentinel that the sweep accepts; its read takes one byte more
+/// to decide. The bound is the sentinel's own and stands below the marker's,
+/// [`MARKER_BYTES`](super::custody::MARKER_BYTES): [`mark_dead_supervisor`] writes the sentinel's
+/// `case` into the supervisor's marker twice, inside `custody` and as `case`, and the marker's line
+/// writes each byte outside the printable ASCII as an escape, six bytes for a DEL byte. The two
+/// copies of a `case` that fills this bound so take at most twelve times the bound, 384 KiB,
+/// which with the marker's other members stays well below the marker's bound: the census reads the
+/// sweep's marker by its profile and role whatever a case wrote at its supervisor's sentinel. A
+/// sentinel that the lane writes holds the names of one case, some hundreds of bytes.
+const SENTINEL_BYTES: usize = 32 << 10;
+
 /// The text `case` of the sentinel at `path`, or none where the sentinel cannot be read, is no regular
-/// file, is longer than [`MARKER_BYTES`], is no UTF-8 or no JSON, is no object, or holds a `case` of
+/// file, is longer than [`SENTINEL_BYTES`], is no UTF-8 or no JSON, is no object, or holds a `case` of
 /// another type. The read stops one byte past the bound on the sentinel's own descriptor: a case
 /// that runs as the lane's user can write a file of any length at the name of its supervisor's
 /// sentinel, and the sweep reads it while it holds the host's reservation.
 fn sentinel_case(path: &Path) -> Option<Text> {
     let file = opened(path, OpenOptions::new().read(true)).ok()?;
-    let past = u64::try_from(MARKER_BYTES)
+    let past = u64::try_from(SENTINEL_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
     let mut bytes = Vec::new();
     let read = (&file).take(past).read_to_end(&mut bytes);
     let closed = close(file);
     read.and(closed).ok()?;
-    if bytes.len() > MARKER_BYTES {
+    if bytes.len() > SENTINEL_BYTES {
         return None;
     }
     let Value::Object(record) = json::parse(&String::from_utf8(bytes).ok()?).ok()? else {
