@@ -5494,12 +5494,16 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   `overstayed_fio` or `fio_killed_by` was recorded first.
 - `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the command does
   not hold the drive again and that directory may still hold the bind's record, whatever driver the
-  drive is on. Where no reboot is asked, release it with `kestrike-bind --release --state-dir DIR`, with
-  the directory that the record names. It reads `unknown` where the end of a `kestrike-bind` was not
-  seen, in its 600 s or at all. Wait for the end of the process in `running_bind`, then make the same
-  release: it returns a drive whose bind ended late, and it prints `nothing to release` where the
-  directory holds no bind. Look then with `lsblk` whether the drive is back, since that line does not
-  say so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
+  drive is on. Where no reboot is asked, release it with
+  `kestrike-bind --release --volume VOLUME --state-dir DIR`, with the `volume` and the `state_dir` that the
+  record names. The volume keeps the release from a bind of another volume whose record stands in that
+  directory: where `refusal` or this release names `OtherVolume`, make no further one, leave the directory as
+  it is and escalate. A release that failed because a program still held the device is made again once that
+  program has ended. `stands` reads `unknown` where the end of a `kestrike-bind` was not seen, in its 600 s or
+  at all. Wait for the end of the process in `running_bind`, then make the same release: it returns a drive
+  whose bind ended late. Where the directory holds no record of a bind it exits 1 with an error that names
+  `Mappings` and `NotFound`. Look then with `lsblk` whether the drive is back, since that error does not say
+  so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
   drive again: there is nothing to release. It reads so as well, with no bind on record,
   where `kestrike-bind --release` did not print `released` or failed, and where the record of the bind was gone
   ahead of the release. Nothing then shows which function a drive at that place is, the bound one or another,
@@ -5509,7 +5513,8 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
   with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard
   error is gone with the command. Release the drive by hand only once both are gone and fio is known
-  never to have started; else reboot the host in place of the release, by a platform reset and no kexec.
+  never to have started, by the command above: its volume is the end of the directory's name, from `vol-` on. Else
+  reboot the host in place of the release, by a platform reset and no kexec.
 
 ## The busy time of the measuring owner
 
