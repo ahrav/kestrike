@@ -1016,19 +1016,13 @@ fn a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_t
 /// behind that.
 #[test]
 fn the_loop_returns_once_its_last_owner_ended_for_good_with_no_stop_asked() {
-    const IDLE: u32 = 2_000;
     let stage = Stage::default();
-    let (mut lines, mut idle) = (0, 0);
+    // An owner's thread returns behind its last line and the loop takes its end behind that return, so the
+    // wall clock bounds the loop's turns and no count of them does.
+    let began_at = Instant::now();
     let mut script = || {
-        let logged = stage.count(|_| true);
-        let ends = stage.count(|line| matches!(line, Line::Cleaned(_)));
-        let begins = stage.count(|line| matches!(line, Line::Began { .. }));
-        let quiet = logged == lines && begins == ends && ends >= 2;
-        (lines, idle) = (logged, if quiet { idle + 1 } else { 0 });
-        assert!(
-            idle < IDLE,
-            "no owner runs, none starts again, and the loop still turns 200 s later"
-        );
+        let stands = began_at.elapsed() > Duration::from_secs(60);
+        assert!(!stands, "the loop turns on with no owner left to run");
     };
     let (_, held) = ran_held(&stage, 2, &mut script, &|start| {
         let first = start.owner == 0;
