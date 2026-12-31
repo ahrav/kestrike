@@ -158,6 +158,19 @@ fn two_banks_trade_their_bytes_and_the_held_part_goes_with_them() {
     assert_eq!((own.coming, other.coming), (None, None));
     own.release(at + 2 * ms);
     assert_eq!(own.due(), whole);
+    // The late byte starts behind a prefix in the long bank, but at zero when it leaves.
+    own.reset(&part[..1]);
+    other.reset(&[]);
+    let cutoff = at + 3 * ms;
+    let mut clock = [at + 2 * ms, cutoff].into_iter();
+    let mut now = || clock.next().unwrap();
+    let late = other.fill(&mut &whole[..1], 0, &mut pass(cutoff), &mut now);
+    assert!(matches!(late, Ok(Left::More)));
+    own.exchange(&mut other);
+    own.exchange(&mut other);
+    assert!(other.due().is_empty(), "the old route's byte was late");
+    other.release(cutoff + ms);
+    assert_eq!(other.due(), &whole[..1]);
 }
 
 #[test]
