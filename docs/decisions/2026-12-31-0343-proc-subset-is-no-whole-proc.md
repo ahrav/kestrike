@@ -23,7 +23,15 @@ of the rule's second judgment, the parent of the admitted bind of
 ends with an error of kind `Other` for every entry below `proc`, one the
 mount shows as one it lacks, so a read through it gives no answer. `Host::soft_offline`
 ends with that error where it answered `Some(false)`, and
-`Host::contiguous_memory` ends with it where it ended `NotFound`. A plain
+`Host::contiguous_memory` ends with it where it ended `NotFound`. Where a
+plain `proc` is remounted with the option under a standing bind of
+`/proc/sys` on itself, the boot ID still reads from a shell, and
+`Host::shown_instance_and_boot` of `bind/host.rs` gives no pair: a start
+of `kestrike-client`, of an owner and of `kestrike-soak` is refused there,
+that of a process that links the hosted client with `Inventory("host")`.
+On a host with no guest IOMMU, `Host::contiguous_memory` and
+`Host::soft_offline` end with kind `Other` there as well, and a start
+that reads them is refused for a setting that gives no reading. A plain
 `proc`, a read-only one and the admitted bind on a plain parent read as
 before, and so do `sysfs`, `debugfs` and `configfs`, which print no option
 that hides an entry. An operator gives the process a `proc` mounted
