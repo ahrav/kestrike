@@ -140,8 +140,8 @@ const OTHER_CHOICES: &str = "the model's step chooses among other actions than t
 /// drives, to stand in `model` as consecutive whole lines outside comments, with another action or
 /// the end of the module behind it, and to be the one `action step` there.
 ///
-/// The count of `action step` ignores whitespace and includes comments, and an action whose name
-/// begins with `step` counts as well.
+/// The count of `action step` ignores whitespace and includes comments. An action whose name goes on
+/// behind `step`, as `stepWaits` does, is another action and does not count.
 ///
 /// # Errors
 ///
@@ -153,7 +153,10 @@ pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
     let behind = at.and_then(|at| lines.get(at + step.len()));
     let ends = behind.is_some_and(|line| line == "}" || line.starts_with("  action "));
     let dense: String = model.split_whitespace().collect();
-    if ends && dense.matches("actionstep").count() == 1 {
+    let goes_on = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let named = (dense.match_indices("actionstep"))
+        .filter(|(at, name)| !dense[at + name.len()..].starts_with(goes_on));
+    if ends && named.count() == 1 {
         Ok(())
     } else {
         Err(OTHER_CHOICES)
@@ -203,6 +206,7 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], choices: &[&str]) {
 /// its first or behind its last, whatever blanks or comment part the declaration's two words, by
 /// itself and below a copy of `step` in line comments or in a block comment, the text whose `step`
 /// goes on behind its last line, and the text that keeps `step` whole below another `action step`.
+/// It takes the text that keeps `step` below an action whose longer name begins with `step`.
 pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let model = std::str::from_utf8(model).unwrap();
     assert!(
@@ -216,10 +220,20 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     };
     let lines: Vec<String> = step.lines().map(|line| format!("//{line}\n")).collect();
     let copies = [String::new(), lines.concat(), format!("/*\n{step}\n*/\n")];
-    let ends_in_comma = step.trim_end_matches('}').trim_end().ends_with(',');
-    let last = if ends_in_comma { "init}" } else { ", init}" };
-    for (at, grown) in [("any {", "any {init, "), ("}", last)] {
-        let grown = step.replacen(at, grown, 1);
+    let (ahead, choices) = step.split_once("any {").expect("premise: `step` chooses");
+    let mut depth = 1;
+    let closes = |c: char| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        depth == 0
+    };
+    let end = choices.find(closes).expect("premise: the choice ends");
+    let (choices, behind) = choices.split_at(end);
+    let ends_in_comma = choices.trim_end().ends_with(',');
+    let last = if ends_in_comma { "init" } else { ", init" };
+    for grown in [
+        format!("{ahead}any {{init, {choices}{behind}"),
+        format!("{ahead}any {{{choices}{last}{behind}"),
+    ] {
         for between in [" ", "  ", "\t", "\n  ", " /**/ "] {
             let live = grown.replacen("action step", &format!("action{between}step"), 1);
             for copy in &copies {
@@ -229,6 +243,9 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     }
     refused(&format!("{step}\n    .then(init)"));
     refused(&format!("  action step = init\n{step}"));
+    let longer = format!("  action stepped = init\n{step}");
+    let text = model.replacen(step, &longer, 1);
+    assert_eq!(step_line(&text, step), Ok(()), "{longer}");
 }
 
 /// `refuses_a_partial_trace` is the control of a replay that opens its trace through [`opened`] with

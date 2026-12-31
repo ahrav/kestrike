@@ -4099,7 +4099,11 @@ thirteen of fifteen, of which those two run inside others:
 1, `replyId` 72, `timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 15, with
 `submit` in 76 of these steps and `withdraw` in 3. The model has no
 recovery step, so no trace reaches a warm load; the record
-`a-warm-load-omits-a-covered-live-entry` holds what a load omits.
+`a-warm-load-omits-a-covered-live-entry` holds what a load omits. The test
+requires the model's text to hold the `step` declaration whose choices the
+replay drives, as whole lines outside comments and once with comments counted,
+so a text whose `step` has one more choice is refused, also beside the
+committed declaration in a comment.
 
 A driver with no `cover_begin`, no re-read or no saturation, or that asks a
 fill of the coverage alone, fails at a named state, and so does the client
@@ -4204,6 +4208,10 @@ took, and the host's own join of a cut lies outside the replay. At the three
 `crash` and three `load` steps no storage stands: the replay compares the
 decoded checkpoint, and at `load` the guard's verdict and the entries it
 admits. A mismatch names the trace, the state's index and the component.
+The test requires the model's text to hold the `step` declaration whose choices
+the replay drives, as whole lines outside comments and once with comments
+counted, so a text whose `step` has one more choice is refused, also beside the
+committed declaration in a comment.
 Wherever the replay compares an entry by value, its insertion step stands
 against the slot word read just after publication for that model id, or
 against zero where no word is recorded. A
@@ -7838,7 +7846,11 @@ action, key or serial than its recipe entry.
 After every step the replay compares the call's outcome, the decoded record
 table and the next serial with the model's state, and the key stored beside
 each occupied record with the key of the model's record. Together the traces reach
-`init`, every choice of `step` and every outcome but `Ended`. In
+`init`, every choice of `step` and every outcome but `Ended`. The test
+requires the model's text to hold the `step` declaration whose choices the
+replay drives, as whole lines outside comments and once with comments counted,
+so a text whose `step` has one more choice is refused, also beside the
+committed declaration in a comment. In
 `second_record` each key holds one record, and the `InProgress` refusal and
 the revocation name the key of record 1, so both outcomes depend on the key
 production stored beside that record. Each trace
@@ -8069,7 +8081,11 @@ Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
 `ConflictingData` at a differing DATA, `Cancelled` at a cancel, `Contended`
 at an `endRevoked` and the successor's `RESULT` and `DeviceError`; the test
-asserts that set. Two recipes hold an upload revoked in the authority stage,
+asserts that set. It requires the model's text to hold the `step` declaration
+whose choices the replay drives, as whole lines outside comments and once with
+comments counted, so a text whose `step` has one more choice is refused, also
+beside the committed declaration in a comment; `stepWaits` is another action
+and its choices are not held. Two recipes hold an upload revoked in the authority stage,
 one of them beside a successor that begins while it still stands, and the
 seeded trace `step_c` cancels such an upload. No trace takes `terminalWaits`
 or `publish`: the replay drives no publication that waits, and no revoked
@@ -8429,7 +8445,11 @@ object whose commands each span one extent. The deep traces are nine
 directed recipes and four seeded traces of a scheduler that cancels only
 from step 18 on and fails one terminal in six. Each fixture names the
 model's digest and its instance, and a replay refuses a fixture of another
-digest or instance.
+digest or instance. The test of the base instance's traces requires the
+model's text to hold the `step` declaration whose choices the replay drives, as
+whole lines outside comments and once with comments counted, so a text whose
+`step` has one more choice is refused, also beside the committed declaration in
+a comment.
 
 ## Burst custody model
 
@@ -8533,7 +8553,10 @@ retained header is `returned`, an armed header held by the device is `kept`,
 and an armed header outside the device's held list is `untaken`.
 After the model's `close` it compares the header pool and the device only.
 Together the traces reach `init`, every choice of `step` and every outcome
-of every action.
+of every action. The test requires the model's text to hold the `step`
+declaration whose choices the replay drives, as whole lines outside comments
+and once with comments counted, so a text whose `step` has one more choice is
+refused, also beside the committed declaration in a comment.
 
 Two controls fail in those comparisons. A driver whose device proves every
 stop, or never reports a post uncertain, fails at the outcome, and one that
@@ -8978,7 +9001,11 @@ expiry flag, the containment count, the count of waits the worker entered
 and the timeout of the last with the model's state, so a trace with a
 changed `dt` on a `pass` or `wake`, or a changed clock reading in any state,
 fails at the changed state. Together the traces reach `init`, every choice
-of `step` and every outcome of every action. The trace `disarm_at_deadline`
+of `step` and every outcome of every action. The test requires the model's text
+to hold the `step` declaration whose choices the replay drives, as whole lines
+outside comments and once with comments counted, so a text whose `step` has one
+more choice is refused, also beside the committed declaration in a comment. The
+trace `disarm_at_deadline`
 holds a disarm of an unexpired arm with the clock at the arm's reading plus
 the deadline, which `Rearmable::disarm` answers with the expiry and one
 containment, and a second disarm, which reports that expiry again. A second
@@ -9379,7 +9406,11 @@ stated bounds.
 [gate_replay.rs](../crates/kestrike/src/storage/volume/gate_replay.rs)
 (`storage::volume::fence::tests::gate_replay`) replays the committed traces
 against the volume's attach and compares the projected state at each trace
-state; it covers the committed schedules only. Its driver delivers the model's
+state; it covers the committed schedules only. The test requires the model's
+text to hold the `step` declaration whose choices the replay drives, as whole
+lines outside comments and once with comments counted, so a text whose `step`
+has one more choice is refused, also beside the committed declaration in a
+comment. Its driver delivers the model's
 `withdraw`, which carries the flip request, as `Cause::Attachment`, a
 retirement trigger. A withdrawal for a planned exit during the gate, which
 requests no flip, is outside the model; the Rust tests
@@ -9488,7 +9519,8 @@ set, and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
 choice are refused. That line must stand outside comments, with
 another action or the end of its module behind it, and the text without
-whitespace, comments included, must contain `actionstep` exactly once. Each
+whitespace, comments included, must contain `actionstep` exactly once where
+the name ends there. Each
 trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
@@ -9881,7 +9913,10 @@ retired object holds, through the record layout, and each key's lookup with
 the model's visible version. A `read` step compares the bytes read under
 the retired object's lease with its version's payload. Together the traces
 reach `init`, every choice of `step` and every outcome of the unmutated
-model. The replay covers these traces of gate-ordered steps; it is evidence
+model. The test requires the model's text to hold the `step` declaration whose
+choices the replay drives, as whole lines outside comments and once with
+comments counted, so a text whose `step` has one more choice is refused, also
+beside the committed declaration in a comment. The replay covers these traces of gate-ordered steps; it is evidence
 for them and for no other schedule.
 
 ## Reclaim model
@@ -9990,7 +10025,8 @@ and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
 choice are refused. That line must stand outside comments, with
 another action or the end of its module behind it, and the text without
-whitespace, comments included, must contain `actionstep` exactly once. Each
+whitespace, comments included, must contain `actionstep` exactly once where
+the name ends there. Each
 trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
@@ -12441,7 +12477,11 @@ with the loom kernel.
 `bash scripts/tool.sh lookup_fixtures` writes the traces with
 `quint run --mbt`: four directed recipes and six traces of sixteen steps
 of the model's own `step` under pinned seeds, which together reach `init`
-and every choice of `step` with each outcome; the test asserts that set.
+and every choice of `step` with each outcome; the test asserts that set. It
+requires the model's text to hold the `step` line that the set is written for,
+as a whole line outside comments and once with comments counted, so a text whose
+`step` has one more choice is refused, also beside the committed line in a
+comment.
 Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose state
 count differs from its recorded steps plus one, and it fails a trace whose
@@ -12908,7 +12948,11 @@ compares each request, each result and the stored shard record, pages and
 volume record with the model's at every state. A success takes its model
 result only when it returns the value its arguments name: the shard record
 of its creation, the provisioning record of the volume, or the attach
-witness of the volume and its host. The `creation-replay` case regenerates
+witness of the volume and its host. The test requires the model's text to hold
+the `step` declaration whose choices the replay drives, as whole lines outside
+comments and once with comments counted, so a text whose `step` has one more
+choice is refused, also beside the committed declaration in a comment. The
+`creation-replay` case regenerates
 the traces with Quint, requires their states to equal the committed
 fixtures and replays them.
 
@@ -14582,7 +14626,10 @@ replay covers the order of whole calls and a close at the two hooks.
 `quint run --mbt`: five directed recipes and six traces of fourteen steps
 of the model's own `step` under pinned seeds; the eleven traces together
 reach `init` and every choice of `step` with each outcome, and the test
-asserts that set.
+asserts that set. It requires the model's text to hold the two lines of the
+`step` declaration that the set is written for, as whole lines outside comments
+and once with comments counted, so a text whose `step` has one more choice is
+refused, also beside the committed lines in a comment.
 Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose state
 count differs from its recorded steps plus one, and it fails a trace whose
@@ -15482,7 +15529,11 @@ model's state. It reads no `turn`, tells no `kill` from `none` in `behind`,
 and reads `served`, `triesLeft` and `until` only in the states that hold
 them; `early` and `late` are its own bookkeeping of what the stand-ins
 published and of what the agent's turn kept. Together the traces reach
-every action of `step` and every outcome the model reaches.
+every action of `step` and every outcome the model reaches. The test requires
+the model's text to hold the `step` declaration whose choices the replay
+drives, as whole lines outside comments and once with comments counted, so a
+text whose `step` has one more choice is refused, also beside the committed
+declaration in a comment.
 
 The first control plants a driver that answers a due tick during a
 hand-over with a start and steps no core: the replay of

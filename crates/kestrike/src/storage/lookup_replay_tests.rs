@@ -22,6 +22,8 @@ use super::{AllocationId, ExtentLease, RetireOutcome, SlotIndex};
 use crate::replay_trace::{self, Trace};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/lookup.qnt");
+/// The line of the model's `step`: the nine choices that `committed_lookup_traces_replay_against_a_live_storage` lists with their outcomes. The line names the actions and no outcome.
+const STEP: &str = "  action step = any {somePublish, someReplace, someRemove, someLookup, someDrop, expire, close, certify, service}";
 const STATE: &str = "lookupCase::lookup::st";
 /// Every object's deadline on the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
@@ -314,9 +316,13 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     Ok(reached)
 }
 
-/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes.
+/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
 #[test]
 fn committed_lookup_traces_replay_against_a_live_storage() {
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
+    );
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -401,6 +407,12 @@ fn negative_control_a_relabelled_lookup_state_fails_the_replay_at_its_state() {
         relabelled,
         rows.map(|(_, at, ..)| Err(format!("action {at}: the event names another action")))
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed line in a comment.
+#[test]
+fn negative_control_a_lookup_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// A trace that names another model text is refused before any state replays.
