@@ -1010,16 +1010,21 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
 }
 
 /// The build makes each copy of an archive exclusively and under the archive's permission bits
-/// with the owner's read bit. A file created like one of mode 0600 has mode 0600; like one of
-/// mode 0664, which the mask of the test process may narrow at the creation, 0664; like one of
-/// mode 0040, whose owner reads it through no bit of its own, 0440. A second file at a name that
-/// stands is refused as one that already exists, and the standing file keeps its bytes.
+/// with the owner's read bit and with no write bit for its group or others. A file created like
+/// one of mode 0600 has mode 0600; like one of mode 0664 and like one of mode 0646, 0644; like
+/// one of mode 0040, whose owner reads it through no bit of its own, 0440. A second file at a
+/// name that stands is refused as one that already exists, and the standing file keeps its bytes.
 #[test]
 fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
     let tree = Tree::new("created-copy");
     let like = tree.0.join("like");
     std::fs::write(&like, "").unwrap();
-    for (bits, given) in [(0o600, 0o600), (0o664, 0o664), (0o040, 0o440)] {
+    for (bits, given) in [
+        (0o600, 0o600),
+        (0o664, 0o644),
+        (0o646, 0o644),
+        (0o040, 0o440),
+    ] {
         set_mode(&like, bits);
         let archive = std::fs::metadata(&like).unwrap();
         let copy = tree.0.join(std::format!("copy-{bits:o}"));
@@ -6422,8 +6427,8 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
         );
         assert_eq!(
             copied.mode() & 0o7777,
-            installed.mode() & 0o7777,
-            "{} has other permissions than {}",
+            installed.mode() & 0o7755,
+            "{} has other permissions than {} without the write bits of its group and others",
             copy.display(),
             archive.display()
         );
@@ -7736,6 +7741,51 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
     let lines = std::fs::read_to_string(lines).unwrap();
     let withheld = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
     assert!(lines.lines().any(|line| line == withheld), "{lines}");
+}
+
+/// The archives that a link reads take a write from no account but the build's user and root,
+/// whatever write bits the install's archives have. Over a copy of the host's install whose
+/// metadata names one more system library, the case's own, and whose record states one patch set
+/// and no row, `libspdk_nvme.a` has a write bit for its group, `libspdk_env_dpdk.a` one for
+/// others and the library's own archive both. A build with no measure stated hands on the record's
+/// digest and publishes the directory that holds the bare name's copy; a build under a measure
+/// that the record does not state withholds it and publishes the other one. Behind each the
+/// published directory has mode 0700 and each copy that the link takes has the mode of its archive
+/// without those bits. A build that gives a copy its archive's bits whole, and one that makes
+/// either directory under the mask of the run alone, fails.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_has() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("writable-archives");
+    let own = warm.lib.join("libkestrike_open_row.a");
+    archive_of(&warm.tree.0, &own, "kestrike_open_row", "rcs");
+    warm.links("-lkestrike_open_row");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let nvme = warm.lib.join("libspdk_nvme.a");
+    let env = warm.lib.join("libspdk_env_dpdk.a");
+    for (archive, mode) in [(&nvme, 0o664), (&env, 0o646), (&own, 0o666)] {
+        set_mode(archive, mode);
+    }
+    for (measure, digest) in [(None, APPLIED), (Some("measured"), "")] {
+        let built = warm.cargo(&["build"], measure, None);
+        assert!(built.passed, "{measure:?}:\n{}", built.stderr);
+        let script = built.script.expect("the script runs");
+        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let handed = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={digest}");
+        assert!(lines.lines().any(|line| line == handed), "{lines}");
+        let mut copies = std::vec![script.copy("libspdk_nvme.a")];
+        copies.push(script.copy("libspdk_env_dpdk.a"));
+        copies.extend(beside_the_plan(&script));
+        assert_eq!(copies.len(), 2 + usize::from(measure.is_none()));
+        for copy in &copies {
+            assert_eq!(mode_of(copy), 0o644, "{measure:?}: {}", copy.display());
+        }
+        let published = script.out.join("archives");
+        assert_eq!(mode_of(&published) & 0o777, 0o700, "{measure:?}");
+    }
 }
 
 /// A directory that stands at the place of a run's own directory of the bare names' copies and

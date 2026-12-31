@@ -197,11 +197,13 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
 }
 
 /// Creates the file at `path`, open for reading and writing, with the permission bits of `like`
-/// and the owner's read bit. The file is made exclusively, so an entry that stands at the path
-/// fails the call with [`io::ErrorKind::AlreadyExists`]. On Unix the file's mode at its creation
-/// is no wider than those bits, which the mask of the process may narrow, so a copy of a file
-/// that others may not read is at no moment open to them; the bits are then set whole, and its
-/// owner reads the file where `like` is read through a group alone.
+/// and the owner's read bit, and with no write bit for its group or others whatever `like` has. The
+/// file is made exclusively, so an entry that stands at the path fails the call with
+/// [`io::ErrorKind::AlreadyExists`]. On Unix the file's mode at its creation is no wider than those
+/// bits, which the mask of the process may narrow, so a copy of a file that others may not read is
+/// at no moment open to them, and no account of the group or of others opens a copy for writing at
+/// any moment; the bits are then set whole, and its owner reads the file where `like` is read
+/// through a group alone.
 ///
 /// # Errors
 ///
@@ -212,7 +214,7 @@ pub fn created(path: &Path, like: &fs::Metadata) -> io::Result<fs::File> {
     #[cfg(unix)]
     let permissions = {
         use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-        let bits = like.permissions().mode() & 0o777 | 0o400;
+        let bits = like.permissions().mode() & 0o755 | 0o400;
         options.mode(bits);
         fs::Permissions::from_mode(bits)
     };

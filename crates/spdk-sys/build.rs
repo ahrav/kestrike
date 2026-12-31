@@ -715,8 +715,8 @@ fn bare_archives(
     Some(archives)
 }
 
-/// Copies each planned archive into a new staging directory under `out`, once for a name that
-/// the plan holds more than once. `sources` holds, in the
+/// Copies each planned archive into a new staging directory under `out`, which [`private`] makes,
+/// once for a name that the plan holds more than once. `sources` holds, in the
 /// plan's order, the file that the build's one check of each archive opened beneath the held
 /// prefix, and the copy is taken from that open file: an archive's name turned elsewhere behind
 /// the check stages the checked file. An archive that the check opened no file for, for which no
@@ -736,7 +736,7 @@ fn staged_archives(
         }
         _ => {}
     }
-    fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
+    private(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
     let planned = plan.archives.iter().chain(&plan.bundled);
     let mut copies: Vec<(PathBuf, String)> = Vec::new();
     for (archive, source) in planned.zip(sources) {
@@ -774,8 +774,18 @@ fn bare_file(name: &str, digest: &str) -> String {
     format!("lib{}.a", bare_name(name, digest))
 }
 
-/// Makes the directory `attempt` anew and fills it with a link to each of `planned`, the plan's
-/// checked copies, under the copy's own file name, and with a copy of each open
+/// Makes the directory `path`, on Unix under mode 0700 whatever the mask of the process, so no
+/// account but the build's user and root reaches the copies in it, from their creation to the link
+/// that reads them behind the directory's publishing.
+fn private(path: &Path) -> io::Result<()> {
+    let mut directory = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
+    directory.create(path)
+}
+
+/// Makes the directory `attempt` anew by [`private`] and fills it with a link to each of `planned`,
+/// the plan's checked copies, under the copy's own file name, and with a copy of each open
 /// archive of `bare`, a library the link takes by a bare name. A copy of the plan that the file
 /// system links by no second name is copied there from the checked copy, with its time and its
 /// bits. Gives each library's name with the
@@ -797,7 +807,7 @@ fn staged_bare(
         Err(error) if error.kind() != io::ErrorKind::NotFound => return None,
         _ => {}
     }
-    fs::create_dir(attempt).ok()?;
+    private(attempt).ok()?;
     for (checked, _) in planned {
         let copy = attempt.join(checked.file_name()?);
         if fs::hard_link(checked, &copy).is_err() {
@@ -817,7 +827,11 @@ fn staged_bare(
 /// directory, filled, read once for its digest, and then renamed in that directory to the name that
 /// carries the digest, so the name states the bytes of the file that stands under it. Only a
 /// file of that name and of the same bytes, made by this call, can stand at that name ahead of
-/// the rename: the directory is new, and no copy of the plan takes a name of that prefix.
+/// the rename: the directory is new, and no copy of the plan takes a name of that prefix. The
+/// directory is [`private`] and the copy has no write bit for its group or others, whatever the
+/// archive has, so where the file system enforces modes and no other account can replace a
+/// directory above, the link reads the bytes that the digest was taken from: the build's user and
+/// root alone could change them.
 fn bare_copy(attempt: &Path, name: &str, source: fs::File) -> Option<String> {
     let file = format!("lib{name}.a");
     let created = attempt.join(format!("{}.created", copy_file(name)));
@@ -830,9 +844,9 @@ fn bare_copy(attempt: &Path, name: &str, source: fs::File) -> Option<String> {
 
 /// Copies the open archive `source` to the new file `copy`, which [`select::created`] makes
 /// exclusively, under a mode at its creation that is no wider than its final bits, gives the
-/// copy the archive's modification time behind its last byte, and returns
-/// the copy's first eight bytes. The final bits are the permission
-/// bits that the archive's metadata held when this call read it, with the owner's read bit.
+/// copy the archive's modification time behind its last byte, and returns the copy's first eight
+/// bytes. The final bits are the permission bits that the archive's metadata held when this call
+/// read it, with the owner's read bit and without the write bits of the group and of others.
 /// Cargo reruns the build script when a path listed by
 /// `rerun-if-changed` has a modification time later than the script's last start.
 fn copied(mut source: fs::File, copy: &Path) -> io::Result<[u8; 8]> {
