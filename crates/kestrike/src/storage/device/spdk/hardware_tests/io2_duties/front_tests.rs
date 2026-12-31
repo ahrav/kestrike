@@ -20,7 +20,8 @@ use crate::net::link::Net;
 use crate::net::{Header, Kind, Status};
 
 /// The load of each plan that `mixed` sizes, and so the flights of a front of that plan.
-const FLIGHTS: usize = 8;
+const LOAD: u32 = 8;
+const FLIGHTS: usize = LOAD as usize;
 /// The class beside those of `mixed`, and its index.
 const OTHER: (usize, Class) = (
     4,
@@ -212,7 +213,7 @@ struct Played {
 /// behind the duties' turn: the owner sends at most eight datagrams a poll, the client receives as many a call, and so the
 /// call ahead of the duties' turn reads all that the owner sent. And where that call is the first to see a new
 /// checkpoint, which the duties' turn alone hands the owner's report, so it did not stand ahead of it.
-fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Played {
+fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Played {
     let sized = mixed(keys);
     let mut classes = sized.0.classes.clone();
     classes.push(OTHER.1);
@@ -309,7 +310,7 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
         };
         let begin_us = client.read(&mut || clock.read(received())).unwrap();
         let armed = Front::tape((rows, begin_us), objects, &plan).unwrap();
-        front = armed.limited(flights as u32);
+        front = armed.limited(flights);
         left.stretches.push(Stretch {
             begin_us,
             samples: Vec::new(),
@@ -333,7 +334,7 @@ fn each_key_that_a_load_filled_hits_with_its_exact_bytes_at_the_row_s_intended_t
         class: OTHER.0,
         ..rows[4].request
     };
-    let left = played(FLIGHTS, (24, 24), std::slice::from_ref(&rows));
+    let left = played(LOAD, (24, 24), std::slice::from_ref(&rows));
     let Stretch {
         begin_us,
         samples,
@@ -376,7 +377,7 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
             .collect()
     };
     let tape: Vec<Vec<Row>> = (0..40).map(stretch).collect();
-    let left = played(FLIGHTS, (10 + 400, 10), &tape);
+    let left = played(LOAD, (10 + 400, 10), &tape);
     let (stretches, checkpoints) = (&left.stretches, left.checkpoints);
     let mut resident: BTreeSet<u64> = (0..10).collect();
     let (mut acked, mut refused, mut read_back) = (0, 0, 0);
@@ -910,7 +911,7 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);
     let rows: Vec<Row> = keys.map(|key| get(0, key)).collect();
-    let left = played(FLIGHTS, (36, 36), std::slice::from_ref(&rows));
+    let left = played(LOAD, (36, 36), std::slice::from_ref(&rows));
     let Stretch {
         begin_us, samples, ..
     } = &left.stretches[0];

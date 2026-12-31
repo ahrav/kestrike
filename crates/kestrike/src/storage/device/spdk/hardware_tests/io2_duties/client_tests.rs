@@ -42,8 +42,8 @@ const SIZES: [(usize, usize); 4] = [(48, 8192), (48, 15_743), (48, 241_011), (0,
 
 /// A shape of `keys` keys in turn of the workload's four classes, with the keys of each class.
 pub(super) fn mixed(keys: u64) -> (Shape, Vec<u64>) {
-    let residents = (0..4).map(|class| (keys + 3 - class) / 4).collect();
-    (small(keys, &SIZES, RECORD).unwrap(), residents)
+    let residents = (0..4).map(|class| keys / 4 + u64::from(class < keys % 4));
+    (small(keys, &SIZES, RECORD).unwrap(), residents.collect())
 }
 
 /// The request `op` for `key` at version 1, of the class that [`mixed`] gives the key.
@@ -63,7 +63,8 @@ pub(super) fn now_us() -> u64 {
 
 /// The plan of a tenure for the keys of `shape`, `residents` of them of each class, and as many fills again.
 pub(super) fn planned((shape, residents): &(Shape, Vec<u64>)) -> Plan {
-    Plan::new(shape, residents, 2 * shape.keys, 32).unwrap()
+    let fills = shape.keys.checked_mul(2).expect("twice the keys");
+    Plan::new(shape, residents, fills, 32).unwrap()
 }
 
 /// Runs a tenure of the plan that [`planned`] makes of `sized` over the simulated rig, and has `watch` run in both calls
@@ -528,7 +529,8 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
         let stood = stands && frames(&client.net, 0).iter().any(published);
         if stood {
             let last = begun_us + WAIT_US - 1;
-            ahead_us += last + key - readings[0];
+            let ahead = (last + key).checked_sub(readings[0]);
+            ahead_us += ahead.expect("the host ran past the fill's deadline ahead of its answer");
             readings = [last, last + key];
         }
         let mut ended = Vec::new();
@@ -694,7 +696,7 @@ fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends
         let end = &mut |flight: Flight, outcome, end_us: u64| {
             match (op, outcome) {
                 (Op::Fill, Outcome::Acked) => op = Op::Get,
-                (Op::Fill, _) => {}
+                (Op::Fill, other) => assert_eq!(other, Outcome::Refused, "the case's fill"),
                 _ => ended.push((flight.request.op, outcome, end_us - begun_us)),
             }
             Ok(())
@@ -792,9 +794,10 @@ fn a_tenure_that_stops_with_a_get_s_data_in_the_link_ends_clean() {
         if client.ready() && client.in_flight() == 0 {
             client.start((now, now), request(op, 2), objects).unwrap();
         }
-        let end = &mut |_: Flight, outcome, _| {
-            if outcome == Outcome::Acked {
-                op = Op::Get;
+        let end = &mut |flight: Flight, outcome, _| {
+            match (flight.request.op, outcome) {
+                (Op::Fill, Outcome::Acked) => op = Op::Get,
+                other => assert_eq!(other, (Op::Fill, Outcome::Refused), "ahead of the data"),
             }
             Ok(())
         };
