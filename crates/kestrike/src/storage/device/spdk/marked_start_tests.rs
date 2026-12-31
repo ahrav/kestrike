@@ -707,11 +707,6 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     fs::remove_file(place.mark()).unwrap();
 
     place.killed();
-    assert_eq!(
-        marked_ahead(state, None),
-        Ahead::Read(Ok(false)),
-        "no boot shown"
-    );
     let second = looked();
     assert_eq!(second, Ahead::Read(Ok(true)), "the running boot's id");
     let double = Double::over(Scene::killed());
@@ -735,13 +730,19 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     fs::create_dir(place.mark()).unwrap();
     let unread = looked();
     fs::remove_dir(place.mark()).unwrap();
-    let line = ended(&unread)
-        .marked
-        .expect("a look that failed ends the start");
-    let opens = "cell-unstopped did not read before this start took its memory (";
-    let closes = "), and no mark of this boot was read under the owner lock: this start ends here; the next \
-                  start reads the mark again";
-    assert!(line.starts_with(opens) && line.ends_with(closes), "{line}");
+    for (look, unread) in [
+        ("an entry that does not read", unread),
+        ("a boot that does not read", marked_ahead(state, None)),
+    ] {
+        let line = ended(&unread).marked.expect(look);
+        let opens = "cell-unstopped did not read before this start took its memory (";
+        let closes = "), and no mark of this boot was read under the owner lock: this start ends here; the \
+                      next start reads the mark again";
+        assert!(
+            line.starts_with(opens) && line.ends_with(closes),
+            "{look}: {line}"
+        );
+    }
 
     assert_eq!(ended(&looked()), ADMITTED, "the next start goes on");
 }
