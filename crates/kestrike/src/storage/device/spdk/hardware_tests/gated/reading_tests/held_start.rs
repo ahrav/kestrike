@@ -139,6 +139,9 @@ fn the_check_reads_all_keys_after_the_activation_write_held_the_first_open() {
 fn the_check_reads_all_keys_after_the_root_slot_write_held_the_first_open() {
     let cycle = reopened(Instant::RootSlotWrite);
     let _quiet = spawn_quiet();
+    judged(&cycle, None, (true, "opened cold"));
+    // Key 0's first fill is the act an ordinary pattern credits over a ledger with no row.
+    judged(&cycle, Some(0), (false, "check:1"));
     open_as(&cycle, Opened::Warm, true);
     judged(&cycle, None, (true, "opened warm"));
     judged(&cycle, Some(1), (false, "check:1"));
