@@ -8619,6 +8619,98 @@ pull request that cites a mutation report, follow
   lane starts no run for that row, and is no verdict of a run. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
+- A `workspace` record of the catalog cites tests of the kernel crate and tests
+  that a `required` list of another crate's entry of
+  `scripts/test-inventory.json` names. A test of the second kind belongs to the
+  crate and target that list it, and the kernel crate's library stays the one
+  holder of the `workspace` job. The rule serves that job alone: the holder of
+  another job takes each test its records cite, a record of another job is
+  judged by the holders of the declaration that no other crate's list changes,
+  and a record of the `miri` or `sweep` lane, which run the kernel's library,
+  from that library's file, as that lane's build under Miri compiles it; an
+  entry of the inventory that names another crate for such a lane is refused.
+  The declared inventory keeps the test out of the library's list, and the
+  workspace lane's listing judgment requires it in the listing of its own
+  target. `verify-receipts admit` attributes it to the one pair of crate and
+  target whose list holds it, resolves it there and reads its control's
+  violation text there, from the one root of that target by the crate's
+  manifest, read as TOML from the target's own table: `tests/<target>.rs` and
+  the modules below it for an integration target that the manifest builds at
+  that file (a `[[test]]` table of its name with that path or with none, or
+  automatic discovery left on, and that file standing with no
+  `tests/<target>/main.rs` beside it), `src/lib.rs` for its library, where that
+  file stands and the manifest names and roots the library by Cargo's default,
+  and for a target whose table names that file, `src/main.rs` for a target at
+  that file and for the library's name of a package that Cargo builds as one
+  binary from `src/main.rs` alone (no `src/lib.rs`, no `[lib]` or `[[bin]]`
+  table, binary discovery on), and the file itself for a target whose table
+  names another file directly in `src`. A target is rooted where exactly one
+  candidate under its name, with `_` for each `-`, is eligible and unclaimed. A
+  test listed for a target that the manifest does not build, roots at any other
+  path (`tests/<target>/main.rs` among them) or declares in a form the reader
+  takes no root from is refused as `nonexistent-test` with that reason, also
+  for a holder's target; no other root is resolved. `admit` reads each cited
+  test of a Rust target, the kernel library's among them, by a strict lookup,
+  and no walk over a package's roots and no search among the crates decides an
+  admission. A strict lookup reads one target through one selected root. It
+  holds a closed list of forms that it reads as the build reads them, and it
+  refuses a form outside the list: a file or a module on the way that it cannot
+  read ends the admission with a fault that names the file, and a declaration
+  it cannot read refuses the cited name. It takes no neighbouring file, no
+  other spelling and no other declaration in its place. Each segment of the id
+  is a Rust identifier in libtest's spelling, a module and a function count at
+  their module's outer depth and not inside a macro's definition or a
+  function's body, a function owns one whole run of direct attributes, and the
+  test with every module on its way is one that a single build of the lane's
+  tables compiles, on x86-64 or on aarch64: a condition those tables give no
+  answer for is refused and never taken as true. A record of a lane whose
+  command compiles one build (`miri`, `sweep`, `loom`, `kani`, `asan`, a
+  qualified lane) is read for that build alone: the lane's mode on the
+  architecture of its job's runner or, for a qualified lane whose entry names
+  an `arch`, on that one. A source that holds a carriage return with no line
+  feed behind it ends the admission with a fault. `admit` refuses, as
+  `nonexistent-test`, a cited name with no `#[test]` function in that target
+  and a name that no required list holds, and as `missing-violation` a control
+  whose violation text that function's attributes and body do not hold, read
+  with each comment blank; a function whose body holds a statement under a
+  `cfg` gives a control no text. A cited id that such a target lists beside a
+  second required target, of any crate, is refused by the declaration, so by
+  `select-tests check` and by `admit`, and so is a test that two required
+  targets outside the kernel crate both list, cited or not. The attribution
+  takes an explicit list alone: no prefix of a name and no search of the crates
+  places a test, so an id that another crate's list names is that crate's test
+  also where the kernel crate holds a test of the same id. A cited test that
+  the registry ignores is refused as `ignored-required-test`, as a test of the
+  kernel crate is, and the `unbuilt` modules of its own target tell the
+  architectures it runs on. A cited test that a required target of the kernel
+  crate lists and no holder answers for, for a record of any job outside those
+  two lanes, is asked of that target's own root in the same strict way:
+  `net_unit`, `failover_unit`, `storage_unit` and `cell_unit` at their files
+  directly in `src`, `soak_cli` at `tests/soak_cli.rs`. A cited id of a
+  required target that runs its own harness, `sim_worker`, is no path of a
+  function: `admit` asks the table of cases in that target's root for an entry
+  of that string and refuses an id the table does not hold; the table counts
+  where the lane's build compiles it and the target's `main` passes it to a
+  call, and a control on such a case is refused, since no reader binds a case
+  to the function that runs it. A record of a lane with an entry of its own is
+  read in the place that entry gives, ahead of every holder and committed list
+  and for that lane's build: the crate and target of a qualified lane, the
+  target whose `asan` list holds the test, the library of the crate that
+  declares a `loom` module's target, and the kernel's library for `qemu`. The
+  target is rooted among the targets of the kind the lane's command builds,
+  `--lib` or `--test`. Where the entry gives no place, or names another crate
+  or target than its command runs, the citation is refused. A cited name of a
+  checker's job that nothing places is a case of the checker's declaration. For
+  the tools crate, a unit test of its library `kestrike_tools` and a case of
+  its test executable `tools` are such tests once a list names them; the
+  readers of sources find a tool's module and a case by the build script's
+  rule, which [Rules held twice](tools.md#rules-held-twice) states. The
+  inventory's entry of the tools crate holds a `required` list for each of its
+  two targets, and a change that adds a record over a check of that crate adds
+  the test's name to its target's list with the record and its control. The
+  entry of 2026-12-15 in
+  `docs/decisions/2026-12-15-0000-test-of-another-crate-required-target-belongs.md`
+  states the rule with its reason.
 - The selection judge asks a host of either architecture for the same rows:
   x86-64, the architecture of the workflow's runners, and aarch64, which
   the production build targets. A control the ordinary cfg requires, one that
@@ -8669,7 +8761,14 @@ pull request that cites a mutation report, follow
   custom-harness target such as `sim_worker`, an ignored test of a target
   that declares no witnesses, such as `campaign_supervisor`, a `cfg` a
   macro applies, or a test a macro declares, as `include!` does; for those
-  the lane's listing judgment on each host is the check. The values it
+  the lane's listing judgment on each host is the check. It does read the two
+  module lists that the tools crate's build script generates and
+  `src/tools/mod.rs` and `tests/tools.rs` of that crate include, by the
+  script's own rule, and the case
+  `each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target`
+  of `crates/kestrike-tools/src/verify_receipts/lane_listings_tests.rs` holds a
+  required list on each of the tools crate's two targets, built in the case, to
+  the checkout's sources. The values it
   holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
   each architecture are compared with those `rustc --print cfg` prints for
   that architecture's Linux target by
