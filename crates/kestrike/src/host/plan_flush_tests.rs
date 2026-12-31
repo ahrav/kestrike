@@ -1746,6 +1746,75 @@ fn a_power_cut_while_a_replacement_gathers_serves_its_older_version_and_keeps_an
     );
 }
 
+/// An INVALIDATE can name the newest version of a key alone. The version below it left with the record of the PUT that
+/// replaced it, so behind a power cut the key answers neither, whether or not the removal's own record had reached the
+/// journal.
+#[test]
+fn an_invalidate_of_the_newest_version_alone_brings_the_version_below_it_back_behind_no_power_cut()
+{
+    let config = Config {
+        keys_max: 4_096,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    for recorded in [false, true] {
+        let volume = Volume::fresh(&plan, config.volume_bytes);
+        let mut puts = std::collections::VecDeque::from([(0, 1), (1, 1), (1, 2)]);
+        let (mut upload, mut asked, mut answered) = (None, false, false);
+        let mut lost = None::<Volume>;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            if lost.is_some() || !opened(&volume) {
+                return;
+            }
+            let at_rest = journal_at_rest(round);
+            let client = &mut round.clients[0];
+            if let Some(&(n, version)) = puts.front() {
+                let object = start_object(n, version);
+                let named = (start_key(n), version);
+                match put(client, &mut upload, named, &object, round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => drop(puts.pop_front()),
+                    Some(other) => panic!("PUT {n} of version {version} ended {other:?}"),
+                }
+                return;
+            }
+            if !asked {
+                asked = at_rest && client.invalidate(start_key(1), 2, 2).is_ok();
+                return;
+            }
+            answered |= client.take_invalidated().is_some();
+            if answered && (at_rest || !recorded) {
+                round.control.cut(7);
+                lost = Some(volume.copied());
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let fresh = (Role::Fresh, &volume);
+        tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+        let cut = lost.expect("the power was cut behind the INVALIDATE's answer");
+        let (mut fetch, mut served) = (None, Vec::new());
+        let script = &mut |round: &mut Round<'_, '_>| {
+            let n = served.len() as u64;
+            if n == 2 {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            let client = &mut round.clients[0];
+            served.extend(get(client, &mut fetch, start_key(n), round.now));
+        };
+        let restart = (Role::Restart, &cut);
+        let ended = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+        assert_eq!(ended, (Exit::Stopped, true), "the restart loads warm");
+        let kept = (Fetched::Complete, start_object(0, 1));
+        assert_eq!(
+            served,
+            [kept, (Fetched::Missing, Vec::new())],
+            "recorded: {recorded}"
+        );
+    }
+}
+
 #[test]
 fn an_invalidate_answered_while_the_door_is_shut_stays_out_behind_a_power_cut_that_takes_its_waiting_block()
  {
