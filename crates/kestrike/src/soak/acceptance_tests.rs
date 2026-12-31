@@ -5185,6 +5185,7 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                             Err(Unjudged::Error(stage))
                                 if stage.starts_with("arena: ")
                                     || stage.starts_with("the start's directory under the hugepage pool ")
+                                    || stage.starts_with("the hugepage pool ")
                                     || stage.starts_with("environment: AlreadyInitialized")
                         ),
                         "{row}: the mode goes on past its check to its arena or its environment: {ended:?}"
