@@ -6,9 +6,9 @@ use super::owner::{HELD_PLACES, HOLD_VERDICTS, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::packet::{PacketLease, PacketUse};
 use super::put::PutConfig;
-use super::put_tests::{PATIENCE, Scene, prepare, request, scene_roomy_on};
+use super::put_tests::{PATIENCE, Scene, prepare, request, scene_roomy, scene_roomy_on};
 use super::put_turn_tests::{Upload, errors, forged, piece, ready, results};
-use crate::storage::{AttachShape, CpuSet, Crc32c, EngineBudget};
+use crate::storage::{AttachShape, CpuSet, Crc32c, EngineBudget, IO_UNIT};
 
 const PEER: usize = 1;
 const NAME: u8 = 5;
@@ -19,14 +19,18 @@ pub(super) const JOINING: AttachShape = AttachShape {
     ..AttachShape::EBS
 };
 
-pub(super) fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
+pub(super) fn seated(threads: usize) -> Vec<usize> {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let permitted: Vec<usize> = permitted.cpus().collect();
     static SEATED: AtomicUsize = AtomicUsize::new(0);
     let first = std::process::id() as usize + SEATED.fetch_add(threads, Ordering::Relaxed);
-    let cpus: Vec<usize> = (0..threads.min(permitted.len()))
+    (0..threads.min(permitted.len()))
         .map(|at| permitted[(first + at) % permitted.len()])
-        .collect();
+        .collect()
+}
+
+pub(super) fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
+    let cpus = seated(threads);
     let mut budget = EngineBudget::new(1 << 24);
     let started = scene.owner.check_bodies_on(&cpus, &mut budget);
     started.expect("the checks start");
@@ -240,6 +244,97 @@ fn a_large_body_with_a_wrong_piece_publishes_nothing_and_gives_its_units_back() 
     }
 }
 
+/// The pages of the volume that name `key`.
+fn pages_naming(scene: &Scene<'_, '_>, key: u8) -> usize {
+    let (media, named) = (scene.control.shared_media(), super::owner_tests::key(key));
+    let media = media.borrow();
+    let names = |page: &&[u8]| page.windows(32).any(|bytes| bytes == named);
+    media.chunks(IO_UNIT).filter(names).count()
+}
+
+/// A piece of a newer version lies in a write that the device has not ended when its check fails, on the owner's thread
+/// and on a checking thread. The upload ends in that turn, the record's first page is written neither ahead of it nor
+/// behind it, and the older version answers as before.
+#[test]
+fn a_check_that_fails_while_its_write_is_out_ends_the_upload_and_leaves_its_first_page_unwritten() {
+    for threads in [0, 1] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            check_on(&mut scene, threads);
+            scene.owner.lend_ahead(true);
+            scene.owner.track_put_validation();
+            let (older, newer) = (payload(1_000, 4_405), payload(45_000, 4_406));
+            let (upload, count) = started(&mut scene, 1, &older);
+            send_checked(&mut scene, upload, &older, 0..count);
+            until(&mut scene, "the older version publishes", |scene| {
+                scene.owner.put_report().published == 1
+            });
+            assert_eq!(pages_naming(&scene, NAME), 1, "premise");
+            scene.replies(PEER);
+            let at = request(1, 2);
+            let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |header| header.offset = 7);
+            let serial = scene.one(PEER, &begin).allocation;
+            let lengths = prepare(serial, 45_000, 60_000);
+            let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, lengths);
+            let first = 8192 - scene.one(PEER, &lengths).offset as usize;
+            let upload = Upload {
+                peer: PEER,
+                at,
+                serial,
+                name: NAME,
+                first,
+            };
+            send_checked(&mut scene, upload, &newer, 0..1);
+            scene.replies(PEER);
+            let before = scene.owner.volume_report();
+            let out = |scene: &Scene<'_, '_>| {
+                let now = scene.owner.volume_report();
+                (
+                    now.writes_submitted - before.writes_submitted,
+                    now.writes_done - before.writes_done,
+                )
+            };
+            let held = Held::hold();
+            for index in 1..4 {
+                let (header, body) = piece(&mut scene, upload, &newer, index);
+                let frame = scene.sealed(PEER, &header, &body, |_| {});
+                let frame = if index == 2 { forged(&frame) } else { frame };
+                scene.nets[PEER].borrow_mut().inject(1, &frame);
+                scene.polls(2);
+            }
+            checked(&scene);
+            scene.polls(2);
+            assert_eq!(out(&scene), (1, 0), "premise: the pieces' write is out");
+            assert_eq!(scene.replies(PEER), [], "premise: a check is out");
+            drop(held);
+            scene.polls(3);
+            let replies = scene.replies(PEER);
+            assert_eq!(errors(&replies), [Status::IntegrityError as u16]);
+            assert!(scene.owner.body_verdicts() > 0, "premise: a check ran");
+            let acks = replies.iter().filter(|reply| reply.kind == Kind::PutAck);
+            assert!(
+                acks.map(|ack| ack.index).all(|base| base <= 2),
+                "{replies:?}"
+            );
+            assert_eq!(
+                out(&scene),
+                (1, 0),
+                "{threads} threads: its write is still out"
+            );
+            let count = 1 + (newer.len() - first).div_ceil(8192) as u32;
+            for index in 4..count {
+                send(&mut scene, upload, &newer, index);
+                scene.polls(2);
+            }
+            scene.turns(20);
+            assert_eq!(out(&scene), (1, 1), "{threads} threads: no write behind it");
+            assert_eq!(scene.replies(PEER), [], "{threads} threads: one answer");
+            assert_eq!(pages_naming(&scene, NAME), 1, "{threads} threads");
+            assert_eq!((scene.live(), scene.owner.put_report().published), (0, 1));
+            assert!(scene.fetch(NAME) == older, "{threads} threads");
+        });
+    }
+}
+
 #[test]
 fn a_body_that_takes_the_pool_s_last_packet_is_checked_and_publishes() {
     scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
@@ -295,7 +390,7 @@ fn an_owner_that_closes_with_verdicts_owed_takes_each_and_frees_its_packets() {
 
 #[test]
 fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_uploads_road_too() {
-    for wrong in [false, true] {
+    for (wrong, full) in [(false, false), (true, false), (false, true), (true, true)] {
         scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
             scene.owner.lend_ahead(true);
             scene.owner.track_put_validation();
@@ -331,6 +426,9 @@ fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_upload
                 "wrong {wrong}: the ended command alone ends no upload"
             );
             assert!(!scene.visible(NAME), "wrong {wrong}");
+            if full {
+                scene.owner.bound_open_writes(0);
+            }
             HELD_PLACES.with(|held| {
                 let mut held = held.borrow_mut();
                 held.as_mut().expect("the hold").extend(taken);
@@ -339,7 +437,7 @@ fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_upload
             HELD_PLACES.with(|held| *held.borrow_mut() = None);
             scene.turns(10);
             let replies = scene.replies(PEER);
-            assert_eq!(scene.live(), 0, "wrong {wrong}");
+            assert_eq!(scene.live(), 0, "wrong {wrong}, no command free {full}");
             assert_eq!(scene.visible(NAME), !wrong);
             if wrong {
                 assert_eq!(errors(&replies), [Status::IntegrityError as u16]);

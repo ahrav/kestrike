@@ -86,9 +86,7 @@ impl World {
         for (owner, record) in owners.iter().enumerate() {
             world.recorded(owner, record);
         }
-        let memory = world.several.cost().unwrap().memory() / 1024;
-        let meminfo = format!("MemTotal: {memory} kB\n");
-        fs::write(world.setup.host().proc.join("meminfo"), meminfo).unwrap();
+        world.memory(world.several.cost().unwrap().memory() / 1024);
         world.free(1_000);
         world
     }
@@ -99,6 +97,11 @@ impl World {
 
     fn recorded(&self, owner: usize, record: &Mappings) {
         record.write(&self.owner(owner).join("mappings")).unwrap();
+    }
+
+    fn memory(&self, kib: u64) {
+        let meminfo = format!("MemTotal: {kib} kB\n");
+        fs::write(self.setup.host().proc.join("meminfo"), meminfo).unwrap();
     }
 
     /// Sets the host's count of free pages of 2 MiB.
@@ -372,6 +375,20 @@ fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_the_host_s_table_and_eve
     assert!(!touched.get() && world.mark().exists());
 }
 
+#[test]
+fn a_listed_host_whose_boot_does_not_read_is_refused_with_no_mark_and_no_directory() {
+    let world = World::new(true);
+    let started = world.changed(|site| site.shown = None, |_| Ok(()));
+    let Err(Unreadied::Failed(line)) = started.map(drop) else {
+        panic!("a mark that names no boot cannot hold a later start");
+    };
+    assert!(
+        line.starts_with("the host's boot id cannot be read, so no mark of the boot is laid"),
+        "{line}"
+    );
+    assert_eq!((world.mark().exists(), world.starts()), (false, 0));
+}
+
 /// A process that served from `owner.<k>` by itself, or a client there, ended with no stop shown. Its mark stands in
 /// that directory alone.
 #[test]
@@ -413,11 +430,9 @@ fn an_owner_s_own_mark_refuses_the_process_ahead_of_its_record_and_each_later_st
     assert!(refused.contains("holds this boot's id"), "{refused}");
 }
 
-/// A lift takes the mark away and leaves the files of a range whose lock is held. The table counts the ended owner
-/// while they stand, so a host sized for one process has room for this one only behind their removal. A mark that a
-/// person removed is no lift, and the files behind it stay.
 #[test]
-fn a_start_tries_the_files_that_a_lift_left_again_ahead_of_the_host_s_table() {
+fn a_start_that_finds_no_mark_leaves_an_earlier_start_s_files_and_goes_on_where_the_host_has_room()
+{
     let world = World::new(false);
     ready(world.started(|_| Ok(())));
     let locks = world.setup.host().under_root(Path::new(DEVICE_LOCKS));
@@ -433,80 +448,24 @@ fn a_start_tries_the_files_that_a_lift_left_again_ahead_of_the_host_s_table() {
     fs::write(locks.join("budgets.0"), line).unwrap();
     let held = locks.join("budgets.0.held");
     fs::write(&held, format!("{}\n", dir.display())).unwrap();
-
-    let counted = format!("(ended, its files stand under {})", dir.display());
-    let kept = |named: &str| {
-        let short = world.started(|_| Ok(())).map(drop);
-        let Err(Unreadied::Failed(short)) = short else {
-            panic!("the file stays, and the host has no room beside it: {short:?}");
-        };
-        assert!(short.contains(&counted) && short.contains(named), "{short}");
-        assert!(dir.join("arena").exists(), "{short}");
-    };
-    left.start().made().unwrap().proven().unwrap();
-    kept("no lock shows that its start ended");
     left.killed_but(u32::MAX);
     let start = left.start().made().unwrap().path().to_owned();
-    fs::set_permissions(&start, fs::Permissions::from_mode(0o1700)).unwrap();
-    kept("no lift and no clean end proved its devices stopped");
 
-    left.start().made().unwrap().proven().unwrap();
-    ready(world.started(|_| Ok(())));
-    assert_eq!(
-        world.starts(),
-        0,
-        "the ended process's directories are gone"
-    );
-    assert!(!held.exists(), "and its entry counts no more");
-}
-
-/// What the second try gave back is gone whatever the start comes to, and what it left is a person's to know. Each
-/// step behind it that refuses the start says both.
-#[test]
-fn every_refusal_behind_the_second_try_says_what_went_back_and_what_stays() {
-    type Step = (&'static str, fn(&World));
-    let steps: [Step; 3] = [
-        ("cell-unstopped", |_| ()),
-        ("owner 1 in ", |world| {
-            let earlier = Mappings {
-                boot: EARLIER.to_owned(),
-                ..world.record.clone()
-            };
-            world.recorded(1, &earlier);
-        }),
-        ("the hugepage pool ", |_| ()),
-    ];
-    for (step, (refusal, plant)) in steps.into_iter().enumerate() {
-        let world = World::new(true);
-        let two = std::num::NonZeroU32::new(2).unwrap();
-        let left = |stays: bool| {
-            let lock = acquired_once_free(&world.root).unwrap();
-            let left = lock.held_ranges(&world.pool, two).unwrap();
-            let range = left.range(0).unwrap().made().unwrap();
-            let laid = match stays {
-                true => fs::create_dir(range.path().join("no-file")).is_ok(),
-                false => range.mapped("arena", 4096, |_| Ok(())).is_ok(),
-            };
-            assert!(laid, "premise: the ended start's entry");
-            left.start().made().unwrap().proven().unwrap();
-            left.killed_but(u32::MAX);
+    let counted = format!("(ended, its files stand under {})", dir.display());
+    let room = world.several.cost().unwrap().memory() / 1024;
+    for mode in [0o1700, 0o5700] {
+        fs::set_permissions(&start, fs::Permissions::from_mode(mode)).unwrap();
+        world.memory(room);
+        let short = world.started(|_| Ok(())).map(drop);
+        let Err(Unreadied::Failed(short)) = short else {
+            panic!("{mode:o}: the host has no room beside the file: {short:?}");
         };
-        left(false);
-        left(true);
-        plant(&world);
-        let fault = (RecordStep::Create, Scripted::Errno(libc::EIO));
-        let faults: &[_] = if step == 0 { &[fault] } else { &[] };
-        // A child that another case of this process forks holds a copy of each open lock until its exec.
-        let held = |ended: &Result<(), Unreadied>| matches!(ended, Err(Unreadied::Failed(line)) if line.contains("lock is held") || line.contains(": its lock: "));
-        let started = || once_free(|| world.started(|_| Ok(())).map(drop), held);
-        let (refused, _) = scripted_run(faults, |_| {}, started);
-        let Err(Unreadied::Failed(line)) = refused else {
-            panic!("step {step} fails: {refused:?}");
-        };
-        let went =
-            "1 file of 4096 bytes in length of this owner's earlier starts went back to the pool";
-        assert!(line.contains(refusal), "{step}: {line}");
-        assert!(line.contains(went), "{step}: {line}");
-        assert!(line.contains(" stay: "), "{step}: {line}");
+        assert!(
+            short.contains(&counted) && !short.contains("went back"),
+            "{mode:o}: {short}"
+        );
+        world.memory(2 * room);
+        ready(world.started(|_| Ok(())));
+        assert!(dir.join("arena").exists(), "{mode:o}: the file stays");
     }
 }

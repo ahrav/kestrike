@@ -1,13 +1,12 @@
 //! Kani proof of the loss decision [`decide`](super::loss::decide) and of the replacement receipt's successor rule,
 //! [`Receipt::succeeds`](super::loss::Receipt::succeeds), which the store client checks before every replacement of an
-//! existing receipt ([`Client::replace`] and [`Client::replace_all`] return `Successor` before any request). A receipt
-//! create has no predecessor; the client checks its admission, its namespace and its encoding. A third proof covers
+//! existing receipt ([`Client::replace`] and [`Client::replace_all`] return `Successor` before any request).
+//! On receipt creation, the client checks admission, namespace, and encoding. A separate proof covers
 //! the two judgments of the shard a volume record names, `belongs` and `nameable` of
 //! [`reconcile`](super::reconcile), which the retirement, the spare naming and the flip make before they write.
 //!
 //! [`Client::replace`]: crate::storage::store::Client::replace
 //! [`Client::replace_all`]: crate::storage::store::Client::replace_all
-//!
 //!
 //! - HOST-LOSS-KEEPS-VOLUME and LOSS-NEEDS-EVIDENCE: `decide` provisions only for `Lost` evidence about the shard
 //!   record's own active volume while no other volume of the AZ is impaired or lost, and every other evidence

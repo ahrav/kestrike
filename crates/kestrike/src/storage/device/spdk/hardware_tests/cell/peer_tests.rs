@@ -236,7 +236,6 @@ struct Asked {
     ttl_ms: u32,
     /// `PutConfig::ahead` and `PutConfig::ahead_large` of the owner.
     ahead: (u32, u32),
-    /// Whether the owner holds one place fewer for each peer's gets than the peer is told.
     short: bool,
     step_ns: u64,
 }
@@ -364,8 +363,15 @@ fn ground<R>(asked: Asked, body: impl FnOnce(Ground<'_, '_, '_>) -> R) -> R {
         loses: Rc::clone(&loses),
     };
     let mut budget = EngineBudget::new(1 << 26);
+    if asked.short {
+        (
+            config.caps.slots,
+            config.peer_requests,
+            config.request_slots,
+        ) = (3, 3, 6);
+    }
     let told = config;
-    config.peer_put_reserve += u32::from(asked.short);
+    config.peer_put_reserve += 2 * u32::from(asked.short);
     let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
@@ -918,7 +924,7 @@ fn a_get_refused_for_want_of_a_place_is_asked_again_and_keeps_its_first_instant(
         |mut scene| {
             ready(&mut scene);
             scene.answered(&[send(Op::Fill, 1, 0)]);
-            let begin = scene.peer.offer(&[send(Op::Get, 1, 0); 4]);
+            let begin = scene.peer.offer(&[send(Op::Get, 1, 0); 6]);
             let begin = begin.expect("the peer takes the phase");
             let clock = || loads::clock().expect("the monotonic clock reads");
             while clock() < begin + 5_000_000 {
@@ -1330,6 +1336,8 @@ fn told() -> Told {
         hashed: (0, 0),
         evicted: 0,
         record_waits: 0,
+        command_waits: 0,
+        journal_least_room: None,
         dropped_by: json!({}),
         work: json!({}),
         turned_away: 0,
@@ -1913,6 +1921,54 @@ fn a_body_of_thirty_fragments_leaves_sixteen_in_a_piece() {
         let whole: [Vec<u32>; 2] = [(0..16).collect(), (16..FRAGMENTS).collect()];
         assert_eq!(pieces, whole);
     });
+}
+
+/// How many whole pages between two addresses are in memory, and how many there are.
+fn resident(range: std::ops::Range<usize>) -> (usize, usize) {
+    const PAGE: usize = 4_096;
+    let start = range.start.next_multiple_of(PAGE);
+    let length = range.end / PAGE * PAGE - start;
+    let mut pages = vec![0_u8; length / PAGE];
+    // SAFETY: the kernel reads no byte of the range, and `pages` has one byte for each page of it.
+    let read = unsafe { libc::mincore(start as *mut libc::c_void, length, pages.as_mut_ptr()) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    let held = pages.iter().filter(|page| **page & 1 == 1).count();
+    (held, pages.len())
+}
+
+#[test]
+fn a_phase_meets_no_page_of_its_lists_for_the_first_time_behind_its_begin() {
+    let sends = 1 << 22;
+    let phase = Phase::of(
+        ([send(Op::Get, 1, 0)].into(), vec![0; sends], false),
+        Arc::default(),
+    );
+    let list = phase.waited.as_ptr_range();
+    let (held, pages) = resident(list.start as usize..list.end as usize);
+    assert_eq!((held, pages > 1_000), (pages, true));
+    let mut left = std::collections::VecDeque::new();
+    peer::Shared::default().readied(&mut left, sends);
+    left.push_back(UNSENT);
+    let first = left.as_slices().0.as_ptr() as usize;
+    let queued = first..first + (1 << 16) * size_of::<Answer>();
+    let (held, pages) = resident(queued);
+    assert_eq!((held, pages > 1_000), (pages, true));
+}
+
+#[test]
+fn a_phase_that_has_its_answers_is_kept_until_the_next_offer() {
+    let sends: Arc<[Planned]> = [send(Op::Get, 1, 0), send(Op::Get, 2, 0)].into();
+    let shared = peer::Shared::default();
+    let mut phase = Phase::of((Arc::clone(&sends), vec![0, 1], true), Arc::default());
+    for at in 0..2 {
+        assert!(!phase.publish(&shared));
+        phase.answer(at, super::loads_tests::answered(&sends[at], 0, 0));
+    }
+    assert!(phase.publish(&shared));
+    shared.keep(phase);
+    assert_eq!((shared.keeps(), Arc::strong_count(&sends)), (Some(2), 2));
+    shared.readied(&mut std::collections::VecDeque::new(), 2);
+    assert_eq!((shared.keeps(), Arc::strong_count(&sends)), (None, 1));
 }
 
 /// Ends the shared watching thread of a case whose check fails.
