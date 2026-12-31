@@ -498,3 +498,38 @@ fn a_run_ends_with_its_session_s_last_sequence() {
         );
     }
 }
+
+/// A transport that takes a part of a round's first call posted no frame behind that part, so their sequences go back: over the polls that send a body the client reads each sequence once and misses none but the one a control frame took between two polls. Behind a failed call the frames keep the sequences it offered them under.
+#[test]
+fn a_short_take_gives_back_the_sequences_behind_it() {
+    let body = 32 * FRAGMENT;
+    let taken = both(|scene, core, way| {
+        deliver(scene, core, (0, 64), (body, &[body]), true);
+        let (mut sequence, mut taken) = (TURN.sequence, Vec::new());
+        for (takes, control) in [(6, true), (0, false), (1, false), (usize::MAX, false)] {
+            let turn = Turn {
+                takes,
+                sequence,
+                ..TURN
+            };
+            let (left, _) = leave(scene, core, way, turn);
+            taken.extend(read(scene, body, &left.sent));
+            sequence = left.next_sequence.expect("the session holds sequences");
+            sequence += u64::from(control);
+        }
+        taken
+    });
+    let numbered = |index: u32| (0, index, 100 + u64::from(index) + u64::from(index >= 6));
+    let once: Vec<_> = (0..32).map(numbered).collect();
+    assert_eq!(taken, [once.clone(), once]);
+    let failed = both(|scene, core, way| {
+        deliver(scene, core, (0, 64), (body, &[body]), true);
+        let turn = Turn {
+            fails: 1,
+            takes: 6,
+            ..TURN
+        };
+        leave(scene, core, way, turn).0.next_sequence
+    });
+    assert_eq!(failed, [Ok(132), Ok(132)]);
+}

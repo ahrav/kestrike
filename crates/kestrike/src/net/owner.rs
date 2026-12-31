@@ -9183,8 +9183,13 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                     transport.send(offered)
                 };
                 match taken {
+                    // The transport took the frames ahead of `taken` and posted none from it on. At the round's first call no transport was offered those frames before, so nobody holds a tag over their send sequences, and they go back to their sessions, newest first. Behind a failed call the frames that call offered keep the sequences they took.
                     Ok(taken) => {
                         report.sent += taken as u64;
+                        if accepted == 0 && taken < sendable {
+                            let from = position[taken];
+                            round.restore(sessions, headers, !marks.spent & (!0 << from));
+                        }
                         accepted += taken;
                         break;
                     }

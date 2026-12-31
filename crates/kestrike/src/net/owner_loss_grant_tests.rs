@@ -1504,13 +1504,13 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
         Ok((first, second))
             if (first.consumed, first.sequences.as_slice(), first.taken.len(), first.active)
                 == (1, [vec![LAST]].as_slice(), 0, true)
-                && (second.consumed, second.offered.len(), second.active)
-                    == (1, 0, false)
-                && second.exhausted == [PeerId(0)] => {}
+                && (second.consumed, second.sequences.as_slice(), second.taken.len())
+                    == (1, [vec![LAST]].as_slice(), 1)
+                && second.exhausted.is_empty() => {}
         found => departures.push(format!(
-            "limit: an ERROR that the transport is offered under the last sequence and does not take keeps that \
-             sequence; the next poll stages it again, finds none and ends the session: (first poll, second \
-             poll) = {found:?}"
+            "an ERROR that the transport is offered under the last sequence and does not take gives that \
+             sequence back, and the next poll offers it under the same one: (first poll, second poll) = \
+             {found:?}"
         )),
     }
     let mut full = [on(Parked); SEND_ROUND + 1];
@@ -1947,8 +1947,8 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
         (
             "the same two ERRORs and a transport that takes none: the first ERROR was offered under the last \
              sequence, which shows the session's state at that offer, since the calls of the row above are the \
-             same up to the transport's answer: the session is active, no peer is recorded exhausted, and both \
-             frames stay with the caller",
+             same up to the transport's answer: the session is active, no peer is recorded exhausted, the last \
+             sequence goes back, and both frames stay with the caller",
             Trial {
                 script: &[Step::Take(0)],
                 ..late
@@ -1956,7 +1956,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             Settled {
                 offered: vec![vec![(1, LAST)]],
                 readings: 2,
-                next: Err(SessionReject::Exhausted),
+                next: Ok(LAST),
                 ..UNTOUCHED
             },
         ),
@@ -2051,8 +2051,9 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
         ),
         (
             "no loss: a frame at the last sequence, a second frame of its peer and another peer's frame, and a \
-             take of one: the round offers the first and the third, returns the third's pull position, and ends \
-             the first peer's session, whose frame without a sequence lies inside the consumed count",
+             take of one: the round offers the first and the third, returns the third's pull position, gives \
+             the third's sequence back, and ends the first peer's session, whose frame without a sequence lies \
+             inside the consumed count",
             Trial {
                 specs: &three,
                 script: &[Step::Take(1)],
@@ -2064,7 +2065,6 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 offered: vec![vec![(1, LAST), (3, OTHER)]],
                 taken: 1,
                 readings: 1,
-                other: Ok(OTHER + 1),
                 ..ended()
             },
         ),
@@ -2174,8 +2174,8 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
         ),
         (
             "no loss: another peer's frame, a frame at the last sequence and a second frame of its peer, and a \
-             take of one: the frame that took the last sequence stays with the caller, so its session stays \
-             active though a frame of its peer found no sequence",
+             take of one: the frame that took the last sequence stays with the caller and gives it back, so its \
+             session stays active though a frame of its peer found no sequence",
             Trial {
                 specs: &behind,
                 script: &[Step::Take(1)],
@@ -2187,7 +2187,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 offered: vec![vec![(1, OTHER), (2, LAST)]],
                 taken: 1,
                 readings: 1,
-                next: Err(SessionReject::Exhausted),
+                next: Ok(LAST),
                 other: Ok(OTHER + 1),
                 ..UNTOUCHED
             },
@@ -2313,8 +2313,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
         ),
         (
-            "an offer that the transport takes none of keeps both sequences: no later step of the round \
-             lowers the cursor",
+            "an offer that the transport takes none of gives both sequences back",
             Trial {
                 specs: &pair,
                 script: &[Step::Take(0)],
@@ -2323,7 +2322,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             Settled {
                 offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
                 readings: 1,
-                next: Ok(FIRST + 2),
+                next: Ok(FIRST),
                 ..UNTOUCHED
             },
         ),
@@ -2348,7 +2347,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
         (
             "a frame that cannot be encoded at the last sequence, a second frame of its peer, another peer's \
              frame and a take of none: the second frame takes the sequence the first gave back, so the send \
-             returns its position",
+             returns its position, and both frames offered give theirs back",
             Trial {
                 specs: &regained,
                 script: &[Step::Take(0)],
@@ -2360,8 +2359,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 offered: vec![vec![(2, LAST), (3, OTHER)]],
                 failed: 1,
                 readings: 1,
-                next: Err(SessionReject::Exhausted),
-                other: Ok(OTHER + 1),
+                next: Ok(LAST),
                 ..UNTOUCHED
             },
         ),

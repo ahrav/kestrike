@@ -218,7 +218,7 @@ pub trait Datagrams<'a> {
         Poll::Ready(None)
     }
 
-    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. The count states custody and leaves transmission unconfirmed: the last datagram of the prefix may be one the transport's device did not send.
+    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. It posts no datagram behind that prefix to its device. The count states custody and leaves transmission unconfirmed: the last datagram of the prefix may be one the transport's device did not send.
     ///
     /// # Errors
     ///
