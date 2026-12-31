@@ -64,7 +64,12 @@ names no option.
   must be printable ASCII without `:`, `;` or `$`, since it becomes the
   worker's library search path. The process umask
   must keep every owner bit (`umask & 0700 == 0`), or the store is refused.
-  `campaign configure` makes the state directory and its missing parents.
+  `campaign configure` makes the state directory and its missing parents;
+  a `sweep` makes its root, and a `sim` command its `--artifacts`
+  directory, the same way.
+  `sim archive` makes the archive's directory and none above it: where the
+  directory that is to hold the archive is absent, the command exits 2
+  ahead of its build with a line that names that parent directory.
   `corpus add`, `corpus remove`, `triage`, `admit`, `calibrate` and
   `dispatch` make neither: where the ancestor check passes and the
   `--state` path names no directory, an absent entry and a regular file
@@ -151,7 +156,7 @@ updates it.
 cargo build --locked --release -p campaign-supervisor
 export PATH="$PWD/target/release:$PATH"
 ROOT=/data/dst/sweep        # meets the state directory requirements above
-ARCHIVE=/data/dst/archive-1 # must not exist yet
+ARCHIVE=/data/dst/archive-1 # must not exist yet, in a directory that does
 
 # Optimized worker with debug assertions on. The archive records the setting.
 # A sweep whose --profiles include `upload` raises the alarm on a worker
@@ -2062,7 +2067,7 @@ updates it.
 cargo build --locked --release -p campaign-supervisor -p campaign-monitor
 export PATH="$PWD/target/release:$PATH"
 STATE=/data/dst/state       # on xfs or ext4
-ARCHIVE=/data/dst/archive-1 # must not exist yet
+ARCHIVE=/data/dst/archive-1 # must not exist yet, in a directory that does
 SIM=/data/dst/sim           # run artifacts of sim commands
 ```
 
