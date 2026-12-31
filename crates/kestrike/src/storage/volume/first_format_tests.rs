@@ -214,8 +214,7 @@ fn started_over(
                     held = Some(check);
                     break;
                 }
-                None => volume
-                    .format_from(fixture_format)
+                None => crate::storage::store_tests::format_fixture(&mut volume)
                     .expect("the format is admitted"),
             },
             _ => break,

@@ -122,6 +122,7 @@ fn picks_of(view: &ZoneView, moving: &Moves, read: &DiskRecords, due: &[Due]) ->
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -533,12 +534,20 @@ mod pass {
             }
         }
 
+        fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+            keys.iter().map(|key| self.read_cause(key)).collect()
+        }
+
         fn write(&mut self, key: &Key, write: &Write) -> Outcome {
             self.inner.write(key, write)
         }
 
         fn namespace(&self) -> Namespace {
             self.inner.namespace()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.inner.request_us()
         }
     }
 
@@ -548,8 +557,8 @@ mod pass {
     }
 
     impl ReportSource for Timed<'_> {
-        fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-            self.world.latest(host)
+        fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+            self.world.latest(hosts)
         }
     }
 
@@ -650,7 +659,7 @@ mod pass {
             panic!("five listed disks");
         };
         garble(&zone.fixture.store, Key::Volume(d));
-        assert_eq!(zone.reads(), [a, b]);
+        assert_eq!(zone.reads(), [a, b, c, d, e]);
         assert_eq!(zone.reads(), [c, d, e, b]);
         assert_eq!(zone.reads(), [b]);
         fails.set(false);
@@ -679,16 +688,16 @@ mod pass {
             (number % 100 == 0).then_some(Fault::Transport)
         });
         let answered: Vec<usize> = (0..4).map(|_| zone.answered()).collect();
-        assert_eq!(answered, [1676, 1676, 744, 0]);
+        assert_eq!(answered, [1679, 1679, 744, 0]);
     }
 
     #[test]
     fn the_second_sends_of_a_pass_end_once_its_reads_have_taken_half_a_tick() {
+        const LOST: [&str; 4] = ["vol-0d0000", "vol-0d0001", "vol-0d0002", "vol-0d0010"];
         let pass = |shards: bool| {
             let mut lost = BTreeSet::new();
             let mut zone = listed(20, move |key, _| {
-                let disk =
-                    matches!(key, Key::Volume(volume) if volume.as_str().starts_with("vol-0d"));
+                let disk = matches!(key, Key::Volume(volume) if LOST.contains(&volume.as_str()));
                 let shard = shards && matches!(key, Key::Shard(_));
                 ((disk || shard) && lost.insert(*key)).then_some(Fault::Transport)
             });
@@ -697,22 +706,21 @@ mod pass {
             (reads, zone.zone.resent(), zone.disks.clone())
         };
         let (reads, resent, disks) = pass(false);
-        let [a, b, c, d, e, f] = disks[..6] else {
-            panic!("twenty listed disks");
-        };
+        let first = [&disks[..16], &disks[..3], &disks[16..]].concat();
+        let both = [&first[..], &disks[16..17]].concat();
         assert_eq!(
-            reads,
-            [a, a, b, b, c, c, d, d, e, e, f],
-            "each send takes 1 s and the tick's seven other reads lose none: the pass's fifth second send brings \
-             the second sends to 5 s of a tick of 10 s, and the sixth disk is sent once"
+            reads, both,
+            "each send takes 1 s and the tick's seven other reads lose none: the second sends of the first \
+             call's three lost disks bring the sum to 3 s of a tick of 10 s, and the lost disk of the second \
+             call takes its second send"
         );
-        assert_eq!(resent, 5);
+        assert_eq!(resent, 4);
         let (reads, resent, _) = pass(true);
         assert_eq!(
-            reads,
-            [a, a, b, b, c, c, d],
-            "the second sends of the tick's two shard records count in the same sum, so the pass's third second \
-             send brings it to 5 s; a pass with a sum of its own sends five"
+            reads, first,
+            "the second sends of the tick's two shard records count in the same sum, so the three of the \
+             pass's first call bring it to 5 s and the lost disk of the second call is sent once; a pass with \
+             a sum of its own sends it twice"
         );
         assert_eq!(
             resent, 5,

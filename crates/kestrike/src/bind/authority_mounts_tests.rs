@@ -367,9 +367,8 @@ fn activation(root: &Path, host: &Host, moment: Moment) -> Result<(), i32> {
             Check::Write(Failed(None))
         }
         Moment::UnknownBump => {
-            for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
-                store.schedule(arm);
-            }
+            (0..3).for_each(|_| store.schedule(Arm::Pass));
+            tests::lose_first_bump(&store, Arm::Hold);
             Check::Bump(StoreError::Unknown)
         }
     };

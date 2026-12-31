@@ -5,7 +5,7 @@ use super::super::super::device::sim::{Fault, Media, media};
 use super::super::super::device::{DeviceStatus, Operation};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::{
-    FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, encode,
+    FormatId, Head, HeadSlots, Labeled, Layout, MetadataOutcome, Root, Slot, decode, encode,
 };
 use super::super::super::volume_fixture::{MEDIA, Unit, maintenance_len, root_block, root_of_unit};
 use super::super::bootstrap_tests::{
@@ -62,13 +62,13 @@ fn refused(outcome: MetadataOutcome, reads: &[u64]) -> Opened {
 
 /// `fault` names a read by its device start and the fault it takes.
 fn open(store: &Media, unit: u32, label: Labeled, fault: Option<(u64, Fault)>) -> Opened {
-    open_refusing(store, unit, label, fault, None)
+    open_refusing(store, unit, (label, None), fault, None)
 }
 
 fn open_refusing(
     store: &Media,
     unit: u32,
-    label: Labeled,
+    (label, head): (Labeled, Option<Head>),
     fault: Option<(u64, Fault)>,
     refused: Option<u64>,
 ) -> Opened {
@@ -78,7 +78,9 @@ fn open_refusing(
     let storage = storage_at(unit);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
-    let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
+    let authority = crate::storage::ServingAuthority::fixture_under(session)
+        .labeled(label)
+        .headed(head);
     let mut volume = attach_with(&storage, &arena, disk, authority);
     let mut pending = fault;
     let mut refusing = refused;
@@ -344,7 +346,7 @@ fn a_failed_or_short_read_of_another_position_ends_slot_unreadable_and_is_no_pas
                 unchanged(&store, || open_refusing(
                     &store,
                     4096,
-                    label,
+                    (label, None),
                     None,
                     Some(4096)
                 )),
@@ -553,9 +555,7 @@ fn formatted(store: &Media, unit: u32, label: Labeled) -> Opened {
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
     let mut volume = attach_with(&storage, &arena, disk, authority);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
-    volume
-        .format_from(super::super::super::volume_fixture::fixture_format)
-        .expect("formats");
+    crate::storage::store_tests::format_fixture(&mut volume).expect("formats");
     Opened {
         outcome: run(&mut volume, &control),
         reads: read_starts(&control),
@@ -789,5 +789,222 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
             refused(ended, &reads),
             "{label:?}: a blank nominal pair"
         );
+    }
+}
+
+const LONGER: [u32; 4] = [20_480, 24_576, 28_672, 32_768];
+
+fn longer_slot_a_beside_slot_b(len: u32, unit: u32) -> Media {
+    use super::super::super::recovery::sealed_tests::reseal;
+    let store = own_roots(unit);
+    let mut root = atomic_root(len, OTHER, Slot::A);
+    another_version(&mut root);
+    let (len, at) = (len as usize, unit as usize);
+    let mut bytes = store.borrow_mut();
+    bytes[..at].copy_from_slice(&root[..at]);
+    reseal(&mut bytes[..len]);
+    drop(bytes);
+    store
+}
+
+#[test]
+fn a_cold_open_beside_a_whole_slot_a_of_20480_to_32768_bytes_is_refused_with_no_write() {
+    let ended = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    for unit in [4096, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+                let store = longer_slot_a_beside_slot_b(len, unit);
+                let layout = Layout {
+                    unit,
+                    metadata_units: prefix_units_at(unit),
+                };
+                let at = unit as usize;
+                let slot_b = decode(
+                    Crc32c::detect(),
+                    layout,
+                    &store.borrow()[at..2 * at],
+                    Slot::B,
+                );
+                assert_eq!(
+                    slot_b,
+                    Ok((FORMAT, reset())),
+                    "unit {unit}, slot A of {len} bytes: premise, slot B holds the label's valid root"
+                );
+                assert_eq!(
+                    unchanged(&store, || open(&store, unit, label, None)),
+                    refused(ended, &[0, u64::from(unit)]),
+                    "unit {unit}, slot A of {len} bytes, {label:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cold_open_beside_a_slot_a_of_20480_to_32768_bytes_with_a_failed_checksum_ends_as_its_nominal_pair_decides()
+ {
+    let ended = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    for unit in [4096, 8192, 12_288, 16_384] {
+        let block = u64::from(unit);
+        for len in LONGER {
+            for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+                let case = format!("unit {unit}, slot A of {len} bytes, {label:?}");
+                let changed = longer_slot_a_beside_slot_b(len, unit);
+                changed.borrow_mut()[300] ^= 1;
+                let torn = longer_slot_a_beside_slot_b(len, unit);
+                torn.borrow_mut()[512..1024].fill(0xA5);
+                for store in [changed, torn] {
+                    assert_eq!(
+                        unchanged(&store, || open(&store, unit, label, None)),
+                        refused(ended, &[0, block]),
+                        "{case}: a changed byte or sector behind the head"
+                    );
+                }
+                let headless = longer_slot_a_beside_slot_b(len, unit);
+                headless.borrow_mut()[..512].fill(0);
+                let once = every_block(unit);
+                let again = once.iter().filter(|&&at| at != block);
+                assert_eq!(
+                    open(&headless, unit, label, None),
+                    Opened {
+                        outcome: MetadataOutcome::Open,
+                        reads: once.iter().chain(again).copied().collect(),
+                        writes: vec![0, block],
+                    },
+                    "{case}: the first sector zeroed"
+                );
+            }
+        }
+    }
+}
+
+fn formatted_over_a_20480_byte_layout(unit: u32, written: usize) -> Media {
+    use super::super::super::recovery::sealed_tests::reseal;
+    let store = media(MEDIA);
+    let mut bytes = store.borrow_mut();
+    for slot in [Slot::A, Slot::B] {
+        let mut root = atomic_root(20_480, OTHER, slot);
+        another_version(&mut root);
+        reseal(&mut root);
+        let at = slot.block() as usize * 20_480;
+        bytes[at..at + 20_480].copy_from_slice(&root);
+    }
+    let own = written * unit as usize;
+    bytes[..own].copy_from_slice(&own_roots(unit).borrow()[..own]);
+    drop(bytes);
+    store
+}
+
+#[test]
+fn a_cold_open_behind_each_root_write_of_a_format_over_a_20480_byte_layout_resets_its_own_roots() {
+    for unit in [4096, 8192, 12_288, 16_384] {
+        let block = u64::from(unit);
+        let once = every_block(unit);
+        for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+            assert_eq!(
+                open(
+                    &formatted_over_a_20480_byte_layout(unit, 1),
+                    unit,
+                    label,
+                    None
+                ),
+                Opened {
+                    outcome: MetadataOutcome::Open,
+                    reads: once.iter().chain(once.iter().skip(1)).copied().collect(),
+                    writes: vec![block, 0],
+                },
+                "unit {unit}, {label:?}: behind the first root write"
+            );
+            assert_eq!(
+                open(
+                    &formatted_over_a_20480_byte_layout(unit, 2),
+                    unit,
+                    label,
+                    None
+                ),
+                Opened {
+                    outcome: MetadataOutcome::Open,
+                    reads: scan_twice(unit),
+                    writes: vec![0, block],
+                },
+                "unit {unit}, {label:?}: behind the second root write"
+            );
+        }
+    }
+}
+
+fn longer_slot_a_beside_no_root(len: u32, unit: u32, zeroed: bool) -> Media {
+    use super::super::super::recovery::sealed_tests::reseal;
+    let store = media(MEDIA);
+    let mut root = atomic_root(len, OTHER, Slot::A);
+    another_version(&mut root);
+    let (len, at) = (len as usize, unit as usize);
+    let mut bytes = store.borrow_mut();
+    bytes[..at].copy_from_slice(&root[..at]);
+    if !zeroed {
+        let mut words = crate::storage::seeded::SplitMix64::new(0x510F_B0DE_C0DE_0B0B);
+        for word in bytes[at..2 * at].as_chunks_mut::<8>().0 {
+            *word = words.next_u64().to_le_bytes();
+        }
+    }
+    reseal(&mut bytes[..len]);
+    drop(bytes);
+    store
+}
+
+#[test]
+fn a_cold_open_beside_a_whole_slot_a_of_20480_to_32768_bytes_and_a_slot_b_with_no_root_is_refused_with_no_write_under_each_head()
+ {
+    let first = Labeled::Committed(super::FIRST);
+    let heads = [
+        None,
+        Some(Head {
+            slots: HeadSlots::Zeros,
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Roots(OTHER, None),
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Other,
+            first,
+        }),
+    ];
+    let ended = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    for unit in [4096, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for zeroed in [false, true] {
+                for label in [
+                    Labeled::Unlabeled,
+                    Labeled::Pending(FORMAT),
+                    Labeled::Committed(FORMAT),
+                ] {
+                    for head in heads {
+                        let store = longer_slot_a_beside_no_root(len, unit, zeroed);
+                        assert_eq!(
+                            unchanged(&store, || open_refusing(
+                                &store,
+                                unit,
+                                (label, head),
+                                None,
+                                None
+                            )),
+                            refused(ended, &[0, u64::from(unit)]),
+                            "unit {unit}, slot A of {len} bytes, slot B zeroed {zeroed}, {label:?}, {head:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

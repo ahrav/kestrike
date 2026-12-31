@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::{
-    Host, Layout, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Host, Layout, Reach, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::DiskEntry;
@@ -24,7 +24,7 @@ use crate::failover::zone_loop::sources::VolumeSource;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::Shard;
 use crate::storage::PAYLOAD_UNIT_MIN;
-use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{AT_ONCE, Key, Store, StoreError, WatermarkLog};
 
 /// `Ok(None)` marks a disk with no record.
 pub type DiskRecords = BTreeMap<VolumeId, Result<Option<VolumeRecord>, Source>>;
@@ -44,7 +44,6 @@ pub(super) struct Sweep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoDisk {
-    /// The first unread disk in the order of DISK-PICK.
     Unread(VolumeId),
     Unfit {
         /// The fewest units of a disk that holds the receipt's layout.
@@ -159,18 +158,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             listed.partition_point(|disk| disk.volume <= ended)
         });
         let (ahead, from) = listed.split_at(behind);
-        for disk in from.iter().chain(ahead) {
-            if pass.kept.contains_key(&disk.volume) {
-                continue;
-            }
-            let read = present(self.read::<VolumeRecord>(Key::Volume(disk.volume), sources));
-            match read {
-                Ok(_) | Err(Source::Store(StoreError::Codec(_))) => {
-                    pass.kept.insert(disk.volume, read);
-                }
-                Err(_) => {
-                    pass.ended = Some(disk.volume);
-                    break;
+        let unread: Vec<VolumeId> = (from.iter().chain(ahead))
+            .map(|disk| disk.volume)
+            .filter(|volume| !pass.kept.contains_key(volume))
+            .collect();
+        let width = self.reconciler.width(VOLUME_MAX).min(AT_ONCE);
+        for group in unread.chunks(width) {
+            let keys: Vec<Key> = group.iter().map(|&volume| Key::Volume(volume)).collect();
+            let read = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+            for (&volume, read) in group.iter().zip(read) {
+                let read = present(read);
+                match read {
+                    Ok(_) | Err(Source::Store(StoreError::Codec(_))) => {
+                        pass.kept.insert(volume, read);
+                    }
+                    Err(_) => {
+                        pass.ended = Some(volume);
+                        return;
+                    }
                 }
             }
         }

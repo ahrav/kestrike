@@ -275,7 +275,8 @@ pub trait WatermarkLog {
     ///
     /// The I/O error of the first failed step, as for [`WatermarkLog::record`]: the log holds the previous
     /// watermark, the new one with its durability unconfirmed, or, after an in-place write, each raised mark's
-    /// previous or new value. The client withdraws on any of these.
+    /// previous or new value. A log whose file another writer changed can hold none of these. The client withdraws
+    /// on any error.
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
         let _ = keys;
         self.record(mark)
@@ -519,7 +520,7 @@ impl Watermark {
     }
 
     /// `adopt` preserves or raises each mark field independently for the selected `keys`.
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) -> bool {
         let entries = keys.iter().copied().filter_map(Entry::of);
         let raised = entries.filter_map(|entry| Some((entry, from.marks.get(&entry)?)));
@@ -541,7 +542,7 @@ impl Watermark {
         })
     }
 
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     fn merge(&mut self, entry: Entry, mark: &Mark) {
         let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
         // `seen` records the presence observed at `version`. The incoming observation wins ties.
@@ -996,8 +997,9 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// slot's previous or new bytes and the marks still fill a prefix of the slots. A raise replaces the file whole
 /// when it brings two or more new marks, when a new mark finds no free slot, and when the log holds no open file:
 /// before its first record or reload and after a failed record, reload or raise. A whole replacement changes which
-/// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file with
-/// more than one hard link returns `InvalidData`.
+/// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file that
+/// the path names returns `InvalidData` where the file has more than one hard link or another length than its
+/// table's.
 ///
 /// The log holds its file to one rule of owner and mode (`private`), read on the opened file: at each
 /// admission of a file it loads, reloads or reads for its sweep, and at the look behind a whole record.
@@ -1363,10 +1365,15 @@ impl FileLog {
     ///
     /// # Errors
     ///
-    /// `InvalidData`, with nothing written, for an open file with more than one hard link. The write's, the sync's or
+    /// `InvalidData`, with nothing written, when the path names the open file and the file has more than one hard
+    /// link or another length than its table's, a header and `capacity` slots. The write's, the sync's or
     /// a metadata read's error, or `NotFound` when the path no longer names the written
     /// file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
     /// written file keeps a link under another name: a later load of the path reads none of this write.
+    /// `InvalidData`, with the slots written, when the path names the written file and the file's length behind the
+    /// sync is not its table's. Each read of the length is one look at the length alone: a file cut and lengthened
+    /// back to it, by another writer or by the write of the table's last slot, passes, and a later load refuses a
+    /// slot left as zeros on its digest.
     fn write_slots(&mut self, mark: &Watermark, entries: &BTreeSet<Entry>) -> io::Result<bool> {
         let Some(table) = &mut self.table else {
             return Ok(false);
@@ -1388,6 +1395,10 @@ impl FileLog {
             slots.push((entry, index, held));
         }
         unshared(&self.dir, &self.name, &table.file)?;
+        let length = (WRITTEN_SLOT * (1 + table.capacity)) as u64;
+        if table.file.metadata().map_err(unstated)?.len() != length {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         for &(entry, index, held) in &slots {
             let offset = WRITTEN_SLOT * (1 + index);
             table
@@ -1402,6 +1413,9 @@ impl FileLog {
         }
         if !self.dir.links_placed(&self.name, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
+        }
+        if table.file.metadata().map_err(unstated)?.len() != length {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         table
             .slots

@@ -17,6 +17,7 @@ use super::rows::{repo_file, repo_relative};
 use super::source::{SOURCE_BYTES, bounded_text};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::{Text, Value};
+use crate::quint_check::forms::is_copy;
 use crate::text::{is_space, strip_str, text};
 use crate::{ownership, python, tla_check};
 
@@ -229,12 +230,12 @@ fn quint_reached(scope: &str, extra: &str, name: &str) -> HashSet<String> {
     found
 }
 
-/// `unmutated` holds where each input of `case` that names a file of `source` equals that file's
-/// committed text.
 fn unmutated(case: &Passing, source: &Path) -> Result<bool, Fault> {
     for (name, text) in &case.inputs {
         let path = source.join(name);
-        if ownership::is_file(&path)? && *text != bounded_text(&path, source, SOURCE_BYTES)?.0 {
+        if ownership::is_file(&path)?
+            && !is_copy(text, &bounded_text(&path, source, SOURCE_BYTES)?.0)
+        {
             return Ok(false);
         }
     }

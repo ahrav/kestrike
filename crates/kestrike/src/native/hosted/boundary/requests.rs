@@ -1,4 +1,4 @@
-//! One function for each request call of `kestrike.h`: the get, the invalidate, the loan with its write, its put and its release, the take, the wait, the cancel and the completion's release.
+//! One function for each call of `kestrike.h` that names a handle beside the clock and the counters: the get, the invalidate, the loan with its write, its put and its release, the take, the wait, the cancel, the completion's release and the rekey.
 //!
 //! Invariants owned by this module:
 //!
@@ -9,7 +9,7 @@
 
 use std::ptr;
 
-use super::super::{Completion, Handle, Refused, Submitted, Taken, Ticket};
+use super::super::{Completion, Handle, PrincipalKey, Refused, Rekeyed, Submitted, Taken, Ticket};
 use super::abi::{self, ABSENT, OK, PRESENT, REFUSED};
 use super::calls::answer;
 use super::{checks, reads, tables};
@@ -348,4 +348,51 @@ pub fn completion_release(handle: abi::HandleToken, ticket: abi::Ticket) -> i32 
         Some(_completion) => OK,
         None => REFUSED,
     }
+}
+
+/// The record of a rekey's answer. Every field of the handle's result is named here with no rest pattern, so a later one stops the build until the record maps it or this pattern names it as one the record does not map: the count of the live requests behind a refusal and the error of a refused draw, for which the record has no member.
+pub(super) fn rekeyed(answered: Rekeyed) -> abi::RekeyResult {
+    let (cause, decision) = match answered {
+        Rekeyed::Done { decision }
+        | Rekeyed::SameEpoch { decision }
+        | Rekeyed::Draw { error: _, decision }
+        | Rekeyed::Unknown { decision } => (None, Some(decision)),
+        Rekeyed::Refused {
+            cause,
+            live: _,
+            decision,
+        } => (Some(cause), decision),
+        Rekeyed::Expired => (None, None),
+    };
+    abi::RekeyResult {
+        decision: decision.unwrap_or(0),
+        result: abi::rekeyed(&answered),
+        cause_present: abi::presence(cause.is_some()),
+        decision_present: abi::presence(decision.is_some()),
+        cause: cause.map_or(0, abi::cause),
+    }
+}
+
+/// Moves the runtime's one principal to the 32 bytes at `key`, at `key_epoch`, on the client of every endpoint or on none, and writes how the rekey ended through `result`. The call blocks, with the tables' lock released, until the rekey is answered or `deadline_us`, an instant on the runtime's clock, has come, as [`Handle::rekey`] does. The key's bytes are read once, for the call, and the boundary keeps none of them.
+///
+/// Returns [`OK`], or [`REFUSED`] for a null `key`, a null or misplaced `result` and a token that names no handle.
+///
+/// # Safety
+///
+/// As [`get`].
+pub unsafe fn rekey(
+    handle: abi::HandleToken,
+    key_epoch: u32,
+    key: *const u8,
+    deadline_us: u64,
+    result: *mut abi::RekeyResult,
+) -> i32 {
+    let rekey = || {
+        // SAFETY: the caller's contract.
+        let key = PrincipalKey::from_bytes(unsafe { reads::key(key) }.ok_or(REFUSED)?);
+        let handle = tables::resolve(handle).ok_or(REFUSED)?;
+        Ok(rekeyed(handle.rekey(key_epoch, key, deadline_us)))
+    };
+    // SAFETY: the caller's contract.
+    unsafe { answer(result, rekey) }
 }

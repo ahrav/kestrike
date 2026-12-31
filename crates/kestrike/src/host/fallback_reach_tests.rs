@@ -445,6 +445,8 @@ fn a_fencing_that_a_later_fence_withdrew_holds_on_coverage_under_a_standing_auth
 
 #[test]
 fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
+    use crate::failover::report::Withdrawal;
+    use crate::net::ownership::ActivatedEpoch;
     let gate = HostGate::qualified();
     let (store, media, _) = warm_volume_with(true);
     let registry = own_holds();
@@ -461,6 +463,21 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         let target = Target::of(read.value());
         assert_eq!(unbrought.exit, Exit::Retire(target));
         assert!(matches!(unbrought.custody, Custody::Owner(_)));
+        // The parked status of the bring-up's request, read here ahead of the custody's release: it names the
+        // request's target, and its entry holds the acquired tenure's `(g, 2E)` and what the owner read of its
+        // authority behind the Report that withdrew it, the state `withdrawn`, the flip request and that
+        // withdrawal's cause.
+        let requested = unbrought.requested.expect("the request's parked status");
+        let entry = requested.entry.expect("the request's entry");
+        let epoch = ActivatedEpoch::new(2 * target.attempts).expect("the tenure's epoch");
+        assert_eq!(
+            (requested.target, entry.tenure),
+            (Some(target), Some((target.generation, epoch)))
+        );
+        assert_eq!(
+            (entry.serving, entry.flip, entry.withdrawal),
+            (Some(State::Withdrawn), true, Some(Withdrawal::Report))
+        );
         let at = requests(&store);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -689,7 +706,8 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
             owner.open_reason().to_string(),
             format!(
                 "LoadRefusal::Unreadable unread_units=0 first_unread_unit=- unread_blocks=1 \
-                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0"
+                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- \
+                 first_lsn_read=Nvme(4)"
             ),
             "the one block of the suffix fails its read, which the load issues once"
         );

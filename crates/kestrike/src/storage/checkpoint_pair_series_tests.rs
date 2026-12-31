@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::tests::{SESSION, entries, entry, layout, load_limits, prefix};
+use super::tests::{FAILED_READ, SESSION, entries, entry, layout, load_limits, prefix};
 use super::*;
 use crate::failover::records::{Layout, NamedCheckpoint, Suffix, UNIT_ENTRIES, delta_blocks};
 use crate::index::{LANES, reduce};
@@ -149,13 +149,13 @@ fn land(
     let second = std::mem::replace(&mut again[at], true);
     match (sequence.firsts[at], second) {
         (First::Whole, false) => {}
-        (First::Failed, false) => return reader.failed(range),
+        (First::Failed, false) => return reader.failed(range, FAILED_READ),
         (First::Torn(unit), false) => tear(unit, 1),
         (First::Torn(unit), true) => match sequence.seconds[at] {
             Second::Whole => {}
             Second::Same => tear(unit, 1),
             Second::Other => tear(unit, 2),
-            Second::Failed => return reader.failed(range),
+            Second::Failed => return reader.failed(range, FAILED_READ),
         },
         (first, true) => panic!("a second read of window {at} behind {first:?}: {sequence:?}"),
     }

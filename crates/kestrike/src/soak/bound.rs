@@ -4,13 +4,16 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::acceptance::behind;
+use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted,
-    held_authority_directory, shell_word,
+    CROSSING, ESCALATE, HeldStart, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError,
+    NOT_THE_WRITER, NodePages, NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path,
+    held_authority_directory, mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -18,20 +21,22 @@ use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, EnvError, Environment, NativeDma,
+    RegistrationError, RegistrationStep, Watchdog, pci_address,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
-use crate::storage::device::MAX_COMMAND;
 use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
+use crate::storage::device::{ARENA, MAX_COMMAND};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
-    CpuSet, Disk, EngineBudget, FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform,
-    Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
-    Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig,
-    StoreLabel, TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
+    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, InitError, InitPhase,
+    KeptBytes, LinuxPlatform, Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind,
+    PoolSpec, RecordConfig, Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk,
+    Storage, StorageConfig, StoreLabel, TickConfig, ValidatedBufferConfig, ValidatedConfig, Volume,
+    VolumeConfig, VolumeWatermarks,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -231,7 +236,7 @@ fn operator_serving(
     })
 }
 
-pub(super) const SHAPE: AttachShape = AttachShape::EBS;
+pub(super) const SHAPE: AttachShape = AttachShape::expected(AttachShape::UNMAPPED, CHUNK);
 
 pub(super) const CHUNK: u32 = 8192;
 
@@ -241,8 +246,9 @@ pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
     SpdkConfig {
         queue_depth: shape.table_depth as u32,
         queue_pairs: 1,
-        timeout_io_us: 30_000_000,
+        timeout_io_us: Some(30_000_000),
         timeout_admin_us: 30_000_000,
+        slice: None,
     }
 }
 pub(super) fn recovery(core: u32) -> Result<crate::storage::RecoveryLimits, String> {
@@ -286,11 +292,10 @@ const FEED: FeedContract = FeedContract {
     contract: 1,
 };
 /// Attempts one bounded-clock reading makes before it re-evaluates its cached snapshot.
-const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub const CLOCK_READ_ATTEMPTS: u32 = 4;
 /// The widest suspend bracket a bounded-clock reading admits.
-const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
-const DRAIN_PASSES: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
 pub(super) const OBJECT_RIGHTS: usize = 13;
 const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
@@ -349,6 +354,53 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
     Ok(())
 }
 
+/// The check that holds a start's DMA policy and FRAME-HELD to the host's posture, which each native start of the
+/// soak makes ahead of the storage and the arena it builds and of its environment's start. `observed` reads the
+/// host's posture: whether the kernel's IOMMU class
+/// lists a guest IOMMU unit, whether VFIO runs in no-IOMMU mode, and, where the two show a host with no IOMMU,
+/// the roads on which its kernel may move a huge page. The check calls it once and holds both rules to that one
+/// reading.
+///
+/// FRAME-HELD is asked first ([`frames_held`]). The rule of the address modes behind it
+/// ([`DmaObserved::admitted`]) refuses a host that FRAME-HELD refuses as well, so the first call is what gives
+/// that refusal its own line, the registration's. Where the rule admits neither address mode for the reading
+/// under `policy`, the stages behind the check would refuse it, behind what the start builds: the environment's
+/// initialization where a reading that would decide the pin is missing, and the registration, whichever mode the
+/// environment chose, for every other. So the start ends at the check. A posture that passes can still be
+/// refused behind the check. On a host that shows no IOMMU the environment's initialization makes the ring that
+/// pins device memory, ahead of the registration, and a failure of that ring or of a pin it takes ends the start
+/// at that stage. At the registration the rule admits one address mode for the posture, and the environment
+/// chooses the effective one.
+///
+/// # Errors
+///
+/// - The registration's own line for a host that shows no IOMMU and whose kernel may move a huge page,
+///   `registration: Frames: ` and what stood, where `policy` allows a host with no IOMMU.
+/// - The line of a posture for which the rule admits no address mode under `policy`. It names the policy and the
+///   reading's two observations, and leaves the reading's roads out: a reading holds roads at this line only
+///   under a policy that forbids its host, since FRAME-HELD refused it above under the other, and closing them
+///   would not admit the host under that policy. Behind the line stand the cause and the remedy that the
+///   registration's mode refusal gives under the same policy ([`cause_and_remedy`]): the registration's mode
+///   step refuses by the same rule.
+pub(super) fn posture_admitted(
+    observed: impl FnOnce() -> DmaObserved,
+    policy: DmaPolicy,
+) -> Result<DmaObserved, String> {
+    let observed = observed();
+    frames_held(observed, policy.allow_no_iommu)?;
+    if observed.admitted(policy) {
+        return Ok(observed);
+    }
+    let refused = DmaObserved {
+        movable: None,
+        ..observed
+    };
+    Err(format!(
+        "DMA policy: {policy:?} admits no address mode for {refused:?}{}",
+        cause_and_remedy(policy.allow_no_iommu)
+    ))
+}
+
 /// How a run ended: the failure it recorded, if any, or the error that
 /// stopped it before it ran.
 type Outcome = Result<Option<SoakFailure>, String>;
@@ -359,8 +411,7 @@ fn notice(line: std::fmt::Arguments<'_>) {
     startup_notice(format_args!("soak: {line}"));
 }
 
-pub(super) fn announced(run: Duration) -> Serving {
-    let serving = Serving::installed();
+pub(super) fn announced(serving: Serving, run: Duration) -> Serving {
     startup_notice(serving.banner(run));
     serving
 }
@@ -466,8 +517,7 @@ pub(crate) fn core_below(limit: u32) -> Result<u32, String> {
         return Ok(running);
     }
     let allowed = CpuSet::current().map_err(|error| format!("environment core: {error}"))?;
-    let mut cpus = allowed.cpus().filter_map(|cpu| u32::try_from(cpu).ok());
-    cpus.find(|&cpu| cpu < limit).ok_or_else(|| {
+    cpu_below(&allowed, limit).ok_or_else(|| {
         format!(
             "environment core: this thread runs on CPU {running} and may use no CPU below {limit}, the native \
              environment's limit on a core's number; allow the run a CPU below {limit} and one CPU more, and run \
@@ -483,11 +533,20 @@ pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
     after_name.split_whitespace().nth(36)?.parse().ok()
 }
 
+/// `cpu_below` prefers the calling thread's CPU when `allowed` contains it and it is below `limit`; otherwise it
+/// returns the first CPU below `limit` in `allowed.cpus()` order, or `None`.
+pub(crate) fn cpu_below(allowed: &CpuSet, limit: u32) -> Option<u32> {
+    let below = |&cpu: &u32| cpu < limit && allowed.contains(cpu as usize);
+    let mut named = allowed.cpus().filter_map(|cpu| u32::try_from(cpu).ok());
+    current_cpu().filter(below).or_else(|| named.find(below))
+}
+
 pub(super) fn inspection_arena<P: Platform>(
     platform: P,
     reservations: ReservationLimits,
+    files: Option<&HeldStart>,
 ) -> Result<BufferArena<P>, String> {
-    pooled(platform, &[reservation_pool(reservations)])
+    pooled(platform, &[reservation_pool(reservations)], files)
 }
 
 const READ_RESPONSES: u32 = 16;
@@ -499,7 +558,9 @@ const _: () = assert!(
 pub(super) fn arena_with<P: Platform>(
     platform: P,
     reservations: Option<ReservationLimits>,
+    maintenance: PoolSpec,
     shape: &AttachShape,
+    files: Option<&HeldStart>,
 ) -> Result<BufferArena<P>, String> {
     let mut pools = vec![
         PoolSpec {
@@ -512,14 +573,10 @@ pub(super) fn arena_with<P: Platform>(
             count: 8,
             buffer_len: shape.buffer_bytes,
         },
-        PoolSpec {
-            kind: PoolKind::Maintenance,
-            count: 1,
-            buffer_len: 16384,
-        },
+        maintenance,
     ];
     pools.extend(reservations.map(reservation_pool));
-    pooled(platform, &pools)
+    pooled(platform, &pools, files)
 }
 
 fn reservation_pool(reservations: ReservationLimits) -> PoolSpec {
@@ -530,7 +587,11 @@ fn reservation_pool(reservations: ReservationLimits) -> PoolSpec {
     }
 }
 
-fn pooled<P: Platform>(platform: P, pools: &[PoolSpec]) -> Result<BufferArena<P>, String> {
+fn pooled<P: Platform>(
+    platform: P,
+    pools: &[PoolSpec],
+    files: Option<&HeldStart>,
+) -> Result<BufferArena<P>, String> {
     let nodes = NodeMask::from_nodes(&[0]).ok_or("node 0")?;
     let validated = BufferConfig {
         hugepage: HUGEPAGE,
@@ -539,8 +600,42 @@ fn pooled<P: Platform>(platform: P, pools: &[PoolSpec]) -> Result<BufferArena<P>
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-        .map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
+    let budget = &mut EngineBudget::new(usize::MAX);
+    let made = match files {
+        None => BufferArena::initialize(&validated, platform, budget),
+        Some(files) => {
+            files
+                .retire(ARENA)
+                .map_err(|error| format!("arena: the file of the first attach: {error}"))?;
+            files.directory_of(HUGEPAGE.bytes() as u64)?;
+            BufferArena::initialize_held(&validated, files, platform, budget)
+        }
+    };
+    made.map_err(|failure| {
+        let refused = format!("arena: {}", failure.refusal(&validated));
+        match files.filter(|_| short(&failure.error)) {
+            Some(files) => format!("{refused}; {}", stands(files, &validated)),
+            None => refused,
+        }
+    })
+}
+
+fn short(error: &InitError) -> bool {
+    use InitPhase::{Map, Populate};
+    let InitError::Os { phase, code, .. } = error else {
+        return false;
+    };
+    matches!(
+        (phase, code.0),
+        (Map, libc::ENOMEM) | (Populate, libc::EFAULT)
+    )
+}
+
+fn stands(files: &HeldStart, arena: &ValidatedBufferConfig) -> String {
+    let page = arena.hugepage().bytes();
+    let wanted = arena.backing_len() / page;
+    let free = NodePages::read(&Host::system());
+    files.short_pool(wanted as u64, page as u64, free.total(), &free.each())
 }
 
 /// `recovery` is the result of [`recovery`], whose CPU set is the calling thread's affinity mask at that call
@@ -581,10 +676,17 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
+        pages_out: 0,
+        payload_parts: 1,
+        best_fit: false,
+        hold_full: false,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
         block_roots: 0,
+        kept_tails: 0,
+        kept_bytes: KeptBytes::NONE,
+        shared_tails: false,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,
@@ -669,7 +771,7 @@ pub(super) fn storage_indexed<P: Platform>(
     })
 }
 
-/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit the driver's largest command, [`MAX_COMMAND`] bytes.
+/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit the driver's largest command, 256 KiB (`MAX_COMMAND`).
 /// KESTRIKE_T_REPORT and KESTRIKE_T_PA are positive, in the owner's clock unit.
 /// KESTRIKE_N_RETRY must be positive. The run validates every reservation and serving input, including KESTRIKE_SERVING_WINDOW_US, KESTRIKE_REPORT_PERIOD_US and KESTRIKE_CLOCK_ERROR_US, before it takes the owner lock.
 ///
@@ -683,28 +785,51 @@ pub(super) fn storage_indexed<P: Platform>(
 /// and before the attach, so an unreachable metadata service refuses the run
 /// ahead of the attach's own local checks.
 ///
+/// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
+/// admission and ahead of its storage. Where the registration's rule
+/// ([`DmaMode::select`](crate::native::DmaMode::select)) admits neither address mode for what the host shows
+/// under the policy, the run returns an error that names the policy and the reading's two observations, without
+/// the roads, and gives the cause and the remedy in the words of the registration's mode refusal. The same check
+/// holds FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host that shows none, no
+/// guest IOMMU unit with VFIO in no-IOMMU mode, and whose kernel may move a huge page gets the registration's own
+/// line for it, which starts `registration: Frames: ` and names the roads and their acts. A run that ends at the
+/// check has built no storage and no arena, and the environment
+/// is not initialized with the volume's address.
+///
 /// A storage initialization failure reports any mapping its rollback
 /// retained. Once the storage initialized, an arena-creation or
 /// environment-initialization failure finalizes it through `early_exit`,
 /// releasing an acquired arena first; the retained mapping of an arena
 /// rollback is part of the initiating error, ahead of the storage's cleanup
 /// report. Once the controller attached, `drive` drains the storage once its
-/// stop succeeded. A registration, instance-metadata or attach refusal, and a
-/// stop that failed at the device-stopped record, the watchdog, unregistration
-/// or detach, return their error directly and drop the storage unfinalized, so
-/// the storage's mappings stay mapped until the process exits.
+/// stop succeeded. A registration that refuses behind the check of the DMA
+/// policy (as at its mode step, for the address mode the environment chose,
+/// or at its capacity step), an instance-metadata refusal, an attach
+/// refusal that left no controller attached, and a stop that failed at
+/// the device-stopped record, at the start of its teardown watchdog, or
+/// at an unregistration or detach refused inside that watchdog's
+/// deadline, return their error directly and drop the storage
+/// unfinalized, so the storage's mappings stay mapped until the process
+/// exits. An end of the run that parks a thread returns nothing; the
+/// three that follow are examples of such ends, and not all of them. An
+/// attach refusal that left its controller attached parks the owner
+/// thread behind a notice that holds
+/// the refusal, and the process keeps the controller's custody. A stop
+/// whose controller disable stayed unproven past the patience, or gave no
+/// stop proof, parks the owner thread as well. A teardown that outlasts
+/// its watchdog's deadline parks the watchdog's thread behind its notice,
+/// and the owner thread waits on it.
 ///
 /// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
 /// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
 ///
-/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
+/// The run holds its device claim ahead of its storage, its arena and its environment, and each attach connects under a share of that claim. On a reach that is not shared the claim is taken ahead of the store's open; on a shared reach, whose open takes none, behind the store (`claimed`).
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
-/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
-/// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
+/// `arena_with` maps 2 MiB hugepages on NUMA node 0.
 ///
 /// ```compile_fail,E0308
 /// use kestrike::soak::{SMOKE, SMOKE_BOUND, soak_bound};
@@ -727,6 +852,8 @@ pub fn soak_bound(
     let serving =
         operator_serving(environment).map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
+    let observed = || DmaObserved::read(&NativeDma);
+    unmarked(&Host::system(), &lock, bound.allow_no_iommu, observed)?;
     let (receipt, host, prepared) = receipted(&Host::system(), &mut lock, receipt)?;
     let reach = prepared.1;
     let receipt = Begun {
@@ -738,7 +865,7 @@ pub fn soak_bound(
         bound_run(
             &lock,
             config,
-            &bound,
+            (&bound, || DmaObserved::read(&NativeDma)),
             (prepared, &host),
             inputs,
             receipt,
@@ -761,22 +888,22 @@ pub(super) fn guarded<W: Concluding>(
     outcome
 }
 
-fn bound_run<W: Write>(
+pub(super) fn bound_run<W: Write>(
     lock: &OwnerLock,
     config: SoakConfig,
-    bound: &BoundConfig,
+    (bound, observed): (&BoundConfig, impl FnOnce() -> DmaObserved),
     ((nvme, reach, prepared, claim), host): (StorePrepared, &RecordedHost),
     (reservations, serving): (Option<ReservationLimits>, Bounds),
     receipt: W,
     guard: &mut Option<Serving>,
 ) -> Outcome {
-    parks_behind(&Ok(None));
+    parks_behind(&Ok(None), false, PARK_ACT);
     // A host clock reading before UNIX_EPOCH yields None for wall_clock.
     let wall_clock = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .map(|since| since.as_secs());
-    let claim = claimed(&Host::system(), &nvme, claim)?;
+    let claim = claimed(&Host::system(), &nvme, host.mark, claim)?;
     let limits = reserved(reach, reservations);
     let mut client = None;
     let line = {
@@ -789,63 +916,101 @@ fn bound_run<W: Write>(
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     admit(&config, bound)?;
+    // The policy and FRAME-HELD are held to the posture ahead of the storage, the arena and the environment: a run
+    // that ends here has built no storage and no arena, and the environment is not initialized with the volume's
+    // address.
+    let policy = DmaPolicy {
+        allow_no_iommu: bound.allow_no_iommu,
+    };
+    let observed = posture_admitted(observed, policy)?;
     // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
     // initialization so every storage build uses the original CPU set.
     let recovery = recovery(core)?;
-    // The storage and the arena come before the native environment, so a
-    // configuration they refuse leaves the environment uninitialized.
-    let mut steps = Shipped::<crate::storage::device::Spdk> {
-        host: Host::system(),
-        lock,
-        metadata: Box::new(|| {
-            crate::bind::Imds::connect(60)
-                .map(|session| Box::new(session) as Box<dyn crate::bind::Metadata>)
-                .map_err(|error| unconnected(&error))
-        }),
-        nvme: &nvme,
-        limits,
-        claim,
-        policy: DmaPolicy {
-            allow_no_iommu: bound.allow_no_iommu,
-        },
-        built: (&config, bound, recovery),
-        native: std::marker::PhantomData,
-    };
-    let (first_shape, mut storage, arena) = first_build(&mut steps)?;
-    let mut reservation = Environment::reserve();
-    let initialized = started(|log| {
-        let config = EnvConfig {
-            core,
-            hugepage_dir: Path::new("/dev/hugepages"),
-            allowed: &allowed,
+    let files = held_files(lock, observed)?;
+    if files.is_some() {
+        *guard = Some(Serving::installed());
+    }
+    under_mark(lock, &host.boot, files, |files| {
+        // The storage and the arena come before the native environment, so a
+        // configuration they refuse leaves the environment uninitialized.
+        let mut steps = Shipped::<crate::storage::device::Spdk> {
+            host: Host::system(),
+            lock,
+            metadata: Box::new(|| {
+                crate::bind::Imds::connect(60)
+                    .map(|session| Box::new(session) as Box<dyn crate::bind::Metadata>)
+                    .map_err(|error| unconnected(&error))
+            }),
+            nvme: &nvme,
+            limits,
+            claim,
+            policy,
+            built: (&config, bound, recovery),
+            files,
+            native: std::marker::PhantomData,
         };
-        Environment::initialize_reserved(&config, &mut reservation, Some(log))
-    });
-    let env = match initialized {
-        Ok(env) => env,
-        Err(error) => {
-            return Err(early_exit(
-                format!("environment: {error:?}"),
-                &mut storage,
-                Some(arena),
-            ));
-        }
-    };
-    // SIGTERM asks the run to close while the arena is registered or the
-    // controller attached; the default disposition would end the process
-    // with both live, and in no-IOMMU mode that proves nothing about DMA.
-    *guard = Some(announced(bound.run));
-    let (outcome, watchdog, arena) = attach_and_bump(
-        &env,
-        (first_shape, storage, arena),
-        &mut steps,
-        config,
-        (serving, prepared, &mut client, line),
-        bound,
-        receipt,
-    )?;
-    let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
-    conclude(outcome, finished)
+        let (first_shape, mut storage, arena) = first_build(&mut steps)?;
+        let mut reservation = Environment::reserve();
+        let initialized = started(|log| {
+            let config = EnvConfig {
+                core,
+                hugepage_dir: Path::new(POOL),
+                allowed: &allowed,
+            };
+            Environment::initialize_reserved(&config, files, &mut reservation, Some(log))
+        });
+        let env = match initialized {
+            Ok(env) => env,
+            Err(error) => {
+                return Err(early_exit(
+                    format!("environment: {error:?}"),
+                    &mut storage,
+                    Some(arena),
+                ));
+            }
+        };
+        // SIGTERM asks the run to close while the arena is registered or the
+        // controller attached; the default disposition would end the process
+        // with both live, and in no-IOMMU mode that proves nothing about DMA.
+        let standing = guard.take().unwrap_or_else(Serving::installed);
+        *guard = Some(announced(standing, bound.run));
+        let (outcome, watchdog, arena) = attach_and_bump(
+            &env,
+            (first_shape, storage, arena),
+            &mut steps,
+            config,
+            (serving, prepared, &mut client, line),
+            bound,
+            receipt,
+        )?;
+        let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
+        closed(outcome, finished)
+    })
+}
+
+pub(super) fn closed(outcome: Outcome, finished: Result<(), String>) -> Outcome {
+    match outcome {
+        Err(error) => Err(behind(error, finished)),
+        ran => conclude(ran, finished),
+    }
+}
+
+/// FRAME-HELD ahead of the storage and the arena a start builds and of the environment's start, which is given
+/// the volume's address.
+/// Each native start of the soak asks it through [`posture_admitted`], of that check's one reading of the
+/// posture. The reading holds roads only for a host that shows no IOMMU: no guest IOMMU unit, with VFIO in
+/// no-IOMMU mode. Such a host that `allow_no_iommu` does not admit passes here and is refused by the rule of the
+/// address modes behind this call in that function.
+///
+/// # Errors
+///
+/// The line of the registration's own refusal of a host that shows no IOMMU and whose kernel may move a huge
+/// page.
+pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result<(), String> {
+    match observed.movable {
+        Some(roads) if allow_no_iommu => Err(format!("registration: Frames: {roads}")),
+        _ => Ok(()),
+    }
 }
 
 pub(super) struct Begun<W> {
@@ -875,6 +1040,7 @@ pub(super) fn concluded<W: Concluding>(
     let line = concluded_line(&outcome);
     match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
+            complain(CLEAN_AHEAD);
             let error = ReceiptError::of(&error);
             Ok(Some(SoakFailure::Receipt {
                 error,
@@ -890,6 +1056,8 @@ pub(super) fn concluded<W: Concluding>(
         (Ok(()), outcome) => outcome,
     }
 }
+
+const CLEAN_AHEAD: &str = "kestrike-soak: the receipt's last line failed behind a run that recorded no failure: a run on a shared reach had removed its registration by then";
 
 /// [`soak_status`] prints its own line for a [`SoakFailure::Receipt`].
 fn unconfirmed_line(error: &std::io::Error) -> String {
@@ -921,6 +1089,17 @@ pub(super) trait Attaching<'l, P: Platform, N: Native> {
     fn first_shape(&self) -> AttachShape;
 }
 
+pub(super) fn registered<'a, P: Platform>(
+    env: &'a Environment,
+    arena: &'a BufferArena<P>,
+    policy: DmaPolicy,
+    files: Option<&HeldStart>,
+) -> Result<ArenaRegistration<'a>, String> {
+    files.map_or(Ok(()), library_held)?;
+    ArenaRegistration::register(env, arena, policy)
+        .map_err(|error| registration_refusal(&error, policy.allow_no_iommu))
+}
+
 pub(super) fn first_build<'l, P: Platform, N: Native>(
     steps: &mut impl Attaching<'l, P, N>,
 ) -> Result<(AttachShape, Storage<P>, BufferArena<P>), String> {
@@ -949,6 +1128,7 @@ pub(super) struct Shipped<'l, 'r, N> {
         &'r BoundConfig,
         crate::storage::RecoveryLimits,
     ),
+    pub(super) files: Option<&'r HeldStart>,
     pub(super) native: std::marker::PhantomData<N>,
 }
 
@@ -958,8 +1138,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         env: &'a Environment,
         arena: &'a BufferArena<LinuxPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
-        ArenaRegistration::register(env, arena, self.policy)
-            .map_err(|error| format!("registration: {}", error.refusal()))
+        registered(env, arena, self.policy, self.files)
     }
 
     fn attach(
@@ -992,7 +1171,13 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
     ) -> Result<(Storage<LinuxPlatform>, BufferArena<LinuxPlatform>), String> {
         let (config, bound, recovery) = self.built;
         let mut storage = storage(config, bound, recovery, shape)?;
-        match arena_with(LinuxPlatform, self.limits, shape) {
+        match arena_with(
+            LinuxPlatform,
+            self.limits,
+            shape.maintenance_pool(self.nvme.kind),
+            shape,
+            self.files,
+        ) {
             Ok(arena) => Ok((storage, arena)),
             Err(error) => Err(early_exit(error, &mut storage, None)),
         }
@@ -1004,6 +1189,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
 }
 
 /// `attach_and_bump` takes an unbumped [`Prepared`]. [`attach_and_drive`] increments the run's attempt count after the final attach and ready steps succeed.
+/// If the run unwinds inside it, [`connect::or_hold`] parks the thread: the controller may stand attached and enabled.
 pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
     env: &Environment,
     first: (AttachShape, Storage<P>, BufferArena<P>),
@@ -1020,7 +1206,9 @@ pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let begin =
         move |shape: &AttachShape| activated(prepared, client, |session| line(session, shape));
-    attach_and_drive(env, first, steps, config, (serving, begin), bound, receipt)
+    connect::or_hold("run", || {
+        attach_and_drive(env, first, steps, config, (serving, begin), bound, receipt)
+    })
 }
 
 pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
@@ -1036,6 +1224,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
+    parks_behind(&Ok(None), false, park_act(&arena));
     unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
@@ -1110,6 +1299,8 @@ fn named<N: Native>(disk: &SpdkDisk<'_, N>) -> Option<(String, u32)> {
 
 const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
 
+const OTHER_FUNCTION: &str = "the function at the recorded address shows another mark than the record states, or none; keep the record as it is, release nothing by address, and compare the attachment with the record by kestrike-inspect bind-record";
+
 fn unconnected(error: &std::io::Error) -> String {
     format!("instance metadata: {error}; {METADATA_OPTIONS}")
 }
@@ -1153,6 +1344,10 @@ impl crate::bind::Metadata for Asked<'_> {
         }
         got
     }
+
+    fn cover(&self, until: Instant) -> std::io::Result<()> {
+        self.metadata.cover(until)
+    }
 }
 
 /// `asked` runs `attach` over an [`Asked`] of `metadata`. When `attach` refuses, [`attach_refusal`] formats the
@@ -1170,9 +1365,14 @@ pub(super) fn attach_refusal(
     failed: Option<Unanswered>,
 ) -> String {
     use crate::failover::admission::AdmissionError;
+    use crate::storage::{IdentityPart, SpdkAttachError};
     let line = format!("attach: {error}");
-    let crate::storage::SpdkAttachError::Authority(admission) = *error else {
-        return line;
+    let admission = match *error {
+        SpdkAttachError::Authority(admission) => admission,
+        SpdkAttachError::Identity(IdentityPart::Instance) => {
+            return format!("{line}\nkestrike-soak: attach: {OTHER_FUNCTION}");
+        }
+        _ => return line,
     };
     let cause = match (admission, failed) {
         (AdmissionError::Instance | AdmissionError::Az, Some(failed)) => match failed.status {
@@ -1296,11 +1496,13 @@ pub(super) type StorePrepared = (NvmeBinding, Reach, Prepared, Option<DeviceClai
 pub(super) fn claimed(
     host: &Host,
     nvme: &NvmeBinding,
+    mark: Option<InstanceMark>,
     claim: Option<DeviceClaim>,
 ) -> Result<DeviceClaim, String> {
     match claim {
         Some(claim) => Ok(claim),
-        None => DeviceClaim::acquire(host, nvme).map_err(|error| format!("attach: {error}")),
+        None => DeviceClaim::acquire_marked(host, nvme, mark)
+            .map_err(|error| attach_refusal(&error, None)),
     }
 }
 
@@ -1337,9 +1539,15 @@ pub(super) fn receipted_under<W>(
         instance,
         boot,
         nvme,
+        mark,
     } = current(host, lock.state_dir(), read?)?;
-    let prepared = held_store(host, lock, held, nvme)?;
-    Ok((receipt, RecordedHost { instance, boot }, prepared))
+    let prepared = held_store(host, lock, held, nvme, mark)?;
+    let host = RecordedHost {
+        instance,
+        boot,
+        mark,
+    };
+    Ok((receipt, host, prepared))
 }
 
 #[cfg(test)]
@@ -1349,7 +1557,7 @@ pub(super) fn store_prepared(
     nvme: NvmeBinding,
 ) -> Result<StorePrepared, String> {
     let held = Hold::take(lock);
-    held_store(host, lock, held, nvme)
+    held_store(host, lock, held, nvme, None)
 }
 
 fn held_store(
@@ -1357,13 +1565,14 @@ fn held_store(
     lock: &mut OwnerLock,
     held: Hold,
     nvme: NvmeBinding,
+    mark: Option<InstanceMark>,
 ) -> Result<StorePrepared, String> {
     let reach = super::store::reach(&nvme);
     super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
     let claim = (reach != Reach::Shared)
-        .then(|| DeviceClaim::acquire(host, &nvme))
+        .then(|| DeviceClaim::acquire_marked(host, &nvme, mark))
         .transpose()
-        .map_err(|error| format!("attach: {error}"))?;
+        .map_err(|error| attach_refusal(&error, None))?;
     let prepared = super::store::open_held(lock, held, &nvme)?;
     Ok((nvme, reach, prepared, claim))
 }
@@ -1500,6 +1709,7 @@ pub(super) struct Recorded {
     pub(super) instance: String,
     pub(super) boot: String,
     pub(super) nvme: NvmeBinding,
+    pub(super) mark: Option<InstanceMark>,
 }
 
 fn ruled(lock: &OwnerLock, trusted: Trusted) -> Result<Result<Mappings, MappingsError>, String> {
@@ -1531,12 +1741,7 @@ fn unread_record(lock: &OwnerLock, error: &MappingsError) -> String {
                 "{first}\nkestrike-soak: remedy: the record {formats}; this line clears \
                  no release and no bind: run no reset and take no other state directory to get past \
                  it; {CROSSING} states when a host crosses and when it is withheld, a host on which a hosted client ran on this boot and a host whose record \
-                 names a network interface among them; this build did not write the record, and that \
-                 step withholds a host whose installed build is not the writer: release nothing, \
-                 install nothing and escalate with this output and a listing of the state directory \
-                 to the owner of the host's bindings; within that step the release is the act of the \
-                 build that wrote the record, and the escalation rules whether that build is \
-                 installed again; the record is {state}/mappings, and a kestrike-bind that writes format \
+                 names a network interface among them; {NOT_THE_WRITER}; the record is {state}/mappings, and a kestrike-bind that writes format \
                  {record} and answers --version prints family=Mappings with writes={record}-{record}, \
                  and a build from before that answer refuses --version with a usage line and exit \
                  status 2"
@@ -1589,6 +1794,14 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
                      state directory on this host is added as --other-state-dir: {release}"
                 )
             }
+            MappingsError::Instance => {
+                let record = escaped_path(&mappings_path(state_dir)).to_string();
+                let give = "give KESTRIKE_MAPPINGS the mappings path of that one";
+                let (cause, remedy) = MappingsError::other_instance(&record, give);
+                format!(
+                    "mappings: Instance\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}"
+                )
+            }
             error => format!("mappings: {error:?}"),
         })?;
     let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
@@ -1596,7 +1809,29 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
         instance: recorded.instance,
         boot: recorded.boot,
         nvme,
+        mark: recorded.marks.nvme,
     })
+}
+
+/// The cause and the remedy of a start that the host's VFIO posture ends under `allow_no_iommu`, as the two lines
+/// the program prints behind the refusal's first line. The check of the posture, [`posture_admitted`], and the
+/// registration's mode step refuse by one rule ([`DmaMode::select`](crate::native::DmaMode::select)), so both take
+/// their words here.
+fn cause_and_remedy(allow_no_iommu: bool) -> String {
+    let posture = VfioPosture { allow_no_iommu };
+    let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
+    format!("\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}")
+}
+
+pub(super) fn registration_refusal(error: &RegistrationError, allow_no_iommu: bool) -> String {
+    if error.step != RegistrationStep::Mode {
+        return format!("registration: {}", error.refusal());
+    }
+    format!(
+        "registration: Mode{}; where none of those causes holds, DPDK chose an address mode that the \
+         host's posture does not take: {ESCALATE}",
+        cause_and_remedy(allow_no_iommu)
+    )
 }
 
 /// Cleans up a startup that failed with `error` after the storage
@@ -1680,12 +1915,15 @@ pub(super) const DRIVEN: &str = "{\"driven\": true}";
 /// Every failure after the controller attached, a refused sample of the controller and a
 /// mapping, verification or reservation-enable failure included, ends the run only after [`stop`] proved the
 /// controller disabled, because a read the volume issued and timed out may still write
-/// its buffer. The storage then drains to [`Finalization::Drained`], so an
-/// obligation the soak left behind fails the run. The run's outcome comes
-/// back inside `Ok` with the watchdog whenever the stop was proved, so the
-/// caller finishes the environment after a failed run too; `Err` is a stop,
-/// unregistration or detach that failed. The watchdog's deadline also covers
-/// the environment's finish.
+/// its buffer. The storage then drains to [`Finalization::Drained`](crate::storage::Finalization::Drained), so an
+/// obligation the soak left behind fails the run. The function returns the
+/// run's outcome inside `Ok`, with the watchdog, once the whole stop
+/// succeeded, its unregistration and its detach included, so the
+/// caller finishes the environment after a failed run too; `Err` is a
+/// device-stopped record or the teardown watchdog's start that failed, or
+/// an unregistration or detach refused inside that watchdog's deadline.
+/// The deadline also covers the environment's finish. An expiry parks the
+/// watchdog's worker, and the thread that drops the watchdog waits on it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
@@ -1731,12 +1969,14 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         }
         Err(error) => (Err(error), disk),
     };
-    parks_behind(&outcome);
+    let shared = disk.reservation_limits().is_some();
+    parks_behind(&outcome, shared, park_act(arena));
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
         }
         Err(earlier) => format!("{error}; ahead of this stop the run ended with: {earlier}"),
+        Ok(None) if shared => format!("{error}; ahead of this stop {REMOVED}"),
         Ok(None) => error,
     })?;
     let drained = drain(storage);
@@ -1910,41 +2150,71 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
-        parked(ended.failure, "the volume's stop stayed unproven")
+        parked(
+            ended.failure,
+            "the volume's stop stayed unproven",
+            park_act(arena),
+        )
     };
-    let disk = match volume.release_driver() {
-        Ok((_proof, disk)) => disk,
+    let (proof, disk) = match volume.release_driver() {
+        Ok(released) => released,
         Err(kept) => {
             let _kept = kept;
-            parked(ended.failure, "the quiesced volume kept its driver")
+            parked(
+                ended.failure,
+                "the quiesced volume kept its driver",
+                park_act(arena),
+            )
         }
     };
-    (Ok(ended.failure), disk)
+    let depth = shape.table_depth;
+    super::release::released(ended.failure, proof, disk, arena, depth, config.patience)
 }
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
 
+const REMOVED: &str = "a Report showed the run's registration removed";
+
 const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
-pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
+const HELD_ACT: &str = "this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
+
+pub(super) fn park_act<P: Platform>(arena: &BufferArena<P>) -> &'static str {
+    if arena.held() { HELD_ACT } else { PARK_ACT }
+}
+
+pub(super) fn step_parks_over<P: Platform>(arena: &BufferArena<P>) {
+    let act = arena
+        .held()
+        .then(|| format!("kestrike-soak: remedy: {HELD_ACT}"));
+    connect::ahead_of_a_park(act);
+}
+
+pub(super) fn park_lines(failure: Option<SoakFailure>, act: &str) -> String {
     match failure {
-        Some(failure) => failure_lines(&failure, PARK_ACT),
-        None => format!("{NO_FAILURE}\nkestrike-soak: remedy: {PARK_ACT}"),
+        Some(failure) => failure_lines(&failure, act),
+        None => format!("{NO_FAILURE}\nkestrike-soak: remedy: {act}"),
     }
 }
 
-pub(super) fn parks_behind(outcome: &Outcome) {
-    let lines = match outcome {
-        Ok(failure) => park_lines(*failure),
-        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {PARK_ACT}"),
+/// Leaves the lines that a later park prints ahead of its notice. `removed` says that an `outcome` with no failure
+/// stands behind a release whose last Report lacked the run's registration.
+pub(super) fn parks_behind(outcome: &Outcome, removed: bool, act: &str) {
+    let line = match outcome {
+        Ok(None) if removed => format!("{NO_FAILURE}, and {REMOVED}"),
+        Ok(failure) => {
+            connect::ahead_of_a_park(Some(park_lines(*failure, act)));
+            return;
+        }
+        Err(error) => format!("kestrike-soak: {error}"),
     };
-    connect::ahead_of_a_park(Some(lines));
+    connect::ahead_of_a_park(Some(format!("{line}\nkestrike-soak: remedy: {act}")));
 }
 
-fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+fn parked(failure: Option<SoakFailure>, why: &str, act: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
-    complain(park_lines(failure));
+    complain(park_lines(failure, act));
     hold(why)
 }
 
@@ -1981,29 +2251,7 @@ pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
 }
 
 pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String> {
-    storage.close();
-    let mut last = None;
-    for _ in 0..DRAIN_PASSES {
-        let report = storage
-            .close_service(&mut WorkBudget::new(1 << 20))
-            .map_err(|error| format!("close service: {error:?}"))?;
-        if report.complete && report.blockers == Default::default() {
-            last = None;
-            break;
-        }
-        last = Some(report.blockers);
-    }
-    if let Some(blockers) = last {
-        return Err(format!("close service: {blockers:?}"));
-    }
-    loop {
-        match storage.finalize(&mut WorkBudget::new(1 << 20)) {
-            Ok(Finalization::Drained) => return Ok(()),
-            Ok(Finalization::Closing(progress)) if progress.retained == 0 => {}
-            Ok(outcome) => return Err(format!("finalize: {outcome:?}")),
-            Err(error) => return Err(format!("finalize: {error:?}")),
-        }
-    }
+    storage.close_out().map_err(|refusal| refusal.to_string())
 }
 
 #[cfg(test)]
@@ -2265,10 +2513,17 @@ mod attach_refusal_tests {
                 _ => Ok("answered".to_owned()),
             }
         }
+
+        fn cover(&self, _: std::time::Instant) -> io::Result<()> {
+            Err(io::ErrorKind::InvalidInput.into())
+        }
     }
 
     #[test]
     fn the_attach_line_stands_and_a_cause_line_names_the_state_file_at_fault() {
+        use crate::failover::admission::{
+            IoCause, LocalEntry, LocalStep, MetadataFault, Unwritten,
+        };
         use crate::failover::record::RecordError;
         let answered = Service(|| Ok("i-0123456789abcdef0".to_owned()));
         let silent = Service(|| Err(io::ErrorKind::TimedOut.into()));
@@ -2326,8 +2581,28 @@ mod attach_refusal_tests {
                 "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority",
             ),
             (
-                AdmissionError::DurableWrite,
-                "authority could not be written and synced in the state directory",
+                AdmissionError::DurableWrite(Unwritten {
+                    entry: LocalEntry::Authority,
+                    step: LocalStep::Write,
+                    cause: IoCause::Os(28),
+                }),
+                "authority in the state directory: its write failed: No space left on device (os error 28)",
+            ),
+            (
+                AdmissionError::Metadata(MetadataFault::NoAnswer(IoCause::Kind(
+                    io::ErrorKind::TimedOut,
+                ))),
+                "the instance metadata service gave no answer for instance-id: timed out",
+            ),
+            (
+                AdmissionError::Metadata(MetadataFault::Status(503)),
+                "the instance metadata service answered the read of instance-id with status 503",
+            ),
+            (
+                AdmissionError::Metadata(MetadataFault::NotUnderstood(IoCause::Kind(
+                    io::ErrorKind::InvalidData,
+                ))),
+                "the instance metadata service's answer for instance-id does not parse: invalid data",
             ),
             (
                 AdmissionError::StateDirectory,
@@ -2462,6 +2737,12 @@ mod attach_refusal_tests {
                 Ok("answered".to_owned())
             ],
             "two reads fail, then one answers, each reply as the service gave it"
+        );
+        let covered = first.cover(std::time::Instant::now());
+        assert_eq!(
+            covered.map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput),
+            "the service's own answer on its session"
         );
         assert_eq!(
             attach_refusal(&az, first.failed()),

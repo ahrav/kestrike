@@ -5,6 +5,8 @@ use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate, row};
 use crate::failover::report::{Ended, HostState, Phase, Reader};
+use crate::failover::sim::on_threads;
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::host::HostGate;
 use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, Synced};
@@ -21,7 +23,7 @@ const PERIODS_US: [u64; 4] = [1_000_000, 3_250_000, 5_000_000, 10_000_000];
 struct Seat {
     agent: Agent,
     own: Host,
-    placement: [(Host, Partition); 4],
+    directory: Directory<HostProjection>,
     period_us: u64,
     sealed: Vec<(HostState, Vec<VolumeEntry>)>,
     newest: Option<Vec<VolumeEntry>>,
@@ -45,7 +47,7 @@ impl Seat {
         Self {
             agent,
             own,
-            placement: [1, 2, 3, 4].map(|number| (host(number), Partition(1))),
+            directory: directory(1, &[1, 2, 3, 4].map(|number| (host(number), Partition(1)))),
             period_us,
             sealed: Vec::new(),
             newest: None,
@@ -69,7 +71,7 @@ impl Seat {
             statuses,
             sync: Some(Synced {
                 records: &records,
-                directory: &directory(1, &self.placement),
+                directory: &self.directory,
             }),
             clock: clock(now),
             ..Turn::NONE
@@ -590,50 +592,63 @@ fn expected(history: &History) -> (Releases, bool, bool) {
 #[test]
 fn the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved_the_shard() {
     let ticket = row(&catalog(), "exit-restarting");
+    // The tenures that publish the entries run here, since their fixture stands on the case's own thread alone.
+    let histories: Vec<(History, Vec<VolumeEntry>)> = (histories().into_iter())
+        .map(|history| {
+            let entries = published(transfer_request, history.answer);
+            let entries = match history.twist {
+                Twist::Resumes => resumed(&entries),
+                _ => entries,
+            };
+            (history, entries)
+        })
+        .collect();
+    let runs = on_threads(histories.len(), |at| {
+        let (history, entries) = &histories[at];
+        swept_over(history, entries, &ticket)
+    });
+    assert_eq!(runs.into_iter().sum::<usize>(), 23 * 308);
+}
+
+/// Holds each run of `history` over the entries `published` to what [`expected`] reads for it, at every report period
+/// and seal phase, and returns the count of the runs.
+fn swept_over(history: &History, published: &[VolumeEntry], ticket: &serde_json::Value) -> usize {
     let mut runs = 0;
-    for history in histories() {
-        let entries = published(transfer_request, history.answer);
-        let entries = match history.twist {
-            Twist::Resumes => resumed(&entries),
-            _ => entries,
-        };
-        let name = history.name;
-        let (releases, halts, tickets) = expected(&history);
-        let mut released_in = [0; PERIODS_US.len()];
-        for (at_period, period_us) in PERIODS_US.into_iter().enumerate() {
-            let phases = period_us / TURN_US;
-            for (each, lost) in [(false, false), (true, false), (false, true), (true, true)] {
-                for phase in 0..phases {
-                    let at = (period_us, phase * TURN_US);
-                    let ran = swept(&history, &entries, at, (each, lost), &ticket);
-                    let tag =
-                        format!("{name} at {period_us} phase {phase} each {each} lost {lost}");
-                    let moved = history.moved == Moved::Transfer;
-                    let schema_10 = history.schema == 10;
-                    assert!(
-                        moved || !schema_10 || !ran.released,
-                        "STOP: a history verifies in schema 10 where the target's takeover moved the shard: {tag}: {ran:?}"
-                    );
-                    let released = match releases {
-                        Releases::Every => true,
-                        Releases::Never => false,
-                        Releases::Present(_) => ran.present,
-                    };
-                    assert_eq!(ran.released, released, "{tag}: {ran:?}");
-                    assert_eq!(ran.takeover, usize::from(halts), "{tag}: {ran:?}");
-                    assert_eq!(ran.halts, ran.takeover, "{tag}: {ran:?}");
-                    assert_eq!(ran.tickets, usize::from(tickets), "{tag}: {ran:?}");
-                    released_in[at_period] += usize::from(ran.released);
-                    runs += 1;
-                }
+    let name = history.name;
+    let (releases, halts, tickets) = expected(history);
+    let mut released_in = [0; PERIODS_US.len()];
+    for (at_period, period_us) in PERIODS_US.into_iter().enumerate() {
+        let phases = period_us / TURN_US;
+        for (each, lost) in [(false, false), (true, false), (false, true), (true, true)] {
+            for phase in 0..phases {
+                let at = (period_us, phase * TURN_US);
+                let ran = swept(history, published, at, (each, lost), ticket);
+                let tag = format!("{name} at {period_us} phase {phase} each {each} lost {lost}");
+                let moved = history.moved == Moved::Transfer;
+                let schema_10 = history.schema == 10;
+                assert!(
+                    moved || !schema_10 || !ran.released,
+                    "STOP: a history verifies in schema 10 where the target's takeover moved the shard: {tag}: {ran:?}"
+                );
+                let released = match releases {
+                    Releases::Every => true,
+                    Releases::Never => false,
+                    Releases::Present(_) => ran.present,
+                };
+                assert_eq!(ran.released, released, "{tag}: {ran:?}");
+                assert_eq!(ran.takeover, usize::from(halts), "{tag}: {ran:?}");
+                assert_eq!(ran.halts, ran.takeover, "{tag}: {ran:?}");
+                assert_eq!(ran.tickets, usize::from(tickets), "{tag}: {ran:?}");
+                released_in[at_period] += usize::from(ran.released);
+                runs += 1;
             }
         }
-        if let Releases::Present(counts) = releases {
-            assert_eq!(
-                released_in, counts,
-                "{name}: its releases of the 16, 52, 80 and 160 runs at each report period"
-            );
-        }
     }
-    assert_eq!(runs, 23 * 308);
+    if let Releases::Present(counts) = releases {
+        assert_eq!(
+            released_in, counts,
+            "{name}: its releases of the 16, 52, 80 and 160 runs at each report period"
+        );
+    }
+    runs
 }

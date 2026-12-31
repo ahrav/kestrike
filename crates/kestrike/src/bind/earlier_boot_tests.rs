@@ -13,7 +13,8 @@ use super::binder_tests::{
     untouched,
 };
 use super::fixture::{
-    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME,
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
+    record_at,
 };
 use super::identity::IdentityError;
 use super::kind::{DeviceKind, DeviceRequest};
@@ -385,8 +386,8 @@ fn a_bind_over_an_earlier_record_refuses_a_controller_that_another_owner_s_recor
     let binder = new_binder(&fixture);
     let stale = rebooted(&fixture, &binder, (true, false));
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
-    fs::write(mappings_path(&other), &stale).unwrap();
+    owner_dir(&other).unwrap();
+    record_at(mappings_path(&other), &stale).unwrap();
     let manifest = Fixture::manifest_of(&binder.host);
     let others = [other.clone()];
     let beside = BindRequest {
@@ -549,12 +550,7 @@ fn a_failed_step_of_the_publication_leaves_a_record_of_the_earlier_boot_and_the_
         let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
         let first = nth(step, 1, libc::ENOSPC);
         let (refused, _) = scripted_run(&first, |_| {}, || earlier(&binder, &request));
-        let Err(BindError::Step {
-            step: "mappings",
-            error: Some(error),
-            state,
-        }) = &refused
-        else {
+        let Err(BindError::EarlierKept { error, state }) = &refused else {
             panic!("{step:?}: {refused:?}");
         };
         assert_eq!(
@@ -662,9 +658,9 @@ fn a_publication_and_an_earlier_record_s_write_that_both_fail_ahead_of_their_ren
         (RecordStep::Create, Scripted::Errno(libc::ENOSPC)),
     ];
     let (refused, _) = scripted_run(&both, |_| {}, || earlier(&binder, &request));
-    let step = matches!(&refused, Err(BindError::Step { step: "mappings", error: Some(error), .. })
+    let kept = matches!(&refused, Err(BindError::EarlierKept { error, .. })
         if error.kind() == kind_of(libc::ENOSPC));
-    assert!(step, "{refused:?}");
+    assert!(kept, "{refused:?}");
     assert_eq!(
         (recorded(&binder), drivers(&fixture)),
         (standing(BOOT, BDF), kernel_drivers())
@@ -756,17 +752,19 @@ fn the_earlier_record_s_write_runs_under_the_lock_of_the_device_it_names() {
         });
         let (refused, _) = scripted_run(&publication, |_| {}, || earlier(&binder, &request));
         drop(ahead);
-        assert!(
-            matches!(&refused, Err(BindError::Step { step: at, .. }) if *at == step),
-            "{step}: {refused:?}"
-        );
+        let ended = match &refused {
+            Err(BindError::Step { step, .. }) => *step,
+            Err(BindError::EarlierKept { .. }) => "mappings",
+            _ => "another end",
+        };
+        assert_eq!(ended, step, "{refused:?}");
         assert_eq!(
             *probe.borrow(),
             Some(false),
             "{step}: the device's lock is held at the write"
         );
         assert!(
-            DeviceLock::acquire(&fixture.device_locks(), BDF).is_ok(),
+            super::fixture::device_acquired_once_free(&fixture.device_locks(), BDF).is_ok(),
             "{step}, premise: the lock is free behind the call"
         );
     }

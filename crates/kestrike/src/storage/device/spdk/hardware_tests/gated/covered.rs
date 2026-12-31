@@ -22,7 +22,7 @@ use super::commands::usage;
 
 pub(crate) const COVERED: &str = "check:covered-fill";
 
-pub(crate) const CONTENDED: &str = "Contended";
+pub(crate) const REFUSED_AS: &str = "Covered";
 
 type Ended = (i32, String);
 
@@ -71,11 +71,11 @@ pub(crate) fn admitted(
             }
         };
         match asked(Op::Fill, version)? {
-            (Replied::Refused, Some(stated)) if stated == CONTENDED => {}
+            (Replied::Refused, Some(stated)) if stated == REFUSED_AS => {}
             (Replied::Refused, stated) => {
                 return Err(format!(
                     "the owner refused the covered fill of key {key} as {stated:?}; the check passes a fill \
-                     that the owner refuses as {CONTENDED} alone"
+                     that the owner refuses as {REFUSED_AS} at its BEGIN alone"
                 ));
             }
             (Replied::Acked, _) => {

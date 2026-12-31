@@ -5,19 +5,49 @@ use std::cell::Cell;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::super::command::{Asked, Call};
-use super::super::unit::{Refusal, host, in_host_time, read as units};
-use super::{COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, idle, ranked};
+use super::super::unit::{Host, Refusal, host, in_host_time, read as units};
+use super::{
+    Burst, COUNT_MAX, Figures, Latency, P50, P99, QUANTILES, Requests, Shared, as_the_cell_ends,
+    idle, ranked,
+};
+use crate::measure::samples::{PhaseName, Row, Samples};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
+use crate::tools::measure_composed::member::split;
 
 type Between = Option<Box<dyn FnOnce()>>;
 
 thread_local! {
     pub(super) static BETWEEN: Cell<Between> = const { Cell::new(None) };
+}
+
+#[test]
+fn a_samples_file_that_the_cell_wrote_closes_as_the_judge_asks() {
+    let written = include_str!(
+        "../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/samples.jsonl"
+    );
+    let workload = include_bytes!(
+        "../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/workload.json"
+    );
+    let plain = split(workload).expect("a composed workload").plain;
+    let workload = Workload::read(plain.as_bytes()).expect("the workload");
+    let read = |text: &str| Samples::read(text.as_bytes()).expect("a samples file");
+    let samples = read(written);
+    assert_eq!(samples.phases().len(), 5);
+    let mut own = written.to_owned();
+    for name in [PhaseName::Steady, PhaseName::Restart] {
+        let phase = samples.phase(name).expect("a phase of the run");
+        let last = phase.rows().iter().map(Row::end_us).max();
+        let end = |at: u64| format!("{{\"phase\":\"{}\",\"end_us\":{at}}}", name.word());
+        let last = end(last.expect("a row"));
+        assert!(own.contains(&end(phase.end_us())), "{last}");
+        own = own.replace(&end(phase.end_us()), &last);
+    }
+    assert_eq!(as_the_cell_ends(&read(&own), &workload), Ok(()));
 }
 
 #[test]
@@ -38,6 +68,60 @@ fn an_owner_is_idle_under_one_tenth_of_an_even_share_also_where_most_owners_are(
     assert_eq!(idle(&[800, 1, 1, 1]), Some(1));
     assert_eq!(idle(&[10, 10, 0]), Some(2));
     assert_eq!(idle(&[0, 0]), Some(0));
+}
+
+fn read(burst: Burst, end_us: u64) -> Option<(u64, u64, Vec<u128>)> {
+    let mut shared = Shared {
+        name: PhaseName::Load,
+        spans: vec![(1_000_000, end_us), (400_000, 40_000_000)],
+        offered_us: u64::MAX,
+        bytes: Vec::new(),
+        requests: Requests::default(),
+        burst,
+        settled_bytes: vec![0; 2],
+        ended: Vec::new(),
+    };
+    for (owner, row) in [
+        (0, (21_000_000, 40)),
+        (1, (1_500_000, 700)),
+        (1, (26_000_000, 60)),
+        (0, (20_999_999, 200)),
+    ] {
+        shared.count(owner, 1_000_000, row);
+    }
+    shared.ordered();
+    let settled = shared.settled();
+    settled.map(|settled| (settled.begin_us, settled.us, settled.bytes))
+}
+
+#[test]
+fn a_settled_rate_leaves_out_the_burst_s_seconds_and_asks_five_behind_them() {
+    let burst = Burst::Seconds(20);
+    assert_eq!(
+        read(burst, 26_000_000),
+        Some((21_000_000, 5_000_000, vec![40, 60]))
+    );
+    assert_eq!(read(burst, 25_999_999), None);
+    assert_eq!(read(burst, 2_000_000), None);
+}
+
+#[test]
+fn a_settled_rate_leaves_out_each_owner_s_own_part_of_the_burst_s_bytes() {
+    let lagging = (20_999_999, 9_000_001, vec![40, 60]);
+    let later = (21_000_000, 9_000_000, vec![0, 60]);
+    for (burst, settled, sum) in [
+        (
+            400,
+            Some(lagging),
+            "200 each: 700 at 1.5 s, 200 at 20.999999 s",
+        ),
+        (401, Some(later.clone()), "201 each: 200 + 40 at 21 s"),
+        (480, Some(later), "240 each: 200 + 40 at 21 s"),
+        (481, None, "241 each: owner 0 ends 240"),
+    ] {
+        assert_eq!(read(Burst::Bytes(burst), 30_000_000), settled, "{sum}");
+    }
+    assert_eq!(read(Burst::Bytes(1_001), 40_000_000), None);
 }
 
 #[test]
@@ -64,6 +148,42 @@ fn a_process_reads_the_host_s_clocks_in_the_first_time_namespace_or_on_a_kernel_
     fs::remove_file(&time).expect("the entry goes");
     symlink(scratch.0.join("absent"), &time).expect("the link is made");
     assert_eq!(kind(), Err(ErrorKind::NotFound));
+}
+
+#[test]
+fn completions_of_one_instant_are_cut_alike_in_either_order_of_the_owners() {
+    let read = |instant: &[(usize, u64)], swapped: usize| {
+        let mut shared = Shared {
+            name: PhaseName::Load,
+            spans: vec![(0, 9_000_000); 2],
+            offered_us: u64::MAX,
+            bytes: Vec::new(),
+            requests: Requests::default(),
+            burst: Burst::Bytes(100),
+            settled_bytes: vec![0; 2],
+            ended: Vec::new(),
+        };
+        let instant = instant.iter();
+        let instant = instant.map(|(owner, bytes)| (*owner, (2_000_000, *bytes)));
+        for (owner, row) in instant.chain([(1, (3_000_000, 7))]) {
+            shared.count(owner ^ swapped, 0, row);
+        }
+        shared.ordered();
+        let settled = shared.settled().expect("a settled part");
+        let mut bytes = settled.bytes;
+        bytes.rotate_left(swapped);
+        (settled.begin_us, settled.us, bytes)
+    };
+    for instant in [
+        &[(0, 300), (1, 120)][..],
+        &[(0, 120), (1, 120)],
+        &[(0, 50), (1, 60), (0, 70)],
+    ] {
+        for swapped in [0, 1] {
+            let settled = read(instant, swapped);
+            assert_eq!(settled, (2_000_000, 7_000_000, vec![0, 7]), "{instant:?}");
+        }
+    }
 }
 
 const WORKLOAD: &str = include_str!("../../../tests/measure/workload.json");
@@ -129,9 +249,16 @@ fn made(scratch: &Scratch) -> (Call, PathBuf) {
         executable: other,
         record: PathBuf::new(),
         bound_ppm: 250_000,
+        burst_s: 20,
+        burst_bytes: None,
     };
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload");
-    let host = host(Path::new("/proc/self/ns")).expect("the host's facts");
+    let host = Host {
+        product: None,
+        boot_id: "made".to_owned(),
+        booted_s: 0,
+        now_us: LAST_US,
+    };
     ((asked, workload, host), dir)
 }
 
@@ -168,7 +295,6 @@ fn a_samples_file_that_changes_between_its_two_reads_gives_no_figure() {
 fn a_last_stamp_at_the_clock_s_reading_passes_and_one_microsecond_above_it_is_stale() {
     let scratch = Scratch::new("measure-host-clock");
     let (mut call, _) = made(&scratch);
-    call.2.now_us = LAST_US;
     assert_eq!(figured(&call).map_err(|refusal| refusal.why), Ok(5 << 20));
     call.2.now_us = LAST_US - 1;
     let refusal = figured(&call).expect_err("the clock stands behind the last stamp");

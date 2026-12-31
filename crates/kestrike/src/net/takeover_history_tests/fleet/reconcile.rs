@@ -570,6 +570,10 @@ impl<S: Store> Store for Counted<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl<S: Armed> Armed for Counted<S> {
@@ -953,6 +957,10 @@ impl Store for Crashing {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 impl Armed for Crashing {
@@ -1246,6 +1254,10 @@ impl<S: Store + Armed> Store for Parking<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// The flip the operator made across loop 0's `RecordAttach` step in [`Scenario::StandbyAcrossFlip`]: the shard, the
@@ -1289,16 +1301,16 @@ impl Elapsed for Stopped {
 /// `failover::zone_loop::config::DETACH_SETTLE_FLOOR_US`: as that floor equals the longest listing hold of an owner's
 /// poll (`failover::reconcile::LISTING_HOLD_US`), this one exceeds the longest listing hold of the fleet's duties
 /// ([`super::duty_listing_hold_us`]), so a settle time above it covers every listing a poll judges (RELEASE-SETTLED)
-/// on a tenure that steps every round. The hold is measured on the tenure's clock, which stands still while its host
-/// is paused, so the bound does not reach across a pause.
+/// on a tenure that steps every round.
 pub(crate) const SETTLE_FLOOR_US: u64 = 20 * ROUND_US;
 
 pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     let held = bounds();
+    let window = held.report_period().max(held.report_deadline()) + held.report_deadline() + 1;
     let owner = OwnerBounds {
         registrant_max: held.registrant_max(),
         retry_max: held.retry_max(),
-        window: held.window(),
+        window,
         report_deadline: held.report_deadline(),
         report_period: held.report_period(),
         clock_error: 0,

@@ -7,7 +7,8 @@
 //! the stop path of the lock cases passes its `wait` what remains of [`LIMIT`] from a reading
 //! taken before the lane's start.
 //!
-//! The lane's environment is the test process's own, with `PATH` led by `bin/`, the twelve pins,
+//! The lane's environment is the test process's own, with `PATH` as `bin/` and then `shell/`, which
+//! holds a link to each program of [`SHELL`], the twelve pins,
 //! a `RUNNER_TRACKING_ID` drawn for each [`Lane`] and `PYTHONDONTWRITEBYTECODE` set to `1`.
 //! `EVIDENCE`, `GITHUB_STEP_SUMMARY` and `STUB_PIDS` name the evidence directory, the summary file
 //! and the pids file inside the scratch directory and `TMPDIR` its directory `tmp`, so a lane's
@@ -46,13 +47,15 @@ mod verus;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use kestrike_tools::genmc::configuration::shapes_as_variable;
+
 use crate::fis_support::process::{Running, spawn};
-use crate::pre_push_checks::push::{Run, signal, top};
+use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, bounded_by_work, executable};
 use crate::rust_lane_workflows::workflow::checkout_lane_commands;
@@ -71,12 +74,73 @@ const ENDED: Duration = Duration::from_secs(60);
 
 const PASS: Duration = Duration::from_millis(10);
 
+/// What a check of the mount list meets in a user and mount namespace of its own: the row's name, the
+/// Bash lines that stand ahead of the check, what those lines print, and whether the check reads the
+/// list. A failed mount ends the lines with 77.
+///
+/// The first two rows mount a tmpfs at `$HELD`, which stands throughout. In the second it is the
+/// list's last mount, behind those of `$OLDER`, and a function takes the place of `read`. Behind the
+/// read that takes the line two ahead of `$HELD`, by itself or with the rest of the list, the function
+/// unmounts that line's mount. A loop that takes one line a `read` then gets the line between the two
+/// right, and its seek to that line's end passes the shorter list's last line. The other rows cover
+/// `/proc`, so the list is absent, is empty, or opens and fails its read.
+pub(crate) const MOUNT_LISTS: [(&str, &str, &str, bool); 5] = [
+    (
+        "held",
+        "mount -t tmpfs held \"$HELD\" || exit 77\n",
+        "",
+        true,
+    ),
+    (
+        "an older mount goes",
+        r#"older=("$OLDER"/*)
+for at in "${older[@]}"; do mount -t tmpfs older "$at" || exit 77; done
+mount -t tmpfs held "$HELD" || exit 77
+taken=0 going=$(($(wc -l < /proc/self/mountinfo) - 2))
+read() {
+  local code=0
+  builtin read "$@" || code=$?
+  taken=$((taken + 1))
+  if [ "$taken" -eq "$going" ] || { [ "$code" -ne 0 ] && [ "$taken" -lt "$going" ]; }; then
+    umount "${older[-2]}"
+    echo gone
+  fi
+  return "$code"
+}
+"#,
+        "gone\n",
+        true,
+    ),
+    (
+        "absent",
+        "mount -t tmpfs none /proc || exit 77\n",
+        "",
+        false,
+    ),
+    (
+        "empty",
+        "mount -t tmpfs none /proc || exit 77\nmkdir /proc/self\n: > /proc/self/mountinfo\n",
+        "",
+        false,
+    ),
+    (
+        "a failed read",
+        "mount -t tmpfs none /proc || exit 77\nmkdir -p /proc/self/mountinfo\n",
+        "",
+        false,
+    ),
+];
+
 /// The `bin/cargo` stand-in. With `STUB_RUN`, a call that reaches the last arm prints that file and
 /// then sends SIGKILL to itself for `STUB_RUN_KILL=self`, or to its parent for
 /// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
 /// A doctest run (`--doc`) exits 0, so the first long command of a fuzz lane is its frame run.
+/// With `STUB_CONTROL_DIR`, a command that names a `negative_control_` case is one control's run: it
+/// has 11 words and prints that control's file, and any other form exits 97. With `STUB_RUN` as well, a
+/// command of more than 11 words is the run of the inventory's whole list, which can hold cases of that
+/// name too, and it reaches the last arm.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 if [ -n "${STUB_WATCH:-}" ]; then
@@ -113,7 +177,7 @@ case " $* " in
     } ;;&
   *" tree "*) echo "loom v$LOOM"; exit 0 ;;
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
-  *" --doc "*) exit 0 ;;
+  *" --doc "* | *" fetch "*) exit 0 ;;
   *" miri setup "*) exit 0 ;;
   *" miri --version "*) echo "miri 0.1.0 (stub)"; exit 0 ;;
   *" --no-run --message-format=json-render-diagnostics "*) [ -z "${STUB_BUILD:-}" ] || { cat "$STUB_BUILD"; exit 0; } ;;
@@ -121,7 +185,7 @@ case " $* " in
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
   *"::negative_control_"*)
-    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
+    if [ -n "${STUB_CONTROL_DIR:-}" ] && { [ "$#" -le 11 ] || [ -z "${STUB_RUN:-}" ]; }; then
         [ "$#" -eq 11 ] || exit 97
         case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
         [ "$*" = "+$NIGHTLY miri test --locked -p kestrike --lib -- --exact ${10} --test-threads=1" ] || exit 97
@@ -186,6 +250,12 @@ fn ran(output: Output) -> Run {
     }
 }
 
+const SHELL: &str = "ar as awk basename bash cat cc chmod cmp comm cp cut date diff dirname echo env expr \
+    false find flock git grep head id install kill ld ln ls mkdir mkfifo mktemp mount \
+    mountpoint mv nice nm nproc objdump od paste printf ps pwd readelf readlink realpath \
+    rm rmdir rustup sed seq setsid sh sha256sum sleep sort stat tail tar tee timeout \
+    touch tr true umount uname unshare wc xargs yes";
+
 impl Lane {
     /// `new` makes the scratch directory with `bin/cargo` and `bin/rustc` in it and builds the
     /// lane's environment.
@@ -233,7 +303,12 @@ impl Lane {
         lane.tree.create(Path::new("git-config"), b"")?;
         executable(&bin.join("cargo"), STUB_CARGO);
         executable(&bin.join("rustc"), STUB_RUSTC);
-        let mut env = vec![(OsString::from("PATH"), led_by(&bin))];
+        let shell = dir.join("shell");
+        made(&shell);
+        for name in SHELL.split(' ') {
+            symlink(which(name), shell.join(name))?;
+        }
+        let mut env = vec![(OsString::from("PATH"), lane.led_by(&bin))];
         env.extend(PINS.map(|(name, value)| (name.into(), value.into())));
         let inside = [
             ("SPDK_PKG_CONFIG_PATH", "pkgconfig"),
@@ -259,6 +334,10 @@ impl Lane {
 
     pub(crate) fn bin(&self) -> PathBuf {
         self.dir.join("bin")
+    }
+
+    pub(crate) fn led_by(&self, directory: &Path) -> OsString {
+        led_over(directory, self.path("shell").into())
     }
 
     pub(crate) fn path(&self, relative: &str) -> PathBuf {
@@ -363,6 +442,76 @@ impl Lane {
         let mut command = self.command("bash");
         command.arg(script).args(words).current_dir(cwd);
         command
+    }
+
+    pub(crate) fn over_mount(&self, command: &Command, held: &str) -> Command {
+        for directory in ["outside", held] {
+            fs::create_dir_all(self.path(directory))
+                .unwrap_or_else(|error| panic!("{directory}: {error}"));
+        }
+        fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
+        let mut mounted = self.command("unshare");
+        mounted
+            .args(["--user", "--map-root-user", "--mount"])
+            .args(["--propagation", "unchanged", "bash", "-c"])
+            .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
+            .arg("bash")
+            .arg(command.get_program())
+            .args(command.get_args())
+            .current_dir(command.get_current_dir().expect("a lane has a directory"));
+        for (name, value) in command.get_envs() {
+            match value {
+                Some(value) => mounted.env(name, value),
+                None => mounted.env_remove(name),
+            };
+        }
+        mounted
+            .env("OUTSIDE", self.path("outside"))
+            .env("HELD", self.path(held));
+        mounted
+    }
+
+    /// `under_mounts` returns `bash` with `words` in a user and mount namespace of its own, with `HELD`
+    /// as `held` and `OLDER` as a directory of mount points for [`MOUNT_LISTS`]. Their names take the
+    /// line of the mount at `HELD` past the first 4,096 bytes of the list, which Bash reads at once.
+    pub(crate) fn under_mounts(&self, held: &Path, words: &[&OsStr]) -> Command {
+        let older = self.path("older");
+        for at in 10..30 {
+            fs::create_dir_all(older.join(format!("{at}-{}", "older".repeat(40))))
+                .expect("an older mount point");
+        }
+        fs::create_dir_all(held).expect("the held mount point");
+        let mut command = self.command("unshare");
+        command
+            .args(["--user", "--map-root-user", "--mount", "bash"])
+            .args(words)
+            .env("HELD", held)
+            .env("OLDER", older);
+        command
+    }
+
+    pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
+        if step.code == Some(77) {
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {step:?}"
+            );
+            eprintln!("not run: no mount in a user namespace here: {step:?}");
+            return false;
+        }
+        assert_eq!(step.code, Some(1), "{held}: {step:?}");
+        let root = fs::canonicalize(&self.dir).expect("the scratch directory resolves");
+        assert_eq!(
+            self.read(&format!("{evidence}/failure.txt")),
+            format!(
+                "{} is a mount point, and the lane removes {}\n",
+                root.join(held).display(),
+                tree.display()
+            ),
+            "{step:?}"
+        );
+        assert_eq!(self.read("outside/kept"), "kept\n", "{held}: {step:?}");
+        true
     }
 
     pub(crate) fn run(&self, command: Command) -> Run {
@@ -751,6 +900,10 @@ fn made(path: &Path) {
 /// `led_by` puts `directory` ahead of the test process's `PATH`. It panics where `directory`
 /// holds a `:`, which would split it into two entries of `PATH`.
 pub(crate) fn led_by(directory: &Path) -> OsString {
+    led_over(directory, own_path())
+}
+
+fn led_over(directory: &Path, rest: OsString) -> OsString {
     assert!(
         !directory.as_os_str().as_encoded_bytes().contains(&b':'),
         "{} holds a colon",
@@ -758,7 +911,7 @@ pub(crate) fn led_by(directory: &Path) -> OsString {
     );
     let mut path = OsString::from(directory);
     path.push(":");
-    path.push(own_path());
+    path.push(rest);
     path
 }
 
@@ -767,15 +920,28 @@ pub(crate) fn own_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
-/// `removed` returns true for a name of the form `CARGO_TARGET_<TRIPLE>_RUNNER` with a triple of at
-/// least one byte, and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
+/// A line of a stand-in `pkg-config`, behind its `#!` line: the stand-in goes on where
+/// `PKG_CONFIG_LIBDIR` names the metadata directory that [`asked_over`] wrote beside it, and
+/// exits 1 elsewhere. The reader of `pkg-config`'s answers starts the program without its
+/// caller's variables, so a case names the directory its script is to ask over in that file.
+pub(crate) const ASKED_OVER: &str =
+    "[ \"$PKG_CONFIG_LIBDIR\" = \"$(cat \"${0%/*}/pkg-config.asked\")\" ] || exit 1\n";
+
+/// `asked_over` names `metadata` as the directory over which a stand-in `pkg-config` of
+/// `lane`'s `bin/` that holds [`ASKED_OVER`] answers.
+pub(crate) fn asked_over(lane: &Lane, metadata: &Path) {
+    let file = lane.bin().join("pkg-config.asked");
+    fs::write(&file, metadata.as_os_str().as_encoded_bytes())
+        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+}
+
+/// `removed` returns true for a name that [`shapes_as_variable`] matches, except `CARGO_TARGET_DIR`,
+/// and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
 fn removed(name: &OsStr) -> bool {
+    let shapes =
+        (name.to_str()).is_some_and(|name| name != "CARGO_TARGET_DIR" && shapes_as_variable(name));
     let name = name.as_encoded_bytes();
-    let runner = name
-        .strip_prefix(b"CARGO_TARGET_")
-        .and_then(|rest| rest.strip_suffix(b"_RUNNER"))
-        .is_some_and(|triple| !triple.is_empty());
-    runner
+    shapes
         || name.starts_with(b"STUB_")
         || name.starts_with(b"BASH_FUNC_")
         || name.starts_with(b"GIT_")

@@ -967,7 +967,8 @@ fn second_open(bdf: &str, planted: bool) {
     assert_eq!(calls(), before, "neither second open reaches a native call");
     finish(disk, registration);
     let locks = owner.host().under_root(std::path::Path::new(DEVICE_LOCKS));
-    DeviceLock::acquire(&locks, bdf).expect("the detach released the device lock");
+    crate::bind::fixture::device_acquired_once_free(&locks, bdf)
+        .expect("the detach released the device lock");
 }
 
 #[test]
@@ -1032,7 +1033,7 @@ fn restart_over_native<'l>(
         .map_err(|refused| refused.check);
     let disk = match fencer.release() {
         Release::Driver(disk) => Some(disk),
-        Release::Unconnected => None,
+        Release::Unconnected | Release::Refused => None,
         Release::Outstanding(_) => panic!("the single-reach fencer submits no command"),
     };
     (run, disk)
@@ -1198,6 +1199,16 @@ pub(super) fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKin
     lock_try(&locks, bdf)
 }
 
+/// [`relocked`] for a take that stands right behind a release of the lock: the kernel ends a lock with the last
+/// reference to its open file, which a listing of this process's descriptors can hold past the release, so the
+/// take goes through the bind fixture's helper, which asks again while the lock reads held.
+pub(super) fn released(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    crate::bind::fixture::device_acquired_once_free(&locks, bdf)
+        .map(drop)
+        .map_err(|error| error.kind())
+}
+
 type Seen<T> = std::rc::Rc<std::cell::Cell<Option<T>>>;
 
 type Probe = Seen<Result<(), std::io::ErrorKind>>;
@@ -1269,7 +1280,7 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
         "the lock is held while the native detach runs"
     );
     assert_eq!(
-        relocked(&setup, bdf),
+        released(&setup, bdf),
         Ok(()),
         "the detach released the lock"
     );
@@ -1579,7 +1590,7 @@ fn relock(bdf: &str, step_b: StepB) {
         "step d: the detach dropped the driver, which freed its staging, and removed its address"
     );
     assert_eq!(
-        relocked(&setup, bdf),
+        released(&setup, bdf),
         Ok(()),
         "step d: the detach released the device lock"
     );
@@ -1787,7 +1798,7 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     );
     assert!(!attached().contains(bdf));
     assert_eq!(
-        relocked(&setup, bdf),
+        released(&setup, bdf),
         Ok(()),
         "a rollback that detaches releases the device lock"
     );
@@ -1931,7 +1942,7 @@ fn remapped_restart(
     );
     drop(held_lock);
     let relock = if single {
-        relocked(&setup, bdf)
+        released(&setup, bdf)
     } else {
         Ok(())
     };
@@ -2345,9 +2356,13 @@ fn fresh_over_native(
         .map(drop)
         .err()
         .map(|refused| refused.check);
+    let released = fencer.release();
     assert!(
-        matches!(fencer.release(), Release::Unconnected),
-        "{rewrite:?}: no driver attached"
+        match connected.get() {
+            true => matches!(released, Release::Refused),
+            false => matches!(released, Release::Unconnected),
+        },
+        "{rewrite:?}: no driver attached, and the release says whether the connect ran"
     );
     drop(held);
     FreshRun {
@@ -2356,7 +2371,8 @@ fn fresh_over_native(
         commits: committed(&store) - before,
         native: calls()[native..].to_vec(),
         connected: connected.get(),
-        relock: relocked(&setup, bdfs[0]).and(relocked(&setup, bdfs[1])),
+        // This function binds a local `released`, so the module's helper is named by its path.
+        relock: self::released(&setup, bdfs[0]).and(self::released(&setup, bdfs[1])),
     }
 }
 
@@ -2466,7 +2482,7 @@ fn each_single_reach_entry_point_refuses_a_record_of_shared_reach_before_the_dev
         "no native call"
     );
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 
     let bdf = "0000:5e:11.3";
     SCRIPT.take();
@@ -2504,7 +2520,7 @@ fn each_single_reach_entry_point_refuses_a_record_of_shared_reach_before_the_dev
         "no native call"
     );
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 #[test]
@@ -2551,7 +2567,7 @@ fn a_restart_over_a_mapping_rewritten_to_a_kind_the_build_does_not_attach_refuse
         "no native call"
     );
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
     let gate = crate::host::HostGate::qualified();
     let connect = crate::host::fencer::Admitted(
         |_| -> crate::storage::device::connect::SingleConnected<SpdkDisk<'_, Scripted>> {
@@ -2626,7 +2642,7 @@ fn a_single_reach_restart_refuses_the_accepted_nvme_mapping_outside_its_selectio
     );
     drop(selected);
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 #[test]
@@ -2709,7 +2725,7 @@ fn the_single_reach_fresh_admission_and_attach_refuse_the_accepted_nvme_mapping_
     );
     drop(selected);
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 #[test]
@@ -2779,7 +2795,7 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
         );
     }
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 fn fresh_crosses(
@@ -2872,7 +2888,7 @@ fn fresh_crosses(
         "the fresh attach under {other:?} over the admitted entry of {own:?} reach"
     );
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 #[test]
@@ -2958,7 +2974,7 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         );
     }
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
     fresh_crosses(
         DeviceKind::Nvme,
         (0x1d0f, 0xcd01),
@@ -3038,7 +3054,7 @@ fn entry_points_refuse_namespace(nsid: u32, supplied: bool, [restart_bdf, fresh_
         "no native call"
     );
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 
     let bdf = fresh_bdf;
     SCRIPT.take();
@@ -3084,7 +3100,7 @@ fn entry_points_refuse_namespace(nsid: u32, supplied: bool, [restart_bdf, fresh_
         "no native call"
     );
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 #[test]
@@ -3305,7 +3321,7 @@ fn restart_crosses(
         "a shared reach under an invalid configuration, over an entry of {own:?} reach"
     );
     drop(held);
-    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    assert_eq!(released(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 #[test]
@@ -3490,6 +3506,10 @@ unsafe impl Disk for Recording<'_> {
 
     fn attach_facts(&self) -> Option<&crate::storage::AttachFacts> {
         self.0.attach_facts()
+    }
+
+    fn ring(&mut self) -> u32 {
+        self.0.ring()
     }
 }
 
@@ -4236,7 +4256,7 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, qpair: Qpair) {
             (0, true),
             "{entries} entries: the warm attempt writes nothing to the medium, so the checkpoint and its roots stand as the tenure left them"
         );
-        let live = match volume.begin_replay(storage.feed_contract(), 0) {
+        let live = match crate::storage::store_tests::replay_fixture(volume) {
             Ok(Readiness::Replaying) => volume.complete_replay(),
             began => began,
         };

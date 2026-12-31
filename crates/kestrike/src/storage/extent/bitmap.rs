@@ -877,21 +877,44 @@ impl ExtentAllocator<'_> {
     #[inline(always)]
     pub(super) fn longest_run(&mut self) -> u64 {
         self.work += 1;
-        self.longest_free_run()
+        self.decode(self.levels() - 1, 0).max
     }
 
-    /// `longest_free_run` returns the volume's longest free run in units in constant time and preserves the visit count.
+    /// `longest_free_run` returns the longest free run of the bitmap in units in constant time and preserves the visit count. A run of a part is at most this long, so a length above it fits no free run.
     #[inline(always)]
     pub(crate) fn longest_free_run(&self) -> u64 {
         self.decode(self.levels() - 1, 0).max
     }
 
-    /// The start and length of the lowest longest free run, or `None` when no unit is free.
+    /// `run_bound` preserves the visit count and returns a length that no free run a reservation can take exceeds, so a request above it fits no run. For one part, it is the longest free run. For several parts, it is the longest indexed run while the index has dropped none: the longest run of a part, up to the `2^24 - 1` units of a key, which no admitted extent exceeds. Behind a drop it is the bitmap's longest run, which a stretch across an edge can put above every run of a part.
+    #[inline(always)]
+    pub(crate) fn run_bound(&self) -> u64 {
+        if self.root.parts > 1 && self.root.drops == 0 {
+            return self.index_longest().map_or(0, |run| run.1);
+        }
+        self.longest_free_run()
+    }
+
+    /// `longest_part_run` preserves the visit count and returns the length in units of a free run that a placement can take: the length of [`longest_run_at`](Self::longest_run_at), or zero when no unit is free. For one part, it is the root summary's maximum.
+    #[inline(always)]
+    pub(crate) fn longest_part_run(&self) -> u64 {
+        if self.root.parts > 1 {
+            return self.longest_run_at().map_or(0, |run| run.1);
+        }
+        self.longest_free_run()
+    }
+
+    /// `longest_run_at` returns the start and length of a free run inside one part, or `None` when no unit is free. For one part, it is the lowest longest free run. For several parts, it is the longest indexed run, whose length the key holds up to `2^24 - 1` units; with an empty index it is the units that the lowest longest free run of the bitmap holds in the part of its first unit.
     pub(crate) fn longest_run_at(&self) -> Option<(u64, u64)> {
+        if self.root.parts > 1
+            && let Some(run) = self.index_longest()
+        {
+            return Some(run);
+        }
         let len = self.longest_free_run();
         let mut visits = 0;
         let start = (len > 0).then(|| self.fit_search(len, &mut visits))??;
-        Some((start, len))
+        Some((start, len.min(self.part_of(start).1 - start)))
     }
 
     /// For `i < len`, bit `i` is 1 exactly when unit `start + i` lies within the volume and is free.

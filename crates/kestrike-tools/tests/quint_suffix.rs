@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::host_stop::{read_bytes, read_json};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::quint_check::forms::opening_end;
 use kestrike_tools::quint_check::{DISPATCH, RUN_TABLE};
 use kestrike_tools::red_green::tree::blob_id;
 use regex::Regex;
@@ -46,10 +47,16 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"54790127e25dac81b54c3fdfbb7812527b3c68bd"
+        "quint/suffix.qnt":"394aa3d20e845ff853cd3b21c906b0401234d4ea"
+    },
+    "again":{
+        "commit":"2e081de1c0667645c05cd018d04f08c6836272ab",
+        "paths":["quint/suffix.qnt"],
+        "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the bound, the depth or the trace length and the digests of case.qnt and of quint.log of suffix-run-damagedTombReused, suffix-run-removedAgain, the reach twin of each and suffix-mutant-forgets-damaged-tombstone and of suffix-mutant-frontier-before-hole; the digest of case.qnt of suffix-run-frontierBehindHole and of its reach twin; the bound of suffix-safety, and the digest of its case.qnt in each row that starts it; the same parts and the property of suffix-mutant-transfer-before-publish, the absence of suffix-mutant-transfer-on-earlier-publish and the count of outcomes",
+        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the suffix model holds the closed end, the three roads of a planned transfer, the steps of a tenure whose ring turns and keeps its room behind a bad end, a journal command of up to two blocks whose blocks name it, and the record at the stop of all mutations as a ghost, and blobs names the blob of the model's first module there; the probes of the seven cases whose probe is named print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded; the digest of each row's copy of the model moved once more with the model at this commit, where one terminal ends a journal command of two blocks under the scheduler of the ring: each is the SHA-256 of the first module there, with the replacements that the row's recorded case states, and no runner gave it; the digest of each row's copy moved again with the model at this commit, where ClosedEndExact asks for a block that stands damaged at the load, by the same computation; the digest of each row's copy moved again with the model at this commit, where the free scheduler offers a load each set of the outstanding command's blocks, by the same computation; the digest of each row's copy moved again with the model at this commit, where a command of two blocks that ends with no posted completion strays each block under the scheduler of the ring, by the same computation Taken again over commit, the merge that brings the account of a host loss inside the drain under the model of a command of two blocks and of its late and its failed form: each row takes the digests that the tool's `quint-check cases` lists for it at commit, and every other part of each row stands."
     }
 }"#;
-const ROSTER_LEN: usize = 120;
+const ROSTER_LEN: usize = 119;
 const MAX_FILE: u64 = 1 << 20;
 const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
 const SHORT_REACH_CASE: &str = "suffix-run-tombLost-reached";
@@ -172,7 +179,7 @@ fn check_source_blobs(blobs: &Object, root: &Path) -> Result<(), String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
         let bytes = regular(&entry)?;
-        if blob_id::<sha1::Sha1>(&bytes) != text(digest) {
+        if blob_id::<sha1::Sha1>(&bytes[..opening_end(&bytes)]) != text(digest) {
             return Err(format!("{path}: suffix source blob differs"));
         }
     }
@@ -779,7 +786,7 @@ fn rejects_wrong_provenance_missing_row_and_zero_executions() {
     );
     assert_eq!(
         replay(original, |_| Ok(None)),
-        Err("executed 0 suffix cases, expected 152".into())
+        Err("executed 0 suffix cases, expected 151".into())
     );
 }
 

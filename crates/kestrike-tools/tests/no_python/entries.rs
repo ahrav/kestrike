@@ -1367,6 +1367,42 @@ fn a_start_on_an_attribute_s_line_of_a_shell_text_whose_name_ends_rs_fails_its_c
     );
 }
 
+/// A line of a shell text in a file whose name ends in `.rs` that names an interpreter as a
+/// program to start fails its tree with its row in the tree's port list, though the line scan
+/// takes the line as well. A bare `--commit` of the tree gives two lines, written by hand: the
+/// line's own, of the class on a program's name, and one for the row, which no starting line
+/// takes. A tool that gives the line as a starting line, the finding that a row spares, passes
+/// the commit. Read as a first parent, the same tree holds the line once among the lines that
+/// can admit a row, since the line scan takes it: a count that leaves out each line of the class
+/// gives none, and one that adds the lines of both readings gives two.
+#[test]
+fn a_listed_line_of_a_shell_text_that_names_an_interpreter_as_a_program_fails_its_commit() {
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
+
+    let repo = passing("no-python-shell-text-listed");
+    let path = "tools/x.rs";
+    let line = r#"fn run() { std::process::Command::new("python3"); }"#;
+    added(&repo, path, &format!("#!/bin/sh\n{line}\n"));
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    let classed = format!(
+        "{path}: the line of Rust source names a Python interpreter as a program to start: {line}"
+    );
+    let unheld = format!(
+        "{path}: the port list names a line the file does not hold; remove its row from the \
+         list: {line}"
+    );
+    assert_eq!(
+        read(tool(&repo, &["--commit", &tip], "")),
+        (Some(1), String::new(), lines(&tip, &[&classed, &unheld]))
+    );
+    let (start, tree, paths) = (git_in(&repo), Tree::Commit(&tip), [path.as_bytes()]);
+    assert_eq!(
+        started_of(&start, tree, &paths, PARENT_LISTING, &mut { usize::MAX }),
+        Ok(vec![(path.as_bytes().to_vec(), line.as_bytes().to_vec())])
+    );
+}
+
 /// A row enters for a line of a shell text in a file whose name ends in `.rs` that the line
 /// scan takes, also where the first parent's file holds a line of the class on a program's
 /// name beside it. The first parent holds such a file with a start on an attribute's line,

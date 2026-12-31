@@ -69,9 +69,9 @@
 //!   lands later still makes a volume. A volume that carries the earlier token afterwards stays outside every
 //!   receipt, as a stale attempt's volume does. A failed read, several volumes under the token, and one volume that differs
 //!   from the volume the token's create makes each return [`SettleError`] and leave the receipt issued.
-//! - UNFENCED-EXIT: [`unfenced`] returns [`Decision::Provision`] for a record of `Shared` reach with no checkpoint,
-//!   cut or ancestry only when its owner reads [`HostEvidence::Lost`], and [`Decision::Hold`] for the same record
-//!   when the caller passes a hold. [`unfenced`] starts receipts with cause [`Cause::OwnerLostUnfenced`] in
+//! - UNFENCED-EXIT: [`unfenced`] returns [`Decision::Provision`] for a record of `Shared` reach with no standby,
+//!   checkpoint, cut or ancestry only when its owner reads [`HostEvidence::Lost`], and [`Decision::Hold`] for the
+//!   same record when the caller passes a hold. [`unfenced`] starts receipts with cause [`Cause::OwnerLostUnfenced`] in
 //!   receipt format [`RECEIPT_CAUSE_VERSION`],
 //!   which [`causes_written`] admits to a write; [`decide`] reads volume health alone. [`Receipt::succeeds`]
 //!   admits one change of cause, from [`Cause::OwnerLostUnfenced`] to [`Cause::Loss`], to an `Open`, unheld and
@@ -218,7 +218,7 @@ pub(crate) fn unserved(record: &ShardRecord) -> bool {
 /// The caller reads coverage page 0 and the completed replacement; this decision reads the record and the
 /// evidence alone.
 pub fn unfenced(record: &ShardRecord, owner: HostEvidence, hold: bool) -> Decision {
-    if !unserved(record) || owner != HostEvidence::Lost {
+    if !unserved(record) || record.standby.is_some() || owner != HostEvidence::Lost {
         return Decision::Retain;
     }
     match next(record) {
@@ -332,6 +332,18 @@ pub(crate) fn refused(records: &ShardRecords) -> bool {
     })
 }
 
+pub(crate) fn tick_judges(
+    records: &ShardRecords,
+    owner: Option<HostEvidence>,
+    (instances, volumes): (bool, bool),
+) -> bool {
+    let tenure = match refused(records) {
+        true => matches!(owner, Some(HostEvidence::Live | HostEvidence::Lost)),
+        false => instances,
+    };
+    tenure && (records.record.reach != Reach::Attached || volumes)
+}
+
 impl Evidence {
     pub(crate) fn opened(rows: &Rows<'_>) -> Option<Self> {
         let record = &rows.records.record;
@@ -408,11 +420,9 @@ pub enum SettleError {
     Unconfirmed,
 }
 
-/// The volume provider. A create under a token it has seen returns that token's volume, a volume that failed after
-/// its create included, or `Failed` when that attempt was refused and made no volume, and creates no second volume,
-/// so the receipt records every volume a token made and only `Reconciler::retire` and `Reconciler::abandon` move past
-/// it. The provider retains each token's outcome, a refusal included, while any reconciler can hold a receipt read
-/// naming that token's attempt (IDEMPOTENT-PROVISIONING).
+/// The volume provider. A create under a token whose outcome it retains returns that token's volume, a volume that
+/// failed after its create included, or `Failed` when that attempt was refused and made no volume
+/// (IDEMPOTENT-PROVISIONING).
 pub trait Provider {
     /// Creates a volume of `layout` for the create request `token`.
     ///
@@ -543,6 +553,18 @@ pub(crate) fn marks_written() -> bool {
 }
 
 /// Whether this build writes a receipt that introduces [`Cause::OwnerLostUnfenced`].
+///
+/// While it answers false no unfenced exit starts and no seal of one is written (`Reconciler::seal`). The bar of
+/// coverage page 0 (`Reconciler::page_zero`) can still run, for a receipt of that cause that a store already
+/// holds. The seal and the bar write page 0 only where it reads unfenced, in the format it was read in, and the
+/// store client refuses a write of a page in format 1 with `CodecError::Version` (PAGE-WRITES in
+/// `storage::store::client`). So over a page 0 of format 1 that reads unfenced neither writes the page. The bar
+/// ends in that refusal of the client's. The seal ends there only where this function answers true: while it
+/// answers false the reconciler refuses the seal first, at this ceiling, with `SuccessorRule::State`. A page 0
+/// that reads sealed or fenced, or that cannot be judged, is taken as it reads, in either format, with no write.
+/// So a shard of shared reach whose page 0 stands unfenced in format 1 cannot leave the exit while its owner stays
+/// lost and its volume stays available: a tenure's fence write alone stores a page in format 2. For such a shard
+/// the exit opens only in a build whose reconciler writes page 0 over a page of format 1.
 pub(crate) fn causes_written() -> bool {
     #[cfg(test)]
     if !CAUSE_CLOSED.with(core::cell::Cell::get) {

@@ -265,3 +265,8 @@ impl ActivationStep {
             .is_ok_and(|record| record[..TAIL_AT] == self.written && clear(record))
     }
 }
+
+#[cfg(kani)]
+mod header_kani;
+#[cfg(kani)]
+mod tail_kani;

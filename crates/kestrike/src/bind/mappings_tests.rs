@@ -43,6 +43,14 @@ pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
     }
 }
 
+pub(crate) fn marked(record: Mappings) -> Mappings {
+    let marks = Marks {
+        nvme: record.nvme.as_ref().map(|_| super::InstanceMark::of(4711)),
+        eni: record.eni.as_ref().map(|_| super::InstanceMark::of(4712)),
+    };
+    Mappings { marks, ..record }
+}
+
 pub(crate) fn eni(next_hops: usize) -> EniBinding {
     EniBinding {
         eni: Eni {
@@ -733,6 +741,71 @@ fn a_file_from_another_instance_or_boot_is_stale() {
     ));
 }
 
+/// A refusal is an error that reads as one sentence about the file and names no path: its caller writes the path ahead of it. A `Format` names what the reader found wrong as the reader names it, also for a well-formed value the read refuses; an `Io` of kind `InvalidData` that carries no cause reads by the four states the read refuses under that kind; an `OtherVersion` names both formats and says what follows for a hosted client's start that met the record; a `Boot` says that two texts differ.
+///
+/// The case rejects a text that prints a variant's name, one that reads a file of another boot as one of another instance or as written during another boot, one that says of a refused well-formed value only that its field is malformed, one that prints an `InvalidData` as an error of the operating system, and one that names a record's other format and leaves out that no release and no bind follows on this boot.
+#[test]
+fn a_refusal_reads_as_one_sentence_about_the_file() {
+    let unread = std::io::Error::from_raw_os_error(libc::ENOENT);
+    // A group MAC is well formed, and the read refuses it: the refusal is the read's own, of the encoder's text of a client's record with that one line replaced.
+    let _live = Live::enter();
+    let dir = scratch("one-sentence");
+    let path = dir.join("mappings");
+    let (_, client) = &layouts()[0];
+    client.write(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let group = replaced_once(
+        &text,
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+    );
+    fs::write(&path, group).unwrap();
+    let refused_value = Mappings::read(&path).expect_err("a group MAC names no one station");
+    fs::remove_dir_all(dir).unwrap();
+    let rows = [
+        (
+            format!("the file cannot be read: {unread}"),
+            MappingsError::Io(unread),
+        ),
+        (
+            "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8".to_owned(),
+            MappingsError::Io(std::io::ErrorKind::InvalidData.into()),
+        ),
+        (
+            "the file's `eni.mtu` is missing, repeated, unknown or malformed, or holds a value this read refuses".to_owned(),
+            MappingsError::Format("eni.mtu"),
+        ),
+        (
+            "the file's `eni.mac` is missing, repeated, unknown or malformed, or holds a value this read refuses".to_owned(),
+            refused_value,
+        ),
+        (
+            "the file holds no line of a format this build reads".to_owned(),
+            MappingsError::Version,
+        ),
+        (
+            "the file holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 5; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it".to_owned(),
+            MappingsError::OtherVersion {
+                record: 3,
+                build: 5,
+            },
+        ),
+        (
+            "the file was written on another instance".to_owned(),
+            MappingsError::Instance,
+        ),
+        (
+            "the boot identity the record names differs from the one this host reads now"
+                .to_owned(),
+            MappingsError::Boot,
+        ),
+    ];
+    for (sentence, refusal) in rows {
+        let handed: Box<dyn std::error::Error> = Box::new(refusal);
+        assert_eq!(handed.to_string(), sentence);
+    }
+}
+
 #[test]
 fn volume_ids_map_to_their_controller_serial() {
     assert_eq!(serial_of("vol-0abc").as_deref(), Some("vol0abc"));
@@ -752,7 +825,7 @@ fn the_owner_lock_admits_one_holder_at_a_time() {
         std::io::ErrorKind::WouldBlock
     );
     drop(held);
-    assert!(OwnerLock::acquire(&dir).is_ok());
+    assert!(super::fixture::acquired_once_free(&dir).is_ok());
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2394,6 +2467,7 @@ fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byt
 #[test]
 fn a_path_write_whose_clearing_fails_returns_the_unlink_s_error_and_the_next_write_clears() {
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let _live = Live::enter();
     let dir = scratch("clear-unlink");
     let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
     Mappings::write_bytes(&path, b"the earlier record").unwrap();
@@ -3494,7 +3568,7 @@ fn a_record_of_format_5_without_a_device_s_mark_or_with_a_malformed_one_is_refus
 }
 
 #[test]
-fn a_record_of_format_4_holds_no_mark_and_the_writer_refuses_a_record_that_holds_one() {
+fn the_writer_writes_format_5_with_the_mark_of_each_device_and_format_4_with_none() {
     let dir = scratch("mark-in-4");
     let path = dir.join("mappings");
     let mut owner = sample(None);
@@ -3530,5 +3604,25 @@ fn a_record_of_format_4_holds_no_mark_and_the_writer_refuses_a_record_that_holds
         assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput), "{marks:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), four, "{marks:?}");
     }
+    let mut client = owner.clone();
+    client.nvme = None;
+    client.marks.nvme = Some(super::InstanceMark::of(4711));
+    client.marks.eni = Some(super::InstanceMark::of(4712));
+    let refused = client.write(&path).map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput));
+    let both = Mappings {
+        marks: Marks {
+            nvme: Some(super::InstanceMark::of(4711)),
+            eni: Some(super::InstanceMark::of(u64::MAX)),
+        },
+        ..owner.clone()
+    };
+    both.write(&path).unwrap();
+    let five = fs::read_to_string(&path).unwrap();
+    let fields = four.strip_prefix("format=4\n").unwrap();
+    let (nvme, eni) = fields.split_at(fields.find("eni.id=").unwrap());
+    let expected = format!("format=5\n{nvme}nvme.mark=4711\n{eni}eni.mark=18446744073709551615\n");
+    assert_eq!(five, expected);
+    assert_eq!(Mappings::read(&path).ok(), Some(both));
     fs::remove_dir_all(dir).unwrap();
 }

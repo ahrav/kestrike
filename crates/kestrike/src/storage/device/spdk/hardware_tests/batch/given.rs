@@ -1,5 +1,7 @@
-//! What `measure` is given: the cell's base variables, the row, the seed, the two counts and the workload file, each read and checked ahead of any act on the device.
+//! What `measure` is given: the cell's base variables, the row, the seed, the two counts, the workload file and the shape record of a run that names one, each read and checked ahead of any act on the device.
 
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::binding;
@@ -9,7 +11,7 @@ use super::super::cell::measure::{UNSTOPPED, clock_us};
 use super::super::cell::owner::{Cpus, ENGINE_BUDGET, KEPT};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::Plan;
-use super::super::cell::shape::{Arena, dry_checked};
+use super::super::cell::shape::{Arena, Record, dry_checked};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::workload::captured;
@@ -64,9 +66,28 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file of kind ebs, its last name no
                              symbolic link. The command takes its object sizes, metadata bytes, weights,
                              population and concurrency.
-The manifest and the workload file are each opened ahead of any act, by a walk of the path from the root that
-follows at most 40 links: each must stand as a regular file whose last name is no symbolic link, and one that
-is absent is refused with exit 2 under its variable. A file whose last name starts with cell-batch. is refused
+Optional: KESTRIKE_CELL_SHAPE, a shape record, an absolute path: a regular file of at most 1048576 bytes, its
+last name no symbolic link, that holds the one JSON object the cell's measure command's text states for its
+shape record. Every attach of the run then takes the record's values. The input check runs the build's attach
+checks on them, as the cell's measure command does, and refuses with exit 2 a record those checks refuse, a
+file that holds no such object and a longer file: no refusal falls back to the default. A record that the input
+check refuses is refused ahead of any act; one that only the host or the live device refuses, as where the
+host's hugepages do not hold its arena, the driver grants fewer table entries than table_depth or write_join is
+above the device's largest transfer, ends the run with exit 1 behind the bind, with no attach at another shape
+and no record. With the variable unset the run attaches at the harness's default: read_ops the larger of the
+workload's concurrency and 2, read_commands 4, read_ahead 0, buffer_bytes 16384, table_depth 8 and
+metadata_commands 1. The record of a run that ran whole states the shape the run attached at in its member
+shape: the six values, with write_join where a named record states one that is not 0, best_fit and hold_full
+each where it states true, and for a named record
+the SHA-256 of the file's bytes as sha256; the default's shape has no sha256. A named record gives the run its
+values alone: the storage poll stays the harness's own, and the buffer pools hold the counts that the harness's
+rule gives over the record's values, as the cell's measure command's text states that rule. The run takes
+neither the host plan's poll, nor its buffer counts, nor its bound on open writes, so a record of the product's
+ebs members is not the product's whole attach.
+The manifest, the workload file and a named shape file are each opened ahead of any act, by a walk of the path
+from the root that follows at most 40 links: each must stand as a regular file whose last name is no symbolic
+link, and one that is absent is refused with exit 2 under its variable. A file whose last name starts with
+cell-batch. is refused
 in any directory. The walk refuses a route that takes, in the state directory, a name the cell keeps there or
 a name that starts with cell-batch., by whatever path, link or second mount it reaches that directory. It
 refuses there as well a staging name at which the owner lock's acquisition sweeps an empty or a whole record
@@ -91,7 +112,7 @@ bounds. Every other name the state directory keeps by a prefix, cell-batch. and 
 its two markers among them, is known by that prefix as it is spelled, and a name that differs behind the prefix
 alone is still kept: in a state directory that folds case, an input stored under another spelling of the prefix
 can pass, so name a state directory that folds no case.
-The command walks both paths again, twice, against the directory its admission lock holds, and compares devices
+The command walks those paths again, twice, against the directory its admission lock holds, and compares devices
 and inodes: an input whose path is gone, or leads to another file than the one the first walk opened, is
 refused there with exit 2 under its variable. The first of the two stands inside the admission, under its owner
 lock, ahead of the device's read and of the admission's removal of an abandoned claim mark, cell-identity.tmp.
@@ -113,7 +134,9 @@ take the owner lock by the state path's name: where another directory stands the
 in it and sweep its staging names. Two limits
 remain: a manifest that is replaced and put back between two of the walks is not seen, and a file that another
 writer moves into the held directory between a walk and the removal behind it is not seen.
-Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
+Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it. A
+host with no IOMMU needs cma=0 with no numa_cma= on its kernel's command line and vm.enable_soft_offline=0:
+the run refuses another ahead of its environment, with a reason that starts with registration: Frames:.
 Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed
@@ -140,7 +163,10 @@ state directory, as the cell's measure command does.";
 /// The largest count of fills or of hits one batch takes. The cell's pattern holds at most this many keys, which bounds the fills; the hits take the same bound, which bounds the rows a batch holds in memory.
 pub(super) const COUNT_MAX: u64 = 1 << 24;
 
-/// The inputs of one run: the cell's base, the batch, the workload file's path, the kind word and the SHA-256 of that file, which the batch's sizes were read from, and the device and inode of the manifest and of the workload file, each from the descriptor that `given` opened the file by. The workload file's bytes were read by that descriptor.
+/// The most bytes of a shape file, 1 MiB: the bound the cell's measure command holds its shape file to.
+const SHAPE_BYTES: u64 = 1 << 20;
+
+/// The inputs of one run: the cell's base, the batch, the workload file's path, the kind word and the SHA-256 of that file, which the batch's sizes were read from, the device and inode of the manifest and of the workload file, and, for a run that names a shape record, the path of its file with that file's device and inode, each from the descriptor that `given` opened the file by. The workload file's bytes and the shape file's were read by those descriptors. The batch's shape holds the record that was read of a named shape file, and no record for a run that names none: it is the shape every attach of the run takes, and the one the run's record states.
 #[derive(Debug, Clone)]
 pub(super) struct Given {
     pub(super) base: Base,
@@ -150,9 +176,10 @@ pub(super) struct Given {
     pub(super) workload_sha256: String,
     pub(super) manifest_file: Identity,
     pub(super) workload_file: Identity,
+    pub(super) shape_file: Option<(PathBuf, Identity)>,
 }
 
-/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the constant of the module that owns the name, the cell's but for the mappings record's, which is the binder's: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; the handoff directory; and the discard's name, to which the cell's discard moves the mappings record and which it unlinks. The lock file is none of them: the run opens it and removes or replaces no entry there. Nor are the staging names at which the acquisition of the owner lock sweeps a file, `authority.tmp` and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`: the state directory keeps an entry at one of them by its name, through the binder's own rule in `kept_name`, and none is looked up through a link, since the sweep removes no link. The soak store's names stand apart, in [`stores`]. The list is not every fixed name a step acts at: the store's two markers, `soak-store.retiring` and `soak-store.keeping`, stand in neither list.
+/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the constant of the module that owns the name, the cell's but for the mappings record's, which is the binder's: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; the handoff directory; and the discard's name, to which the cell's discard moves the mappings record and which it unlinks. The lock file is none of them: the run opens it and removes or replaces no entry there. Nor are the staging names at which the acquisition of the owner lock sweeps a file, but for `mappings.tmp`, which is looked up as the mappings record's name under the suffix `.tmp`: `authority.tmp` and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`. The state directory keeps an entry at one of them by its name, through the binder's own rule, which the cell's `owned` rule asks and which `kept_name` holds through `owned`, and none of the three is looked up through a link, since the sweep removes no link. The soak store's names stand apart, in [`stores`]. The list is not every fixed name a step acts at: the store's two markers, `soak-store.retiring` and `soak-store.keeping`, stand in neither list.
 const ACTED: [&str; 9] = [
     super::super::cell::record::RECORD,
     super::super::cell::record::SAMPLES,
@@ -200,7 +227,7 @@ fn listed(dir: &Path, base: &Base, made: bool) -> Result<Kept, String> {
     })
 }
 
-/// `held_inputs` walks the paths of the manifest and of the workload file again, against the state directory that the admission lock holds: `held` is the path of the lock's descriptor, by which that directory is listed. The command calls it twice: inside the admission's probe, under the admission's owner lock, ahead of the device's read and of the admission's removal of an abandoned claim mark, and behind the admission, ahead of the retirement of an earlier run's record and of the removal of the cell's record and samples. An input is so held against the entries of the directory those removals act in, whatever stood at the state path when [`given`] read it. Neither call stands ahead of the sweep of staging names that the owner lock's acquisition runs, and a file that moves to a removed name behind a call is not seen.
+/// `held_inputs` walks again the paths of the manifest, of the workload file and, for a run that names a shape record, of its shape file, against the state directory that the admission lock holds: `held` is the path of the lock's descriptor, by which that directory is listed. The command calls it twice: inside the admission's probe, under the admission's owner lock, ahead of the device's read and of the admission's removal of an abandoned claim mark, and behind the admission, ahead of the retirement of an earlier run's record and of the removal of the cell's record and samples. An input is so held against the entries of the directory those removals act in, whatever stood at the state path when [`given`] read it. Neither call stands ahead of the sweep of staging names that the owner lock's acquisition runs, and a file that moves to a removed name behind a call is not seen.
 ///
 /// Each path is walked by [`Kept::opened`], as `given` walked it, so a route that a fresh `given` refuses is refused here. The file the walk opens is compared, by device and inode, with the one `given` opened: an input whose path is gone, or names another file by now, is refused, and so is the file that `given` read where the held directory keeps it by now. No byte is read again.
 ///
@@ -222,13 +249,36 @@ pub(super) fn held_inputs(given: &Given, held: &Path) -> Result<(), String> {
         manifest,
     )?;
     let workload = unchanged(&given.workload, workload);
-    Reader::held("WORKLOAD", given.workload.display(), ROUTE, workload)
+    Reader::held("WORKLOAD", given.workload.display(), ROUTE, workload)?;
+    let Some((path, read)) = &given.shape_file else {
+        return Ok(());
+    };
+    Reader::held("SHAPE", path.display(), ROUTE, unchanged(path, *read))
 }
 
 const ROUTE: &str =
     "a path that leads to the file the input check opened, by no entry the state directory keeps";
 
-/// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest and the workload file are each opened by [`Kept::opened`], against the state directory as it stands, and the workload file's bytes are read by the descriptor that walk hands out. The shape holds `cpus` from its plan on: the pair that the command read on its own thread, which runs the owner, ahead of this check. On that pair the shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm.
+/// `recorded` reads the shape record that a run names from `file`, the descriptor the walk of `path` handed out.
+///
+/// # Errors
+///
+/// The shape's variable with `path` and the rule of [`SHAPE_BYTES`] for a longer file, and with the kind of the read's error behind that rule for a read that fails; else the refusal of [`Record::parse`], which names the variable.
+fn recorded(file: &File, path: &Path) -> Result<Record, String> {
+    let mut bytes = Vec::new();
+    let read = file.take(SHAPE_BYTES + 1).read_to_end(&mut bytes);
+    let rule = format!("a regular file of at most {SHAPE_BYTES} bytes");
+    let rule = match read {
+        Ok(_) if bytes.len() as u64 <= SHAPE_BYTES => return Record::parse(&bytes),
+        Ok(_) => rule,
+        Err(error) => format!("{rule}: the read gave {:?}", error.kind()),
+    };
+    Err(Reader::refused("SHAPE", &path.display().to_string(), &rule))
+}
+
+/// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest, the workload file and the shape file of a run that names one are each opened by [`Kept::opened`], against the state directory as it stands, and the bytes of the workload file and of the shape file are read by the descriptors that walk hands out. The shape holds `cpus` from its plan on: the pair that the command read on its own thread, which runs the owner, ahead of this check. On that pair the shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm.
+///
+/// The shape's variable is optional. Unset, the shape holds no record and the run attaches at the harness's default. Set, it names a shape record by an absolute path. The record enters the shape directly ahead of the attach checks, which plan the named shape and refuse it in their own words, and behind the three checks ahead of them: the check of the metadata prefix plans from the shape's values and words its refusal under the workload's or the bytes' variable, so it runs on the default's values, and the checks of the population and of the warm guard read no value of a record. A named record is used or refused: no refusal leaves the default in its place.
 pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let reader = Reader(var);
     let base = reader.base()?;
@@ -248,6 +298,9 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     Reader::held("FILLS", fills, &rule, (1..=COUNT_MAX).contains(&fills))?;
     Reader::held("HITS", hits, &rule, (1..=COUNT_MAX).contains(&hits))?;
     let path = reader.path("WORKLOAD")?;
+    let asked = reader.set("SHAPE")?;
+    let asked = asked.map(|text| Reader::absolute("SHAPE", text));
+    let asked = asked.transpose()?;
     // A volume holds at most the units a locator's start names. More bytes are the bytes variable's refusal, ahead of the shape, whose storage configuration would refuse them in words that are routed to the workload file's variable.
     let ceiling = LOCATOR_START_LIMIT.checked_mul(IO_UNIT as u64);
     let rule = format!("at most {LOCATOR_START_LIMIT} units of {IO_UNIT} bytes");
@@ -260,6 +313,8 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     };
     let (_, manifest_file) = opened("WC_MANIFEST", &base.wc_manifest)?;
     let (file, workload_file) = opened("WORKLOAD", &path)?;
+    let asked = asked.map(|at| opened("SHAPE", &at).map(|file| (at, file)));
+    let asked = asked.transpose()?;
     let limit_us = clock_us()
         .and_then(|first| first.checked_add(base.limit_s.checked_mul(1_000_000)?))
         .ok_or("the clock")?;
@@ -280,6 +335,9 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let guarded = shape.guard().is_ok_and(|guard| guard.is_some());
     let rule = "with row hit, a count of bytes whose shape has a warm guard";
     Reader::held("BYTES", base.bytes, rule, row == Row::Fill || guarded)?;
+    // A named record enters the shape here: behind the prefix check, which ran on the default's values, and directly ahead of the attach checks.
+    let record = asked.as_ref().map(|(at, (file, _))| recorded(file, at));
+    shape.record = record.transpose()?;
     dry_checked(&shape, ENGINE_BUDGET, Arena::Cell)?;
     let pattern = Pattern::new(seed, fills, workload.classes(), workload.weights());
     let batch = Batch {
@@ -297,5 +355,6 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
         workload_sha256: sha256_of(&bytes),
         manifest_file,
         workload_file,
+        shape_file: asked.map(|(at, (_, read))| (at, read)),
     })
 }

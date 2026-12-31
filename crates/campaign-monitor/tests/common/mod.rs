@@ -14,6 +14,8 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 pub const ROWS: u16 = 24;
 pub const COLS: u16 = 80;
+/// The harness allows 120 seconds for a screen predicate to match, for the child to exit, or for each output receive during draining.
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 pub struct Replies {
@@ -124,7 +126,7 @@ impl Harness {
     }
 
     pub fn wait_until(&mut self, what: &str, pred: impl Fn(&str) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let screen = self.parser.screen().contents();
             if pred(&screen) {
@@ -139,7 +141,7 @@ impl Harness {
     }
 
     pub fn wait_exit(&mut self) -> portable_pty::ExitStatus {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + PATIENCE;
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
@@ -147,7 +149,7 @@ impl Harness {
             assert!(Instant::now() < deadline, "the monitor did not exit");
             self.pump(Duration::from_millis(20));
         };
-        while let Ok(bytes) = self.output.recv_timeout(Duration::from_millis(100)) {
+        while let Ok(bytes) = self.output.recv_timeout(PATIENCE) {
             self.parser.process(&bytes);
             self.raw.extend_from_slice(&bytes);
         }

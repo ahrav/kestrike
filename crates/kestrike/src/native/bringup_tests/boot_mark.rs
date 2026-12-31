@@ -8,15 +8,15 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script as Record, Scripted as
 const MARK: &str = "cell-unstopped";
 const REBOOT: &str = "reboot the host before the next start";
 
-struct State(PathBuf);
+pub(super) struct State(pub(super) PathBuf);
 
 impl State {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let base = crate::bind::fixture::disk_temp_base();
         Self(crate::scratch::own_dir(&base, "bringup-mark", 0o700))
     }
 
-    fn process(&self) -> Process {
+    pub(super) fn process(&self) -> Process {
         let mut process = Process::new();
         let lock = OwnerLock::acquire(&self.0);
         process.lock = Some(lock.expect("the case's own directory locks"));
@@ -27,7 +27,7 @@ impl State {
         std::fs::write(self.0.join(MARK), held).expect("the case's own directory");
     }
 
-    fn mark(&self) -> Option<Vec<u8>> {
+    pub(super) fn mark(&self) -> Option<Vec<u8>> {
         match std::fs::read(self.0.join(MARK)) {
             Ok(held) => Some(held),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -42,7 +42,7 @@ impl Drop for State {
     }
 }
 
-fn laid() -> Option<Vec<u8>> {
+pub(super) fn laid() -> Option<Vec<u8>> {
     Some(BOOT.as_bytes().to_vec())
 }
 
@@ -51,9 +51,9 @@ fn claim(process: &mut Process) {
     claimed.expect("the scripted function is claimed");
 }
 
-type Taken = Rc<RefCell<Vec<(RecordStep, (usize, usize))>>>;
+pub(super) type Taken = Rc<RefCell<Vec<(RecordStep, (usize, usize))>>>;
 
-fn watched(process: &Process, outcomes: Vec<(RecordStep, Outcome)>) -> Taken {
+pub(super) fn watched(process: &Process, outcomes: Vec<(RecordStep, Outcome)>) -> Taken {
     let taken = Taken::default();
     let (noted, counted) = (Rc::clone(&taken), Arc::clone(&process.script.counted));
     SCRIPT.set(Some(Record {
@@ -64,7 +64,7 @@ fn watched(process: &Process, outcomes: Vec<(RecordStep, Outcome)>) -> Taken {
     taken
 }
 
-fn at(taken: &Taken, step: RecordStep) -> Vec<(usize, usize)> {
+pub(super) fn at(taken: &Taken, step: RecordStep) -> Vec<(usize, usize)> {
     let taken = taken.borrow();
     let took = taken.iter().filter(|(taken, _)| *taken == step);
     took.map(|(_, stages)| *stages).collect()
@@ -285,6 +285,58 @@ fn a_start_that_ends_with_no_stop_proven_keeps_its_mark() {
         assert!(stopped, "the premise, {refused:?}: {stages:?}");
         later(&state, process, "a claimed function beside a controller");
     }
+}
+
+const UNREADY: &str = concat!(
+    "native::bringup_tests::boot_mark::",
+    "an_unready_environment_s_stop_lifts_the_mark_and_a_claim_beside_a_controller_keeps_it",
+);
+
+/// A page hold refused inside an initialization that returned 0 leaves the
+/// environment live, and the release stops what the environment was allowed
+/// ahead of its finish. For a start that claimed nothing, that stop covers
+/// every allowed function, and the mark is lifted behind it. For a start
+/// that claimed its network function alone beside a recorded controller,
+/// the stop speaks of that function alone and the probe was given the
+/// controller too: the mark stays.
+///
+/// The case rejects a lift that takes the port's stop stage as the proof of
+/// every function behind a refusal of the environment's stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_unready_environment_s_stop_lifts_the_mark_and_a_claim_beside_a_controller_keeps_it() {
+    run_in_scratch(UNREADY, Duration::from_secs(120), || {
+        let _live = Live::enter();
+        let refused = PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        };
+        for (claims, left) in [(false, None), (true, laid())] {
+            let state = State::new();
+            let mut process = state.process();
+            process.script.physical.set(true);
+            let mut made = Made::new();
+            made.refuse = Some((2, libc::ENOMEM));
+            *process.script.made.borrow_mut() = Some(made);
+            if claims {
+                claim(&mut process);
+                process.script.volume.set(true);
+                process.inventory = mappings(true);
+            }
+            let (ended, _) = process.start::<()>(None, None, &admitting(), |_, _| {
+                panic!("the start reached its body")
+            });
+            let unready = StartError::Environment(EnvError::Pin(refused));
+            assert_eq!(ended.body, Err(unready), "claims {claims}");
+            let stages = released(ended.release);
+            let stopped = stages.contains(&ReleaseStage::PortStop);
+            assert!(stopped, "the premise, claims {claims}: {stages:?}");
+            assert_eq!(state.mark(), left, "claims {claims}");
+        }
+    });
 }
 
 #[cfg_attr(

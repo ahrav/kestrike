@@ -1,6 +1,6 @@
 //! The canonical frame: a 192-byte big-endian header, the body at offset 192, and the checks that accept exactly the canonical encodings.
 //!
-//! Header layout, big-endian at fixed offsets: magic `IMGNET01` at 0; version `u16` at 8, holding 4; kind `u8` at 10; flags `u8` at 11, holding 0; header length `u16` at 12, holding 192, and a zero `u16` at 14; principal `u32` at 16 and key epoch `u32` at 20; owner boot nonce at 24 and client boot nonce at 40, 16 bytes each; request ID at 56, packet sequence at 64, verified allocation ID, PUT fill serial or INVALIDATE interval low end at 72 and total logical bytes at 80, `u64` each; metadata length `u32` at 88 and body length `u32` at 92; fragment index or ACK base `u32` at 96 and fragment count `u32` at 100; logical stream offset, PUT BEGIN's cache version, INVALIDATE interval high end or an ACK's receipt mask, `u64` at 104; datagram body length `u32` at 112 and receive-slot grant `u32` at 116; status `u16` at 120 and a zero `u16` at 122; GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, in milliseconds, `u32` at 124; the full key at 128 (32 bytes); header crc32c `u32` at 160 and body crc32c `u32` at 164; peer session epoch `u64` at 168; truncated HMAC tag at 176 (16 bytes).
+//! Header layout, big-endian at fixed offsets: magic `IMGNET01` at 0; version `u16` at 8, holding 5; kind `u8` at 10; flags `u8` at 11; header length `u16` at 12, holding 192, and READY's `cut_ahead` `u16` at 14; principal `u32` at 16 and key epoch `u32` at 20; owner boot nonce at 24 and client boot nonce at 40, 16 bytes each; request ID at 56, packet sequence at 64, verified allocation ID, PUT fill serial or INVALIDATE interval low end at 72 and total logical bytes at 80, `u64` each; metadata length `u32` at 88 and body length `u32` at 92; fragment index or ACK base `u32` at 96 and fragment count `u32` at 100; logical stream offset, PUT BEGIN's cache version, INVALIDATE interval high end or an ACK's receipt mask, `u64` at 104; datagram body length `u32` at 112 and receive-slot grant `u32` at 116; status `u16` at 120 and READY's `put_ahead` `u16` at 122; GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, in milliseconds, `u32` at 124; the full key at 128 (32 bytes); header crc32c `u32` at 160 and body crc32c `u32` at 164; peer session epoch `u64` at 168; truncated HMAC tag at 176 (16 bytes).
 //!
 //! Invariants owned by this module:
 //!
@@ -8,30 +8,31 @@
 //! - A parsed [`Frame`] leaves the body crc to [`Frame::check_body`], and callers check it only after the frame's tag verifies under [`KeyRing::authenticate`](super::KeyRing::authenticate), so they trust no unauthenticated body byte.
 //! - [`encode`] writes the header for at most two borrowed payload slices, folding the body crc over the slices and the header crc over the header, without concatenating payload; it refuses a header that [`parse`] would refuse, so every encoded frame is canonical.
 //! - For DATA's or PUT DATA's kind byte with a covered body of one 16-byte slice, the 180-byte MAC input consists of the domain block, header bytes `[0, 112)`, the key `[128, 160)`, the covered body and the body crc `[164, 168)`. The covered body is the 16-byte digest of the frame's body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). The domain block holds the owner endpoint identifier, the direction, the peer session epoch from header bytes `[168, 176)` and three zero bytes.
-//! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, START, ACK, COMPLETE, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
+//! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, ACK, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
 //! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY and the six ownership kinds use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
-//! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the lesser of the fragment length and the total minus the offset, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
+//! - A PUT DATA datagram carries a 16-byte header tag at `[192, 208)`. Its body starts at offset 208 plus the pad length returned by [`put_pad`].
+//! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the length the fragment rule gives the frame's index under its total and offset field, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
-//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
+//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the seven PUT statuses 24 to 30.
 //! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
 //! - INVALIDATE and INVALIDATED carry the request, the key and the inclusive version interval, its low end in the allocation field and its high end in the offset field, with every other object, length, fragment, grant, status and duration field zero; an interval whose low end exceeds its high end refuses the frame. INVALIDATED echoes the INVALIDATE it acknowledges.
-//! - PARKED carries the request and the key of the GET it answers, as START does, with every other object, length, fragment, grant, status and duration field zero and no body, so it binds no manifest and ends no request. An end that lists no kind 29 drops the frame as it drops every unlisted kind, and the dropped frame still takes a place of that end's receive batch, so the order of rollout is required, readers first: every reader takes the kind before an owner that sends it serves that reader. A reader that has not taken the kind still reads every other frame of such an owner; what it can lose is the place of its receive batch that a dropped PARKED frame took.
+//! - PARKED, kind 29, is a frame of version [`VERSION`]. [`parse`] returns `FrameError::Version` for a frame of another version before it checks the kind.
 //! - A wire slot's operation is decidable from the kind alone: GET's ERROR and CANCEL carry only the 23 GET statuses, and PUT has its own error and cancel kinds.
-//! - PUT fields: PUT BEGIN carries the request, the key and the authority duration in `remaining_ms`, nonzero, with the allocation, manifest, fragment and grant fields zero, and the FILL's cache version, the per-key version of its source read, in the offset field; any value, 0 included, is canonical, and the owner's coverage check judges version 0 by its key. PUT AUTHORITY carries the request, the key and the nonzero fill serial in the allocation field, and every later PUT kind names its fill attempt by that serial; PUT ERROR and PUT CANCEL leave the allocation field free, zero before any serial exists and the serial afterward. PUT PREPARE carries the manifest (the two lengths, their sum as the total and its fragment count) and the time to live in `remaining_ms`, nonzero. PUT READY carries the manifest and the initial cumulative grant, at most the count and at most [`MAX_WINDOW`]. PUT DATA carries one canonical fragment exactly as DATA does. PUT ACK carries the manifest, the cumulative receipt base, a receipt mask naming only fragments below the grant, and the cumulative grant, from the base to the count and at most [`MAX_WINDOW`] above the base. A cumulative grant never decreases, so every fragment the owner holds stays below it. PUT RESULT carries the request, the key, the serial and the manifest of the published object, with `remaining_ms` zero.
+//! - PUT fields: PUT BEGIN carries the request, the key and the authority duration in `remaining_ms`, nonzero, with the allocation, manifest, fragment and grant fields zero, and the FILL's cache version, the per-key version of its source read, in the offset field; any value, 0 included, is canonical, and the owner's coverage check judges version 0 by its key. PUT AUTHORITY carries the request, the key and the nonzero fill serial in the allocation field, and every later PUT kind names its fill attempt by that serial, apart from a PUT PREPARE or PUT DATA frame whose flags byte holds [`PUT_AHEAD`], which has a zero allocation field; PUT ERROR and PUT CANCEL leave the allocation field free, zero before any serial exists and the serial afterward. PUT PREPARE carries the manifest (the two lengths, their sum as the total and its fragment count) and the time to live in `remaining_ms`, nonzero. PUT READY carries the manifest's two lengths and total, the initial cumulative grant, at most the count and at most [`MAX_WINDOW`], and in the offset field the bytes by which the upload's first fragment is shorter than 8192, from 0 to 8191; its count is the fragment count under that first fragment: the first fragment, then 8192-byte fragments, the last carrying the remainder. PUT DATA carries one fragment of such a cut. Its offset field holds the fragment's payload offset in its low 48 bits and, in its high 16, the same count of bytes by which the first fragment is shorter than 8192 that the READY carries: fragment 0 starts at offset 0 and carries the first fragment's length, a later fragment starts at the first fragment's length plus 8192 bytes for each fragment between, and the count is the one that first fragment gives. PUT ACK carries the two lengths and total, a count that some first fragment of 1 to 8192 bytes gives, the cumulative receipt base, a receipt mask naming only fragments below the grant, and the cumulative grant, from the base to the count and at most [`MAX_WINDOW`] above the base. A cumulative grant never decreases, so every fragment the owner holds stays below it. PUT RESULT carries the request, the key, the serial and the manifest of the published object, with `remaining_ms` zero.
 //! - The owner keeps a PUT's retained outcome only for its configured linger after the request's deadline or end, as it keeps a GET's cached terminal; no field carries that horizon, so a PUT RESULT's `remaining_ms` is zero. A deployment keeps the linger at least the longest gap between a client's retries, so a retry inside the client's deadline finds the outcome.
 //! - An ACK's offset field is its receipt mask: bit `i` set means the ACK's sender holds fragment `base + 1 + i`, so every set bit names a fragment below the count, or below the grant for PUT ACK, and an ACK whose base is that bound or one below it carries a zero mask.
 
 use crate::storage::Crc32c;
 
-use super::datagram::{HEADER_LEN, MAX_PAYLOAD_SLICES};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_PAYLOAD_SLICES};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 
 /// `IMGNET01`: the first eight bytes of every frame.
 pub const MAGIC: [u8; 8] = *b"IMGNET01";
 
 /// The wire version every frame carries.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 /// Header bytes the header crc and the MAC cover: everything before the tag.
 pub const AUTHENTICATED_LEN: usize = 176;
@@ -54,7 +55,7 @@ pub const MAX_SLOT_CAP: u32 = 1 << 16;
 
 const VERSION_AT: usize = 8;
 pub(crate) const KIND_AT: usize = 10;
-const FLAGS_AT: usize = 11;
+pub(crate) const FLAGS_AT: usize = 11;
 const HEADER_LEN_AT: usize = 12;
 const RESERVED_AT: usize = 14;
 const PRINCIPAL_AT: usize = 16;
@@ -90,10 +91,8 @@ pub enum Kind {
     Confirm = 3,
     Ready = 4,
     Get = 5,
-    Start = 6,
     Data = 7,
     Ack = 8,
-    Complete = 9,
     Error = 10,
     Cancel = 11,
     /// Client to owner: asks for fill authority over the key before the client acquires any source byte.
@@ -136,16 +135,14 @@ pub enum Kind {
 impl Kind {
     /// Every kind, in wire order from 1.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 29] = [
+    pub(super) const ALL: [Self; 27] = [
         Self::Hello,
         Self::Challenge,
         Self::Confirm,
         Self::Ready,
         Self::Get,
-        Self::Start,
         Self::Data,
         Self::Ack,
-        Self::Complete,
         Self::Error,
         Self::Cancel,
         Self::PutBegin,
@@ -175,10 +172,8 @@ impl Kind {
             3 => Self::Confirm,
             4 => Self::Ready,
             5 => Self::Get,
-            6 => Self::Start,
             7 => Self::Data,
             8 => Self::Ack,
-            9 => Self::Complete,
             10 => Self::Error,
             11 => Self::Cancel,
             12 => Self::PutBegin,
@@ -243,9 +238,7 @@ impl Kind {
             | Self::ProbeReply
             | Self::Challenge
             | Self::Ready
-            | Self::Start
             | Self::Data
-            | Self::Complete
             | Self::Error
             | Self::PutAuthority
             | Self::PutReady
@@ -259,8 +252,6 @@ impl Kind {
 }
 
 /// An ERROR, CANCEL, PUT ERROR or PUT CANCEL status; a status outside this set rejects the frame, and every other kind carries status 0.
-///
-/// Statuses 1 to 23 are GET's; 24 to 28 belong to PUT alone, so GET's ERROR refuses them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum Status {
@@ -298,6 +289,8 @@ pub enum Status {
     AttemptExhausted = 27,
     /// A resent fragment's body differs from the bytes the owner holds for its index or, after the owner consumed that fragment, from the body the original frame's tag covers; the upload ends.
     ConflictingData = 28,
+    Held = 29,
+    Covered = 30,
 }
 
 impl Status {
@@ -331,6 +324,8 @@ impl Status {
             26 => Self::PermissionDenied,
             27 => Self::AttemptExhausted,
             28 => Self::ConflictingData,
+            29 => Self::Held,
+            30 => Self::Covered,
             _ => return None,
         })
     }
@@ -378,7 +373,7 @@ pub struct Header {
     /// The fragment index, or an ACK's cumulative receipt base.
     pub index: u32,
     pub count: u32,
-    /// A DATA fragment's payload offset, PUT BEGIN's cache version, an INVALIDATE's or INVALIDATED's interval high end, or an ACK's receipt mask: bit `i` set means the ACK's sender holds fragment `index + 1 + i`.
+    /// For DATA, `offset` stores the fragment's payload offset. For PUT DATA, its low 48 bits store the payload offset, and its high 16 bits store `FRAGMENT_LEN` minus the first fragment's length. PUT READY stores the same byte deficit. PUT BEGIN stores the cache version. INVALIDATE and INVALIDATED store the interval's high end. ACK stores a receipt mask: a set bit `i` means the sender holds fragment `index + 1 + i`.
     pub offset: u64,
     /// Body bytes this datagram carries after the header.
     pub datagram_len: u32,
@@ -390,7 +385,12 @@ pub struct Header {
     pub key: [u8; 32],
     pub epoch: u64,
     pub tag: [u8; 16],
+    pub flags: u8,
+    pub put_ahead: u16,
+    pub cut_ahead: u16,
 }
+
+pub const PUT_AHEAD: u8 = 0x01;
 
 /// A frame constraint a kind places on a header field or on its body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,6 +482,37 @@ impl std::fmt::Display for OtherVersion {
 
 impl std::error::Error for OtherVersion {}
 
+/// `Foreign::read` interprets foreign-version headers using the local wire layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Foreign {
+    pub client_nonce: [u8; 16],
+    pub request: u64,
+    pub tagged: bool,
+}
+
+impl Foreign {
+    pub fn read(bytes: &[u8], truncated: bool) -> Option<Self> {
+        let head = bytes.first_chunk::<HEADER_LEN>().filter(|_| !truncated)?;
+        let version = be16(head, VERSION_AT);
+        let framed = head[..8] == MAGIC && usize::from(be16(head, HEADER_LEN_AT)) == HEADER_LEN;
+        (framed && version != VERSION).then(|| Self {
+            client_nonce: std::array::from_fn(|at| head[CLIENT_NONCE_AT + at]),
+            request: be64(head, REQUEST_AT),
+            tagged: head[TAG_AT..] != [0; 16],
+        })
+    }
+
+    pub fn answer(&self) -> [u8; HEADER_LEN] {
+        let mut out = [0; HEADER_LEN];
+        out[..8].copy_from_slice(&MAGIC);
+        out[VERSION_AT..VERSION_AT + 2].copy_from_slice(&VERSION.to_be_bytes());
+        out[HEADER_LEN_AT..HEADER_LEN_AT + 2].copy_from_slice(&(HEADER_LEN as u16).to_be_bytes());
+        out[CLIENT_NONCE_AT..CLIENT_NONCE_AT + 16].copy_from_slice(&self.client_nonce);
+        out[REQUEST_AT..REQUEST_AT + 8].copy_from_slice(&self.request.to_be_bytes());
+        out
+    }
+}
+
 /// A datagram whose header passed every check through the header crc, and its body, whose crc is still unchecked.
 ///
 /// It holds the kind and borrows the datagram's header and body, and [`header`](Self::header) decodes the fields from the header bytes on each call, so parsing writes no decoded header and a frame is 32 bytes to move.
@@ -489,7 +520,8 @@ impl std::error::Error for OtherVersion {}
 pub struct Frame<'b> {
     kind: Kind,
     head: &'b [u8; HEADER_LEN],
-    body: &'b [u8],
+    /// The datagram behind its header: the body, and for PUT DATA the header tag and the pad ahead of the body.
+    rest: &'b [u8],
 }
 
 fn be16(bytes: &[u8], at: usize) -> u16 {
@@ -570,15 +602,99 @@ fn body_crc<'s>(crc: Crc32c, pieces: impl IntoIterator<Item = &'s [u8]>) -> u32 
 ///
 /// The first failing check, in the module's processing order.
 pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, FrameError> {
-    if !truncated && let Some((head, body)) = bytes.split_first_chunk::<HEADER_LEN>() {
+    if !truncated && let Some((head, rest)) = bytes.split_first_chunk::<HEADER_LEN>() {
         let fold = header_fold(crc, head);
-        if let Some(kind) = canonical(head, body)
+        if let Some(kind) = canonical(head, rest)
             && fold() == be32(head, HEADER_CRC_AT)
         {
-            return Ok(Frame { kind, head, body });
+            return Ok(Frame { kind, head, rest });
         }
     }
     checked(crc, bytes, truncated)
+}
+
+/// `accepted_put_data` relies on [`parse`] having validated the datagram. Callers supply its header as `head` and the bytes after the header as `rest`. `accepted_put_data` returns `None` if `head` identifies another frame kind or `rest` is shorter than the PUT DATA lead.
+#[inline]
+pub(super) fn accepted_put_data<'b>(
+    head: &'b [u8; HEADER_LEN],
+    rest: &'b [u8],
+) -> Option<Frame<'b>> {
+    let kind = Kind::PutData;
+    let whole = head[KIND_AT] == kind as u8 && rest.len() >= lead_len(kind, head);
+    whole.then_some(Frame { kind, head, rest })
+}
+
+/// The frame of a header that stands apart from the bytes behind it, for a cell's client that takes a DATA frame in pieces.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn parse_apart<'b>(
+    crc: Crc32c,
+    head: &'b [u8; HEADER_LEN],
+    rest: &'b [u8],
+) -> Option<Frame<'b>> {
+    let fold = header_fold(crc, head);
+    let kind = canonical(head, rest)?;
+    (fold() == be32(head, HEADER_CRC_AT)).then_some(Frame { kind, head, rest })
+}
+
+#[inline(always)]
+pub(super) fn canonical_put_data(crc: Crc32c, bytes: &[u8], truncated: bool) -> Option<Frame<'_>> {
+    let kind = Kind::PutData;
+    let (head, rest) = bytes.split_first_chunk::<HEADER_LEN>()?;
+    if truncated || head[KIND_AT] != kind as u8 {
+        return None;
+    }
+    let fold = header_fold(crc, head);
+    let holds = canonical_as(kind, head, rest) && fold() == be32(head, HEADER_CRC_AT);
+    holds.then_some(Frame { kind, head, rest })
+}
+
+#[inline(always)]
+pub(super) fn following_put_data<'b>(
+    crc: Crc32c,
+    before: &[u8; HEADER_LEN],
+    bytes: &'b [u8],
+) -> Option<Frame<'b>> {
+    let (head, rest) = bytes.split_first_chunk::<HEADER_LEN>()?;
+    if head[FLAGS_AT] != 0 || !same_upload(before, head) {
+        return None;
+    }
+    let fold = header_fold(crc, head);
+    let (index, count) = (be32(head, INDEX_AT), be32(head, COUNT_AT));
+    let (datagram, total) = (be32(head, DATAGRAM_AT), be64(head, TOTAL_AT));
+    let body = rest.get(lead_len(Kind::PutData, head)..)?;
+    let holds = datagram as usize == body.len()
+        && index < count
+        && put_range(index, be64(head, OFFSET_AT), datagram, total)
+        && fold() == be32(head, HEADER_CRC_AT);
+    let kind = Kind::PutData;
+    holds.then_some(Frame { kind, head, rest })
+}
+
+const SHARED: [u8; HEADER_LEN] = {
+    let own = [
+        (SEQUENCE_AT, ALLOCATION_AT),
+        (INDEX_AT, COUNT_AT),
+        (OFFSET_AT + 2, GRANT_AT),
+        (HEADER_CRC_AT, EPOCH_AT),
+        (TAG_AT, HEADER_LEN),
+    ];
+    let mut shared = [u8::MAX; HEADER_LEN];
+    let mut field = 0;
+    while field < own.len() {
+        let (mut at, end) = own[field];
+        while at < end {
+            shared[at] = 0;
+            at += 1;
+        }
+        field += 1;
+    }
+    shared
+};
+
+#[inline(always)]
+pub(super) fn same_upload(before: &[u8; HEADER_LEN], head: &[u8; HEADER_LEN]) -> bool {
+    let apart = |at: usize| (before[at] ^ head[at]) & SHARED[at];
+    (0..HEADER_LEN).fold(0, |all, at| all | apart(at)) == 0
 }
 
 #[inline(always)]
@@ -612,21 +728,38 @@ pub(super) fn raw_index(bytes: &[u8]) -> u32 {
     be32(bytes, INDEX_AT)
 }
 
+/// Callers can read the fragment count and flags before header validation. `raw_count_and_flags` returns `None` when `bytes.len() < COUNT_AT + 4`.
+#[inline]
+pub(super) fn raw_count_and_flags(bytes: &[u8]) -> Option<(u32, u8)> {
+    bytes
+        .get(..COUNT_AT + 4)
+        .map(|head| (be32(head, COUNT_AT), head[FLAGS_AT]))
+}
+
 /// The kind of a whole 192-byte header that passes every check [`checked`] makes from the magic through the field constraints, else `None`; [`parse`] applies the truncation flag and the 192-byte minimum before it.
 ///
 /// It tests the constraints of the fixed-field checks and of [`check_kind`] in one combined pass, combining each kind's zero fields into one value, so a canonical header costs few branches. It accepts only what those checks accept; `None` sends the datagram to [`checked`], which names the failure.
 #[inline(always)]
-pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
+pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
+    let kind = Kind::from_wire(head[KIND_AT])?;
+    canonical_as(kind, head, rest).then_some(kind)
+}
+
+#[inline(always)]
+fn canonical_as(kind: Kind, head: &[u8; HEADER_LEN], rest: &[u8]) -> bool {
     // Read little-endian, each word keeps its fields' bytes in place: a 4-byte field at word offset 0 is the low half, and a word is zero exactly when every field in it is.
     let word = |at: usize| u64::from_le_bytes(array(head, at));
     // The word at 8 holds the version in bytes 0 and 1, the kind in byte 2, the flags in byte 3, the header length in bytes 4 and 5 and the reserved field in bytes 6 and 7.
-    let kind = Kind::from_wire(head[KIND_AT])?;
     let [high, low] = VERSION.to_be_bytes();
     let fixed = u64::from_le_bytes([high, low, 0, 0, 0, HEADER_LEN as u8, 0, 0]);
+    let cut = if kind == Kind::Ready { 0xFFFF << 48 } else { 0 };
     let hello = kind == Kind::Hello;
     let datagram = be32(head, DATAGRAM_AT);
+    let Some(body) = rest.get(lead_len(kind, head)..) else {
+        return false;
+    };
     let common = word(0) == u64::from_le_bytes(MAGIC)
-        && word(VERSION_AT) & !(0xFF << 16) == fixed
+        && word(VERSION_AT) & !(0xFF << 16 | u64::from(PUT_AHEAD) << 24 | cut) == fixed
         && usize::try_from(datagram).is_ok_and(|len| len == body.len())
         && word(CLIENT_NONCE_AT) | word(CLIENT_NONCE_AT + 8) != 0
         // HELLO has both the owner nonce and the epoch zero; every other kind has both nonzero.
@@ -634,9 +767,9 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
             + u8::from(word(EPOCH_AT) == 0)
             == if hello { 2 } else { 0 }
         // The status word's bytes 2 and 3 are the reserved field after the status.
-        && word(STATUS_AT) & 0xFFFF_0000 == 0;
+        && (word(STATUS_AT) & 0xFFFF_0000 == 0 || kind == Kind::Ready);
     if !common {
-        return None;
+        return false;
     }
     // Each field is read where an arm tests it, so the match carries the kind alone across its arms.
     let status = || be16(head, STATUS_AT);
@@ -646,6 +779,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
     let total = || be64(head, TOTAL_AT);
     let offset = || be64(head, OFFSET_AT);
     let serial = || word(ALLOCATION_AT) != 0;
+    let flagged = head[FLAGS_AT] != 0;
     // The status word is the status, the reserved field checked above and the remaining duration; the datagram word is the datagram length then the grant; the index word is the index then the count.
     let status_word = || word(STATUS_AT);
     let status_only = || word(STATUS_AT) & 0xFFFF;
@@ -677,7 +811,8 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
                     && (1..=MAX_SLOT_CAP).contains(&be32(body, 0))
                     && (1..=MAX_WINDOW).contains(&be32(body, 4))
             };
-            word(REQUEST_AT) | key | object() | grant_only() | status_word() == 0 && control
+            let status = status_word() & !0xFFFF_0000;
+            word(REQUEST_AT) | key | object() | grant_only() | status == 0 && control
         }
         Kind::Get => {
             word(ALLOCATION_AT)
@@ -690,25 +825,24 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
                 && (1..=MAX_WINDOW).contains(&grant())
                 && remaining_set()
         }
-        Kind::Start | Kind::Complete => {
-            let index_at = if kind == Kind::Start { 0 } else { count() };
-            status_word() | word(DATAGRAM_AT) | word(OFFSET_AT) == 0
-                && index() == index_at
-                && manifest()
-        }
         Kind::Ack => {
             status_word() | datagram_only() == 0
                 && index() <= count()
                 && mask_within(offset(), index(), count())
                 && manifest()
         }
-        Kind::PutData if !serial() => false,
-        Kind::Data | Kind::PutData => {
+        Kind::Data => {
             status_word() | grant_only() == 0
-                && index() < count()
+                && (index() < count() || word(INDEX_AT) == 0)
                 && manifest()
                 && offset() == u64::from(index()) * u64::from(FRAGMENT_LEN)
                 && u64::from(datagram) == (total() - offset()).min(u64::from(FRAGMENT_LEN))
+        }
+        Kind::PutData => {
+            serial() != flagged
+                && status_word() | grant_only() == 0
+                && lengths_at(head)
+                && put_fragment(index(), count(), offset(), datagram, total())
         }
         // PUT BEGIN carries the FILL's version in the offset field.
         Kind::PutBegin => {
@@ -722,16 +856,20 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
         }
         Kind::PutAuthority => serial() && shape() | word(DATAGRAM_AT) | status_word() == 0,
         Kind::PutPrepare => {
-            serial()
-                && index_only() | word(OFFSET_AT) | word(DATAGRAM_AT) | status_only() == 0
+            serial() != flagged
+                && index_only() | datagram_only() | status_only() == 0
                 && remaining_set()
-                && manifest()
+                && put_grant(grant(), 0, count())
+                && (grant() != 0 || word(OFFSET_AT) == 0)
+                && lengths_at(head)
+                && put_cut(offset(), count(), total())
         }
         Kind::PutReady => {
             serial()
-                && index_only() | word(OFFSET_AT) | datagram_only() | status_word() == 0
+                && index_only() | datagram_only() | status_word() == 0
                 && put_grant(grant(), 0, count())
-                && manifest()
+                && lengths_at(head)
+                && put_cut(offset(), count(), total())
         }
         Kind::PutAck => {
             serial()
@@ -739,7 +877,8 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
                 && index() <= count()
                 && put_grant(grant(), index(), count())
                 && mask_within(offset(), index(), grant())
-                && manifest()
+                && lengths_at(head)
+                && put_count(count(), total())
         }
         Kind::PutResult => {
             serial()
@@ -752,7 +891,8 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
             zeroed | word(DATAGRAM_AT) == 0 && !remaining_set() && status_listed(kind, status())
         }
     };
-    holds.then_some(kind)
+    let flag = !flagged || matches!(kind, Kind::PutPrepare | Kind::PutReady | Kind::PutData);
+    holds && flag
 }
 
 /// The header fields of `head`, read at their offsets.
@@ -780,6 +920,9 @@ fn decode(kind: Kind, head: &[u8; HEADER_LEN]) -> Header {
         key: array(head, KEY_AT),
         epoch: be64(head, EPOCH_AT),
         tag: array(head, TAG_AT),
+        flags: head[FLAGS_AT],
+        put_ahead: be16(head, STATUS_RESERVED_AT),
+        cut_ahead: be16(head, RESERVED_AT),
     }
 }
 
@@ -790,7 +933,7 @@ pub(super) fn checked(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Fram
     if truncated {
         return Err(FrameError::Truncated);
     }
-    let Some((head, body)) = bytes.split_first_chunk::<HEADER_LEN>() else {
+    let Some((head, rest)) = bytes.split_first_chunk::<HEADER_LEN>() else {
         return Err(FrameError::Short { len: bytes.len() });
     };
     if bytes[..8] != MAGIC {
@@ -807,28 +950,61 @@ pub(super) fn checked(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Fram
     let kind = Kind::from_wire(bytes[KIND_AT]).ok_or(FrameError::Kind {
         found: bytes[KIND_AT],
     })?;
-    if bytes[FLAGS_AT] != 0 {
-        return Err(FrameError::Flags {
-            found: bytes[FLAGS_AT],
-        });
-    }
-    if be16(bytes, RESERVED_AT) != 0 || be16(bytes, STATUS_RESERVED_AT) != 0 {
-        return Err(FrameError::Reserved);
-    }
+    let words = be16(bytes, RESERVED_AT) | be16(bytes, STATUS_RESERVED_AT);
+    spare(kind, bytes[FLAGS_AT], words)?;
     let datagram_len = be32(bytes, DATAGRAM_AT);
-    if datagram_len as usize != body.len() {
-        return Err(FrameError::DatagramLen {
+    // A datagram holds its header, its frame's lead and exactly the declared body.
+    let body = rest
+        .get(lead_len(kind, head)..)
+        .filter(|body| datagram_len as usize == body.len())
+        .ok_or(FrameError::DatagramLen {
             declared: datagram_len,
-            received: body.len(),
-        });
-    }
+            received: rest.len().saturating_sub(lead_len(kind, head)),
+        })?;
     check_kind(&decode(kind, head), body).map_err(|field| bad(kind, field))?;
     let stored = be32(bytes, HEADER_CRC_AT);
     let computed = header_crc(crc, head);
     if stored != computed {
         return Err(FrameError::HeaderCrc { stored, computed });
     }
-    Ok(Frame { kind, head, body })
+    Ok(Frame { kind, head, rest })
+}
+
+/// Bytes between a frame's header and its body: for PUT DATA the [`HEADER_TAG_LEN`] bytes of the header tag and the pad [`put_pad`] gives the header, and zero for every other kind.
+#[inline(always)]
+fn lead_len(kind: Kind, head: &[u8; HEADER_LEN]) -> usize {
+    if kind == Kind::PutData {
+        let offset = be64(head, OFFSET_AT);
+        HEADER_TAG_LEN + put_pad(offset, be32(head, COUNT_AT))
+    } else {
+        0
+    }
+}
+
+/// The offset of a PUT DATA datagram's body, behind its header, its header tag and its pad.
+///
+/// # Panics
+///
+/// - If `bytes` ends before the header does.
+#[inline]
+pub(super) fn put_body_at(bytes: &[u8]) -> usize {
+    let head = bytes
+        .first_chunk()
+        .expect("a datagram holds a whole header");
+    HEADER_LEN + lead_len(Kind::PutData, head)
+}
+
+/// The header of a PUT DATA datagram that passed [`parse`], from the datagram's own bytes.
+///
+/// # Panics
+///
+/// - If `bytes` ends before the header does.
+#[inline(always)]
+pub(super) fn put_data_header(bytes: &[u8]) -> Header {
+    let head = bytes
+        .first_chunk()
+        .expect("a datagram holds a whole header");
+    decode(Kind::PutData, head)
 }
 
 #[inline(always)]
@@ -909,17 +1085,6 @@ fn check_kind(header: &Header, body: &[u8]) -> Result<(), Field> {
             require((1..=MAX_WINDOW).contains(&header.grant), Field::Grant)?;
             require(header.remaining_ms != 0, Field::Remaining)
         }
-        Kind::Start | Kind::Complete => {
-            manifest(header)?;
-            zeros(&[
-                (Field::Remaining, remaining),
-                (Field::Grant, grant),
-                (Field::DatagramLen, datagram),
-                (Field::Offset, header.offset),
-            ])?;
-            let index = if kind == Kind::Start { 0 } else { header.count };
-            require(header.index == index, Field::Index)
-        }
         Kind::Ack => {
             manifest(header)?;
             zeros(&[
@@ -932,13 +1097,16 @@ fn check_kind(header: &Header, body: &[u8]) -> Result<(), Field> {
             )?;
             require(header.index <= header.count, Field::Index)
         }
-        Kind::Data | Kind::PutData => {
-            if kind == Kind::PutData {
-                serial(header)?;
-            }
+        Kind::Data => {
             manifest(header)?;
             zeros(&[(Field::Remaining, remaining), (Field::Grant, grant)])?;
             fragment(header)
+        }
+        Kind::PutData => {
+            unnamed(header)?;
+            lengths(header)?;
+            zeros(&[(Field::Remaining, remaining), (Field::Grant, grant)])?;
+            put_fragment_fields(header)
         }
         Kind::Error | Kind::Cancel | Kind::Parked | Kind::PutError | Kind::PutCancel => {
             zeros(&[(Field::DatagramLen, datagram)])?;
@@ -972,30 +1140,40 @@ fn check_kind(header: &Header, body: &[u8]) -> Result<(), Field> {
             zeros(&[(Field::Grant, grant), (Field::Remaining, remaining)])
         }
         Kind::PutPrepare => {
-            serial(header)?;
-            manifest(header)?;
+            unnamed(header)?;
+            lengths(header)?;
+            require(header.offset < u64::from(FRAGMENT_LEN), Field::Offset)?;
+            require(header.grant != 0 || header.offset == 0, Field::Offset)?;
+            require(
+                put_cut(header.offset, header.count, header.total),
+                Field::Count,
+            )?;
             zeros(&[
                 (Field::DatagramLen, datagram),
                 (Field::Index, u64::from(header.index)),
-                (Field::Offset, header.offset),
-                (Field::Grant, grant),
             ])?;
+            require(put_grant(header.grant, 0, header.count), Field::Grant)?;
             require(header.remaining_ms != 0, Field::Remaining)
         }
         Kind::PutReady => {
             serial(header)?;
-            manifest(header)?;
+            lengths(header)?;
+            require(header.offset < u64::from(FRAGMENT_LEN), Field::Offset)?;
+            require(
+                put_cut(header.offset, header.count, header.total),
+                Field::Count,
+            )?;
             zeros(&[
                 (Field::DatagramLen, datagram),
                 (Field::Index, u64::from(header.index)),
-                (Field::Offset, header.offset),
                 (Field::Remaining, remaining),
             ])?;
             require(put_grant(header.grant, 0, header.count), Field::Grant)
         }
         Kind::PutAck => {
             serial(header)?;
-            manifest(header)?;
+            lengths(header)?;
+            require(put_count(header.count, header.total), Field::Count)?;
             zeros(&[
                 (Field::Remaining, remaining),
                 (Field::DatagramLen, datagram),
@@ -1026,7 +1204,24 @@ fn check_kind(header: &Header, body: &[u8]) -> Result<(), Field> {
 
 #[inline(never)]
 fn ordered(header: &Header, body: &[u8]) -> Result<(), FrameError> {
+    spare(
+        header.kind,
+        header.flags,
+        header.put_ahead | header.cut_ahead,
+    )?;
     check_kind(header, body).map_err(|field| bad(header.kind, field))
+}
+
+#[inline(always)]
+fn spare(kind: Kind, flags: u8, words: u16) -> Result<(), FrameError> {
+    let flagged = matches!(kind, Kind::PutPrepare | Kind::PutReady | Kind::PutData);
+    if flags & !PUT_AHEAD != 0 || (flags != 0 && !flagged) {
+        return Err(FrameError::Flags { found: flags });
+    }
+    if words != 0 && kind != Kind::Ready {
+        return Err(FrameError::Reserved);
+    }
+    Ok(())
 }
 
 /// A `true` result satisfies every [`check_kind`] check for `header` and `body`; on `false` the encoder calls [`ordered`], which accepts the header or names the failure.
@@ -1035,16 +1230,15 @@ fn encodable(header: &Header, body: &[u8]) -> bool {
     let h = header;
     let session =
         h.client_nonce != [0; 16] && h.owner_nonce != [0; 16] && h.epoch != 0 && h.status == 0;
-    let manifest = || {
-        h.total == u64::from(h.metadata_len) + u64::from(h.body_len)
-            && u64::from(h.count) == FragmentGeometry::fragments(h.total)
-    };
+    let lengths = || h.total == u64::from(h.metadata_len) + u64::from(h.body_len);
+    let manifest = || lengths() && u64::from(h.count) == FragmentGeometry::fragments(h.total);
     let control = || {
         h.allocation | h.total | h.offset == 0
             && h.metadata_len | h.body_len | h.index | h.count | h.grant | h.remaining_ms == 0
             && h.key == [0; 32]
     };
     session
+        && spare(h.kind, h.flags, h.put_ahead | h.cut_ahead).is_ok()
         && match h.kind {
             Kind::WhoHolds
             | Kind::Holder
@@ -1055,14 +1249,19 @@ fn encodable(header: &Header, body: &[u8]) -> bool {
                 control() && super::ownership::OwnershipBody::admits(h.kind, body)
             }
             Kind::Ready => h.request == 0 && control() && super::ownership::ReadyBody::admits(body),
-            Kind::Data | Kind::PutData => {
-                (h.kind == Kind::Data || h.allocation != 0)
-                    && h.remaining_ms | h.grant == 0
-                    && h.index < h.count
+            Kind::Data => {
+                h.remaining_ms | h.grant == 0
+                    && (h.index < h.count || h.index | h.count == 0)
                     && manifest()
                     && h.offset == u64::from(h.index) * u64::from(FRAGMENT_LEN)
                     && u64::from(h.datagram_len)
                         == (h.total - h.offset).min(u64::from(FRAGMENT_LEN))
+            }
+            Kind::PutData => {
+                (h.allocation == 0) == (h.flags != 0)
+                    && h.remaining_ms | h.grant == 0
+                    && lengths()
+                    && put_fragment(h.index, h.count, h.offset, h.datagram_len, h.total)
             }
             Kind::Ack => {
                 h.remaining_ms | h.datagram_len == 0
@@ -1076,20 +1275,14 @@ fn encodable(header: &Header, body: &[u8]) -> bool {
                     && h.index <= h.count
                     && put_grant(h.grant, h.index, h.count)
                     && mask_within(h.offset, h.index, h.grant)
-                    && manifest()
+                    && lengths()
+                    && put_count(h.count, h.total)
             }
             Kind::Get => {
                 h.allocation | h.total | h.offset == 0
                     && h.index | h.count | h.datagram_len == 0
                     && (1..=MAX_WINDOW).contains(&h.grant)
                     && h.remaining_ms != 0
-            }
-            Kind::Start | Kind::Complete => {
-                let index = if h.kind == Kind::Start { 0 } else { h.count };
-                h.remaining_ms | h.grant | h.datagram_len == 0
-                    && h.offset == 0
-                    && h.index == index
-                    && manifest()
             }
             // PUT BEGIN carries the FILL's version in the offset field.
             Kind::PutBegin => {
@@ -1104,18 +1297,27 @@ fn encodable(header: &Header, body: &[u8]) -> bool {
                     && h.metadata_len | h.body_len | h.index | h.count == 0
                     && h.datagram_len | h.grant | h.remaining_ms == 0
             }
-            // PREPARE carries a deadline and no grant, READY a grant within its count and no deadline, RESULT neither.
-            Kind::PutPrepare | Kind::PutReady | Kind::PutResult => {
-                let granted = if h.kind == Kind::PutReady {
-                    put_grant(h.grant, 0, h.count)
-                } else {
-                    h.grant == 0
-                };
+            Kind::PutReady => {
+                h.allocation != 0
+                    && h.index | h.datagram_len | h.remaining_ms == 0
+                    && put_grant(h.grant, 0, h.count)
+                    && lengths()
+                    && put_cut(h.offset, h.count, h.total)
+            }
+            Kind::PutPrepare => {
+                (h.allocation == 0) == (h.flags != 0)
+                    && h.index | h.datagram_len == 0
+                    && put_grant(h.grant, 0, h.count)
+                    && (h.grant != 0 || h.offset == 0)
+                    && h.remaining_ms != 0
+                    && lengths()
+                    && put_cut(h.offset, h.count, h.total)
+            }
+            Kind::PutResult => {
                 h.allocation != 0
                     && h.offset == 0
-                    && h.index | h.datagram_len == 0
-                    && (h.remaining_ms != 0) == (h.kind == Kind::PutPrepare)
-                    && granted
+                    && h.index | h.datagram_len | h.grant == 0
+                    && h.remaining_ms == 0
                     && manifest()
             }
             _ => false,
@@ -1141,9 +1343,77 @@ fn status_listed(kind: Kind, status: u16) -> bool {
 /// Whether the header at `head` carries a manifest: the total is the sum of the two lengths, and the count is the total's fragment count.
 #[inline(always)]
 fn manifest_at(head: &[u8; HEADER_LEN]) -> bool {
-    let total = be64(head, TOTAL_AT);
-    total == u64::from(be32(head, METADATA_AT)) + u64::from(be32(head, BODY_AT))
-        && u64::from(be32(head, COUNT_AT)) == FragmentGeometry::fragments(total)
+    lengths_at(head)
+        && u64::from(be32(head, COUNT_AT)) == FragmentGeometry::fragments(be64(head, TOTAL_AT))
+}
+
+#[inline(always)]
+fn lengths_at(head: &[u8; HEADER_LEN]) -> bool {
+    be64(head, TOTAL_AT) == u64::from(be32(head, METADATA_AT)) + u64::from(be32(head, BODY_AT))
+}
+
+/// A PUT READY's offset field holds `short`, the bytes its upload's first fragment is shorter than [`FRAGMENT_LEN`]. `put_cut` returns whether `short` is below [`FRAGMENT_LEN`] and `count` is the fragment count of `total` bytes under that first fragment.
+#[inline(always)]
+fn put_cut(short: u64, count: u32, total: u64) -> bool {
+    let len = u64::from(FRAGMENT_LEN);
+    short < len && u64::from(count) == FragmentGeometry::cut_fragments((len - short) as u32, total)
+}
+
+/// For PUT ACK, `put_count` accepts `count` if it equals either the minimum or the maximum fragment count for `total` bytes. A first-fragment length of [`FRAGMENT_LEN`] yields the minimum; a length of 1 yields the maximum.
+#[inline(always)]
+fn put_count(count: u32, total: u64) -> bool {
+    let count = u64::from(count);
+    count == FragmentGeometry::fragments(total)
+        || count == FragmentGeometry::cut_fragments(1, total)
+}
+
+/// The PUT DATA offset field stores the fragment's payload offset (`start`) in its low 48 bits and the first fragment's byte deficit (`FRAGMENT_LEN - first`) in its high 16 bits. `first` must be in `1..=FRAGMENT_LEN`.
+#[inline(always)]
+pub(crate) fn put_offset(start: u64, first: u32) -> u64 {
+    debug_assert!(start >> PUT_SHORT_SHIFT == 0 && (1..=FRAGMENT_LEN).contains(&first));
+    start | u64::from(FRAGMENT_LEN - first) << PUT_SHORT_SHIFT
+}
+
+/// `put_placed` decodes the PUT DATA offset field as `(first fragment length, payload offset)`. It returns `Some` for lengths in `1..=FRAGMENT_LEN` and `None` for larger encoded deficits (`short >= FRAGMENT_LEN`).
+#[inline(always)]
+pub(super) fn put_placed(offset: u64) -> Option<(u32, u64)> {
+    let short = offset >> PUT_SHORT_SHIFT;
+    let start = offset & ((1 << PUT_SHORT_SHIFT) - 1);
+    (short < u64::from(FRAGMENT_LEN)).then(|| (FRAGMENT_LEN - short as u32, start))
+}
+
+const PUT_SHORT_SHIFT: u32 = 48;
+
+/// The pad of a PUT DATA frame whose offset field is `offset`, in an upload of `count` fragments. The fragment at payload offset zero of an upload of two fragments or more carries the bytes its length is short of [`FRAGMENT_LEN`], so that it ends where a whole fragment ends. Every other fragment carries none, and so does a frame whose offset field names no first fragment length.
+#[inline(always)]
+pub(crate) fn put_pad(offset: u64, count: u32) -> usize {
+    let short = offset >> PUT_SHORT_SHIFT;
+    let first = offset << (u64::BITS - PUT_SHORT_SHIFT) == 0;
+    if first && count > 1 && short < u64::from(FRAGMENT_LEN) {
+        short as usize
+    } else {
+        0
+    }
+}
+
+/// Whether a PUT DATA frame's index, count, offset and body length are one fragment of a `total`-byte upload under the first fragment the frame names.
+#[inline(always)]
+fn put_fragment(index: u32, count: u32, offset: u64, datagram: u32, total: u64) -> bool {
+    let Some((first, _)) = put_placed(offset) else {
+        return false;
+    };
+    if index >= count || u64::from(count) != FragmentGeometry::cut_fragments(first, total) {
+        return false;
+    }
+    put_range(index, offset, datagram, total)
+}
+
+#[inline(always)]
+fn put_range(index: u32, offset: u64, datagram: u32, total: u64) -> bool {
+    put_placed(offset).is_some_and(|(first, start)| {
+        let range = FragmentGeometry::cut_fragment(first, index, total);
+        start == range.start && u64::from(datagram) == range.end - range.start
+    })
 }
 
 /// Whether a PUT's cumulative `grant` lies between the receipt `base` and the `count`, at most [`MAX_WINDOW`] fragments above the base.
@@ -1156,6 +1426,14 @@ fn put_grant(grant: u32, base: u32, count: u32) -> bool {
 #[inline(always)]
 fn serial(header: &Header) -> Result<(), Field> {
     require(header.allocation != 0, Field::Allocation)
+}
+
+#[inline(always)]
+fn unnamed(header: &Header) -> Result<(), Field> {
+    require(
+        (header.allocation == 0) == (header.flags != 0),
+        Field::Allocation,
+    )
 }
 
 /// Whether every set bit of an ACK's receipt `mask` names a fragment below `bound`, the count for GET and the grant for PUT: bit `i` names fragment `base + 1 + i`.
@@ -1188,15 +1466,37 @@ fn no_shape(header: &Header) -> Result<(), Field> {
 /// The total is the two lengths' sum and the count is its fragment count.
 #[inline(always)]
 fn manifest(header: &Header) -> Result<(), Field> {
-    let total = u64::from(header.metadata_len) + u64::from(header.body_len);
-    require(header.total == total, Field::Total)?;
+    lengths(header)?;
     let count = FragmentGeometry::fragments(header.total);
     require(u64::from(header.count) == count, Field::Count)
+}
+
+#[inline(always)]
+fn lengths(header: &Header) -> Result<(), Field> {
+    let total = u64::from(header.metadata_len) + u64::from(header.body_len);
+    require(header.total == total, Field::Total)
+}
+
+/// Names the first field of a PUT DATA header that [`put_fragment`] refuses.
+#[inline(always)]
+fn put_fragment_fields(header: &Header) -> Result<(), Field> {
+    let (first, start) = put_placed(header.offset).ok_or(Field::Offset)?;
+    let count = FragmentGeometry::cut_fragments(first, header.total);
+    require(u64::from(header.count) == count, Field::Count)?;
+    require(header.index < header.count, Field::Index)?;
+    let range = FragmentGeometry::cut_fragment(first, header.index, header.total);
+    require(start == range.start, Field::Offset)?;
+    let len = range.end - range.start;
+    require(u64::from(header.datagram_len) == len, Field::DatagramLen)
 }
 
 /// A DATA fragment's index, offset and length match the manifest: offset `index * 8192`, 8192 bytes except the last, which carries the exact remainder.
 #[inline(always)]
 fn fragment(header: &Header) -> Result<(), Field> {
+    if header.kind == Kind::Data && header.index | header.count == 0 {
+        require(header.offset == 0, Field::Offset)?;
+        return require(header.datagram_len == 0, Field::DatagramLen);
+    }
     require(header.index < header.count, Field::Index)?;
     let range = FragmentGeometry::fragment(header.index, header.total);
     require(header.offset == range.start, Field::Offset)?;
@@ -1210,10 +1510,36 @@ impl<'b> Frame<'b> {
         decode(self.kind, self.head)
     }
 
+    #[inline(always)]
+    pub(super) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    #[inline(always)]
+    pub(super) fn sequence(&self) -> u64 {
+        be64(self.head, SEQUENCE_AT)
+    }
+
     /// The datagram's body; its crc is unchecked until [`check_body`](Self::check_body) passes.
     #[inline]
     pub fn raw_body(&self) -> &'b [u8] {
-        self.body
+        // `parse` builds a frame only from a datagram that holds its frame's lead.
+        &self.rest[lead_len(self.kind, self.head)..]
+    }
+
+    /// A PUT DATA frame's header tag, the [`HEADER_TAG_LEN`] bytes between its header and its body; `None` for every other kind.
+    #[inline]
+    pub fn header_tag(&self) -> Option<[u8; HEADER_TAG_LEN]> {
+        if self.kind != Kind::PutData {
+            return None;
+        }
+        self.rest.first_chunk().copied()
+    }
+
+    /// The header's 192 bytes as the datagram carries them.
+    #[inline]
+    pub(super) fn encoded(&self) -> &'b [u8; HEADER_LEN] {
+        self.head
     }
 
     /// [`parse`] admits HELLO, CHALLENGE and CONFIRM only with exactly [`BOOTSTRAP_BODY_LEN`] body bytes, and READY only with its longer body, which starts with the same caps.
@@ -1224,7 +1550,7 @@ impl<'b> Frame<'b> {
     #[inline]
     pub(super) fn bootstrap_body(&self) -> [u8; BOOTSTRAP_BODY_LEN] {
         *self
-            .body
+            .rest
             .first_chunk()
             .expect("a bootstrap kind's body holds its caps")
     }
@@ -1238,7 +1564,7 @@ impl<'b> Frame<'b> {
             endpoint,
             direction,
             header: self.authenticated(),
-            body: [self.body, &[]],
+            body: [self.rest, &[]],
         })
     }
 
@@ -1263,11 +1589,12 @@ impl<'b> Frame<'b> {
     #[inline]
     pub fn check_body(&self, crc: Crc32c) -> Result<&'b [u8], FrameError> {
         let stored = self.body_crc();
-        let computed = body_crc(crc, [self.body]);
+        let body = self.raw_body();
+        let computed = body_crc(crc, [body]);
         if computed != stored {
             return Err(FrameError::BodyCrc { stored, computed });
         }
-        Ok(self.body)
+        Ok(body)
     }
 }
 
@@ -1560,8 +1887,11 @@ fn encode_header(
     put(
         VERSION_AT,
         pair(
-            pair16(VERSION.to_be_bytes(), [header.kind as u8, 0]),
-            pair16((HEADER_LEN as u16).to_be_bytes(), [0; 2]),
+            pair16(VERSION.to_be_bytes(), [header.kind as u8, header.flags]),
+            pair16(
+                (HEADER_LEN as u16).to_be_bytes(),
+                header.cut_ahead.to_be_bytes(),
+            ),
         ),
     );
     put(
@@ -1601,7 +1931,7 @@ fn encode_header(
     put(
         STATUS_AT,
         pair(
-            pair16(header.status.to_be_bytes(), [0; 2]),
+            pair16(header.status.to_be_bytes(), header.put_ahead.to_be_bytes()),
             header.remaining_ms.to_be_bytes(),
         ),
     );
@@ -1615,6 +1945,103 @@ fn encode_header(
     put(TAG_AT + 8, half(header.tag, 8));
     let crc = fold(words(&out[..AUTHENTICATED_LEN]));
     out[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&crc.to_be_bytes());
+}
+
+/// What a DATA frame inside a body's run has of its own; every other field of its header is that of the run's [`Leader`].
+#[derive(Clone, Copy)]
+pub(super) struct InRun {
+    pub(super) sequence: u64,
+    pub(super) index: u32,
+    pub(super) offset: u64,
+    pub(super) datagram_len: u32,
+    pub(super) body_crc: u32,
+}
+
+/// The first frame of a body's run, encoded and untagged, from which the frames behind it are written.
+pub(super) struct Leader<'h> {
+    encoded: &'h [u8; HEADER_LEN],
+    #[cfg(target_arch = "aarch64")]
+    own: InRun,
+}
+
+impl<'h> Leader<'h> {
+    pub(super) fn of(encoded: &'h [u8; HEADER_LEN]) -> Self {
+        Self {
+            encoded,
+            #[cfg(target_arch = "aarch64")]
+            own: InRun {
+                sequence: be64(encoded, SEQUENCE_AT),
+                index: be32(encoded, INDEX_AT),
+                offset: be64(encoded, OFFSET_AT),
+                datagram_len: be32(encoded, DATAGRAM_AT),
+                body_crc: be32(encoded, BODY_CRC_AT),
+            },
+        }
+    }
+
+    /// Encodes the run's frame `own` into `out`, whose bytes are then those of [`encode_with_body_crc`] for its whole header.
+    #[inline]
+    pub(super) fn encode_behind(&self, crc: Crc32c, own: &InRun, out: &mut [u8; HEADER_LEN]) {
+        *out = *self.encoded;
+        let mut put = |at: usize, word: [u8; 8]| out[at..at + 8].copy_from_slice(&word);
+        put(SEQUENCE_AT, own.sequence.to_be_bytes());
+        put(
+            INDEX_AT,
+            pair(
+                own.index.to_be_bytes(),
+                be32(self.encoded, COUNT_AT).to_be_bytes(),
+            ),
+        );
+        put(OFFSET_AT, own.offset.to_be_bytes());
+        put(DATAGRAM_AT, pair(own.datagram_len.to_be_bytes(), [0; 4]));
+        put(HEADER_CRC_AT, pair([0; 4], own.body_crc.to_be_bytes()));
+        #[cfg(target_arch = "aarch64")]
+        let checksum = if crc.folds_lanes() {
+            // SAFETY: the mechanism folds lanes only after detection confirmed the CRC and AES extensions on this CPU.
+            unsafe { self.checksum_behind(own) }
+        } else {
+            crc.checksum_words(words::<{ AUTHENTICATED_LEN / 8 }>(
+                &out[..AUTHENTICATED_LEN],
+            ))
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let checksum = crc.checksum_words(words::<{ AUTHENTICATED_LEN / 8 }>(
+            &out[..AUTHENTICATED_LEN],
+        ));
+        out[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&checksum.to_be_bytes());
+    }
+
+    /// The header crc of the run's frame `own`, from the leader's and the fields in which the two differ, so that no word just written is read back.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    #[target_feature(enable = "crc,aes")]
+    fn checksum_behind(&self, own: &InRun) -> u32 {
+        const LAST: usize = AUTHENTICATED_LEN / 16 - 1;
+        const { assert!(AUTHENTICATED_LEN.is_multiple_of(16) && HEADER_CRC_AT / 16 == LAST) };
+        const {
+            assert!(
+                SEQUENCE_AT.is_multiple_of(16)
+                    && INDEX_AT.is_multiple_of(16)
+                    && OFFSET_AT == INDEX_AT + 8
+            )
+        };
+        const { assert!(DATAGRAM_AT.is_multiple_of(16) && BODY_CRC_AT == HEADER_CRC_AT + 4) };
+        let first = &self.own;
+        // A field of four bytes at an even word's start fills the low half of the word as memory holds it.
+        let half = |a: u32, b: u32| u64::from((a ^ b).swap_bytes());
+        let sequence = (own.sequence ^ first.sequence).swap_bytes();
+        let offset = (own.offset ^ first.offset).swap_bytes();
+        let changes = [
+            (LAST - SEQUENCE_AT / 16, [sequence, 0]),
+            (LAST - INDEX_AT / 16, [half(own.index, first.index), offset]),
+            (
+                LAST - DATAGRAM_AT / 16,
+                [half(own.datagram_len, first.datagram_len), 0],
+            ),
+            (0, [half(own.body_crc, first.body_crc) << 32, 0]),
+        ];
+        Crc32c::checksum_changed(be32(self.encoded, HEADER_CRC_AT), changes)
+    }
 }
 
 /// The MAC input for the encoded header uses the `payload` slices passed to [`encode`] as its covered body.
@@ -1674,6 +2101,69 @@ pub(super) fn data_mac_input<'b>(
 
 /// Bytes of a DATA frame's body digest, the covered body of its MAC input.
 pub const DATA_DIGEST_LEN: usize = 16;
+
+/// The value of byte 13 of a header tag's domain block. Every other MAC input's domain block holds zero in byte 13.
+pub const HEADER_TAG_LABEL: u8 = b'H';
+
+/// A header tag's MAC input contains a 16-byte domain block followed by 100 header bytes selected by [`HeaderTagInput::blocks`].
+pub const HEADER_TAG_INPUT_LEN: usize = 116;
+
+/// A PUT DATA frame's header tag binds the owner endpoint and direction to selected header bytes, including the frame tag in bytes `[176, 192)`.
+#[derive(Debug, Clone, Copy)]
+pub struct HeaderTagInput<'b> {
+    pub endpoint: u32,
+    pub direction: Direction,
+    pub header: &'b [u8; HEADER_LEN],
+}
+
+impl HeaderTagInput<'_> {
+    /// The header tag's domain block encodes the owner endpoint, direction and peer session epoch, with [`HEADER_TAG_LABEL`] in byte 13.
+    #[inline(always)]
+    pub fn domain(&self) -> [u8; 16] {
+        let epoch = u64::from_le_bytes(array(self.header, EPOCH_AT));
+        let start = u64::from(self.endpoint.swap_bytes()) | (self.direction as u64) << 32;
+        let low = start | epoch << 40;
+        let high = epoch >> 24 | u64::from(HEADER_TAG_LABEL) << 40;
+        (u128::from(high) << 64 | u128::from(low)).to_le_bytes()
+    }
+
+    /// Whether `first` is the first block of [`blocks`](Self::blocks), compared with the header where it lies.
+    #[inline(always)]
+    pub(super) fn starts_as(&self, first: &[u8; 64]) -> bool {
+        let word = |at: usize| u128::from_ne_bytes(array(first, at));
+        let header = |at: usize| u128::from_ne_bytes(array(self.header, VERSION_AT + at));
+        let domain = u128::from_ne_bytes(self.domain());
+        (word(0) == domain)
+            & (word(16) == header(0))
+            & (word(32) == header(16))
+            & (word(48) == header(32))
+    }
+
+    /// The first MAC input block holds the domain block followed by header bytes `[8, 56)`. The second concatenates header bytes `[56, 72)`, `[88, 96)`, `[104, 112)`, `[164, 168)` and `[176, 192)`.
+    #[inline(always)]
+    pub fn blocks(&self) -> ([u8; 64], [u8; HEADER_TAG_INPUT_LEN - 64]) {
+        let header = self.header;
+        let mut first = [0; 64];
+        first[..16].copy_from_slice(&self.domain());
+        first[16..].copy_from_slice(&header[VERSION_AT..REQUEST_AT]);
+        let mut last = [0; HEADER_TAG_INPUT_LEN - 64];
+        last[..16].copy_from_slice(&header[REQUEST_AT..ALLOCATION_AT]);
+        last[16..24].copy_from_slice(&header[METADATA_AT..INDEX_AT]);
+        last[24..32].copy_from_slice(&header[OFFSET_AT..DATAGRAM_AT]);
+        last[32..36].copy_from_slice(&header[BODY_CRC_AT..EPOCH_AT]);
+        last[36..].copy_from_slice(&header[TAG_AT..]);
+        (first, last)
+    }
+}
+
+const _: () = assert!(
+    REQUEST_AT - VERSION_AT == 48
+        && ALLOCATION_AT - REQUEST_AT == 16
+        && INDEX_AT - METADATA_AT == 8
+        && DATAGRAM_AT - OFFSET_AT == 8
+        && EPOCH_AT - BODY_CRC_AT == 4
+        && HEADER_LEN - TAG_AT == 16
+);
 
 /// Writes `tag` into an encoded header; the header crc excludes the tag, so the header stays canonical.
 #[inline]

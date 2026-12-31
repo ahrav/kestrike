@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-a-poll-s-bursts-are-the-table-s-depth",
+  "kind": "contract-change",
+  "changed": "The invariant of attach-shape-follows-the-kind-held-to-the-grant changes in two clauses and keeps the others. Before, POLL-TAKES-THE-TABLE said that a plan of another shape than its kind's of today submits and takes as many commands a storage poll as its table holds, so that a Report's terminal is applied by the first poll behind its completion, and the rated example stood under a poll of 192. Now the clause states what the plan sets, two bursts of a storage poll at the table's depth, one for its submits and one for its terminals, and holds the sentence on the first poll to the simulated disk and the scripted driver of the record's cases. The native driver's pick takes at most a quarter of a queue's entries (completion_cap in crates/kestrike/src/storage/device/spdk/limits.rs), 64 of 256, so the terminals of a full table of 192 take three polls there, and no case of the record runs that driver. The rated example reads under a poll whose two bursts are 192. No code, no case and no count of the record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

@@ -95,6 +95,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/acts.rs",
+     "symbol": "pub fn retire",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub struct OperatorRelease",
      "sha256": null
@@ -305,6 +310,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/supervise.rs",
      "symbol": "pub struct Core",
      "sha256": null
@@ -327,6 +337,11 @@
     {
      "path": "crates/kestrike/src/storage/store/contract.rs",
      "symbol": "pub const ITEM_LIMIT",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/mod.rs",
+     "symbol": "fn supervised_agent",
      "sha256": null
     }
    ],
@@ -539,8 +554,23 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/bind/owners_root.rs",
+     "symbol": "pub(super) fn check",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
      "symbol": "pub(crate) fn hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/owners_root.rs",
+     "symbol": "pub enum RootRule",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/identity.rs",
+     "symbol": "pub fn span",
      "sha256": null
     }
    ],
@@ -566,6 +596,16 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
@@ -771,6 +811,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -1001,7 +1046,8 @@
    "alarms": [
     "enumeration-unlisted",
     "status-absent",
-    "status-late"
+    "status-late",
+    "surveys-late"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -1222,6 +1268,16 @@
      "path": "crates/kestrike/src/host/incarnation.rs",
      "symbol": "fn parked",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn teardown",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn drain",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -1238,6 +1294,16 @@
    "file": "docs/runbooks/failover/RB-hold-device.md",
    "kind": "procedure",
    "actions": [
+    {
+     "path": "crates/kestrike/src/host/owners.rs",
+     "symbol": "pub struct Ending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/quiet_port.rs",
+     "symbol": "pub(crate) fn admitted",
+     "sha256": null
+    },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Check",
@@ -1354,12 +1420,58 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/device/spdk/quiet_port.rs",
+     "symbol": "pub(crate) fn admitted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bind/supervise/shell.rs",
      "symbol": "pub const POLICY",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/owners.rs",
+     "symbol": "pub struct Ending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/range_serves.rs",
+     "symbol": "const PATIENCE_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/several_ranged.rs",
+     "symbol": "pub const STOP_BOUND_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/several.rs",
+     "symbol": "pub fn unanswered",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub fn dataplane",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/drive.rs",
+     "symbol": "pub const DRAIN_BOUND_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/bin/kestrike-owner/run/lines.rs",
+     "symbol": "pub(crate) const DRAIN",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn incarnate",
      "sha256": null
     }
    ],
    "alarms": [
+    "connect-slow",
     "hold-device",
     "hold-recorded-holder"
    ],
@@ -1384,6 +1496,16 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
@@ -1589,6 +1711,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -1619,6 +1746,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -1821,6 +1958,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -2119,6 +2261,16 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn unheld_status",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub const STALE_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub const MAX_ENTRIES",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2186,8 +2338,33 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "pub fn named_version",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/config.rs",
      "symbol": "pub enum ConfigError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub fn starting",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/way_back.rs",
+     "symbol": "pub(super) fn admits",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "pub(crate) fn standby_of",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub const SELF_SUSPECT",
      "sha256": null
     }
    ],
@@ -2466,6 +2643,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/link.rs",
+     "symbol": "pub fn unstarted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/bounds.rs",
      "symbol": "pub struct Bounds",
      "sha256": null
@@ -2479,16 +2661,28 @@
      "path": "crates/kestrike/src/host/serve.rs",
      "symbol": "pub fn ended",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/reserve.rs",
+     "symbol": "fn try_hold",
+     "sha256": null
     }
    ],
    "alarms": [
     "block-disputed",
+    "holds-refused",
     "owner-report-stale",
+    "owner-unstarted",
     "read-defect",
     "read-failed",
+    "read-failed-byte",
+    "serving-window-closed",
     "unit-disputed",
     "volume-lost",
-    "write-failed"
+    "volume-slot-bound",
+    "volume-unjudged",
+    "write-failed",
+    "write-failed-byte"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -2662,7 +2856,7 @@
     },
     {
      "path": "crates/kestrike/src/host/agent.rs",
-     "symbol": "fn keep_refused",
+     "symbol": "fn keep_last",
      "sha256": null
     },
     {
@@ -2712,7 +2906,7 @@
     },
     {
      "path": "crates/kestrike/src/host/plan.rs",
-     "symbol": "const CAPTURE_CEILING_NS",
+     "symbol": "pub(crate) const CAPTURE_CEILING_NS",
      "sha256": null
     },
     {
@@ -2952,7 +3146,8 @@
     "store-instance-change-reconciler",
     "store-regression",
     "store-regression-reconciler",
-    "store-unread"
+    "store-unread",
+    "withdrawn-regression"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -3125,6 +3320,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/net/held.rs",
+     "symbol": "const REPEATED_KEYS",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
      "sha256": null
@@ -3211,6 +3411,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3413,6 +3623,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -3443,6 +3658,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3645,6 +3870,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -3675,6 +3905,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3878,6 +4118,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -3897,6 +4142,16 @@
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
      "symbol": "pub(crate) fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "fn settle",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
      "sha256": null
     },
     {
@@ -3958,6 +4213,16 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn incarnate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/gate.rs",
+     "symbol": "pub struct HostGate",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -4009,6 +4274,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "pub(crate) fn pending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/poll.rs",
+     "symbol": "fn judge",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn stepped",
      "sha256": null
     }
    ],
@@ -4091,6 +4366,16 @@
     {
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn within_limit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/way_back.rs",
+     "symbol": "pub(super) fn outlives",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/spells.rs",
+     "symbol": "pub(super) fn hear",
      "sha256": null
     }
    ],

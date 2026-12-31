@@ -1,6 +1,7 @@
 //! These tests exercise the catalog's record checks with small inventory, workflow, and crate
 //! fixtures.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path};
 
@@ -11,6 +12,8 @@ use super::lane::Mode;
 use super::placement::{Place, Resolved};
 use super::quint_cases_tests::{case, listing};
 use super::quint_declaration::QuintDeclaration;
+use crate::control_text::Start;
+use crate::control_text::built_tests::{Strict, rows};
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -54,9 +57,26 @@ const RUNNERS: &str = concat!(
     "  sweep:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  loom:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  kani:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  qemu:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  nightly:\n    runs-on: [self-hosted, linux, x64, ",
     "\"${{ github.event_name == 'push' && 'build' || 'heavy' }}\"]\n",
 );
+
+/// A job's architecture is that of its runner's labels. A comment behind them on the line is no
+/// label, and a line whose labels name no architecture establishes none.
+#[test]
+fn a_comment_behind_a_job_s_runner_names_no_architecture() {
+    use super::lane::Arch;
+
+    let arch = |runner: &str| {
+        let script = format!("name: checks\njobs:\n  one:\n    runs-on: {runner}\n");
+        workflow_jobs(&script).unwrap()[0].1.arch
+    };
+    assert_eq!(arch("[self-hosted, arm64] # was x64"), Some(Arch::Aarch64));
+    assert_eq!(arch("ubuntu-24.04\t# was arm64"), None);
+    assert_eq!(arch("[x64#2, \"a # b\", arm64]"), Some(Arch::Aarch64));
+    assert_eq!(arch("[x64, \"a # b\", arm64]"), None);
+}
 
 /// The jobs of [`WORKFLOW`] with the lanes' jobs of [`RUNNERS`].
 fn lane_jobs() -> Vec<(Text, super::catalog::WorkflowJob)> {
@@ -649,9 +669,8 @@ fn a_violation_in_the_item_behind_a_declaration_with_no_body_is_refused() {
 }
 
 /// The attribute of `m::several` runs over several lines below `#[test]`, so it stands above the
-/// item that the read of the expected text takes. The catalog's lookup from one root reads the
-/// whole run, so the test is one of its target `k`, while the reader over a package's roots
-/// reads it as no `#[test]` fn. Its expected text is read there:
+/// item that the read of the expected text takes. The catalog's lookup reads the
+/// whole run, so the test is one of its target `k`. Its expected text is read there:
 /// the text and a part of it are admitted, where the item's text lacks both, and the message of
 /// the guard in the body is refused.
 #[test]
@@ -676,7 +695,7 @@ fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation()
     let reason = "missing-violation: the expected panic text of m::conditional is unreadable: \
                   should_panic stands in another form than one #[should_panic] or one \
                   #[should_panic(expected = \"<text>\")], or differs between the places of the \
-                  function";
+                  function, or macro syntax hides where the function's body opens";
     for violation in ["a text under a condition", "never"] {
         assert_eq!(
             violations(&[("m::conditional", violation)]),
@@ -1006,7 +1025,7 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
     ),
     (
         "crates/kestrike-tools/Cargo.toml",
-        "[package]\nname = \"kestrike-tools\"\n",
+        "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
     ),
     ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
     ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
@@ -1020,7 +1039,7 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
     ),
     (
         "crates/kestrike-tools/tests/tools.rs",
-        "include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n",
+        "::core::include!(::core::concat!(::core::env!(\"OUT_DIR\"), \"/cases.rs\"));\n",
     ),
     (
         "crates/kestrike-tools/tests/words.rs",
@@ -1058,6 +1077,15 @@ fn judging(
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+    judging_at(&top, inventory, records)
+}
+
+/// What [`judging`] answers in the checkout at `top`, whose sources stand.
+fn judging_at(
+    top: &Scratch,
+    inventory: &Value,
+    records: &[String],
+) -> Result<Vec<(Value, String, String)>, Fault> {
     let Value::Object(members) = inventory else {
         panic!("the inventory is a map");
     };
@@ -1066,7 +1094,7 @@ fn judging(
         json::line(members.get("baseline").expect("a baseline")),
         records.join(", ")
     );
-    let quint = listing(&top, "[]");
+    let quint = listing(top, "[]");
     let library = lane_library(inventory);
     let declaration = QuintDeclaration::new(&top.0);
     let mut judge =
@@ -1904,6 +1932,197 @@ fn a_target_at_another_file_of_src_is_read_from_its_own_file() {
     assert_eq!(far("unit", &files, "unit"), lacking("unit"));
 }
 
+/// The catalog's admission judges a control by the function that the compiler builds, or refuses
+/// it, in each source form of the rows that the strict read is held to. A control on the text that
+/// the compiler does not apply is admitted in none of the crates. A control on the compiler's
+/// text draws no refusal where the read gives the function, and is refused with its citation where
+/// it takes none. A read that ends in a fault ends the judgment with the fault's words and its
+/// file, whatever the control says.
+#[test]
+fn a_control_on_a_text_the_compiler_does_not_apply_is_admitted_in_no_source_form() {
+    for row in rows() {
+        let (target, table) = match row.start {
+            Start::Binary => ("tool", String::new()),
+            Start::Target(target) => (target, String::new()),
+            Start::Source(file) => {
+                let name = file.trim_end_matches(".rs");
+                let table = format!("\n[[test]]\nname = \"{name}\"\npath = \"src/{file}\"\n");
+                (name, table)
+            }
+            Start::Library => ("far", String::new()),
+        };
+        // The binary has a name of its own: Cargo gives an inferred one the library's.
+        let binary = if row.files.iter().any(|(file, _)| *file == "src/main.rs") {
+            "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n"
+        } else {
+            ""
+        };
+        let manifest = format!("[package]\nname = \"far\"\nedition = \"2024\"\n{binary}{table}");
+        let named: Vec<(String, &str)> = row
+            .files
+            .iter()
+            .map(|(file, text)| (format!("crates/far/{file}"), text.as_str()))
+            .chain([("crates/far/Cargo.toml".to_owned(), manifest.as_str())])
+            .collect();
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend(named.iter().map(|(file, text)| (file.as_str(), *text)));
+        let inventory = FAR.replace("TARGET", target).replace("c::t", row.id);
+        let inventory = json::parse(&inventory).unwrap();
+        let form = &row.form;
+        for violation in ["decoy", "built"] {
+            let records = [cites("a", &[row.id], &[control(row.id, violation)])];
+            match (judging(&sources, &inventory, &records), row.strict) {
+                (Err(fault), Strict::Fault(file, words)) => {
+                    let fault = fault.to_string();
+                    let named = fault.contains(&format!("/crates/far/{file}"));
+                    assert!(named && fault.contains(words), "{form}: {fault}");
+                }
+                (Ok(found), Strict::Built | Strict::Absent) => {
+                    let found = of_record(&found, "a");
+                    let codes: BTreeSet<&str> = found.iter().map(|(code, _)| &**code).collect();
+                    let expected: &[&str] = match (row.strict, violation) {
+                        (Strict::Built, "built") => &[],
+                        (Strict::Built, _) => &["missing-violation"],
+                        _ => &["missing-violation", "nonexistent-test"],
+                    };
+                    assert!(codes.iter().eq(expected), "{form}, {violation}: {found:?}");
+                }
+                (found, strict) => panic!("{form}: {strict:?} is stated, and it is {found:?}"),
+            }
+        }
+    }
+}
+
+/// A test has one definition for each architecture, and one of the two stands behind an include
+/// whose name the crate can give to another macro. No answer on the other definition stands for
+/// the test: the read of the build that holds the include ends in a fault with the root's path. A
+/// build that no definition reaches is passed over, and the control is judged on the other's text.
+#[test]
+fn a_definition_behind_an_include_of_an_unclear_name_refuses_the_control_of_every_build() {
+    let held = "#[cfg(target_arch = \"x86_64\")]\nmod m {\n    #[should_panic(expected = \"one\")]\n    #[test]\n    fn t() {\n        panic!(\"one\")\n    }\n}\n";
+    let behind = "#[cfg(target_arch = \"aarch64\")]\nmod m {\n    include!(\"cases.rs\");\n}\n";
+    let cases = "#[should_panic(expected = \"two\")]\n#[test]\nfn t() {\n    panic!(\"two\")\n}\n";
+    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
+    let inventory = json::parse(&inventory).unwrap();
+    let judged = |root: &str| {
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend([
+            (
+                "crates/far/Cargo.toml",
+                "[package]\nname = \"far\"\nedition = \"2024\"\n",
+            ),
+            ("crates/far/src/lib.rs", root),
+            ("crates/far/src/cases.rs", cases),
+        ]);
+        let records = [cites("a", &["m::t"], &[control("m::t", "one")])];
+        judging(&sources, &inventory, &records).map(|found| of_record(&found, "a"))
+    };
+    let fault = judged(&format!("{held}{behind}")).unwrap_err().to_string();
+    let words = "the root includes a file by another call than `::core::include!`";
+    assert!(
+        fault.contains(words) && fault.contains("/crates/far/src/lib.rs"),
+        "{fault}"
+    );
+    assert_eq!(judged(held).unwrap(), []);
+}
+
+/// A test has one definition for each architecture, each with a text of its own. The second stands in
+/// the file of a cooked path with an escape or under attributes whose `#` stands apart from the `[`,
+/// where the lookup does not read it, in a file that a call of another form than the splice's
+/// includes, as the function alone or with its module, or under a raw name, which libtest lists
+/// without its `r#`. Or it is a test by another attribute than `#[test]`, or its header or its
+/// module's stands where the lookup sees none. The compiler builds each as the test `m::t` that
+/// holds to `two`. The
+/// build that holds it is no build that lacks the test, so the first definition's text stands for no
+/// control. A module that the second build holds with no such test leaves the first text standing, and
+/// so does a function of the name there with no attribute but a `cfg`.
+#[test]
+fn a_definition_that_the_lookup_does_not_read_refuses_the_control_on_another_build_s_text() {
+    let held = "#[cfg(target_arch = \"x86_64\")]\nmod m {\n    #[should_panic(expected = \"one\")]\n    #[test]\n    fn t() {\n        panic!(\"one\")\n    }\n}\n#[cfg(target_arch = \"aarch64\")]\n";
+    let cases = "#[should_panic(expected = \"two\")]\n#[test]\nfn t() {\n    panic!(\"two\")\n}\n";
+    let raw = cases.replace("fn t()", "fn r#t()");
+    let apart = cases.replace("#[", "# [");
+    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
+    let inventory = json::parse(&inventory).unwrap();
+    let within = format!("mod m {{\n{cases}}}\n");
+    let by = |attribute: &str| format!("mod m {{\n{}}}\n", cases.replace("#[test]", attribute));
+    let line = cases.replace('\n', " ");
+    let judged = |second: &str| {
+        let root = format!("{held}{second}");
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend([
+            (
+                "crates/far/Cargo.toml",
+                "[package]\nname = \"far\"\nedition = \"2024\"\n",
+            ),
+            ("crates/far/src/lib.rs", root.as_str()),
+            ("crates/far/src/cases.rs", cases),
+            ("crates/far/src/held.rs", within.as_str()),
+        ]);
+        let records = [cites("a", &["m::t"], &[control("m::t", "one")])];
+        of_record(&judging(&sources, &inventory, &records).unwrap(), "a")
+    };
+    for second in [
+        "#[path = \"c\\x61ses.rs\"]\nmod m;\n".to_owned(),
+        "mod m {\n    ::core::include! (\"cases.rs\");\n}\n".to_owned(),
+        "::core::include! (\"held.rs\");\n".to_owned(),
+        format!("mod m {{\n{apart}}}\n"),
+        format!("mod m {{\n{raw}}}\n"),
+        by("#[cfg_attr(all(), test)]"),
+        by("#[cfg(all())]\n#[cfg_attr(target_arch = \"aarch64\", test)]"),
+        by("#[::core::prelude::v1::test]"),
+        by("#[r#test]"),
+        by("#[ test ]"),
+        by("#[check]").replace("mod m {", "mod m {\nuse core::prelude::v1::test as check;"),
+        within.replace("fn t()", "extern \"Rust\" fn t()"),
+        format!("mod m {{\nfn u() {{}} {line}\n}}\n"),
+        format!("mod n {{}} #[cfg(target_arch = \"aarch64\")] {within}"),
+    ] {
+        let codes: Vec<String> = judged(&second).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(codes, ["missing-violation"], "{second}");
+    }
+    assert_eq!(judged("mod m {}\n"), []);
+    assert_eq!(judged("mod m {\n#[cfg(all())]\nfn t() {}\n}\n"), []);
+}
+
+/// A test has one definition for each architecture, and the two have one own text and two readable
+/// expected texts: each `should_panic` stands ahead of a blank line, which parts it from the item's
+/// own run. No one text is the test's in the lane, so a control on either is refused for that
+/// reason, though the own text of both holds each. Two definitions that expect one text admit it.
+#[test]
+fn two_builds_that_expect_two_panic_texts_over_one_own_text_leave_the_control_unreadable() {
+    let definition = |arch: &str, text: &str| {
+        format!(
+            "#[cfg(target_arch = \"{arch}\")]\nmod m {{\n#[should_panic(expected = \"{text}\")]\n\n#[test]\nfn t() {{\n    panic!(\"one two\")\n}}\n}}\n"
+        )
+    };
+    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
+    let inventory = json::parse(&inventory).unwrap();
+    let judged = |second: &str, violation: &str| {
+        let root = definition("x86_64", "one") + &definition("aarch64", second);
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend([
+            (
+                "crates/far/Cargo.toml",
+                "[package]\nname = \"far\"\nedition = \"2024\"\n",
+            ),
+            ("crates/far/src/lib.rs", root.as_str()),
+        ]);
+        let records = [cites("a", &["m::t"], &[control("m::t", violation)])];
+        of_record(&judging(&sources, &inventory, &records).unwrap(), "a")
+    };
+    assert_eq!(judged("one", "one"), []);
+    for violation in ["one", "two"] {
+        let found = judged("two", violation);
+        let [(code, reason)] = &found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(code, "missing-violation");
+        let words = "or differs between the places of the function";
+        assert!(reason.contains(words), "{reason}");
+    }
+}
+
 fn held(files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {
     let named: Vec<(String, &str)> = files
         .iter()
@@ -2005,14 +2224,14 @@ fn a_holder_s_target_that_is_no_library_is_read_from_its_one_root() {
     assert_eq!(held(&files, "library"), lacking("library"));
 }
 
-/// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
-/// that requires tests ends the judgment with a fault, so its list places no test: the cited
-/// test is a test of the library of `duo` with the control's text, no other list names it, and a
-/// lookup in every crate would admit it. An entry of that name that requires nothing places
+/// The source reader refuses the crate name `*`, and a required target's crate is one named
+/// directory. An ordinary crate of that name that requires tests ends the judgment with a fault, so
+/// its list places no test: the cited test is a test of the library of `duo` with the control's
+/// text, and no other list names it. An entry of that name that requires nothing places
 /// nothing and is passed over, whether it holds no `required` member or a map that names no
 /// target. A `required` member that is no map is the fault it is for any crate.
 #[test]
-fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
+fn a_crate_named_by_a_star_places_no_test() {
     let starred = ROOTED.replace(
         r#""bare": {"required": {"probe": {"tests": ["p::t"]}}"#,
         r#""*": {"required": {"*": {"tests": ["solo::t"]}}"#,
@@ -2820,12 +3039,15 @@ fn a_control_is_judged_against_the_test_s_text_in_the_builds_that_hold_the_test(
 /// The inventory of [`LIVE_SOURCES`]: the integration target `live` of the crate `far`.
 const LIVE: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
   "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
-  "far": {"required": {"live": {"tests": ["commented", "documented", "dead", "spoken"]}},
+  "far": {"required": {"live": {"tests": ["commented", "documented", "dead", "spoken",
+                                           "marked", "opened", "noted", "parted"]}},
           "ignored": {}}}}"#;
 
-/// Four tests: one holds the violation's words in a comment of its body, one in the
-/// documentation above its header, one in a statement under a `cfg`, and one in the message
-/// of an assertion the build compiles.
+/// Tests of the target `live`. Four hold the violation's words in a comment of the body, in
+/// the documentation above the header, in a statement under a `cfg`, and in the message of
+/// an assertion the build compiles. Two hold them in a statement under a `cfg` whose
+/// attribute is written with a mark the lexer reads as white space, and two in a body below
+/// a header whose own run holds a `cfg` behind a comment's line or a blank line.
 const LIVE_SOURCES: [(&str, &str); 4] = [
     ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
     (
@@ -2841,7 +3063,13 @@ const LIVE_SOURCES: [(&str, &str); 4] = [
             "    /* assert!(violated()) */\n    holds();\n}\n\n",
             "#[test]\nfn dead() {\n    #[cfg(any())]\n    assert!(violated());\n",
             "    holds();\n}\n\n",
-            "#[test]\nfn spoken() {\n    assert!(holds(), \"the invariant is violated\");\n}\n",
+            "#[test]\nfn spoken() {\n    assert!(holds(), \"the invariant is violated\");\n}\n\n",
+            "#[test]\nfn marked() {\n    #\u{200e}[cfg(any())]\n    assert!(violated());\n",
+            "    holds();\n}\n\n",
+            "#[test]\nfn opened() {\n    {\n        #!\u{200f}[cfg(any())]\n",
+            "        assert!(violated());\n    }\n    holds();\n}\n\n",
+            "#[test]\n// a note\n#[cfg(test)]\nfn noted() {\n    assert!(violated());\n}\n\n",
+            "#[test]\n\n#[cfg(test)]\nfn parted() {\n    assert!(violated());\n}\n",
         ),
     ),
 ];
@@ -2874,6 +3102,38 @@ fn a_control_s_violation_is_matched_in_the_code_the_build_compiles_and_in_no_com
     assert_eq!(judged("spoken", "the invariant is violated"), []);
 }
 
+/// U+200E and U+200F are white space to the Rust lexer. A statement under a `cfg` whose
+/// attribute holds one behind its `#`, or between the `!` of an inner attribute and its
+/// bracket, may stand in no build of the lane as one written with a space there: the
+/// function gives no text, and a control on it is refused whatever its violation.
+#[test]
+fn a_cfg_in_a_body_written_with_a_lexer_s_mark_between_its_tokens_gives_no_text() {
+    let inventory = json::parse(LIVE).unwrap();
+    for test in ["marked", "opened"] {
+        for violation in ["assert!(violated())", "holds();"] {
+            let records = [cites("a", &[test], &[control(test, violation)])];
+            let found = of_record(&judged_in(&LIVE_SOURCES, &inventory, &records), "a");
+            let reason = format!("'{violation}' is absent from the attributes and body of {test}");
+            assert_eq!(found, [("missing-violation".to_owned(), reason)], "{test}");
+        }
+    }
+}
+
+/// The run of attributes that a function's header owns is no part of its body. A `cfg` of
+/// that run that stands behind a comment's line or behind a blank line is the header's
+/// still: the function gives its text, and a control whose violation the body holds is
+/// admitted. A read that starts the function's own text above that line takes the `cfg`
+/// for one of the body and gives no text.
+#[test]
+fn a_cfg_of_the_header_s_own_run_is_no_cfg_of_the_body_behind_a_comment_or_a_blank_line() {
+    let inventory = json::parse(LIVE).unwrap();
+    for test in ["noted", "parted"] {
+        let records = [cites("a", &[test], &[control(test, "assert!(violated())")])];
+        let found = of_record(&judged_in(&LIVE_SOURCES, &inventory, &records), "a");
+        assert_eq!(found, [], "{test}");
+    }
+}
+
 const KERNEL: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
   "k": {"required": {
       "k": {"catalog": "workspace", "tests": ["m::t"]},
@@ -2900,19 +3160,28 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
             "[[test]]\nname = \"storage_unit\"\npath = \"src/storage_unit.rs\"\n",
         ),
     ),
-    ("crates/k/src/lib.rs", "include!(\"mod.rs\");\n"),
-    ("crates/k/src/net_unit.rs", "include!(\"mod.rs\");\n"),
-    ("crates/k/src/failover_unit.rs", "include!(\"mod.rs\");\n"),
-    ("crates/k/src/storage_unit.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/lib.rs", "::core::include!(\"mod.rs\");\n"),
+    (
+        "crates/k/src/net_unit.rs",
+        "::core::include!(\"mod.rs\");\n",
+    ),
+    (
+        "crates/k/src/failover_unit.rs",
+        "::core::include!(\"mod.rs\");\n",
+    ),
+    (
+        "crates/k/src/storage_unit.rs",
+        "::core::include!(\"mod.rs\");\n",
+    ),
     (
         "crates/k/src/worker.rs",
         concat!(
-            "include!(\"mod.rs\");\n",
+            "::core::include!(\"mod.rs\");\n",
             "// (\"bundle::in_a_comment\", agree),\n",
             "const NAMED: &str = \"bundle::by_a_constant\";\n",
             "const CASES: [(&str, fn()); 2] = [\n",
             "    (\"bundle::two_processes_agree\", agree),\n    (NAMED, agree),\n];\n",
-            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn main() {\n    run(&CASES);\n}\n",
+            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n",
         ),
     ),
     (
@@ -3671,11 +3940,13 @@ fn the_library_lanes_crate_is_the_one_the_lane_script_s_commands_select() {
 }
 
 /// An inventory whose lanes each cite the tests of one library: the lanes that run it under
-/// Miri, the `loom` module, the `asan` entry, a qualified lane whose entry names no `arch`,
-/// one that names `aarch64` and one that names an architecture no lane host has.
+/// Miri, the `loom` module, the `asan` entry, the `qemu` entry, a qualified lane whose entry
+/// names no `arch`, one that names `aarch64` and one that names an architecture no lane host
+/// has.
 const ARCHED: &str = r#"{"baseline": "b1",
   "miri": {"crate": "kestrike", "tests": ["m::arm", "m::intel"], "ignored": []},
   "miri_sweep": {"tests": ["m::arm", "m::intel"]},
+  "qemu": {"crate": "kestrike", "target": "kestrike", "tests": ["m::arm", "m::intel"]},
   "loom": {"model": {"target": "kestrike", "ignored": [], "tests": ["m::arm", "m::intel"]}},
   "asan": {"targets": ["kestrike"], "ignored": {},
            "required": {"kestrike": {"modules": ["m"],
@@ -3727,9 +3998,11 @@ const ARCHED_SOURCES: [(&str, &str); 3] = [
 ];
 
 /// A lane whose command compiles one build is read for that build on the architecture of its
-/// job's runner, and for no other. The jobs of `miri`, `sweep`, `loom`, `asan` and `kani` run
-/// on x86-64 hosts: a test, a sanitizer's test and a harness that only the aarch64 build
-/// holds are refused, with their controls, and the ones the x86-64 build holds are admitted.
+/// job's runner, and for no other. The jobs of `miri`, `sweep`, `loom`, `qemu`, `asan` and
+/// `kani` run on x86-64 hosts: a test, a sanitizer's test and a harness that only the aarch64
+/// build holds are refused, with their controls, and the ones the x86-64 build holds are
+/// admitted. The `qemu` lane's command runs the workspace lane's plain test build on its
+/// runner alone.
 /// The sanitizer's test is admitted under the sanitizer's `cfg`, which the plain build does
 /// not set. A qualified lane is read on its runner's architecture, or on the one its entry
 /// names. Where nothing establishes the architecture, a job with no runner of a known
@@ -3751,7 +4024,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         let text = format!("'{violation}' is absent from the attributes and body of {test}");
         vec![name.clone(), name, ("missing-violation".to_owned(), text)]
     };
-    for job in ["miri", "sweep", "loom"] {
+    for job in ["miri", "sweep", "loom", "qemu"] {
         let refused = absent("m::arm", "assert!(arm_only())", "library");
         assert_eq!(
             judged(job, "m::arm", "assert!(arm_only())"),
@@ -3814,6 +4087,14 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         mode: Mode::Kani,
     };
     assert_eq!(builds, Builds::One(x86_64));
+    // The `qemu` lane's one build is the plain test build of its runner's architecture.
+    let runner = lane_jobs().into_iter().find(|(job, _)| *job == "qemu");
+    let arch = runner.and_then(|(_, job)| job.arch).expect("a runner");
+    let plain = Build {
+        arch,
+        mode: Mode::Plain,
+    };
+    assert_eq!(judge.builds_of("qemu", Some(arch)), Builds::One(plain));
     let mut text = |harness: &str| {
         let harness = Text::from(harness);
         let text = judge.resolved_text(&harness, "kani", Resolved::Case, builds);
@@ -3821,7 +4102,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
     };
     assert_eq!(text("m::arm_harness"), "");
     assert!(text("m::intel_harness").contains("assert!(intel_proof())"));
-    for lane in ["miri", "sweep", "loom", "asan", "kani"] {
+    for lane in ["miri", "sweep", "loom", "qemu", "asan", "kani"] {
         assert_eq!(judge.builds_of(lane, None), Builds::Unread, "{lane}");
     }
 }
@@ -3929,13 +4210,15 @@ const HARNESS_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 2] = [(\"m::t\", quiet), (\"held::runs\", held::runs)];\n",
     "fn quiet() {}\n",
     "mod m {\n    pub fn t() {\n        assert!(wide())\n    }\n}\n",
-    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The root of the target `pro_be` of [`HARNESSES`]: its table of cases names `held::keeps`.
 const HYPHENATED_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::keeps\", held::keeps)];\n",
-    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The sources of [`HARNESSES`]: the manifest of `k` declares the test targets `probe` and
@@ -4019,7 +4302,8 @@ const HARNESSED_HOLDER: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}
 const HARNESSED_HOLDER_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
-    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 fn held_by_a_harness(harness: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
@@ -4085,7 +4369,7 @@ const PHANTOM_ROOT: &str = "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\n
 const PHANTOM_TABLE_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
-    "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn main() {\n    run(&CASES);\n}\n",
+    "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The refusals of one workspace record under [`BINARY`] that cites `tests` with `controls`,
@@ -4416,7 +4700,7 @@ const HOLDER_TABLE_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
     "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n\n",
-    "fn main() {\n    run(&CASES);\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The refusals of one workspace record under [`HOLDER_LISTED`] that cites `tests` with
@@ -4799,7 +5083,7 @@ const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 fn tabled(gate: &str, case: &str) -> String {
     format!(
         "{gate}\nmod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
-         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
+         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn run() {{}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
     )
 }
 
@@ -4819,7 +5103,7 @@ fn a_table_of_cases_counts_where_the_lane_s_build_compiles_it() {
     let manifest = format!("[package]\nname = \"k\"\n{manifest}");
     let gated = tabled("#[cfg(any())]", "g::runs");
     let attributed = "#[cfg(any())]\nconst CASES: [(&str, fn()); 1] = [(\"a::runs\", runs)];\n\
-                      fn runs() {}\nfn main() {\n    run(&CASES);\n}\n";
+                      fn runs() {}\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n";
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let placed = tabled(linux, "p::runs");
     let unweighed = tabled("#[cfg(feature = \"extra\")]", "u::runs");
@@ -4877,7 +5161,7 @@ fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
     let table = |case: &str| {
         format!(
             "mod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
-             [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\n"
+             [(\"{case}\", runs)];\n    fn runs() {{}}\n    pub(super) fn run() {{}}\n}}\n"
         )
     };
     let runs = "fn main() {\n    let args = arguments();\n    \
@@ -4915,7 +5199,11 @@ fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
     let unpassed = "its root declares a `fn main` that passes its table to no call the reader \
                     reads: the body names `CASES` once, and `cases::CASES`, with or without a \
                     `&`, is a whole argument of a call by a plain path that is a statement of \
-                    the body, or of such a call that is a whole argument of one";
+                    the body, or of such a call that is a whole argument of one, in a \
+                    statement that holds no `<`; each other statement of the body is a `let` \
+                    or opens with a plain path and its call or a method call on it, where the \
+                    path opens with no keyword but `crate`, `self` or `super`; and a callee of \
+                    one segment stands once in the body, whose code is ASCII";
     assert_eq!(judged("i::runs"), refused("i::runs", "idle", unpassed));
     assert_eq!(judged("w::runs"), []);
     assert_eq!(judged("s::runs"), refused("s::runs", "swapped", unpassed));
@@ -4948,7 +5236,7 @@ fn a_case_named_by_a_constant_counts_where_its_one_declaration_stands_plain_besi
                    const CASES: [(&str, fn()); 1] = [(NAME, run)];\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n";
     let plain = "mod cases {\n    const NAME: &str = \"plain::case\";\n    \
                  pub(super) const CASES: [(&str, fn()); 1] = [(NAME, run)];\n    \
-                 fn run() {}\n}\nfn main() {\n    run(&cases::CASES);\n}\n";
+                 fn run() {}\n}\nfn run() {}\nfn main() {\n    run(&cases::CASES);\n}\n";
     let sources = [
         ("crates/k/Cargo.toml", manifest),
         (
@@ -5102,4 +5390,498 @@ fn a_gate_on_the_way_with_a_trailing_comma_is_weighed_and_an_applied_cfg_is_refu
     let fault = judged(&["applied::t"]).unwrap_err();
     let words = fault.to_string();
     assert!(words.contains("crates/k/src/lib.rs"), "{words}");
+}
+
+/// A root of a kernel crate whose tests one `unit_test!` hands to one target: the module
+/// tree, and behind it the declaration that brings in the unit-test attribute.
+const SPLIT_ROOT: &str = "::core::include!(\"mod.rs\");\n\n#[cfg(test)]\n#[macro_use]\nextern crate unit_test_attribute;\n";
+
+/// The modules that the source root's `mod.rs` of [`split_sources`] declares below its
+/// `unit_test!`.
+const SPLIT_MODULES: &str = "pub mod net;\nmod plain {\n    #[test]\n    fn t() {}\n}\n";
+
+/// The sources of a kernel crate split as the selector's check reads `net`: the source
+/// root's `mod.rs` hands every test to the library's root macro, `net/mod.rs`
+/// declares `above_tests` ahead of its `unit_test!`, which hands the tests of each module
+/// below it to `net_unit`, and `net/client.rs` defines a `unit_test!` of its own that hands
+/// its tests to the macro `keeper` names. `plain` stands outside every split tree, and the
+/// integration target `cli` has a root of its own that brings in no unit-test attribute.
+fn split_sources(keeper: &str) -> Vec<(&'static str, String)> {
+    let hands = |to: &str| {
+        format!(
+            "#[cfg(test)]\nmacro_rules! unit_test {{\n    ($($test:tt)*) => {{ $crate::{to}! {{ $($test)* }} }};\n}}\n"
+        )
+    };
+    let manifest = "[package]\nname = \"kestrike\"\nedition = \"2024\"\n\n[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
+    let net = format!(
+        "#[cfg(test)]\nmod above_tests;\n\n{}\npub mod client;\n#[cfg(test)]\nmod moved_tests;\n",
+        hands("net_unit_test")
+    );
+    let client = format!("{}\n#[test]\nfn kept() {{}}\n", hands(keeper));
+    vec![
+        ("crates/kestrike/Cargo.toml", manifest.to_owned()),
+        ("crates/kestrike/src/lib.rs", SPLIT_ROOT.to_owned()),
+        ("crates/kestrike/src/net_unit.rs", SPLIT_ROOT.to_owned()),
+        (
+            "crates/kestrike/src/mod.rs",
+            format!("{}\n{SPLIT_MODULES}", hands("library_unit_test")),
+        ),
+        ("crates/kestrike/src/net/mod.rs", net),
+        (
+            "crates/kestrike/src/net/above_tests.rs",
+            "#[test]\nfn kept_above() {}\n".to_owned(),
+        ),
+        ("crates/kestrike/src/net/client.rs", client),
+        (
+            "crates/kestrike/src/net/moved_tests.rs",
+            "#[test]\nfn moved() {}\n".to_owned(),
+        ),
+        (
+            "crates/kestrike/tests/cli.rs",
+            "mod words {\n    #[test]\n    fn t() {}\n}\n".to_owned(),
+        ),
+    ]
+}
+
+/// An inventory that lists the tests of `library` in the kernel crate's library, the holder
+/// of the `workspace` job, and those of `unit` in the dedicated target `target`. The lane
+/// `miri`, whose command runs that library, lists the tests of `miri`.
+fn split_inventory(library: &[&str], (target, unit): (&str, &[&str]), miri: &[&str]) -> Value {
+    let listed = |tests: &[&str]| format!("{tests:?}");
+    let inventory = format!(
+        r#"{{"baseline": "b1", "loom": {{}}, "qualified": {{}},
+             "miri": {{"crate": "kestrike", "tests": {}, "ignored": []}}, "ordinary": {{
+             "kestrike": {{"required": {{"kestrike": {{"catalog": "workspace", "tests": {}}},
+                                        "{target}": {{"tests": {}}}}},
+                          "ignored": {{}}}}}}}}"#,
+        listed(miri),
+        listed(library),
+        listed(unit)
+    );
+    json::parse(&inventory).unwrap()
+}
+
+/// The refusals of one `workspace` record that cites each test of `library` and of `unit`,
+/// under [`split_inventory`] for them, in a checkout of `sources`.
+fn split_judged(
+    sources: &[(&str, String)],
+    library: &[&str],
+    (target, unit): (&str, &[&str]),
+) -> Vec<(String, String)> {
+    let sources: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(name, text)| (*name, &**text))
+        .collect();
+    let cited = [library, unit].concat();
+    let inventory = split_inventory(library, (target, unit), &[]);
+    let found = judged_in(&sources, &inventory, &[cites("a", &cited, &[])]);
+    of_record(&found, "a")
+}
+
+/// The refusal of a unit test placed in `target`, whose build drops it, for `kept`.
+fn dropped(test: &str, target: &str, kept: &str) -> (String, String) {
+    let reason = format!(
+        "{test} is placed in the target {target} of crate kestrike, whose build drops it: \
+         the `unit_test!` in scope hands the test to the target {kept}"
+    );
+    ("nonexistent-test".to_owned(), reason)
+}
+
+/// The refusal of a unit test placed in `target` where the selector's check reports
+/// `problem` for the `unit_test!` definitions that decide for it.
+fn unproved(test: &str, target: &str, problem: &str) -> (String, String) {
+    let reason = format!(
+        "{test} is placed in the target {target} of crate kestrike, and no target is proved \
+         to keep it, since the selector's check does not read the `unit_test!` definitions \
+         that decide for it: {problem}"
+    );
+    ("nonexistent-test".to_owned(), reason)
+}
+
+/// The keeper reads a root as the compiler does, without its interpreter line. A comment that the
+/// line opens hides no import of the unit-test attribute below it, so a test placed in the target
+/// that drops it is refused, and the same test is admitted in the target that keeps it. The import's
+/// text on the line alone brings no attribute in: a test of such a root is a test of its own target.
+#[test]
+fn an_interpreter_line_hides_no_unit_test_attribute_of_a_root_and_brings_none_in() {
+    let moved = "net::moved_tests::moved";
+    let mut sources = split_sources("library_unit_test");
+    for (name, text) in &mut sources {
+        match *name {
+            "crates/kestrike/src/lib.rs" | "crates/kestrike/src/net_unit.rs" => {
+                *text = format!("#!/bin/tool /*\n{text}// */\n");
+            }
+            "crates/kestrike/tests/cli.rs" => {
+                *text = format!("#!/bin/tool extern crate unit_test_attribute;\n{text}");
+            }
+            _ => {}
+        }
+    }
+    let judged =
+        |library: &[&str], target, unit: &[&str]| split_judged(&sources, library, (target, unit));
+    let refused = [dropped(moved, "kestrike", "net_unit")];
+    assert_eq!(judged(&[moved], "net_unit", &[]), refused);
+    assert_eq!(judged(&[], "net_unit", &[moved]), []);
+    assert_eq!(judged(&[], "cli", &["words::t"]), []);
+}
+
+/// The census reads a witness where the admission admits its citation: a unit test placed in the
+/// target whose build keeps it gives its text, and one placed in a target whose build drops it gives
+/// none, though the function stands in the text of that target's root as well.
+#[test]
+fn a_witness_that_its_target_s_build_drops_has_no_text() {
+    let top = Scratch::new("catalog-dropped-witness");
+    for (name, text) in split_sources("library_unit_test") {
+        let path = top.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let quint = listing(&top, "[]");
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &Value::Null, &[], &[]);
+    let (krate, moved) = (
+        Text::from("kestrike"),
+        Text::from("net::moved_tests::moved"),
+    );
+    let mut read = |target: &str| {
+        let target = &Text::from(target);
+        let place = Resolved::Target(Place {
+            krate: &krate,
+            target,
+        });
+        judge.cited_text(&moved, "workspace", place, None).unwrap()
+    };
+    assert_eq!(read("net_unit"), "#[test]\nfn moved() {}");
+    assert_eq!(read("kestrike"), "");
+}
+
+/// A root that brings in the unit-test attribute hands each test function to the
+/// `unit_test!` in scope, which hands it to one root macro, and a target whose root expands
+/// that macro to nothing drops it: the function stands in the text of each such root, and
+/// each test of this case is a test of one target. The admission takes the keeping target
+/// from the routing
+/// that the selector's check reads. `net/mod.rs` hands the tests below its `unit_test!` to
+/// `net_unit`, and a module that defines its own, as `client` does, or that stands above
+/// it, keeps its tests in the library. A citation placed in the target that keeps its test
+/// is admitted, and one placed in the other is refused with both targets, in each
+/// direction. Where a keeper's `unit_test!` stands in a form the check does not read, no
+/// target is proved to keep a test of `net`, and a test outside `net` is admitted; where a
+/// file outside the trees defines a `unit_test!`, none is proved for any test. The one
+/// `unit_test!` of the source root's `mod.rs` decides for a test outside the trees and for
+/// a module of `net` above that tree's own: where it hands its tests to another macro than
+/// the library's, or the file defines none, or the `mod` line of `net` stands under
+/// `macro_use`, which carries that tree's definition over the modules declared below it,
+/// no target is proved to keep either. A test of a
+/// root that brings in no unit-test attribute is a standard test of its own target, and a
+/// root of another crate that brings the attribute in has no routing the check reads. A
+/// record of a lane that runs the library is held to the library's tests the same way.
+#[test]
+fn a_unit_test_is_admitted_in_the_target_whose_build_keeps_it_alone() {
+    let (moved, kept) = ("net::moved_tests::moved", "net::client::kept");
+    let (above, plain) = ("net::above_tests::kept_above", "plain::t");
+    let read = split_sources("library_unit_test");
+    let judged = |library: &[&str], unit: &[&str]| split_judged(&read, library, ("net_unit", unit));
+    assert_eq!(judged(&[kept, above, plain], &[moved]), []);
+    assert_eq!(split_judged(&read, &[kept], ("cli", &["words::t"])), []);
+    assert_eq!(
+        judged(&[kept, moved], &[]),
+        [dropped(moved, "kestrike", "net_unit")]
+    );
+    assert_eq!(
+        judged(&[kept], &[moved, plain]),
+        [dropped(plain, "net_unit", "kestrike")]
+    );
+    assert_eq!(
+        judged(&[plain], &[moved, kept]),
+        [dropped(kept, "net_unit", "kestrike")]
+    );
+    assert_eq!(
+        judged(&[plain], &[moved, above]),
+        [dropped(above, "net_unit", "kestrike")]
+    );
+    let sources: Vec<(&str, &str)> = read.iter().map(|(name, text)| (*name, &**text)).collect();
+    let inventory = split_inventory(&[kept], ("net_unit", &[moved]), &[kept, moved]);
+    let lane = record("m", "miri", &format!("{:?}", [kept, moved]), "[]", "r");
+    let found = judged_in(&sources, &inventory, &[lane]);
+    assert_eq!(
+        of_record(&found, "m"),
+        [dropped(moved, "kestrike", "net_unit")]
+    );
+    let unread = split_sources("other_unit_test");
+    let found = split_judged(&unread, &[kept, plain], ("net_unit", &[moved]));
+    let handed = "the unit_test! of crates/kestrike/src/net/client.rs hands its tests to \
+                  another macro than library_unit_test!";
+    let expected = [
+        unproved(kept, "kestrike", handed),
+        unproved(moved, "net_unit", handed),
+    ];
+    assert_eq!(found, expected);
+    let mut beside = split_sources("library_unit_test");
+    let keeper = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    beside.push(("crates/kestrike/src/other.rs", keeper.to_owned()));
+    let found = split_judged(&beside, &[kept, plain], ("net_unit", &[moved]));
+    let defined = "crates/kestrike/src/other.rs defines a unit_test! outside failover, host, \
+                   net and storage, the trees whose keepers this check reads";
+    let expected = [
+        unproved(kept, "kestrike", defined),
+        unproved(plain, "kestrike", defined),
+        unproved(moved, "net_unit", defined),
+    ];
+    assert_eq!(found, expected);
+    let root = "crates/kestrike/src/mod.rs";
+    let rooted = |text: String| {
+        let mut sources = split_sources("library_unit_test");
+        sources.retain(|(name, _)| *name != root);
+        sources.push((root, text));
+        sources
+    };
+    let handing = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::net_unit_test! { $($test)* } };\n}\n";
+    let elsewhere = rooted(format!("{handing}\n{SPLIT_MODULES}"));
+    let found = split_judged(&elsewhere, &[above, plain], ("net_unit", &[]));
+    let handed = "the unit_test! of crates/kestrike/src/mod.rs hands its tests to another \
+                  macro than library_unit_test!";
+    let expected = [
+        unproved(above, "kestrike", handed),
+        unproved(plain, "kestrike", handed),
+    ];
+    assert_eq!(found, expected);
+    let undefined = rooted(SPLIT_MODULES.to_owned());
+    let found = split_judged(&undefined, &[above, plain], ("net_unit", &[]));
+    let none = "crates/kestrike/src/mod.rs defines no unit_test! of the modules declared \
+                below it";
+    let expected = [
+        unproved(above, "kestrike", none),
+        unproved(plain, "kestrike", none),
+    ];
+    assert_eq!(found, expected);
+    let defined = &read.iter().find(|(name, _)| *name == root).unwrap().1;
+    let carried = rooted(defined.replace("pub mod net;", "#[macro_use]\npub mod net;"));
+    let found = split_judged(&carried, &[above, plain], ("net_unit", &[]));
+    let shadowed = "crates/kestrike/src/mod.rs declares the module net under macro_use, which \
+                    carries a unit_test! the module defines over the modules declared below it";
+    let expected = [
+        unproved(above, "kestrike", shadowed),
+        unproved(plain, "kestrike", shadowed),
+    ];
+    assert_eq!(found, expected);
+    let foreign = [
+        ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+        (
+            "crates/k/src/lib.rs",
+            "mod m {\n    #[test]\n    fn t() {}\n}\n#[macro_use]\nextern crate unit_test_attribute;\n",
+        ),
+    ];
+    let inventory = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+        "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}}}}"#;
+    let inventory = json::parse(inventory).unwrap();
+    let found = judged_in(&foreign, &inventory, &[cites("a", &["m::t"], &[])]);
+    let outside = "m::t is placed in the target k of crate k, and no target is proved to keep \
+                   it, since the selector's check does not read the `unit_test!` definitions \
+                   that decide for it: crates/k/src/lib.rs brings in the unit-test attribute \
+                   outside crates/kestrike/src, the one tree whose unit_test! definitions this \
+                   check reads";
+    let expected = [("nonexistent-test".to_owned(), outside.to_owned())];
+    assert_eq!(of_record(&found, "a"), expected);
+}
+
+/// The files of `from` and of the directories below it, copied to `to`.
+fn copied(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copied(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A module of `storage` that defines its own `unit_test!` hands its tests back to the
+/// library, where `storage/mod.rs` hands the tests of every other module of the tree to
+/// `storage_unit`. The selector's check holds the tree to its list of such keepers file by
+/// file, so the case reads a copy of the checkout's own `storage` below roots of its own,
+/// with one test planted in the keeper `publication_tests` and one in `hit_tests`. Each is
+/// admitted in the target that keeps it and refused in the other, with both targets. A
+/// file of commands in a tree of `cell_unit` hands its tests to a root macro that the
+/// library's root and `cell_unit`'s both keep: a test planted there is admitted in each of
+/// the two and refused in `storage_unit`, which drops it, with both, where a test of that
+/// tree's `commands_tests` is `cell_unit`'s alone. A `unit_test!` in a file outside the
+/// trees, which a tree can mount by a path, and a keeper that hands its tests elsewhere
+/// than the tree's list says, each leave no test of `storage` with a proved target. So does
+/// a file beside the trees of `cell_unit` that names one of that target's root macros: the
+/// check's reader of a root macro's name, inside the forms of `storage`, refuses that plant,
+/// and `select-tests check` holds the rule on the roots laid later by itself. And
+/// a tree of `cell_unit` whose `mod` line stands under an attribute the check does not
+/// read leaves no test of that tree with one.
+#[test]
+fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s() {
+    let top = Scratch::new("catalog-split-storage");
+    let source = top.0.join("crates/kestrike/src");
+    let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/storage");
+    copied(&storage, &source.join("storage"));
+    let table = |name: &str| format!("\n[[test]]\nname = \"{name}\"\npath = \"src/{name}.rs\"\n");
+    let manifest = format!(
+        "[package]\nname = \"kestrike\"\n{}{}",
+        table("storage_unit"),
+        table("cell_unit")
+    );
+    fs::write(top.0.join("crates/kestrike/Cargo.toml"), manifest).unwrap();
+    for root in ["lib.rs", "storage_unit.rs", "cell_unit.rs"] {
+        fs::write(source.join(root), SPLIT_ROOT).unwrap();
+    }
+    let definition = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    let root = format!("#[cfg(test)]\n{definition}\npub mod storage;\n");
+    fs::write(source.join("mod.rs"), root).unwrap();
+    let commands = "device/spdk/hardware_tests/cell/commands.rs";
+    let beside = "device/spdk/hardware_tests/cell/commands_tests.rs";
+    for file in ["publication_tests.rs", "hit_tests.rs", commands, beside] {
+        let path = source.join("storage").join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            format!("{text}\n#[test]\nfn planted_by_the_case() {{}}\n"),
+        )
+        .unwrap();
+    }
+    let kept = "storage::publication_tests::planted_by_the_case";
+    let moved = "storage::hit_tests::planted_by_the_case";
+    let command = "storage::device::spdk::hardware_tests::cell::commands::planted_by_the_case";
+    let cell = "storage::device::spdk::hardware_tests::cell::commands_tests::planted_by_the_case";
+    let judged = |library: &[&str], target: &str, unit: &[&str]| {
+        let inventory = split_inventory(library, (target, unit), &[]);
+        let records = [cites("a", &[library, unit].concat(), &[])];
+        of_record(&judging_at(&top, &inventory, &records).unwrap(), "a")
+    };
+    assert_eq!(judged(&[kept, command], "storage_unit", &[moved]), []);
+    assert_eq!(
+        judged(&[kept, moved], "storage_unit", &[]),
+        [dropped(moved, "kestrike", "storage_unit")]
+    );
+    assert_eq!(
+        judged(&[], "storage_unit", &[kept, moved]),
+        [dropped(kept, "storage_unit", "kestrike")]
+    );
+    assert_eq!(judged(&[kept], "cell_unit", &[command, cell]), []);
+    assert_eq!(
+        judged(&[kept, cell], "storage_unit", &[command]),
+        [
+            dropped(cell, "kestrike", "cell_unit"),
+            dropped(command, "storage_unit", "kestrike and cell_unit")
+        ]
+    );
+    let outside = source.join("other.rs");
+    fs::write(&outside, definition).unwrap();
+    let defined = "crates/kestrike/src/other.rs defines a unit_test! outside failover, host, \
+                   net and storage, the trees whose keepers this check reads";
+    let expected = [
+        unproved(kept, "kestrike", defined),
+        unproved(moved, "storage_unit", defined),
+    ];
+    assert_eq!(judged(&[kept], "storage_unit", &[moved]), expected);
+    fs::remove_file(&outside).unwrap();
+    let tests = "storage/device/spdk/hardware_tests";
+    let parent = source.join(format!("{tests}.rs"));
+    let lines = fs::read_to_string(&parent).unwrap();
+    let gated = lines.replace("\nmod cell;\n", "\n#[cfg(all(test))]\nmod cell;\n");
+    assert_ne!(gated, lines);
+    fs::write(&parent, gated).unwrap();
+    let mounted = "the tree crates/kestrike/src/storage/device/spdk/hardware_tests/cell/mod.rs \
+                   has no mount this check reads: \
+                   crates/kestrike/src/storage/device/spdk/hardware_tests.rs declares the \
+                   keeper cell under attributes outside the forms this check reads";
+    assert_eq!(
+        judged(&[], "cell_unit", &[cell]),
+        [unproved(cell, "cell_unit", mounted)]
+    );
+    fs::write(&parent, lines).unwrap();
+    let beside_trees = source.join(format!("{tests}/io2_journal/mod.rs"));
+    let journal = fs::read_to_string(&beside_trees).unwrap();
+    fs::write(&beside_trees, format!("{journal}\ncell_unit_test! {{}}\n")).unwrap();
+    let named = "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_journal/mod.rs \
+                 holds a name that ends in _unit_test, as each root macro's does, other than \
+                 through $crate, or names unit_test! other than to define or call it: a test \
+                 handed on by such a name can go to another target than the one of the \
+                 unit_test! in scope";
+    let expected = [
+        unproved(kept, "kestrike", named),
+        unproved(moved, "storage_unit", named),
+    ];
+    assert_eq!(judged(&[kept], "storage_unit", &[moved]), expected);
+    fs::write(&beside_trees, journal).unwrap();
+    let keeper = source.join("storage/publication_tests.rs");
+    let text = fs::read_to_string(&keeper).unwrap();
+    fs::write(
+        &keeper,
+        text.replace("library_unit_test", "other_unit_test"),
+    )
+    .unwrap();
+    let handed = "the unit_test! of crates/kestrike/src/storage/publication_tests.rs hands its \
+                  tests to another macro than library_unit_test!";
+    let expected = [
+        unproved(kept, "kestrike", handed),
+        unproved(moved, "storage_unit", handed),
+    ];
+    assert_eq!(judged(&[kept], "storage_unit", &[moved]), expected);
+}
+
+/// A keeper of a tree below a wrapped declaration: `storage/mod.rs` wraps the declaration of
+/// a module that mounts the keeper `publication_tests.rs` a second time, and a unit target
+/// that keeps the keeper's tests drops the wrap with the module. The selector's check
+/// reports it beside the forms of the tree's own `unit_test!` definitions, which stay as
+/// they were, so an admission that read those forms alone would admit both tests.
+#[test]
+fn a_test_of_a_tree_whose_keeper_stands_below_a_wrapped_declaration_is_unproved() {
+    let top = Scratch::new("catalog-wrapped-keeper");
+    let source = top.0.join("crates/kestrike/src");
+    let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/storage");
+    copied(&storage, &source.join("storage"));
+    let manifest = "[package]\nname = \"kestrike\"\nedition = \"2024\"\n\n[[test]]\nname = \"storage_unit\"\n\
+                    path = \"src/storage_unit.rs\"\n";
+    fs::write(top.0.join("crates/kestrike/Cargo.toml"), manifest).unwrap();
+    for root in ["lib.rs", "storage_unit.rs"] {
+        fs::write(source.join(root), SPLIT_ROOT).unwrap();
+    }
+    // The crate's root as the check holds it: the one definition of the wrap's macro, and the
+    // `unit_test!` of the modules below.
+    let wrap = "#[cfg(test)]\nmacro_rules! test_module {\n    ($visibility:vis mod $name:ident;) => {\n        \
+                unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }\n    };\n}\n";
+    let definition = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    fs::write(
+        source.join("mod.rs"),
+        format!("{wrap}{definition}\npub mod storage;\n"),
+    )
+    .unwrap();
+    for file in ["publication_tests.rs", "hit_tests.rs"] {
+        let path = source.join("storage").join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            format!("{text}\n#[test]\nfn planted_by_the_case() {{}}\n"),
+        )
+        .unwrap();
+    }
+    let kept = "storage::publication_tests::planted_by_the_case";
+    let moved = "storage::hit_tests::planted_by_the_case";
+    let judged = || {
+        let inventory = split_inventory(&[kept], ("storage_unit", &[moved]), &[]);
+        let records = [cites("a", &[kept, moved], &[])];
+        of_record(&judging_at(&top, &inventory, &records).unwrap(), "a")
+    };
+    assert_eq!(judged(), []);
+    let again = "#[path = \"publication_tests.rs\"]\nmod twin;\n";
+    fs::write(source.join("storage/again.rs"), again).unwrap();
+    let tree = source.join("storage/mod.rs");
+    let lines = fs::read_to_string(&tree).unwrap();
+    let wrapped = format!("{lines}\n#[cfg(test)]\ntest_module! {{ mod again; }}\n");
+    fs::write(&tree, wrapped).unwrap();
+    let below = "crates/kestrike/src/storage/mod.rs declares the keeper again inside a call that \
+                 hands it to the unit_test! in scope there, so a unit target that keeps tests \
+                 of the keeper drops the module";
+    let expected = [
+        unproved(kept, "kestrike", below),
+        unproved(moved, "storage_unit", below),
+    ];
+    assert_eq!(judged(), expected);
 }

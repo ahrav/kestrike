@@ -9,13 +9,16 @@
 //! of `hit`, `miss`, `refused`, `error` or `mismatched`, or `fill`, with an outcome of `acked`,
 //! `refused` or `error`.
 //!
-//! The reader returns a fault for a line of another form, invalid UTF-8, a line longer than
+//! The reader returns a fault for a header that states another `run`, `kind`, `seed` or
+//! `workload_sha256` than the launch, a line of another form, invalid UTF-8, a line longer than
 //! [`LINE_LIMIT`] bytes before its line feed, an unterminated last line, a row outside a phase, a get
 //! row under `load` or `refill`, a phase that opens inside another or out of the writer's order, a
 //! closing line of a phase other than the open one, a phase still open at the end, and a file that ends
 //! before its fifth phase closes.
 
 use std::io::{BufRead, Read};
+
+use crate::json::{self, whole as number};
 
 /// The reader applies `LINE_LIMIT` to the bytes before each line feed.
 pub(crate) const LINE_LIMIT: usize = 4096;
@@ -71,7 +74,23 @@ enum Item {
     },
 }
 
-pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> {
+fn heads(line: &str, (run, kind, seed, workload_sha256): (&str, &str, u64, &str)) -> bool {
+    let Ok(header) = json::parse(line) else {
+        return false;
+    };
+    let word = |name: &str| header.member(name).and_then(json::Value::text);
+    let stated = header.member("seed").and_then(json::Value::whole);
+    word("run") == Some(run)
+        && word("kind") == Some(kind)
+        && stated == Some(seed)
+        && word("workload_sha256") == Some(workload_sha256)
+}
+
+/// `launch` supplies the required header values in `(run, kind, seed, workload_sha256)` order.
+pub(crate) fn saturation(
+    mut reader: impl BufRead,
+    launch: (&str, &str, u64, &str),
+) -> Result<Saturation, Fault> {
     let mut counted = Saturation::default();
     let (mut open, mut opened) = (None::<&'static str>, 0usize);
     let mut bytes = Vec::with_capacity(LINE_LIMIT + 1);
@@ -98,6 +117,9 @@ pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> 
         if number == 1 {
             if !(line.starts_with("{\"form\":1,") && line.ends_with('}')) {
                 return Err(Fault::Line(number, "a header of another form"));
+            }
+            if !heads(line, launch) {
+                return Err(Fault::Line(number, "a header of another launch"));
             }
             continue;
         }
@@ -207,12 +229,4 @@ fn item(line: &str) -> Option<Item> {
 
 fn quoted(field: &str) -> Option<&str> {
     field.strip_prefix('"')?.strip_suffix('"')
-}
-
-/// Reads a whole number as the measure writes it: decimal digits with no sign and no leading zero.
-fn number(text: &str) -> Option<u64> {
-    let canonical = text == "0" || (!text.starts_with('0') && !text.is_empty());
-    (canonical && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| text.parse().ok())
-        .flatten()
 }

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fuzzed-recovery-images-encode-back-with-the-hand-s-slot-and-session-excepted",
+  "kind": "contract-change",
+  "changed": "The invariant of the record fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse, in two clauses and one limit. Before, the judge encoded an accepted slot again with the eviction hand that its unit 0 states, and the byte comparison excepted the hand's session where it was neither the slot's own session nor zero. Now the encoder writes the hand's slot and session as zero for every slot whose unit 0 states the hand, so the judge encodes an accepted slot with the hand's bit alone and the comparison excepts both fields: for a unit 0 that states another value in either, the encoding's two fields have to be zero, and the comparison takes both from the accepted unit with the unit's three checksums from the judge's own computation.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's property, ENCODES-BACK of storage::recovery_judge, stands as it was. A capture writes the hand's slot and session as zero and a reader accepts every slot of 32 bits and every session, so a slot that states another value in either field is accepted and no encoding of this build equals it byte for byte. The case an_atomic_slot_that_records_a_hand_under_each_session_and_a_read_mark_is_accepted_and_agrees holds a hand at slot 9 under session zero, under the slot's session and under a later one, each with one read mark."
+  }
+}

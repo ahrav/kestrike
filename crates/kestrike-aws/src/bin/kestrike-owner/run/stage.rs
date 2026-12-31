@@ -2,9 +2,7 @@
 //! registration.
 //!
 //! Up, ahead of every acquisition, the stage takes the bound claim of the mapped device entry and keeps it for
-//! its attach; the mappings file's format holds no mark of the instance a bind bound, so the claim of an entry
-//! read from it is refused, and a `run` that reaches the claim, behind the bring-up's own check of its
-//! inventory, ends there on every host with `StartError::CallerClaim` and nothing acquired.
+//! its attach.
 //!
 //! Up, behind the registration and ahead of the port's attach, a stage whose claim held runs the withheld attach
 //! under it: it resets and connects this host's own controller with no authority and the medium withheld,
@@ -16,7 +14,8 @@
 //!
 //! Down, every end gives the controller to one stop, and the stop has one of two callers. The incarnation's
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
-//! withheld attach where it is handed the transport alone, as ahead of an exit's park, and leaves the
+//! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
+//! of a connect that ran and refused, and leaves the
 //! stopped controller in the stage's place. A stop that stays unproven there keeps the process in the stop
 //! itself and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
 //! that ended ahead of its body or a standby's run that returned its transport, the handle is still the
@@ -30,7 +29,7 @@ use std::time::Duration;
 
 use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
-use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered};
+use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
 use kestrike::storage::device::BoundClaim;
 use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
 
@@ -80,6 +79,14 @@ impl<'l> Stage<'l> {
         self.pending.take()
     }
 
+    /// Runs `body` over the handle of the withheld attach, which stays with the stage. `None` once a connect or a stop took it.
+    pub(crate) fn lent<T>(&self, body: impl FnOnce(&LabPending<'l>) -> T) -> Option<T> {
+        let pending = self.pending.take()?;
+        let value = body(&pending);
+        self.pending.set(Some(pending));
+        Some(value)
+    }
+
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.
     ///
     /// # Errors
@@ -101,10 +108,9 @@ impl<'l> Stage<'l> {
     }
 }
 
-/// The stage answers the default of `CallerStage::holds`, that it holds no device claim of the controller, so
-/// the stop of the allowed functions that a release makes for a start refused with no port attached reads
-/// the controller's command register and writes nothing: a controller that reads bus mastering on holds
-/// that release as unproven, and `run` keeps the process.
+/// The stop of the allowed functions that a release makes for a start refused with no port attached reads and
+/// writes no controller. Behind an attach, the release goes past this stage's stop only with the controller's
+/// own disable read back, and behind a refused attach only where the registration counts no lease of it.
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
@@ -118,7 +124,10 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
             return Err("the bound claim: the mappings record no device entry".to_owned());
         };
         let claimed = BoundClaim::acquire(self.host, entry, self.inventory.marks.nvme);
-        self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
+        let claimed = claimed.map_err(|error| format!("the bound claim: {error:?}"))?;
+        let interface = marked_eni(self.host, self.inventory);
+        interface.map_err(|error| format!("the network interface's mark: {error:?}"))?;
+        self.claim = Some(claimed);
         Ok(())
     }
 
@@ -153,7 +162,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        // A controller that no end of the incarnation stopped: the handle of a connect that never ran.
+        // A controller that no end of the incarnation stopped: the handle that no connect took.
         if let Some(pending) = self.pending.take() {
             self.halt(LabHanded::Pending(pending))?;
         }

@@ -174,3 +174,24 @@ fn the_shipped_table_refuses_one_contradicted_statement_of_each_code() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn a_host_shows_the_inode_number_of_a_function_s_directory_as_its_mark() {
+    use std::os::unix::fs::MetadataExt;
+    let (root, host) = host(EBS_MODEL, 0x8061, VOLUME_SERIAL);
+    let devices = root.join("sys/bus/pci/devices");
+    let other = "0000:00:1e.0";
+    fs::create_dir(devices.join(other)).unwrap();
+    let shown = |bdf: &str| format!("{:?}", host.instance_mark(bdf));
+    let inode = |bdf: &str| fs::metadata(devices.join(bdf)).unwrap().ino();
+    assert_eq!(shown(BDF), format!("Some(InstanceMark({}))", inode(BDF)));
+    assert_eq!(
+        shown(other),
+        format!("Some(InstanceMark({}))", inode(other))
+    );
+    assert_ne!(host.instance_mark(BDF), host.instance_mark(other));
+    assert_eq!(host.instance_mark("0000:00:1d.0"), None, "no function");
+    fs::write(devices.join("0000:00:1c.0"), "").unwrap();
+    assert_eq!(host.instance_mark("0000:00:1c.0"), None, "a file");
+    fs::remove_dir_all(root).unwrap();
+}

@@ -225,6 +225,43 @@ fn a_link_that_named_a_file_in_the_state_directory_at_the_load_is_refused_behind
     }
 }
 
+#[test]
+fn a_link_that_names_a_file_in_the_state_directory_behind_the_load_is_refused_by_the_guard_s_walk()
+{
+    for (field, name) in [
+        (None, "config.json"),
+        (Some("directory"), "directory.json"),
+        (Some("status_key"), "status.key"),
+    ] {
+        let scratch = Scratch::new("aliased-guard");
+        let link = scratch.path().join("moved.link");
+        let written = configured(&scratch, |config, _| {
+            if let Some(field) = field {
+                config[field] = json!(link);
+            }
+        });
+        let state = scratch.path().join("state");
+        let outside = scratch.path().join(name);
+        symlink(&outside, &link).unwrap();
+        let path = if field.is_some() { &written } else { &link };
+        let service = load(path).expect("the link resolves to the input");
+        fs::copy(&outside, state.join(SEALED)).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink(state.join(SEALED), &link).unwrap();
+        let locked = LockedState::open(&state).unwrap();
+        let refused = service.outside(&locked).unwrap_err();
+        let line = match field {
+            Some(field) => refusal(field, &state),
+            None => format!(
+                "configuration file: it stands in the state directory {} or is reached through it, which the \
+                 service writes",
+                state.display()
+            ),
+        };
+        assert_eq!(refused.to_string(), line, "{name}");
+    }
+}
+
 /// The load found the status key file in the state directory, and the directory file is removed behind the
 /// load, so the guard's own walk of that path fails. The guard compares the load's walks first and refuses
 /// the key file as an input in the state directory.

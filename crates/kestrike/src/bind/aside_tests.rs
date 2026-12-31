@@ -8,9 +8,12 @@ use std::time::Instant;
 
 use super::aside::{ESCALATE, Unmoved, move_kept};
 use super::cut_tests::{DEADLINE, LIFETIME, STRAY, handed, reached, rendezvous};
+use super::fixture::{acquired_once_free, kept_moved_once_free};
 use super::held_directory::HeldDirectory;
 use super::lock::{LOCK_NAME, OwnerLock};
+use super::mappings::STAGING_SUFFIX;
 use super::record_step::{RecordStep, Scripted, scripted_run};
+use super::supervise::{OPEN_NAME, REPORT_NAME};
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::soak::STORE_DIR;
 use crate::soak::store::DirectoryLock;
@@ -189,6 +192,46 @@ fn each_staging_name_of_the_directory_s_users_moves_and_every_other_entry_stays(
     );
 }
 
+/// A run lists no staging name of a supervisor's two staged files: the report file, which a supervisor's
+/// agent replaces at each seal with no owner lock held, and the open file. With an entry standing under
+/// each staging name beside the two files, as a replacement that was cut ahead of its rename leaves one, a
+/// run moves nothing, tells no line, ends `Ok(0)` and leaves each of the four entries under its name as
+/// the file it was. A listing that took either staging name would move that entry here, and beside a
+/// supervisor that seals it would refuse the run where the rename took the name between the listing and
+/// the run's first look.
+#[test]
+fn a_run_lists_neither_staging_name_of_a_supervisor_s_report_and_open_file() {
+    let root = root("supervised");
+    let state = state_in(&root);
+    let staged = |name: &str| format!("{name}{STAGING_SUFFIX}");
+    let entries = [
+        REPORT_NAME.to_owned(),
+        staged(REPORT_NAME),
+        OPEN_NAME.to_owned(),
+        staged(OPEN_NAME),
+    ];
+    for name in &entries {
+        file(&state.join(name), name.as_bytes());
+    }
+    // The inode under each name, and `None` for a name that links nothing.
+    let inodes = || -> Vec<Option<u64>> {
+        let at = |name: &String| fs::symlink_metadata(state.join(name)).ok();
+        (entries.iter().map(|name| at(name).map(|at| at.ino()))).collect()
+    };
+    let before = inodes();
+    let (ended, lines) = run(&state);
+    let after = inodes();
+    let in_state = names(&state);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!((ended, lines), (Ok(0), Vec::new()));
+    assert_eq!(after, before, "each entry is the file it was");
+    let mut left: Vec<OsString> = (entries.iter().map(OsString::from))
+        .chain([OsString::from(LOCK_NAME)])
+        .collect();
+    left.sort();
+    assert_eq!(in_state, left);
+}
+
 #[test]
 fn an_empty_entry_reads_as_a_regular_file_with_the_digest_of_no_bytes_and_moves() {
     let root = root("empty");
@@ -239,17 +282,17 @@ fn a_moved_line_and_five_refusals_show_their_directory_with_the_bytes_outside_pr
     };
     file(&state.join("authority.tmp"), b"abc");
     super::held_directory::UNREAD.set(Some(libc::EIO));
-    let unread = refusal(run(&state).0);
+    let unread = refusal(kept_moved_once_free(&state).0);
     super::held_directory::UNREAD.take();
     let store = store_in(&state);
     file(&store.join("shard-1.tmp"), b"abc");
     symlink(format!("{STORE_DIR}/shard-1.tmp"), state.join("host.key")).unwrap();
-    let led = refusal(run(&state).0);
+    let led = refusal(kept_moved_once_free(&state).0);
     fs::remove_file(state.join("host.key")).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o750)).unwrap();
-    let reached = refusal(run(&state).0);
+    let reached = refusal(kept_moved_once_free(&state).0);
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
-    let holder = OwnerLock::acquire(&state).unwrap();
+    let holder = acquired_once_free(&state).unwrap();
     let held = refusal(run(&state).0);
     drop(holder);
     let shown = |escaped: &str| format!("\"{}/{escaped}\"", root.display());
@@ -540,7 +583,7 @@ fn a_store_directory_whose_lock_a_store_value_holds_refuses_the_run_whole() {
     let held = DirectoryLock::held(&HeldDirectory::open(&store).unwrap()).unwrap();
     let (ended, _) = run(&state);
     drop(held);
-    let freed = run(&state).0;
+    let freed = kept_moved_once_free(&state).0;
     fs::remove_dir_all(root).unwrap();
     let Err(Unmoved::Refused(causes)) = ended else {
         panic!("a run beside a store value that holds the store directory's lock: {ended:?}");
@@ -692,7 +735,7 @@ fn a_sync_that_fails_stops_the_run_and_a_second_run_syncs_both_directories_with_
     let refused = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     let ((ended, lines), _) = scripted_run(&refused, |_| {}, || run(&state));
     let between = (names(&state), names(&store));
-    let ((again, _), steps) = scripted_run(&[], |_| {}, || run(&state));
+    let ((again, _), steps) = scripted_run(&[], |_| {}, || kept_moved_once_free(&state));
     let after = (names(&state), names(&store));
     fs::remove_dir_all(&root).unwrap();
     let error = std::io::Error::from_raw_os_error(libc::EIO);

@@ -38,8 +38,6 @@
 //! target resumes `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
 //! failure resume `cut`. WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
 //! restart.
-//!
-//! No [`Input`] counts outstanding device commands, so no withdrawal waits on an unrelated device completion.
 
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -82,6 +80,10 @@ impl Deadline {
         requested_us.map_or(self.cap_us(), |requested| {
             u64::from(requested.get()).min(self.cap_us())
         })
+    }
+
+    pub fn waits(deadline_us: u64) -> u64 {
+        deadline_us - deadline_us / 5
     }
 }
 
@@ -190,6 +192,10 @@ pub struct Position {
 
 impl Position {
     fn settled(&self) -> bool {
+        #[cfg(test)]
+        if tests::planted(tests::Plant::PendingReadsSettled) {
+            return true;
+        }
         !self.pending && self.durable == self.head
     }
 
@@ -208,6 +214,17 @@ pub struct Limits {
     pub own: StatedLimits,
     pub host: Host,
     pub stated: StatedLimits,
+}
+
+/// One reading covers every payload write and checkpoint-unit write the tenure submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writes {
+    /// The device posted a success for each write.
+    Ended,
+    /// A write is staged or at the device.
+    Open,
+    /// A write returned an error status or the driver synthesized its completion. The tenure retains `Strayed`.
+    Strayed,
 }
 
 /// A reading or an effect's outcome the driver feeds to [`Planned::step`].
@@ -234,6 +251,8 @@ pub enum Input {
     Coverage {
         acknowledgeable: bool,
     },
+    /// Only a transfer uses the reading, retaining it until the next `Clock`.
+    Writes(Writes),
     /// The outcome of the transfer write.
     Transfer(Transferred),
     /// A reading of the owner's suspend-aware clock in microseconds. A reading below an earlier one leaves the
@@ -314,6 +333,7 @@ pub struct Planned {
     certifying: Option<u64>,
     suffix: Option<Position>,
     acknowledgeable: bool,
+    writes: Writes,
     retry: Option<Restart>,
     unopened: bool,
     confirming: bool,
@@ -376,6 +396,7 @@ impl Planned {
             certifying: None,
             suffix: None,
             acknowledgeable: true,
+            writes: Writes::Open,
             retry: None,
             unopened: false,
             confirming: false,
@@ -392,9 +413,12 @@ impl Planned {
     }
 
     fn takes_standing(&self) -> bool {
-        let requested = matches!(self.kind, ExitKind::Transfer { .. } | ExitKind::Restart);
-        let own = (self.received).is_some_and(|(named, _)| named.session == self.session);
-        self.standing && requested && own
+        self.standing
+            && (self.received).is_some_and(|(named, _)| match self.kind {
+                ExitKind::Restart => true,
+                ExitKind::Transfer { .. } => named.session == self.session,
+                ExitKind::Roll { .. } => false,
+            })
     }
 
     pub fn skips_capture(&self) -> bool {
@@ -445,8 +469,14 @@ impl Planned {
     }
 
     fn draining(&mut self, input: Input) -> Step {
-        if self.now_us >= self.deadline_at_us {
+        let passed = self.now_us >= self.deadline_at_us;
+        #[cfg(test)]
+        let passed = passed && !tests::planted(tests::Plant::DeadlineIgnored);
+        if passed {
             return self.resume(Resume::Deadline);
+        }
+        if let Input::Clock(_) = input {
+            self.writes = Writes::Open;
         }
         match (self.state, input) {
             (state, Input::Record(record)) => match (self.refusal(&record), state) {
@@ -500,6 +530,7 @@ impl Planned {
                 self.limits = limits;
                 Step::Wait
             }
+            (_, Input::Writes(writes)) => self.wrote(writes),
             (State::Sealed, Input::Certified(certified)) => {
                 #[cfg(test)]
                 if tests::planted(tests::Plant::WaitOnBlockers)
@@ -633,11 +664,30 @@ impl Planned {
         let covered = own.map_or(cut == end && record.ancestry.as_slice().is_empty(), |own| {
             own.certified == end
         });
-        if floor.is_some() && named && covered && !self.acknowledgeable {
+        if floor.is_some() && named && covered && !self.acknowledgeable && self.wrote_out() {
             self.withdraw()
         } else {
             self.resume(Resume::Cut)
         }
+    }
+
+    fn wrote(&mut self, writes: Writes) -> Step {
+        if !matches!(self.kind, ExitKind::Transfer { .. }) {
+            return Step::Wait;
+        }
+        self.writes = writes;
+        match writes {
+            Writes::Strayed => self.resume(Resume::Cut),
+            Writes::Ended | Writes::Open => Step::Wait,
+        }
+    }
+
+    fn wrote_out(&self) -> bool {
+        #[cfg(test)]
+        if tests::planted(tests::Plant::OpenWriteIgnored) {
+            return true;
+        }
+        !matches!(self.kind, ExitKind::Transfer { .. }) || self.writes == Writes::Ended
     }
 
     /// Whether the drain has no suffix to seal or certify: a restart or roll with no Publish of its own, by a tenure

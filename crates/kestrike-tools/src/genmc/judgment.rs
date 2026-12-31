@@ -993,7 +993,8 @@ fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
         OsStr::new("--quiet"),
         OsStr::new("HEAD^{commit}"),
     ];
-    let output = crate::git::output(environ, &args).map_err(|error| match error {
+    let environ = crate::kani::top::bounded(top, environ).map_err(tool_failure)?;
+    let output = crate::git::output(&environ, &args).map_err(|error| match error {
         GitError::Start(error) => Error::Os(error),
         error => tool_failure(error.to_string()),
     })?;

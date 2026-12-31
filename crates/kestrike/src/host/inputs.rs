@@ -12,7 +12,7 @@ use crate::failover::restart::Restart;
 use crate::failover::single_reach;
 use crate::failover::takeover::{Attachments, Takeover};
 use crate::net::ownership::Shard;
-use crate::storage::ReservationLimits;
+use crate::storage::{Head, ReservationLimits};
 
 /// [`Inputs::new`] enforces agreement between `limits` and `bounds` on the registrant count and the Report deadline,
 /// the two values attach requires equal.
@@ -23,6 +23,7 @@ pub struct Inputs {
     bounds: Bounds,
     limits: ReservationLimits,
     intervals: usize,
+    head: Option<Head>,
     stated: Option<crate::failover::records::StatedLimits>,
 }
 
@@ -41,6 +42,7 @@ impl Inputs {
             bounds,
             limits,
             intervals,
+            head: None,
             stated: None,
         })
     }
@@ -71,6 +73,17 @@ impl Inputs {
     /// The validated reservation limits, which a fencer of these inputs' sequences takes.
     pub fn limits(&self) -> ReservationLimits {
         self.limits
+    }
+
+    pub fn headed(self, head: Head) -> Self {
+        Self {
+            head: Some(head),
+            ..self
+        }
+    }
+
+    pub fn head(&self) -> Option<Head> {
+        self.head
     }
 }
 

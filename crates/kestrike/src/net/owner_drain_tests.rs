@@ -13,19 +13,23 @@ use super::frame::{Header, Kind, Status};
 use super::owner::DrainStage;
 use super::owner_entry_tests::{active, entry, viewed};
 use super::owner_tenure_tests::{observe, shard_at, token};
-use super::owner_tests::{PRINCIPALS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put_tests::{
     Scene, error, fenced_coverage, pin_holes, prepare, ready_upload, ready_upload_from, request,
-    run_wait_scene, scene, send_all, upload_within, versions,
+    run_wait_scene, scene, scene_over, send_all, upload_within, versions,
 };
+use crate::bind::DeviceKind;
 use crate::failover::report::{ExitOperation, ExitStatus, Observed, Resume};
 use crate::failover::serving::{Cause, Event};
 use crate::net::PeerId;
+use crate::storage::device::CommandToken;
+use crate::storage::owner_fixture::{storage_sharing_tails, write_tokens};
 use crate::storage::page_coverage::{Cover, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
-use crate::storage::{InvalidateError, WorkBudget};
+use crate::storage::volume_fixture::OfKind;
+use crate::storage::{FillPublishError, InvalidateError, ReceiveError, WorkBudget};
 
 /// A planted defect that a control runs a stage test, or a case of the kept INVALIDATED answers, against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +51,8 @@ pub(crate) enum Plant {
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
-    pub(crate) static COVER_SORTS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static COVER_SCANS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static ROWS_ENDED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the running test planted `plant`.
@@ -982,7 +987,6 @@ fn a_drain_to_stage_two_from_open_ends_uploads_and_a_lower_stage_changes_nothing
 /// `Closed` with the key kept in stage 2.
 #[test]
 fn the_local_paths_follow_the_drain_stages() {
-    use crate::storage::FillPublishError;
     fn ready_fill<'s, 'a>(
         scene: &mut Scene<'s, 'a>,
         name: u8,
@@ -1040,6 +1044,101 @@ fn the_local_paths_follow_the_drain_stages() {
             );
         });
     }
+}
+
+fn member_upload(scene: &mut Scene<'_, '_>) -> Vec<CommandToken> {
+    let body = payload(4096, 6);
+    let (at, serial) = ready_upload(scene, &body);
+    let before = write_tokens(&scene.control).len();
+    let (header, bytes) = scene.fragment(at, serial, &body, 0);
+    scene.inject_edited(1, &header, &bytes, |_| {});
+    scene.polls(1);
+    write_tokens(&scene.control).split_off(before)
+}
+
+fn results(scene: &mut Scene<'_, '_>) -> usize {
+    let replies = scene.replies(1);
+    let result = |reply: &&Header| reply.kind == Kind::PutResult;
+    replies.iter().filter(result).count()
+}
+
+#[test]
+fn an_upload_on_a_local_drive_is_answered_while_its_shared_page_is_open() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+        let sent = member_upload(&mut scene);
+        assert_eq!(sent.len(), 1, "premise: the page waits");
+        assert_eq!(results(&mut scene), 0);
+        scene.control.execute(sent[0]);
+        scene.control.post(sent[0]);
+        scene.polls(1);
+        assert!(scene.owner.fills_unrecorded(), "premise: the page is open");
+        assert_eq!(results(&mut scene), 1);
+        assert!(scene.visible(5));
+    });
+}
+
+#[test]
+fn a_stop_of_mutations_sends_the_open_page_of_an_answered_upload() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+        let sent = member_upload(&mut scene);
+        scene.control.execute(sent[0]);
+        scene.control.post(sent[0]);
+        scene.polls(1);
+        assert_eq!(results(&mut scene), 1, "premise: the upload is answered");
+        let members = scene.storage.members();
+        let writes = write_tokens(&scene.control).len();
+        scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+        assert!(scene.owner.fills_unrecorded());
+        scene.polls(1);
+        assert_eq!(write_tokens(&scene.control).len(), writes + 1, "the page");
+        scene.turns(4);
+        assert!(!scene.owner.fills_unrecorded());
+        assert_eq!(scene.storage.members(), members + 1);
+        assert!(scene.visible(5));
+    });
+}
+
+#[test]
+fn a_local_fill_refused_behind_the_mutation_stop_takes_its_bytes_after_the_resume_and_a_staged_run_is_given_up()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let body = payload(100, 6);
+        let (own, version) = (scene.storage, crate::storage::CacheVersion(4));
+        let [mut waiting, mut late] = [5, 6].map(|name| {
+            crate::storage::owner_fixture::reserve_at(own, &key(name), version, 0, body.len())
+                .expect("a fill record and units")
+        });
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let taken = (scene.owner).receive_fill(&mut waiting, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()));
+        let progress = scene.owner.fill_progress(&waiting);
+        assert_eq!(progress.outstanding_commands, 1, "premise: a run waits");
+        let sent = scene.owner.volume_report().writes_submitted;
+
+        scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+        let refused = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(refused.err(), Some(ReceiveError::Closed));
+        scene.turns(8);
+        assert_eq!(scene.owner.volume_report().writes_submitted, sent);
+        let progress = scene.owner.fill_progress(&waiting);
+        assert!(progress.failed && progress.outstanding_commands == 0);
+
+        assert!(scene.owner.resume(Resume::Cut));
+        let taken = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()), "no byte was consumed");
+        scene.turns(8);
+        let tries = &mut WorkBudget::new(1024);
+        let published = (scene.owner).publish_fill(late, u64::MAX, 2, tries);
+        drop(published.expect("the late fill publishes"));
+        assert!(scene.visible(6));
+        let published = (scene.owner).publish_fill(waiting, u64::MAX, 2, tries);
+        assert_eq!(published.err(), Some(FillPublishError::Incomplete));
+        assert!(!scene.visible(5));
+    });
 }
 
 /// In stage 2 headroom pressure evicts no member over many polls; after the resume the same pressure evicts the
@@ -1535,5 +1634,16 @@ fn transfer_committed_settles_only_the_receipt_of_this_tenure_s_transfer_to_its_
         assert!(scene.owner.transfer_committed(&named, volume, now));
         assert_eq!(scene.owner.transfer(), Some(Handoff::Committed));
         assert_eq!(crate::host::serve::ended(&scene.owner), Some(Exit::Stopped));
+    });
+}
+
+#[test]
+fn a_page_waits_for_later_rows_again_after_a_resume() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.drain(DrainStage::Fills, scene.turn * 100);
+        assert!(scene.owner.resume(Resume::Cut));
+        assert_eq!(member_upload(&mut scene).len(), 1, "the page waits");
+        assert!(scene.owner.fills_unrecorded());
     });
 }

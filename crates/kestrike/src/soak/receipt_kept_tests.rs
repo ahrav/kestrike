@@ -167,7 +167,7 @@ fn a_receipt_at_the_name_a_move_gave_a_staging_entry_is_refused_and_the_entry_ke
     drop(Held::acquire(&state).unwrap());
     let moved = {
         let _live = crate::bind::fixture::Live::enter();
-        crate::bind::move_kept(&state, &mut |_| {})
+        crate::bind::fixture::kept_moved_once_free(&state).0
     };
     let kept = state.join("mappings.tmp.legacy");
     let refusal = open(&kept, &state).err();

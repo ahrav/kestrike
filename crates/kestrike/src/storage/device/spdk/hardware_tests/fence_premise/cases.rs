@@ -39,7 +39,7 @@ use super::record::standard_output;
 use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
-use crate::bind::{Host, OwnerLock};
+use crate::bind::{Host, MappingsError, OwnerLock};
 use crate::failover::admission::validate_record;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Key;
@@ -67,7 +67,7 @@ const DEPTH_MOST: u32 = 1024;
 ///
 /// In words that name the variable: a value that is no whole number from 1 to [`DEPTH_MOST`], text that is no
 /// UTF-8 among it.
-pub(super) fn depth_of(value: Option<std::ffi::OsString>) -> Result<u32, String> {
+pub(in super::super) fn depth_of(value: Option<std::ffi::OsString>) -> Result<u32, String> {
     let Some(value) = value else {
         return Ok(64);
     };
@@ -174,12 +174,12 @@ pub(in super::super) fn start_behind<A, E>(
 ///
 /// # Errors
 ///
-/// In words, with nothing attached: a local record that does not read; a mappings file that does not read;
-/// a record the admission refuses, since the host shows no instance and boot, the file names another instance
-/// or boot, the record names another instance, or the file holds no device entry of the record's volume; a
-/// state directory whose host key or signed assignment does not read, or whose assignment does not verify
-/// under that key; and a record the assignment does not own, since it names another instance, volume or
-/// attachment (`Binding`) or its key carries another incarnation (`Key`).
+/// In words, with nothing attached: a local record that does not read; a mappings file that does not read, or
+/// that names another instance or another boot; a record the admission refuses, since the host shows no
+/// instance and boot, the record names another instance, or the file holds no device entry of the record's
+/// volume; a state directory whose host key or signed assignment does not read, or whose assignment does not
+/// verify under that key; and a record the assignment does not own, since it names another instance, volume
+/// or attachment (`Binding`) or its key carries another incarnation (`Key`).
 pub(in super::super) fn recorded_pair(
     lock: &OwnerLock,
     host: &Host,
@@ -191,6 +191,10 @@ pub(in super::super) fn recorded_pair(
         Ok(Ok(authority)) => Ok(authority.into_record()),
         Ok(Err(refused)) => Err(format!(
             "the host's mappings do not admit the local record: {refused:?}; nothing is attached"
+        )),
+        Err(stale @ (MappingsError::Instance | MappingsError::Boot)) => Err(format!(
+            "the owner lock's mappings file is another instance's or another boot's: {stale:?}; nothing is \
+             attached"
         )),
         Err(unread) => Err(format!(
             "the owner lock's mappings file does not read: {unread:?}; nothing is attached"

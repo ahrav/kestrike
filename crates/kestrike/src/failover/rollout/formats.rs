@@ -29,6 +29,8 @@
 //! declared ceiling takes a new version, and a lower window ceiling keeps its version. A generation wait that no
 //! longer outlasts a version's ceiling leaves that version out of the reads, and for the build's own version that
 //! takes a new version at a lower ceiling.
+//!
+//! [`Family::SuffixBound`] identifies the build-specific limit on the suffix a tenure records above a settled cut.
 
 use crate::failover::rollout::grade;
 use crate::failover::{
@@ -90,6 +92,9 @@ pub enum Family {
     GenerationWait,
     /// The run form of a suffix log, which bounds the blocks one write command of the log carries.
     SuffixRun,
+    /// The limit on the suffix a tenure records above a settled cut. A warm start charges replay of that suffix
+    /// (HOST-RULES).
+    SuffixBound,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
@@ -105,13 +110,43 @@ const CHECKPOINT_KEPT: u32 = {
         CHECKPOINT_WRITES
     }
 };
+const SHARED_PAGE_HEADER: u32 = 4;
+const SHARED_PAGE_UNIT: u32 = 4;
+const SHARED_PAGE_RECORD: u32 = 5;
+const SHARED_PAGE_READ: bool = true;
+const SHARED_PAGE_WRITTEN: bool = AttachShape::SHARES_TAILS;
+
+const MOVED_PAGE_RECORD: u32 = 6;
+const MOVED_PAGE_READ: bool = true;
+const MOVED_PAGE_WRITTEN: bool = false;
+
+const _: () = assert!(
+    SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,
+    "a build that writes the forms of a shared page declares that it starts over a volume that holds them"
+);
+const _: () = assert!(
+    SHARED_PAGE_HEADER == crate::storage::RECORD_HEADER_VERSION + 1
+        && SHARED_PAGE_UNIT == crate::storage::CHECKPOINT_MARKED_VERSION + 1
+        && SHARED_PAGE_RECORD == AttachShape::RUN_FORMS_READ.1 + 1,
+    "each version of a shared page is the next one of its family, so a read range that reaches it has no gap"
+);
+const _: () = assert!(
+    MOVED_PAGE_READ || !MOVED_PAGE_WRITTEN,
+    "a build that writes a MOVE declares that it starts over a volume that holds one"
+);
+const _: () = assert!(
+    MOVED_PAGE_RECORD == SHARED_PAGE_RECORD + 1
+        && (SHARED_PAGE_READ || !MOVED_PAGE_READ)
+        && (SHARED_PAGE_WRITTEN || !MOVED_PAGE_WRITTEN),
+    "a MOVE's version follows that of the records with a place, so a range that reaches it holds theirs"
+);
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
     "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"
 );
 
 impl Family {
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 26;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -140,6 +175,7 @@ impl Family {
         Self::WaveGrade,
         Self::GenerationWait,
         Self::SuffixRun,
+        Self::SuffixBound,
     ];
 
     /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
@@ -178,6 +214,7 @@ impl Family {
             wave_grade,
             generation_wait,
             suffix_run,
+            suffix_bound,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -205,6 +242,7 @@ impl Family {
             Self::WaveGrade => wave_grade,
             Self::GenerationWait => generation_wait,
             Self::SuffixRun => suffix_run,
+            Self::SuffixBound => suffix_bound,
         }
     }
 }
@@ -297,6 +335,13 @@ impl FormatSet {
     /// directions, beside a build that reads and writes format 2 alone.
     ///
     /// The receipt's write range names the formats this build may introduce.
+    ///
+    /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
+    /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and
+    /// [`compatible`] refuses this build beside a build that reads format 1 alone, in both directions. The read
+    /// of format 1 is narrower than the row states: a tenure takes a format-1 page of a one-page shard and an
+    /// empty unsaturated one, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so
+    /// the row admits a writer of format 1 whose pages on a shard of two or more pages this build would refuse.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -320,7 +365,16 @@ impl FormatSet {
                     version(records::LIMITS_VERSION),
                 ),
             },
-            Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
+            Family::CoveragePage => Versions {
+                reads: (
+                    version(records::PREFIX_PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+                writes: (
+                    version(records::PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+            },
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions {
                 reads: (
@@ -384,9 +438,46 @@ impl FormatSet {
             },
             Family::SuffixRun => Versions {
                 reads: AttachShape::RUN_FORMS_READ,
-                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_WRITTEN),
+                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_LONG),
+            },
+            Family::SuffixBound => Versions {
+                reads: crate::storage::SUFFIX_BOUNDS_CHARGED,
+                writes: (
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                ),
             },
         }))
+        .sharing(SHARED_PAGE_READ, SHARED_PAGE_WRITTEN)
+        .moving(MOVED_PAGE_READ, MOVED_PAGE_WRITTEN)
+    }
+
+    pub(super) fn sharing(mut self, read: bool, written: bool) -> Self {
+        for (family, version) in [
+            (Family::RecordHeader, SHARED_PAGE_HEADER),
+            (Family::CheckpointUnit, SHARED_PAGE_UNIT),
+            (Family::SuffixRun, SHARED_PAGE_RECORD),
+        ] {
+            let row = &mut self.0[family.position()];
+            if read {
+                row.reads.1 = version;
+            }
+            if written {
+                row.writes.1 = version;
+            }
+        }
+        self
+    }
+
+    pub(super) fn moving(mut self, read: bool, written: bool) -> Self {
+        let run = &mut self.0[Family::SuffixRun.position()];
+        if read {
+            run.reads.1 = MOVED_PAGE_RECORD;
+        }
+        if written {
+            run.writes.1 = MOVED_PAGE_RECORD;
+        }
+        self
     }
 
     pub fn versions(&self, family: Family) -> Versions {

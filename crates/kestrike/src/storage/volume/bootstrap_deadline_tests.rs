@@ -48,6 +48,7 @@ struct Submitted {
     token: CommandToken,
     reads: bool,
     start: u64,
+    len: u32,
 }
 
 fn submissions(control: &SimControl) -> Vec<Submitted> {
@@ -62,6 +63,7 @@ fn submissions(control: &SimControl) -> Vec<Submitted> {
                 token,
                 reads: operation == Operation::Read,
                 start: device.start(),
+                len: device.byte_len(),
             }),
             _ => None,
         })
@@ -301,8 +303,16 @@ pub(crate) fn removal_tenure(
     area: BlockWrite,
     write: BlockWrite,
 ) -> (Media, crate::storage::store::sim::Shared) {
+    removal_tenure_of(COUNT, area, write)
+}
+
+fn removal_tenure_of(
+    count: u8,
+    area: BlockWrite,
+    write: BlockWrite,
+) -> (Media, crate::storage::store::sim::Shared) {
     let held = facts(area);
-    let a = tenure_a_with(COUNT, content);
+    let a = tenure_a_with(count, content);
     drop(held);
     let records = shard_store(a.named, false);
     let entry = (a.entries.iter())
@@ -353,7 +363,15 @@ fn warm_ticked<R>(
         (true, BlockWrite::Atomic) => BlockWrite::Sealed,
         (true, BlockWrite::Sealed) => BlockWrite::Atomic,
     };
-    let (media, records) = removal_tenure(area, write);
+    warm_over(removal_tenure(area, write), area, shape, body)
+}
+
+fn warm_over<R>(
+    (media, records): (Media, crate::storage::store::sim::Shared),
+    area: BlockWrite,
+    shape: (u32, super::TickConfig),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> (R, bool) {
     let _facts = facts(area);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
@@ -402,6 +420,7 @@ fn fallback_drops(
         outcome: volume.metadata_outcome(),
         cause: warm.cause,
         unread_units: warm.unread_units,
+        failed_read: warm.failed_reads.any,
         unread_blocks: warm.suffix_missed,
         authority: volume.authority_state(),
         identity: identity(record, volume.format_id()),
@@ -563,6 +582,66 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
         )
     });
     held_as_it_stood("a delayed cold-root read behind a refused load", seen);
+    let unreadable = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
+    let atomic = BlockWrite::Atomic;
+    let reads_of = |units: usize, room: usize| {
+        use crate::storage::volume_fixture::{MAINTENANCE_LEN, RECOVERY_ROOM};
+        MAINTENANCE_LEN.set((units * IO_UNIT) as u32);
+        RECOVERY_ROOM.set(room);
+    };
+    for (row, earlier_alone, line) in [
+        (
+            "a read of one slot unit alone behind its failed read",
+            0,
+            "MetadataOutcome::Bootstrapping",
+        ),
+        (
+            "the confirming read of one slot unit behind its window's reads alone",
+            1,
+            "MetadataOutcome::Bootstrapping failed_reads=1 failed_read_units=0",
+        ),
+    ] {
+        reads_of(4, 16);
+        let (seen, kept) = warm_over(
+            removal_tenure_of(48, atomic, atomic),
+            atomic,
+            (1, TICK),
+            |storage, volume, control| {
+                let source = volume.metadata.warm_source.as_mut();
+                (source.expect("premise: the warm source").0).capturing(Some(u64::MAX));
+                let seen = held_past(storage, volume, control, None, |_, before, submitted| {
+                    let one = IO_UNIT as u32;
+                    let wide = |read: &Submitted| slot_read(*read) && read.len > one;
+                    if wide(&submitted) {
+                        control.fault(submitted.token, unreadable);
+                        return false;
+                    }
+                    let Some(failed) = before.iter().find(|read| wide(read)) else {
+                        return false;
+                    };
+                    let last = failed.start + u64::from(failed.len - one);
+                    if !slot_read(submitted) || submitted.start != last {
+                        return false;
+                    }
+                    assert_eq!(submitted.len, one, "premise: {row}");
+                    let again = |read: &&Submitted| read.start == last && read.len == one;
+                    let held = before.iter().filter(again).count() == earlier_alone;
+                    if !held {
+                        control.fault(submitted.token, Fault::CorruptSuccess);
+                    }
+                    held
+                });
+                assert_eq!(volume.open_reason().to_string(), line, "{row}");
+                seen
+            },
+        );
+        reads_of(0, 1);
+        assert!(
+            kept,
+            "the record keeps its checkpoint, and the fallback's decision is a hold"
+        );
+        held_as_it_stood(row, seen);
+    }
     let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
         held_past(
             storage,
@@ -2068,32 +2147,42 @@ fn a_loss_the_pick_behind_the_overdue_reading_reads_ends_the_bootstrap_lost() {
 
 #[test]
 fn a_loss_behind_the_overdue_reading_of_an_atomic_scan_leaves_slot_b_unreadable() {
-    let (storage, arena) = (plain(2), arena());
-    let (disk, control) = over(&media(MEDIA));
-    at(&storage, Some(T0));
-    let authority = ServingAuthority::fixture().labeled(Labeled::Unlabeled);
-    let mut volume = attach_with(&storage, &arena, disk, authority);
-    let _held = hold_first(&mut volume, &control, |volume, _, submitted| {
-        submitted.reads && matches!(volume.metadata.phase, Phase::Scan { .. })
+    let [held, lost] = [false, true].map(|loss| {
+        let (storage, arena) = (plain(2), arena());
+        let (disk, control) = over(&media(MEDIA));
+        at(&storage, Some(T0));
+        let authority = ServingAuthority::fixture().labeled(Labeled::Unlabeled);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        let _held = hold_first(&mut volume, &control, |volume, _, submitted| {
+            submitted.reads && matches!(volume.metadata.phase, Phase::Scan { .. })
+        });
+        assert_eq!(
+            volume.metadata.area.block_write(),
+            BlockWrite::Atomic,
+            "premise: the held read stands in the scan of an area admitted atomic"
+        );
+        first_check(&mut volume, &control);
+        at(&storage, Some(T0 + BOUND + 1));
+        let fired = Rc::new(Cell::new(false));
+        let (gone, hook) = (control.clone(), Rc::clone(&fired));
+        IN_SAMPLE.with(|slot| {
+            slot.set(Some(Box::new(move || {
+                if loss {
+                    gone.set_gone();
+                }
+                hook.set(true);
+            })))
+        });
+        tick(&mut volume, &control);
+        (end(ended(&storage, &volume)), volume.lost, fired.get())
     });
     assert_eq!(
-        volume.metadata.area.block_write(),
-        BlockWrite::Atomic,
-        "premise: the held read stands in the scan of an area admitted atomic"
+        held,
+        (HELD, false, true),
+        "premise: with no loss the pick behind the overdue reading has room, returns nothing and reads the device drained, so the same tick ends the open held"
     );
-    first_check(&mut volume, &control);
-    at(&storage, Some(T0 + BOUND + 1));
-    let fired = Rc::new(Cell::new(false));
-    let (gone, hook) = (control.clone(), Rc::clone(&fired));
-    IN_SAMPLE.with(|slot| {
-        slot.set(Some(Box::new(move || {
-            gone.set_gone();
-            hook.set(true);
-        })))
-    });
-    tick(&mut volume, &control);
     assert_eq!(
-        (end(ended(&storage, &volume)), volume.lost, fired.get()),
+        lost,
         (
             (
                 MetadataOutcome::SlotUnreadable { slot: Slot::B },
@@ -3716,6 +3805,42 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
         (2, vec![tokens[2], tokens[3]]),
         "released by the case, the rung write posts as well and the next pick delivers both"
     );
+}
+
+#[test]
+fn the_reserving_double_s_ring_sends_its_device_the_commands_its_unrung_mode_kept_and_counts_them()
+{
+    use super::super::device::{DeviceRange, DmaRange};
+    use super::super::volume_fixture::{BUFFER, device_with};
+    use super::gate_fixture::{own, registry, reserving_as};
+    let mut pages = [[0u8; 4096]; 2];
+    let memory: [DmaRange; 2] = std::array::from_fn(|n| {
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096)
+    });
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let shared = registry();
+    let (disk, control) = device_with(7, BUFFER);
+    let mut driver = reserving_as(disk, &shared, own(), 10);
+    driver.admit_medium(&crate::storage::Fenced::assumed_for(own()));
+    shared.borrow_mut().unrung = true;
+    let tokens = [1, 2].map(CommandToken::from_raw);
+    // SAFETY: `pages[0]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`.
+    unsafe { driver.submit_read(tokens[0], device, memory[0]) }
+        .expect("premise: the driver accepts a read");
+    // SAFETY: `pages[1]` backs this write alone, no reference to `pages` is live, and the page outlives `driver`.
+    unsafe { driver.submit_write(tokens[1], device, memory[1]) }
+        .expect("premise: the driver accepts a write");
+    assert_eq!(
+        control.unrung(),
+        tokens,
+        "premise: both commands are unrung"
+    );
+    assert_eq!(
+        (driver.ring(), control.unrung()),
+        (2, Vec::new()),
+        "the ring reaches the device, which holds no unrung command behind it"
+    );
+    assert_eq!(driver.ring(), 0, "a second ring finds nothing kept");
 }
 
 #[test]

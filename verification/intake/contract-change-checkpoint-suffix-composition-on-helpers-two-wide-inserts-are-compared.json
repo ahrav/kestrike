@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-checkpoint-suffix-composition-on-helpers-two-wide-inserts-are-compared",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of the obligation record checkpoint-suffix-composition-on-helpers in verification/obligations.json, on two inserts of more extents than the reader's limits name that share a payload unit. The replay (wide_pairs and resolve of crates/kestrike/src/storage/recovery/delta_replay.rs) compares such inserts with each other through the claims of a third of their extents at a time, which the charge of their payload bytes covers, so two of them on one unit get the fate that two inserts within the limits get: the one of a later suffix supersedes the earlier, and two of one suffix are both withheld. Before, such a pair that shared neither a key nor a slot was not compared, and the earlier insert withheld an entry of its own suffix. No stored form moves: a block, a record and a suffix are what they were. This refines the third clause that contract-change-checkpoint-suffix-composition-on-helpers-a-suffix-is-charged-for-every-block-and-a-wide-insert-keeps-no-entry states.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "checkpoint-suffix-composition-on-helpers",
+    "reason": "The record's invariant states the clause and lists its three cases. storage::recovery::delta_replay_tests::the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_earlier_in_four_histories reads four histories in which the earlier of two such inserts withheld an entry of its suffix while the pair was not compared. storage::recovery::delta_replay_tests::seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_holds_every_insert holds 4,000 seeded histories under a limit of two extents to the entries within it and to the report of a limit that holds every insert. storage::checkpoint::tests::replay_bound::inserts_past_the_reader_s_limit_on_the_same_units_replay_within_the_charge_of_that_limit holds 96 such inserts of 2,115 extents on the same units within the charge of a limit of one extent. No device was read."
+  }
+}

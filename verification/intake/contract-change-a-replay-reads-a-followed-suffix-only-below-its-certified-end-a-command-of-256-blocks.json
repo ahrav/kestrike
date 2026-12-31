@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-a-command-of-256-blocks",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end states the most blocks one write command of a tenure's log carries. It said 64 and says 256: COMMAND_BLOCKS in crates/kestrike/src/storage/recovery/delta.rs is 256, the distance a block states in byte 9 of its payload is 0 to 255, and AttachShape::suffix_run gives 256 on hdd and 1 on ebs and nvme (crates/kestrike/src/storage/device/shape.rs). The rule of the clause is unchanged: a hole is damage below the certified end, where its own block passed its checks, or where a block behind it passed its checks and names a later command, and every other hole is the tail. What changes is the window the rule leaves on hdd: a block that the device lost in the last completed command, with blocks of its own command alone behind it, reads as the tail, and the records of that block and of up to 255 written blocks behind it are gone, where 63 were. A command above one transfer reaches the device as consecutive parts of one transfer each and ends with one completion behind the last part (PARTS-ONE-TERMINAL in crates/kestrike/src/storage/device/parts.rs), so a crash inside a command leaves any subset of its parts, each whole or torn, and the replay reads the tail at the lowest block that did not land.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-replay-reads-a-followed-suffix-only-below-its-certified-end",
+    "reason": "That record states which records of a followed suffix a start applies. Two cases of storage::recovery::suffix_tests hold the clause at the new length and stand in the record's tests: commands_of_13_of_64_and_of_256_blocks_from_the_log_s_writer_read_as_the_tail_where_torn_and_as_damage_where_a_block_is_lost_under_a_later_command and every_subset_of_the_four_parts_of_a_command_of_256_blocks_whole_or_torn_reads_as_the_tail_at_the_lowest_block_that_did_not_land. A reader that refuses a distance of 64 or more fails both at the first block at that distance."
+  }
+}

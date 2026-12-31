@@ -1,7 +1,7 @@
 use super::super::device::sim::media;
-use super::super::recovery::{FormatId, Labeled, MetadataOutcome, Root, Slot};
+use super::super::recovery::{FormatId, Head, HeadSlots, Labeled, MetadataOutcome, Root, Slot};
 use super::super::volume_fixture::MEDIA;
-use super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach_with, over, place, tick, writes};
+use super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach_with, over, place, run, tick, writes};
 use super::volume_tests::storage as plain;
 
 const OTHER: FormatId = FormatId([0x5a; 16]);
@@ -58,6 +58,14 @@ fn attached(
 fn faulted(
     store: &super::super::device::sim::Media,
     label: Labeled,
+    plant: impl FnMut(usize, u64) -> Option<super::super::device::sim::Fault>,
+) -> (MetadataOutcome, Vec<(super::super::device::Operation, u64)>) {
+    faulted_under(store, (label, None), plant)
+}
+
+fn faulted_under(
+    store: &super::super::device::sim::Media,
+    (label, head): (Labeled, Option<Head>),
     mut plant: impl FnMut(usize, u64) -> Option<super::super::device::sim::Fault>,
 ) -> (MetadataOutcome, Vec<(super::super::device::Operation, u64)>) {
     use super::super::device::Operation;
@@ -67,7 +75,9 @@ fn faulted(
     let storage = plain(2);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
-    let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
+    let authority = crate::storage::ServingAuthority::fixture_under(session)
+        .labeled(label)
+        .headed(head);
     let mut volume = attach_with(&storage, &arena, disk, authority);
     let mut asked = 0;
     for _ in 0..256 {
@@ -468,6 +478,128 @@ fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
 
 const READ: super::super::device::Operation = super::super::device::Operation::Read;
 
+fn read_of(
+    session: &crate::storage::Session,
+    label: Option<(crate::failover::records::LabelState, FormatId)>,
+) -> crate::storage::store::Read<crate::failover::records::ShardRecord> {
+    let label = label.map(|(state, id)| crate::failover::records::Label { state, id });
+    crate::storage::store_tests::labeled_read(session, label)
+}
+
+/// The current tenure's pending-label read authorizes formatting and supplies the format ID for both roots. Refused requests leave the media unchanged across subsequent ticks.
+#[test]
+fn a_labeled_volume_formats_only_under_a_read_of_its_tenure_s_pending_label() {
+    use super::super::volume_fixture::{decoded_roots, fixture_format};
+    use crate::failover::records::LabelState::{Committed, Pending};
+    for attached in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+        let arena = arena();
+        let store = media(MEDIA);
+        let storage = plain(2);
+        let (disk, control) = over(&store);
+        let session = crate::storage::session_at(1, 7);
+        let refused = [
+            read_of(&crate::storage::session_at(1, 8), Some((Pending, OTHER))),
+            read_of(&session, Some((Committed, OTHER))),
+            read_of(&session, None),
+        ];
+        let pending = read_of(&session, Some((Pending, OTHER)));
+        let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(attached);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        let unformatted = Err(MetadataOutcome::Unformatted);
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+        let before = store.borrow().clone();
+        assert_eq!(volume.format(), unformatted, "{attached:?}");
+        assert_eq!(
+            volume.format_from(fixture_format),
+            unformatted,
+            "{attached:?}"
+        );
+        for read in &refused {
+            assert_eq!(
+                volume.format_under(read),
+                unformatted,
+                "{attached:?}: {read:?}"
+            );
+        }
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Unformatted);
+        assert!(
+            writes(&control).is_empty(),
+            "{attached:?}: a refused format stages no RESET"
+        );
+        assert!(
+            *store.borrow() == before,
+            "{attached:?}: both root slots keep their bytes"
+        );
+        assert_eq!(volume.format_under(&pending), Ok(()), "{attached:?}");
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+        let formats = decoded_roots(&store, LAYOUT).map(|root| root.map(|(format, _)| format));
+        assert_eq!(
+            (formats, volume.format_id()),
+            ([Some(OTHER); 2], Some(OTHER)),
+            "{attached:?}: both roots carry the ID of the read's pending label"
+        );
+    }
+}
+
+/// The current tenure's committed-label read of the volume's format ID authorizes replay. Refused requests leave the readiness at `Loaded`.
+#[test]
+fn a_labeled_volume_begins_replay_only_under_a_read_of_its_tenure_s_committed_label_of_its_format()
+{
+    use super::super::readiness::{ReadinessError, State};
+    use crate::failover::records::LabelState::{Committed, Pending};
+    for attached in [
+        Labeled::Unlabeled,
+        Labeled::Pending(FORMAT),
+        Labeled::Committed(FORMAT),
+    ] {
+        let arena = arena();
+        let store = match attached {
+            Labeled::Unlabeled => media(MEDIA),
+            _ => rooted(FORMAT, below()),
+        };
+        let storage = plain(2);
+        let (disk, control) = over(&store);
+        let session = crate::storage::session_at(1, 7);
+        let refused = [
+            read_of(&session, Some((Pending, FORMAT))),
+            read_of(&session, Some((Committed, OTHER))),
+            read_of(&crate::storage::session_at(1, 8), Some((Committed, FORMAT))),
+            read_of(&session, None),
+        ];
+        let committed = read_of(&session, Some((Committed, FORMAT)));
+        let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(attached);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        if run(&mut volume, &control) == MetadataOutcome::Unformatted {
+            assert_eq!(volume.format_under(&refused[0]), Ok(()), "{attached:?}");
+        }
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+        assert_eq!(
+            (volume.format_id(), volume.readiness()),
+            (Some(FORMAT), State::Loaded),
+            "premise, {attached:?}: a loaded volume whose roots carry FORMAT"
+        );
+        let feed = storage.feed_contract();
+        let not_ready = Err(ReadinessError::NotReady);
+        assert_eq!(volume.begin_replay(feed, 0), not_ready, "{attached:?}");
+        for read in &refused {
+            assert_eq!(
+                volume.begin_replay_under(read, feed, 0),
+                not_ready,
+                "{attached:?}: {read:?}"
+            );
+        }
+        assert_eq!(volume.readiness(), State::Loaded, "{attached:?}");
+        assert_eq!(
+            volume.begin_replay_under(&committed, feed, 0),
+            Ok(State::Live),
+            "{attached:?}"
+        );
+    }
+}
+
 /// `ATOMIC_SCAN` lists device byte offsets in cold-attach read order after the two nominal slots.
 const ATOMIC_SCAN: [u64; 6] = [8192, 12_288, 16_384, 20_480, 24_576, 28_672];
 
@@ -852,3 +984,152 @@ fn a_sealed_cold_attach_under_a_committed_label_resets_over_a_lower_root_of_anot
 
 #[path = "label_position_tests.rs"]
 mod positions;
+
+const FIRST: FormatId = FormatId([0x44; 16]);
+
+pub(crate) fn opened_under(
+    store: &super::super::device::sim::Media,
+    label: Labeled,
+    head: Option<Head>,
+) -> (MetadataOutcome, usize) {
+    let (outcome, commands) = faulted_under(store, (label, head), |_, _| None);
+    let writes = (commands.iter())
+        .filter(|(operation, _)| *operation == super::super::device::Operation::Write)
+        .count();
+    (outcome, writes)
+}
+
+pub(crate) fn arbitrary_root_area() -> super::super::device::sim::Media {
+    let store = media(MEDIA);
+    let mut words = crate::storage::seeded::SplitMix64::new(0x0B1A_4C0D_E5EE_D003);
+    for word in store.borrow_mut()[..16_384].as_chunks_mut::<8>().0 {
+        *word = words.next_u64().to_le_bytes();
+    }
+    store
+}
+
+#[test]
+fn a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_with_no_write() {
+    let head = |slots, first| Some(Head { slots, first });
+    let (unrecorded, recorded) = (Labeled::Unlabeled, Labeled::Committed(FIRST));
+    let foreign = HeadSlots::Roots(OTHER, None);
+    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::A };
+    let committed = Labeled::Committed(FORMAT);
+    let rows = [
+        (committed, None, unreadable),
+        (
+            committed,
+            head(HeadSlots::Zeros, recorded),
+            MetadataOutcome::BlankDevice,
+        ),
+        (committed, head(HeadSlots::Zeros, unrecorded), unreadable),
+        (
+            committed,
+            head(foreign, recorded),
+            MetadataOutcome::OtherDevice,
+        ),
+        (committed, head(foreign, unrecorded), unreadable),
+        (
+            committed,
+            head(HeadSlots::Roots(FIRST, None), recorded),
+            unreadable,
+        ),
+        (committed, head(HeadSlots::Other, recorded), unreadable),
+        (Labeled::Pending(FORMAT), None, MetadataOutcome::Unformatted),
+        (
+            Labeled::Pending(FORMAT),
+            head(foreign, unrecorded),
+            MetadataOutcome::OtherDevice,
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            head(foreign, recorded),
+            MetadataOutcome::OtherDevice,
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            head(HeadSlots::Roots(FIRST, None), recorded),
+            MetadataOutcome::Unformatted,
+        ),
+        (Labeled::Unlabeled, None, MetadataOutcome::Unformatted),
+        (
+            Labeled::Unlabeled,
+            head(foreign, unrecorded),
+            MetadataOutcome::OtherDevice,
+        ),
+        (
+            Labeled::Unlabeled,
+            head(HeadSlots::Zeros, unrecorded),
+            MetadataOutcome::Unformatted,
+        ),
+    ];
+    for (label, head, outcome) in rows {
+        let store = arbitrary_root_area();
+        let before = store.borrow().clone();
+        assert_eq!(
+            opened_under(&store, label, head),
+            (outcome, 0),
+            "{label:?} {head:?}"
+        );
+        assert!(
+            *store.borrow() == before,
+            "{label:?} {head:?}: the media unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_later_range_s_plan_gives_no_inputs_that_open_unformatted_over_another_drive_s_data() {
+    use crate::failover::records::LabelState::{Committed, Pending};
+    let foreign = HeadSlots::Roots(OTHER, None);
+    for first in [None, Some(Pending), Some(Committed)] {
+        for slots in [HeadSlots::Zeros, HeadSlots::Other, HeadSlots::Own, foreign] {
+            let what = format!("{slots:?} under the first range's label {first:?}");
+            let head = match crate::host::ranges::tests::given(slots, FIRST, first) {
+                Err(refused) => {
+                    let refuses = matches!(slots, HeadSlots::Zeros | HeadSlots::Other);
+                    assert!(refuses, "{what}: {refused}");
+                    continue;
+                }
+                Ok(head) => head,
+            };
+            for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+                let store = arbitrary_root_area();
+                let before = store.borrow().clone();
+                assert_eq!(
+                    opened_under(&store, label, head),
+                    (MetadataOutcome::OtherDevice, 0),
+                    "{what}: a first start under {label:?}"
+                );
+                assert!(*store.borrow() == before, "{what}: the media unchanged");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_range_lent_by_its_own_roots_opens_under_their_id_alone() {
+    use crate::failover::records::LabelState::{Committed, Pending};
+    for first in [None, Some(Pending), Some(Committed)] {
+        let head = crate::host::ranges::tests::given(HeadSlots::Own, FIRST, first);
+        let head = head.expect("the plan's inputs over the range's own roots");
+        for (label, opens) in [
+            (Labeled::Committed(FORMAT), true),
+            (Labeled::Committed(OTHER), false),
+            (Labeled::Pending(OTHER), false),
+            (Labeled::Unlabeled, false),
+        ] {
+            let store = rooted(FORMAT, below());
+            let before = store.borrow().clone();
+            let (outcome, written) = opened_under(&store, label, head);
+            let what = format!("{label:?} under the first range's label {first:?}");
+            if opens {
+                assert_eq!(outcome, MetadataOutcome::Open, "{what}");
+            } else {
+                let other = (MetadataOutcome::OtherDevice, 0);
+                assert_eq!((outcome, written), other, "{what}");
+                assert!(*store.borrow() == before, "{what}: the media unchanged");
+            }
+        }
+    }
+}

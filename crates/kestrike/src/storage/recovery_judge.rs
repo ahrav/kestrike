@@ -35,9 +35,9 @@
 //! accepted unit and the header crc over it from the judge's own checksum. A unit that differs from the stored one in
 //! no other field is held to ENTRIES-OF-THE-STORED-IMAGE as a damaged one is.
 //!
-//! ENCODES-BACK also excepts the eviction-hand session recorded in unit 0. The encoder writes the slot's session or
-//! zero there, and a reader accepts every session. For a unit 0 that records another session, the encoder's session
-//! field has to be zero. The comparison then takes the session from the accepted unit and the unit's three checksums
+//! ENCODES-BACK treats unit 0's eviction-hand slot and session as exceptions. The reader accepts every slot of 32
+//! bits and every session. For a unit 0 that records a value other than zero in either field, both fields of the
+//! encoding have to be zero. The comparison then takes both from the accepted unit and the unit's three checksums
 //! from the judge's own computation.
 //!
 //! The entries that ENTRIES-OF-THE-STORED-IMAGE expects are the literals of `recovery::stored_generation_tests` and
@@ -58,7 +58,7 @@ use super::recovery::checkpoint::{
 };
 use super::recovery::delta::{self, Block, BlockHole, Change, Part, Record};
 use super::recovery::delta_replay::patch;
-use super::recovery::{CaptureEntry, CutHand, LoadLimits};
+use super::recovery::{CaptureEntry, LoadLimits};
 
 /// Where a unit's payload starts: 108 bytes of fixed header fields, then a chunk table of two 4-byte entries.
 const HEADER: usize = 116;
@@ -95,6 +95,7 @@ const LIMITS: LoadLimits = LoadLimits {
     n_max: 1 << 10,
     record_chunk_len: 8192,
     extents: super::geometry::EXTENT_LIMIT as usize,
+    tails: false,
 };
 
 const FOREIGN: &str =
@@ -104,13 +105,13 @@ const BLOCK: &str = "an accepted journal block sealed again differs from its byt
 const SLOT: &str = "an accepted slot of the written form encoded again differs from its bytes";
 const COMPACT: &str = "an accepted slot of the compact form loads other entries than its encoding";
 
-/// `Stated` supplies the encoder with an accepted slot's `entries`, the read mark of each in `marks`, and the key
-/// pair and the hand that the slot's unit 0 records.
+/// `Stated` supplies the encoder with an accepted slot's `entries`, the read mark of each in `marks`, the key pair
+/// that the slot's unit 0 records, and in `hand` whether that unit records a hand.
 struct Stated<'e> {
     entries: &'e [CaptureEntry],
     marks: &'e [bool],
     pair: Option<KeyPair>,
-    hand: Option<CutHand>,
+    hand: bool,
 }
 
 impl Members for Stated<'_> {
@@ -126,7 +127,7 @@ impl Members for Stated<'_> {
         self.pair
     }
 
-    fn hand(&self) -> Option<CutHand> {
+    fn states_marks(&self) -> bool {
         self.hand
     }
 }
@@ -490,8 +491,8 @@ impl Generation {
             *into = *unit(bytes, (lsn - first.lsn) as usize);
             true
         };
-        let bounds = (&prefix, &LIMITS);
-        let (live, report, ..) = patch((self.write, 1), reader, bounds, first.lsn, &[suffix], read)
+        let bounds = (&prefix, &LIMITS, None);
+        let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)
     }
@@ -511,10 +512,7 @@ impl Generation {
                     entries: &entries,
                     marks: &marks,
                     pair: load.pair,
-                    hand: hand.map(|(slot, session)| CutHand {
-                        slot,
-                        swept: session == checkpoint.session,
-                    }),
+                    hand: hand.is_some(),
                 };
                 let members = (&stated, Counted::of(&entries));
                 let (write, units) = ((crc, self.write), self.units() as u32);
@@ -526,13 +524,14 @@ impl Generation {
                 // A slot that mixes forms is refused, so unit 0 speaks for it. The compact form alone need not encode
                 // back to its bytes.
                 if bytes[SLOT_FORM] != COMPACT_FORM.to_le_bytes() {
-                    let other =
-                        hand.filter(|(_, session)| ![0, checkpoint.session].contains(session));
-                    if let Some((_, session)) = other {
+                    let other = hand.filter(|&stated| stated != (0, 0));
+                    if let Some((slot, session)) = other {
                         let first = &mut encoded.as_chunks_mut::<UNIT_LEN>().0[0];
-                        if first[HAND_SESSION] != [0; 8] {
+                        if first[HAND_SLOT..HAND_SESSION.end] != [0; 16] {
                             return Err(SLOT);
                         }
+                        first[HAND_SLOT..HAND_SLOT + 8]
+                            .copy_from_slice(&u64::from(slot).to_le_bytes());
                         first[HAND_SESSION].copy_from_slice(&session.to_le_bytes());
                         CHECKSUMS.into_iter().for_each(|crc| write_crc(first, crc));
                     }
@@ -550,7 +549,10 @@ impl Generation {
                 };
                 // As for a slot, the sealer fills a buffer that holds other bytes.
                 let mut again = [!0; UNIT_LEN];
-                delta::seal_under(crc, self.write, block, &packed(&parts), &mut again);
+                let mut payload = packed(&parts);
+                let named = delta::command(block.lsn, unit(bytes, at));
+                delta::restate(&mut payload, block.lsn - named);
+                delta::seal_under(crc, self.write, block, &payload, &mut again);
                 held(seals_to(&again, unit(bytes, at)), BLOCK)
             }),
         }
@@ -671,7 +673,10 @@ fn stated_hand(first: &[u8; UNIT_LEN]) -> Option<(u32, u64)> {
 /// The payload that holds `parts`: the first part's sequence, the count, then each part's header and body. The body of
 /// a part that is one whole record is the encoding of what it decodes to; every other body is its own bytes.
 fn packed(parts: &[Part]) -> Vec<u8> {
-    let mut payload = parts[0].0.seq.to_le_bytes().to_vec();
+    let mut payload = match parts.first() {
+        Some((head, _)) => head.seq.to_le_bytes().to_vec(),
+        None => delta::PAD_MARK.to_vec(),
+    };
     payload.extend_from_slice(&(parts.len() as u16).to_le_bytes());
     for (head, body) in parts {
         payload.extend_from_slice(&[head.kind, 0]);
@@ -681,7 +686,12 @@ fn packed(parts: &[Part]) -> Vec<u8> {
         payload.extend_from_slice(&head.count.to_le_bytes());
         let whole = (head.count == 1).then(|| Record::decode(head.kind, body));
         match whole.flatten() {
-            Some(record) => changed(&record).write(&mut payload),
+            Some(Record::Move(moved)) => moved.write(&mut payload),
+            Some(record) => {
+                changed(&record).write(&mut payload);
+                let place = delta::place_of(head.kind, body).map(u64::to_le_bytes);
+                payload.extend(place.into_iter().flatten());
+            }
             None => payload.extend_from_slice(body),
         }
     }
@@ -693,8 +703,13 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
+        Record::Move(_) => (None, None),
     };
-    Change { removed, inserted }
+    Change {
+        removed,
+        inserted,
+        place: None,
+    }
 }
 
 #[cfg(test)]

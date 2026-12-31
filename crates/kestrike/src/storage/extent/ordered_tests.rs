@@ -11,20 +11,20 @@ use super::{
     index_capacity, index_table_nodes, space_words,
 };
 
-const METADATA_UNITS: u64 = 3;
+pub(super) const METADATA_UNITS: u64 = 3;
 /// The full-extent charge of the volume's largest object.
-const CHARGE: u64 = 59;
+pub(super) const CHARGE: u64 = 59;
 
-struct Tables {
-    units: u64,
+pub(super) struct Tables {
+    pub(super) units: u64,
+    pub(super) root: ExtentRoot,
+    pub(super) space: Vec<u64>,
+    pub(super) nodes: Vec<RunNode>,
     slots: usize,
-    root: ExtentRoot,
-    space: Vec<u64>,
-    nodes: Vec<RunNode>,
 }
 
 impl Tables {
-    fn new(units: u64, slots: usize) -> Self {
+    pub(super) fn new(units: u64, slots: usize) -> Self {
         Self {
             units,
             slots,
@@ -34,7 +34,7 @@ impl Tables {
         }
     }
 
-    fn best_fit(&mut self) -> ExtentAllocator<'_> {
+    pub(super) fn best_fit(&mut self) -> ExtentAllocator<'_> {
         ExtentAllocator::init(
             self.units,
             METADATA_UNITS,
@@ -101,7 +101,7 @@ impl Model {
 }
 
 /// The budget holds exactly the derived bound, so a placement that counted more visits fails its debit.
-fn reserve(allocator: &mut ExtentAllocator<'_>, units: u32) -> Option<u64> {
+pub(super) fn reserve(allocator: &mut ExtentAllocator<'_>, units: u32) -> Option<u64> {
     let limit = allocator.bound_for(u64::from(units));
     let mut budget = WorkBudget::new(limit);
     match allocator.reserve(units, 0, limit, &mut budget) {
@@ -115,7 +115,7 @@ fn reserve(allocator: &mut ExtentAllocator<'_>, units: u32) -> Option<u64> {
     }
 }
 
-fn release(allocator: &mut ExtentAllocator<'_>, start: u64, units: u32) {
+pub(super) fn release(allocator: &mut ExtentAllocator<'_>, start: u64, units: u32) {
     let locator = ExtentLocator::new(start, units).expect("inside the limits");
     allocator
         .release(locator, HeldPhase::Reserved, 0)

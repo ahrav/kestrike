@@ -22,6 +22,7 @@ use super::evidence::{opened, read_or_none};
 use super::fault::Fault;
 use super::lane_end::end_gap;
 use super::peak::{peak_gap, run_gap};
+use super::receipt::recorded_commit;
 use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
 use super::workspace::{bound_bytes, contract_passed, raw_gaps};
@@ -35,6 +36,13 @@ const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
 
 const UNBOUND_CONSOLE: &str = "run.txt is missing or differs from the digest the receipt binds";
 const UNREAD_BOUNDS: &str = "the workspace lane is credited with no bounds of scripts/rust-lane.sh";
+/// The words, ahead of the name, of the refusal of a required name for which a receipt's
+/// `inputs` hold no digest.
+pub(super) const UNBOUND_DIGEST: &str = "the receipt binds no digest for ";
+/// The words, behind the contract case's name, of the refusal of a completed workspace
+/// receipt that binds no `contract.txt` with a passing line of that case.
+pub(super) const NO_CONTRACT_LINE: &str =
+    " has no passing line in the contract.txt the receipt binds";
 
 /// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
 /// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
@@ -53,10 +61,11 @@ pub trait CheckerAnswers {
     ) -> Result<Vec<Value>, Fault>;
 }
 
-/// `UnheldGap` returns why the bytes of the workspace lane's `unheld.txt` that the receipt's
-/// `inputs` bind in the evidence directory do not show the mounting case's one passing run
-/// outside the hold, or `None` where they do.
-pub type UnheldGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
+/// `CasesGap` returns why the bytes of one of the workspace lane's two outputs of listed cases
+/// that the receipt's `inputs` bind in the evidence directory do not show the one passing run of
+/// each case of the output's list and, for the lab step's output, the lane's end line behind those
+/// runs, or `None` where they do.
+pub type CasesGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
 
 /// The workspace lane's bounds, as the lane script declares them.
 #[derive(Clone, Copy)]
@@ -69,7 +78,11 @@ pub struct Workspace<'a> {
     pub peak_mib: &'a Integer,
     /// `tree_mib` bounds a library test process's tree in MiB.
     pub tree_mib: Option<&'a Integer>,
-    pub unheld_gap: UnheldGap<'a>,
+    /// The gap of `unheld.txt`, the run of the cases that mount outside the hold.
+    pub unheld_gap: CasesGap<'a>,
+    /// The gap of `lab-test.txt`, the run of the owner binary's lab cases in the lab step with
+    /// the line behind it by which the lane says that each of its lab commands returned 0.
+    pub lab_gap: CasesGap<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -315,10 +328,7 @@ fn input_refusals(
     };
     for name in required {
         if inputs.get_text(name).is_none() {
-            refusals.refuse(
-                "unbound-input",
-                text!("the receipt binds no digest for ", name),
-            );
+            refusals.refuse("unbound-input", text!(UNBOUND_DIGEST, name));
         }
     }
     for (name, digest) in inputs.iter() {
@@ -656,7 +666,7 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    domain, the refusals of [`qualification_gaps`]; for the Miri lane, `missing-result` for
 ///    each gap of [`control_gaps`] against the inventory's `miri.controls`.
 /// 8. For a completed workspace receipt, `missing-result` for the gap of
-///    `lane.workspace.unheld_gap`.
+///    `lane.workspace.unheld_gap` and then for the gap of `lane.workspace.lab_gap`.
 /// 9. The refusals of `record_refusals` for each record.
 ///
 /// `credit` refuses an input as changed if `read_or_none` cannot read its file within
@@ -745,6 +755,12 @@ pub fn credit<'a>(
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
     let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals)?;
     if completed || violation {
+        if job != "quint"
+            && let Err(why) = recorded_commit(lane.evidence, lane.revision.as_bytes())?
+        {
+            let reason = text!("the lane run is held to no commit it ran on: ", why);
+            refusals.refuse("unbound-revision", reason);
+        }
         let ahead = refusals.0.len();
         selection_refusals(lane, receipt, completed, &mut refusals)?;
         if completed
@@ -790,7 +806,7 @@ pub fn credit<'a>(
         let reason = text!(
             "the protocol contract case ",
             contract_case,
-            " has no passing line in the contract.txt the receipt binds"
+            NO_CONTRACT_LINE
         );
         refusals.refuse("missing-result", reason);
     }
@@ -834,10 +850,12 @@ pub fn credit<'a>(
             refusals.refuse("missing-result", reason);
         }
     }
-    if let Some(bounds) = workspace
-        && let Some(reason) = (bounds.unheld_gap)(lane.evidence, &inputs)?
-    {
-        refusals.refuse("missing-result", reason);
+    if let Some(bounds) = workspace {
+        for gap in [bounds.unheld_gap, bounds.lab_gap] {
+            if let Some(reason) = gap(lane.evidence, &inputs)? {
+                refusals.refuse("missing-result", reason);
+            }
+        }
     }
     for record in &records {
         record_refusals(record, held, &executed, violation, &mut refusals)?;

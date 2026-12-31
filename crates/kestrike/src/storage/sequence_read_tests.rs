@@ -21,14 +21,19 @@
 
 use std::sync::atomic::Ordering;
 
+use super::blocks::Block;
 use super::config::StorageConfig;
 use super::device::sim::{Event as SimEvent, Fault, SimControl};
 use super::device::{DeviceStatus, Operation, PoolKind, RefusalReason, SubmitRefusal};
+use super::gate::GateError;
 use super::geometry::EXTENT_PAYLOAD;
+use super::held::Held;
 use super::layout::IO_UNIT;
 use super::lease::ExtentLease;
 use super::owner::Storage;
-use super::owner_fixture::{publish_sequence, sequence_storage};
+use super::owner_fixture::{
+    publish, publish_sequence, sequence_storage, sequence_storage_with_metadata,
+};
 use super::placement::PlacementConfig;
 use super::record::{
     Crc32c, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity, encode_header,
@@ -36,7 +41,7 @@ use super::record::{
 use super::sequence_tests::{Object, built_for};
 use super::test_platform::TestPlatform;
 use super::volume::{
-    Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
+    Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Unread,
     VerifiedReadInfo,
 };
 use super::volume_fixture::{
@@ -44,7 +49,9 @@ use super::volume_fixture::{
     settle, step,
 };
 use super::word;
-use super::{AllocationId, ExtentReservation, Resident, WorkBudget, restart_sessions};
+use super::{
+    AllocationId, ExtentReservation, IDENTITY_UNREAD, Resident, WorkBudget, restart_sessions,
+};
 
 const KEY: [u8; 32] = [0x3c; 32];
 /// The payload of an object's last extent, metadata included.
@@ -124,7 +131,7 @@ const CHANGES: [(&str, Change); 4] = [
     (
         "session",
         (
-            |identity| identity.session ^= 1,
+            |identity| identity.session += 2,
             |m| matches!(m, HeaderMismatch::Session { .. }),
         ),
     ),
@@ -1042,32 +1049,80 @@ fn a_refused_crossing_retries_with_the_locator_it_read() {
 fn a_wrong_later_context_ends_the_read_with_none_of_its_bytes() {
     for read_ahead in [0, 3] {
         for index in [1, 2] {
-            for (_, (change, expected)) in CHANGES {
-                let storage = storage(read_ahead);
-                let buffers = arena();
-                let mut device = Device::new(&storage, &buffers);
-                let plant = Plant::Identity(index, change);
-                let p = published(&storage, &device.control, 3, 0, Some(plant));
-                let before = rights(&storage, &p.object);
-                let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
-                for _ in 0..read_ahead {
-                    let _ = device.volume.grant_read(op);
-                }
-                let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
-                let ReadStatus::HeaderMismatch(mismatch) = seen.status else {
-                    panic!("{read_ahead} {index}: {:?}", seen.status);
-                };
-                assert!(expected(mismatch), "{mismatch:?}");
-                let start = index as usize * EXTENT_PAYLOAD as usize;
-                assert!(seen.bytes == p.payload[..start], "only the extents before");
-                assert!(seen.info.is_some(), "the first extent's information");
-                settle(&mut device.volume, &device.control);
-                assert_eq!(rights(&storage, &p.object), before);
-                assert_eq!(device.volume.report().lookup_false_positives, 0);
-                drop((p.resident, p.lease));
-            }
+            assert_eq!(
+                exposed_at_a_later_extent(read_ahead, index, None),
+                [""; 0],
+                "{read_ahead} ahead, extent {index}: the read exposed bytes of an extent that changes this of the identity"
+            );
         }
     }
+}
+
+#[test]
+fn negative_control_a_read_that_leaves_one_identity_field_of_a_later_extent_unread_exposes_it() {
+    let plants: [(&str, Unread); 4] = [
+        ("key", (1, |expected, found| expected.key = found.key)),
+        (
+            "allocation",
+            (1, |expected, found| expected.allocation = found.allocation),
+        ),
+        (
+            "session",
+            (1, |expected, found| expected.session = found.session),
+        ),
+        (
+            "cache version",
+            (1, |expected, found| expected.version = found.version),
+        ),
+    ];
+    for (field, plant) in plants {
+        assert_eq!(exposed_at_a_later_extent(0, 1, Some(plant)), [field]);
+    }
+}
+
+fn exposed_at_a_later_extent(
+    read_ahead: u8,
+    index: u32,
+    unread: Option<Unread>,
+) -> Vec<&'static str> {
+    let mut exposed = Vec::new();
+    for (field, (change, expected)) in CHANGES {
+        let storage = storage(read_ahead);
+        let buffers = arena();
+        let _ = super::next_session();
+        let mut device = Device::new(&storage, &buffers);
+        assert!(
+            device.volume.session() & 0xFFFF_FFFF >= 4,
+            "premise: the reader's epoch admits each changed session"
+        );
+        let plant = Plant::Identity(index, change);
+        let p = published(&storage, &device.control, 3, 0, Some(plant));
+        let before = rights(&storage, &p.object);
+        let op = device.volume.read(p.lease.duplicate(), u64::MAX).unwrap();
+        for _ in 0..read_ahead {
+            let _ = device.volume.grant_read(op);
+        }
+        IDENTITY_UNREAD.set(unread);
+        let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
+        IDENTITY_UNREAD.set(None);
+        let start = index as usize * EXTENT_PAYLOAD as usize;
+        if seen.bytes.len() > start {
+            exposed.push(field);
+        }
+        if unread.is_none() {
+            let ReadStatus::HeaderMismatch(mismatch) = seen.status else {
+                panic!("{read_ahead} {index} {field}: {:?}", seen.status);
+            };
+            assert!(expected(mismatch), "{field}: {mismatch:?}");
+            assert!(seen.bytes == p.payload[..start], "only the extents before");
+            assert!(seen.info.is_some(), "the first extent's information");
+        }
+        settle(&mut device.volume, &device.control);
+        assert_eq!(rights(&storage, &p.object), before);
+        assert_eq!(device.volume.report().lookup_false_positives, 0);
+        drop((p.resident, p.lease));
+    }
+    exposed
 }
 
 /// Publishes a three-extent object under [`KEY`] through a fill, `plant`
@@ -1179,17 +1234,16 @@ fn an_unchanged_object_read_by_key_completes_with_its_information() {
     names_the_object(&info, &payload, case);
 }
 
-#[test]
-fn a_two_extent_object_s_read_asks_its_admission_with_its_last_record_s_sector() {
-    let _sessions = restart_sessions();
-    let storage = sequence_storage();
-    let buffers = arena_with(8, 4);
-    let mut device = Device::new(&storage, &buffers);
-    publish_sequence(&storage, &mut device, &KEY, 2, 0, None);
+/// `look` requests a block inspection when computing the admission byte bound for [`KEY`]. `admits` controls the admission decision.
+fn asked_by_key<'s>(
+    storage: &'s Storage<TestPlatform>,
+    device: &mut Device<'s, '_>,
+    (look, admits): (bool, bool),
+) -> (Vec<u64>, Result<ReadOp, KeyReadError>) {
     let mut reader = storage.register().expect("a registration");
-    let prepared = super::prepare::Preparation::new(&storage).scalar(&KEY);
+    let prepared = super::prepare::Preparation::new(storage).scalar(&KEY);
     let mut asked = Vec::new();
-    let refused = device.volume.read_key_prepared(
+    let read = device.volume.read_key_prepared(
         &mut reader,
         &prepared,
         None,
@@ -1197,19 +1251,173 @@ fn a_two_extent_object_s_read_asks_its_admission_with_its_last_record_s_sector()
         &mut budget(),
         u64::MAX,
         |bound| {
-            asked.push(bound);
-            false
+            asked.push(bound.bytes(look));
+            admits
         },
     );
+    (asked, read)
+}
+
+#[test]
+fn a_two_extent_object_s_read_asks_its_admission_with_its_last_record_s_payload() {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    publish_sequence(&storage, &mut device, &KEY, 2, 0, None);
+    let (asked, refused) = asked_by_key(&storage, &mut device, (true, false));
     assert_eq!(
         refused.err(),
         Some(KeyReadError::Read(ReadRefusal::Declined))
     );
     assert_eq!(
         asked,
-        [EXTENT_PAYLOAD + 512],
-        "one full extent, and the one sector of a last record of a header and {LAST} bytes"
+        [EXTENT_PAYLOAD + LAST as u64],
+        "one full extent, and the {LAST} payload bytes of its last record"
     );
+    let (asked, _) = asked_by_key(&storage, &mut device, (false, false));
+    assert_eq!(asked, [2 * EXTENT_PAYLOAD], "two full extents with no look");
+}
+
+#[test]
+fn a_one_extent_object_s_read_asks_its_admission_with_its_payload_where_the_gate_is_free() {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &KEY, 0, &[0x5a; 8_192]);
+    let (asked, refused) = asked_by_key(&storage, &mut device, (true, false));
+    assert_eq!(
+        refused.err(),
+        Some(KeyReadError::Read(ReadRefusal::Declined))
+    );
+    assert_eq!(
+        asked,
+        [8_192],
+        "the 8,192 payload bytes of a record that its header carries into the sector ending at 8,704"
+    );
+    let (asked, _) = asked_by_key(&storage, &mut device, (false, false));
+    assert_eq!(asked, [8_704], "the record's last sector with no look");
+    let held = storage.live_pool().unwrap().lock().unwrap();
+    let (asked, _) = asked_by_key(&storage, &mut device, (true, false));
+    assert_eq!(asked, [8_704], "the record's last sector under a busy gate");
+    drop(held);
+}
+
+#[test]
+fn a_look_under_a_busy_gate_bounds_two_full_extents_and_the_read_waits_for_the_gate() {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    let payload = publish_sequence(&storage, &mut device, &KEY, 2, 0, None);
+    let held = storage.live_pool().unwrap().lock().unwrap();
+    let (asked, read) = asked_by_key(&storage, &mut device, (true, true));
+    assert_eq!(asked, [2 * EXTENT_PAYLOAD]);
+    let op = read.expect("the read is admitted");
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..4 {
+        step(&mut device.volume, &device.control, &mut out);
+        assert!(out.is_empty(), "the read waits for the gate");
+        assert_eq!(device.control.outstanding(), 0);
+    }
+    drop(held);
+    let seen = read_through(&mut device, op, 0, (u64::MAX, 0));
+    assert_eq!(seen.status, ReadStatus::Complete);
+    assert!(seen.bytes == payload, "exact bytes");
+}
+
+/// The record names a two-extent block in one of two states: unallocated or owned by another allocation. Three reads hold all three commands in the read share.
+#[test]
+fn a_stale_block_passes_the_admission_and_ends_the_waiting_read_at_its_first_command() {
+    for (look, owned) in [(true, false), (false, false), (true, true), (false, true)] {
+        let case = format!("look: {look}, owned by another allocation: {owned}");
+        let _sessions = restart_sessions();
+        let storage = sequence_storage_with_metadata(METADATA);
+        let buffers = arena_with(8, 4);
+        let mut device = Device::new(&storage, &buffers);
+        publish_sequence(&storage, &mut device, &KEY, 2, 0, None);
+        let direct = [0x5a; 32];
+        publish(&storage, &mut device, &direct, 0, &[7; LAST]);
+        let pool = storage.live_pool().unwrap();
+        let (slot, block) = (0..pool.records().len())
+            .find_map(|slot| match Held::decode(pool.records()[slot].locator()) {
+                Some(Held::Sequence { block, .. }) => Some((slot, block)),
+                _ => None,
+            })
+            .expect("the sequence's slot");
+        let block = if owned {
+            let mut access = pool.lock().unwrap();
+            let mut tables = access.tables();
+            let other = tables.owner((slot + 1) % pool.records().len());
+            tables.blocks().allocate(other, 2, &mut budget()).unwrap()
+        } else {
+            Block(block.0 + 64)
+        };
+        let stale = Held::Sequence { block, count: 2 };
+        pool.records()[slot].set_locator(stale.locator());
+        let mut reader = storage.register().expect("a registration");
+        let before = device.volume.report();
+        for _ in 0..3 {
+            device
+                .volume
+                .read_key(&mut reader, &direct, 3, &mut budget(), u64::MAX)
+                .expect("a read of the share");
+        }
+        let (asked, read) = asked_by_key(&storage, &mut device, (look, true));
+        assert_eq!(asked, [2 * EXTENT_PAYLOAD], "{case}");
+        assert!(read.is_ok(), "{case}: {:?}", read.err());
+        let report = device.volume.report();
+        assert_eq!(
+            (report.reads_submitted, report.reads_waited),
+            (before.reads_submitted + 3, before.reads_waited + 1),
+            "{case}: the read waits for a command of the share"
+        );
+        assert!(pool.try_lock_quiet().is_ok(), "{case}");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut out = Vec::with_capacity(16);
+            for _ in 0..64 {
+                step(&mut device.volume, &device.control, &mut out);
+            }
+        }));
+        let message = caught.expect_err("the first command reads the block");
+        let message = message.downcast_ref::<String>().expect("a message");
+        assert!(
+            message.starts_with(super::tables::SEQUENCE_REFUSED),
+            "{case}: {message}"
+        );
+        assert_eq!(pool.try_lock_quiet().err(), Some(GateError::Poisoned));
+    }
+}
+
+#[test]
+fn a_last_locator_with_no_units_and_a_tail_bounds_its_extent_whole() {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    publish_sequence(&storage, &mut device, &KEY, 2, 0, None);
+    let pool = storage.live_pool().unwrap();
+    {
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let (slot, block) = (0..pool.records().len())
+            .find_map(|slot| match Held::decode(tables.held_locator(slot)) {
+                Some(Held::Sequence { block, .. }) => Some((slot, block)),
+                _ => None,
+            })
+            .expect("the sequence's slot");
+        let owner = tables.owner(slot);
+        let mut blocks = tables.blocks();
+        let mut prefix = blocks.open(block, owner, 2).unwrap();
+        let (index, last) = prefix.pop().expect("the last locator");
+        assert_eq!((index, last.record_end()), (1, 512));
+        let no_units = super::extent::ExtentLocator::from_bits(1 << 37);
+        assert_eq!(no_units.len_units(), 0);
+        prefix.push(no_units).unwrap();
+    }
+    let (asked, _) = asked_by_key(&storage, &mut device, (true, false));
+    assert_eq!(asked, [2 * EXTENT_PAYLOAD]);
 }
 
 /// A first header whose checksum-valid lengths name fewer extents than

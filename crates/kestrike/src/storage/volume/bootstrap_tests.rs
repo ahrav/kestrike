@@ -403,6 +403,10 @@ fn format_refuses_and_writes_nothing_under_a_label_state_other_than_shared_and_f
     let mut volume = attach_with(&storage, &arena, disk, unlabeled);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     assert_eq!(volume.format(), Err(MetadataOutcome::Unformatted));
+    assert_eq!(
+        volume.format_from(fixture_format),
+        Err(MetadataOutcome::Unformatted)
+    );
     for _ in 0..8 {
         tick(&mut volume, &control);
     }
@@ -410,10 +414,21 @@ fn format_refuses_and_writes_nothing_under_a_label_state_other_than_shared_and_f
         writes(&control).is_empty(),
         "a refused format writes nothing"
     );
+    drop(volume);
+    let (arena, storage) = (self::arena(), plain(2));
+    let (disk, control) = over(&media(MEDIA));
+    let mut volume = attach(&storage, &arena, disk);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     volume
         .format_from(fixture_format)
-        .expect("the format under the label's ID");
+        .expect("the format under the shared label");
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert_eq!(
+        volume.format_id(),
+        crate::entropy::nonce_from(fixture_format)
+            .ok()
+            .map(FormatId)
+    );
 }
 
 /// FOREIGN-FORMAT at the cold probe: a whole root of version `0x8003` in slot A beside an invalid slot B refuses
@@ -1150,7 +1165,7 @@ fn a_reset_write_at_the_largest_retry_count_takes_its_last_retry_and_ends_on_the
             let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
             for (token, _) in submitted(&control, Operation::Write).split_off(seen) {
                 if seen == 0 {
-                    let command = volume.metadata.commands[ROOT].as_mut();
+                    let command = volume.metadata.commands.command_mut(ROOT);
                     command.expect("the RESET write is outstanding").failures = u32::MAX - 1;
                 }
                 if seen < fail {
@@ -1969,12 +1984,12 @@ fn a_late_format_write_from_a_dropped_volume_leaves_two_format_ids_and_the_share
     let (disk, old) = over(&store);
     let mut volume = attach_with(&old_storage, &old_arena, disk, labeled(Labeled::Unlabeled));
     assert_eq!(run(&mut volume, &old), MetadataOutcome::Unformatted);
-    volume
-        .format_from(|drawn| {
-            *drawn = DROPPED.0;
-            Ok(())
-        })
-        .unwrap();
+    let pending = crate::failover::records::Label {
+        state: crate::failover::records::LabelState::Pending,
+        id: DROPPED,
+    };
+    let read = crate::storage::store_tests::labeled_read(volume.tenure(), Some(pending));
+    volume.format_under(&read).unwrap();
     let late = hold_write_at(&mut volume, &old, 0);
     drop(volume);
     assert_eq!(
@@ -1986,7 +2001,7 @@ fn a_late_format_write_from_a_dropped_volume_leaves_two_format_ids_and_the_share
     let (disk, control) = over(&store);
     let mut volume = attach_with(&storage, &arena, disk, labeled(Labeled::Pending(DROPPED)));
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
-    volume.format_from(fixture_format).unwrap();
+    crate::storage::store_tests::format_fixture(&mut volume).unwrap();
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
     let own = volume.format_id().expect("the next attach's format ID");
     assert_ne!(

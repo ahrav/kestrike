@@ -329,6 +329,14 @@ fn a_measure_changed_at_its_rename_or_behind_a_failed_sync_is_withdrawn() {
     let refusal = finish(&out, vec![vetted(), tools], &held, undriven).expect_err("refused");
     let wanted = "/kestrike-tools is another file than the staged one";
     assert!(refusal.ends_with(wanted), "{refusal}");
+    let mut tools = copied("kestrike-tools");
+    fs::remove_file(&tools.path).expect("removed");
+    fs::write(&tools.path, b"bytes").expect("another file at the staging name");
+    tools.rename = |_, _| panic!("the rename runs");
+    let refusal = finish(&out, vec![tools], &held, undriven).expect_err("refused");
+    let wanted = "/.kestrike-tools.staged is another file than the staged one";
+    assert!(refusal.ends_with(wanted), "{refusal}");
+    assert_eq!(standing(&out), NONE);
     let core = || vec![vetted(), copied("kestrike-tools"), copied("check")];
     let syncs = Syncs::failing(&out, 0);
     let refusal = finish_by(&out, core(), &held, undriven, |path| syncs.sync(path));
@@ -345,6 +353,25 @@ fn a_measure_changed_at_its_rename_or_behind_a_failed_sync_is_withdrawn() {
     assert_eq!(standing(&out), CORE);
     let seen = [CORE, [true; 4], CORE].map(|names| (out.clone(), names));
     assert_eq!(*syncs.seen.borrow(), seen);
+    fs::create_dir(out.join("driver")).expect("a directory at the driver's name");
+    let driven = || Ok(Some(copied("driver")));
+    let refusal = finish(&out, core(), &held, driven).expect_err("refused");
+    let (first, left) = refusal
+        .split_once("; the withdrawal behind it failed: ")
+        .expect("both faults");
+    assert!(first.contains("/driver cannot be published"), "{first}");
+    assert!(left.ends_with("/driver is a directory"), "{left}");
+    fs::remove_dir(out.join("driver")).expect("removed");
+    assert_eq!(standing(&out), CORE);
+    let changed = || {
+        let mut driver = copied("driver");
+        driver.rename = replaced;
+        Ok(Some(driver))
+    };
+    let refusal = finish(&out, core(), &held, changed).expect_err("refused");
+    let wanted = "/driver is another file than the staged one";
+    assert!(refusal.ends_with(wanted), "{refusal}");
+    assert_eq!(standing(&out), CORE);
     fs::remove_file(out.join("measure")).expect("removed");
     fs::create_dir(out.join("measure")).expect("a directory at a published name");
     let refusal = finish(&out, core(), &held, undriven).expect_err("refused");
@@ -401,7 +428,7 @@ fn standing(out: &Path) -> [bool; 4] {
     NAMES.map(|name| out.join(name).exists())
 }
 
-/// `Syncs` records the path of each sync and the names that stand at the call, and fails each call from the `sound`th on.
+/// `Syncs` records the path of each sync and the names that stand at the call, passes the first `sound` calls and fails each one behind them.
 struct Syncs<'a> {
     out: &'a Path,
     sound: usize,
@@ -444,6 +471,27 @@ fn a_build_withdraws_the_earlier_executables_ahead_of_a_sync_that_fails() {
         let wanted = places.map(|path| (path, NONE));
         assert_eq!(*syncs.seen.borrow(), wanted[..=sound]);
     }
+}
+
+/// Mode 0300 lets a non-root owner remove entries but denies the read access needed to open the
+/// directory for a sync.
+#[test]
+fn a_build_withdraws_the_earlier_executables_where_no_directory_can_be_opened_for_a_sync() {
+    let scratch = Scratch::new("unreadable");
+    let (top, out) = (scratch.0.clone(), earlier(&scratch));
+    let set = |mode: u32| {
+        for path in [&top, &top.join("target"), &out] {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("its mode is set");
+        }
+    };
+    set(0o300);
+    let limit = Duration::from_secs(30);
+    let refusal = built_by(&top, Path::new("absent.md"), false, limit, |_| {
+        Err("no sync".to_owned())
+    });
+    set(0o700);
+    assert_eq!(refusal, Err("no sync".to_owned()));
+    assert_eq!(standing(&out), NONE);
 }
 
 #[test]
@@ -548,14 +596,11 @@ fn a_build_waits_on_the_turn_another_build_holds_and_leaves_its_executables() {
         );
     }
     drop(held);
-    let refusal = built(
-        &scratch.0,
-        Path::new("absent.md"),
-        false,
-        Duration::from_secs(30),
-    )
-    .expect_err("the recipe is absent, or the environment is refused ahead of it");
-    assert!(!refusal.contains("another holder held"), "{refusal}");
+    let limit = Duration::from_secs(30);
+    let refusal = built_by(&scratch.0, Path::new("absent.md"), false, limit, |_| {
+        Err("no sync".to_owned())
+    });
+    assert_eq!(refusal, Err("no sync".to_owned()));
     assert!(NAMES.iter().all(|name| !out.join(name).exists()));
 }
 
@@ -621,10 +666,27 @@ fn a_withdrawal_removes_the_four_names_and_refuses_a_directory() {
     let refusal = withdraw(&scratch.0, &NAMES, sync_directory).expect_err("two directories stand");
     assert_eq!(refusal.matches("is a directory").count(), 2, "{refusal}");
     assert!(!scratch.0.join("check").exists());
+    let syncs = Syncs::failing(&scratch.0, 1);
+    let refusal = withdraw(&scratch.0, &NAMES, |path| syncs.sync(path));
+    assert!(refusal.is_err(), "two directories stand");
+    assert_eq!(syncs.seen.borrow().len(), 1, "a sync behind the faults");
     let file = scratch.0.join("file");
     fs::write(&file, b"").expect("written");
     let beyond = crate::custody::remove_entry(&file.join("measure"));
     assert!(beyond.is_err_and(|refusal| refusal.contains("cannot be read")));
+    let faults = withdraw(&file, &NAMES, sync_directory).expect_err("a file is no directory");
+    let faults: Vec<&str> = faults.split("; ").collect();
+    assert_eq!(faults.len(), NAMES.len() + 1, "{faults:?}");
+    for (fault, name) in faults.iter().zip(NAMES) {
+        assert!(
+            fault.contains(&format!("/file/{name} cannot be read")),
+            "{fault}"
+        );
+    }
+    assert!(
+        faults[NAMES.len()].contains("/file cannot be synced"),
+        "{faults:?}"
+    );
 }
 
 fn shell(script: &str) -> Result<(std::process::ExitStatus, String), String> {
@@ -1009,7 +1071,21 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
         let scratch = PathBuf::from(scratch);
         let survey = std::env::var_os(SURVEY).is_some();
         let limit = Duration::from_secs(30);
-        let result = built(&scratch.join("top"), Path::new("recipe.md"), survey, limit);
+        let top = scratch.join("top");
+        let syncs = std::cell::RefCell::new(String::new());
+        let sync = |path: &Path| {
+            let stands = |name: &str| top.join("target").join(name).exists();
+            let stand = [NATIVE, "campaign-perf-bench", "campaign-perf/measure"].map(stands);
+            let place = path.strip_prefix(&top).expect("a path of the checkout");
+            let line = format!("{} {stand:?}\n", place.display());
+            syncs.borrow_mut().push_str(&line);
+            let turn = Lock::take(&top.join("target").join(TURN), Duration::ZERO).err();
+            let turn = turn.expect("the build holds its turn at each sync");
+            assert!(turn.contains("another holder held"), "{turn}");
+            sync_directory(path)
+        };
+        let result = built_by(&top, Path::new("recipe.md"), survey, limit, sync);
+        fs::write(scratch.join("syncs"), syncs.take()).expect("written");
         let result = result.err().unwrap_or_else(|| "built".to_owned());
         fs::write(scratch.join("result"), result).expect("written");
         return;
@@ -1052,6 +1128,20 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
         format!("{framed} | target {shown}/{target} | incremental 0")
     });
     assert_eq!(whole.cargo_runs(), runs);
+    let syncs = fs::read_to_string(whole.scratch.0.join("syncs")).expect("reads");
+    let wanted = "\
+target/campaign-perf [false, false, false]
+ [false, false, false]
+target [false, false, false]
+target [true, false, false]
+target/campaign-perf [true, false, true]
+target [true, true, true]
+target/campaign-perf [true, true, true]
+";
+    assert_eq!(
+        syncs, wanted,
+        "each new directory stands ahead of its parent's sync"
+    );
     let out = target.join("campaign-perf");
     for (name, body) in [
         ("measure", "measure\n"),

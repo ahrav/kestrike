@@ -59,6 +59,7 @@ fn rig(bdf: &str, function: impl FnOnce(&Path)) -> Rig {
         format!("{MARK}\n"),
     )
     .unwrap();
+    super::super::super::withheld_tests::record_mark(&setup.state, MARK);
     Rig {
         setup,
         env: Environment::detached(),
@@ -757,7 +758,8 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
     assert!(held_to_entry(&rig.setup.lock, 1).is_err());
 }
 
-/// A state directory of another attach entry, and one that the records' step cannot hold to its entry, is
+/// A state directory of another attach entry, one whose records are of another volume or instance than the
+/// run's, and one that the records' step cannot hold to its entry, is
 /// refused ahead of the environment's start, of the request to the metadata service and of any write. The step
 /// runs through `start_behind` as each case runs it, with stand-ins that count the connections to the metadata
 /// service and the environment's starts. A refused row gives its words, calls neither stand-in and leaves
@@ -779,9 +781,25 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
 /// - No local record and no assignment: one connection and no result. A step that holds the entry with no
 ///   condition refuses each fresh directory. The connection's stand-in stops the step, as wherever no
 ///   `authority` file stands: the records helper then asks the service by a connection of its own.
+/// - Entry 1 over records of its own key incarnation and of another volume than the owner lock's mappings
+///   record: a local record and an assignment that agree, then that assignment with no local record. A step
+///   that holds the directory to its entry alone, or the local record to the assignment alone, starts an
+///   environment over the first, whose attach then refuses the volume. A step that holds the assignment only
+///   beside a local record connects for the second.
+/// - Entry 1 over a local record and an assignment of another instance than the host shows, then that
+///   assignment with no local record. A step that holds the assignment's volume and not its instance starts
+///   over the first. A step that holds the instance only beside a local record connects for the second.
+/// - Entry 1 over a local record of another attachment beside the fixture's assignment, which names the
+///   host's instance and the mapped volume. A step that holds the assignment to the host and the mappings,
+///   and no local record to the assignment, starts an environment whose attach then refuses the record.
+/// - Entry 1 over a local record of another volume, with no host key and no assignment. A step that holds a
+///   local record only to an assignment that stands beside it connects, writes a host key and an assignment
+///   of this run beside the record, and starts an environment whose attach then refuses the record.
 #[test]
 fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_asked_or_written() {
-    use crate::failover::record::LocalRecord;
+    use crate::failover::assignment::Assignment;
+    use crate::failover::assignment_tests::{HOST_KEY, sample};
+    use crate::failover::record::{Binding, LocalRecord};
     use crate::failover::records::attachment_key;
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -821,6 +839,48 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
         (behind, asked.get(), starts.get(), kept)
     };
     let refused = |words: &str| (Some(Err(words.to_owned())), 0, 0, true);
+    // The files of entry 1's local record and of an assignment signed under the fixture's host key, both of
+    // `instance`, `volume` and `attachment`. The fixture's host shows `here`, its mappings record `VOLUME`,
+    // and its own records name the two and `attach-1`.
+    let records = |instance: &str, volume: &str, attachment: &str| {
+        let [instance, volume, attachment] = [instance, volume, attachment].map(str::to_owned);
+        let binding = Binding {
+            instance: instance.clone(),
+            volume: volume.clone(),
+            attachment: attachment.clone(),
+        };
+        let record = LocalRecord::fresh(binding, attachment_key(1).unwrap(), || Some([6; 16]));
+        let assignment = Assignment {
+            instance,
+            volume,
+            attachment,
+            ..sample()
+        };
+        let signed = assignment.sign(&HOST_KEY).unwrap();
+        (record.unwrap().encode().unwrap(), signed)
+    };
+    let (here, there) = ("i-0123456789abcdef0", "i-0fffffffffffffff0");
+    let elsewhere = "vol-0fffffffffffffff0";
+    let (record_elsewhere, assigned_elsewhere) = records(here, elsewhere, "attach-1");
+    let (record_there, assigned_there) = records(there, VOLUME, "attach-1");
+    let (record_earlier, _) = records(here, VOLUME, "attach-0");
+    // A run as entry 1 over an `authority` file of these bytes, or over none, and an `assignment` file of those.
+    let over = |authority: Option<&[u8]>, assignment: &[u8]| {
+        let edits = [("authority", authority), ("assignment", Some(assignment))];
+        begun(1, 1, 0o700, &edits)
+    };
+    let alone = [
+        ("authority", Some(&record_elsewhere[..])),
+        ("host.key", None),
+        ("assignment", None),
+    ];
+    let other_volume = refused(&format!(
+        "the state directory's assignment names the volume {elsewhere}, and the owner lock's mappings record \
+         the volume {VOLUME}"
+    ));
+    let other_instance = refused(&format!(
+        "the state directory's assignment names the instance {there}, and this host is the instance {here}"
+    ));
     let other = |carry: &str, held: u32, entry: u32| {
         refused(&format!(
             "the state directory's {carry} key incarnation {held}, and this run attaches as entry {entry}, \
@@ -838,6 +898,12 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             begun(1, 1, 0o750, &[]),
             begun(1, 1, 0o700, &[("authority", Some(b"other"))]),
             begun(1, 1, 0o700, &[("authority", None), ("assignment", None)]),
+            over(Some(&record_elsewhere), &assigned_elsewhere),
+            over(None, &assigned_elsewhere),
+            over(Some(&record_there), &assigned_there),
+            over(None, &assigned_there),
+            begun(1, 1, 0o700, &[("authority", Some(&record_earlier))]),
+            begun(1, 1, 0o700, &alone),
         ],
         [
             other("records carry", 2, 0),
@@ -849,6 +915,12 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             refused("not a 0700 state directory of this user outside /run: StateDirectory"),
             refused("the state directory's local record does not read: Invalid(Length)"),
             (None, 1, 0, true),
+            other_volume.clone(),
+            other_volume,
+            other_instance.clone(),
+            other_instance,
+            refused("the state directory's assignment does not own its local record: Binding"),
+            refused("the state directory holds a local record and no assignment that owns it"),
         ],
         "each run's result, its metadata connections, its environment's starts, and its files kept"
     );
@@ -945,7 +1017,7 @@ fn a_kill_run_that_already_failed_its_verdict_does_not_wait() {
 }
 
 /// CLAIMS-BEFORE-IT-READS: a run that refuses ahead of its environment leaves the function's registers unopened.
-/// A withheld run's entry carries no mark here, as an entry read from the mappings file carries none, so its
+/// A withheld run's entry carries no mark here, as an entry of mappings format 4 carries none, so its
 /// claim refuses; a registration run's function shows another PCI pair than its entry records. Under the mark the
 /// host shows, the withheld run claims and then reads, which the same watch sees.
 #[test]

@@ -5,13 +5,14 @@
 //! entries whose rows all lie on intact units.
 
 use super::capture::CaptureEntry;
-use super::checkpoint::{SlotLoad, UNIT_LEN};
+use super::checkpoint::{Chunk, SlotLoad, UNIT_LEN, UnitDamage};
 use super::checkpoint_tests::{canonical, checkpoint};
 use super::compact_unit_tests::{
     Units, capacity, compact_slot, long_entries, read, sealed_under, twin, unit_0,
 };
 use super::{GuardedLoad, LoadRefusal};
 use crate::storage::device::BlockWrite;
+use crate::storage::record::HeaderMismatch;
 use crate::storage::seeded::SplitMix64;
 
 const CAPTURE: u32 = 5;
@@ -100,10 +101,14 @@ impl Slot {
         (self.plan.iter().sum(), self.entries.len())
     }
 
-    fn stating(&self, (rows, entries): (usize, usize)) -> Units {
+    fn stating(&self, counts: (usize, usize)) -> Units {
+        self.stating_under(CAPTURE, counts)
+    }
+
+    fn stating_under(&self, capture: u32, (rows, entries): (usize, usize)) -> Units {
         let mut units = self.units.clone();
         let payload = unit_0(self.form as u32, rows, entries, units.len());
-        units[0] = sealed_under(self.write, checkpoint(CAPTURE), 0, &payload);
+        units[0] = sealed_under(self.write, checkpoint(capture), 0, &payload);
         units
     }
 
@@ -495,11 +500,35 @@ fn an_entry_count_is_checked_across_a_window_edge_two_gaps_and_a_lost_first_row(
     }
 }
 
-const DRAWS: usize = 400;
+#[test]
+fn a_counted_entry_past_two_gaps_that_one_entry_each_fills_loads_the_slot_cold() {
+    for write in BOTH {
+        let least = Form::Compact.bounds(write).0;
+        let long = 8 + least + 4;
+        let extents = [
+            &vec![1; least - 8][..],
+            &[long],
+            &vec![1; least - 12],
+            &[long, 1],
+        ]
+        .concat();
+        let slot = Slot::compact(write, &extents, &[least, least, least, least, 5]);
+        let (rows, entries) = slot.stated();
+        let gaps = slot.gaps(&[2, 4]);
+        assert!(
+            gaps.len() == 2 && gaps.iter().all(|gap| gap.spanned && gap.witnessed == least),
+            "premise: one entry's rows fill each gap: {gaps:?}"
+        );
+        let more = (rows + 1, entries + 1);
+        judge_forged(&slot, &[2, 4], more, "one more entry of one row");
+    }
+}
+
+const DRAWS: usize = 1000;
 
 fn drawn(rng: &mut SplitMix64, write: BlockWrite, form: Form) -> Slot {
     let mut below = |bound: usize| rng.below(bound as u64) as usize;
-    let data = 1 + below(3);
+    let data = 1 + below(5);
     let least = form.bounds(write).0;
     let fewest = ((data - 1) * least).max((data - 1) * FULL) + 1;
     let total = fewest + below(data * FULL - fewest + 1);
@@ -610,6 +639,14 @@ fn forged_counts_load_cold_exactly_where_the_intact_units_refute_them() {
                         Err(unit_0) => {
                             failed.splice(0..0, unit_0.then_some(0));
                             assert_cold(&load, (failed, unread), &what);
+                            if form == Form::Rows {
+                                let held = load.shards.iter().flatten().map(Chunk::len);
+                                assert_eq!(
+                                    (load.slot_found as usize, held.sum::<usize>()),
+                                    (kept.len(), kept.len()),
+                                    "{what}: found and held entries"
+                                );
+                            }
                         }
                     }
                 }
@@ -619,4 +656,78 @@ fn forged_counts_load_cold_exactly_where_the_intact_units_refute_them() {
 
     assert_eq!(ended.len(), 15, "{ended:?}");
     assert!(ended.values().all(|&draws| draws >= 10), "{ended:?}");
+}
+
+#[test]
+fn unit_0_of_an_earlier_publication_over_the_later_one_fails_its_identity_and_gives_the_load_no_count()
+ {
+    let mut rng = SplitMix64::new(0x0695_5109);
+    let (mut refuted, mut whole) = (0, 0);
+    let stale = UnitDamage::Header {
+        unit: 0,
+        mismatch: HeaderMismatch::Allocation {
+            expected: u64::from(CAPTURE) << 32,
+            found: u64::from(CAPTURE - 1) << 32,
+        },
+    };
+    for (write, form) in both_forms() {
+        for draw in 0..DRAWS {
+            let slot = drawn(&mut rng, write, form);
+            let (mut lost, window) = drawn_loss(&mut rng, slot.units.len());
+            lost.retain(|&unit| unit != 0);
+            let kept = slot.whole_outside(&lost);
+            let named = slot.units.len();
+            assert_eq!(slot.stating(slot.stated()), slot.units, "premise");
+            for forged in FORGERIES {
+                let judged = slot.judged(&lost, forged);
+                if judged == Err(true) {
+                    continue;
+                }
+                let what = format!(
+                    "{write:?}, {form:?}, draw {draw}, {forged:?}, rows on units {:?}, lost {lost:?}, windows of {window}",
+                    slot.plan
+                );
+                let counts = forged.counts(slot.stated());
+                let earlier = slot.stating_under(CAPTURE - 1, counts)[0].clone();
+                let alone: Vec<Option<&[u8]>> = (0..named)
+                    .map(|unit| (unit == 0).then_some(&earlier[..]))
+                    .collect();
+                let own = read(write, (CAPTURE - 1, named as u32), &alone, 1);
+                let own = own.damage.expect("the data units are unread");
+                assert_eq!(
+                    (own.failed, own.unread.len()),
+                    (vec![], named - 1),
+                    "premise: the earlier unit 0 is whole under its own publication: {what}"
+                );
+                let read_as_own = load(write, &slot.stating(counts), &lost, Loss::Failed, window);
+                assert_eq!(
+                    read_as_own.verdict.is_err(),
+                    judged.is_err(),
+                    "premise: the reader acts on these counts under the later identity: {what}"
+                );
+                refuted += usize::from(judged.is_err());
+                whole += usize::from(lost.is_empty());
+                let mut planted = slot.units.clone();
+                planted[0] = earlier;
+                for loss in LOSSES {
+                    let what = format!("{what}, {loss:?}");
+                    let load = load(write, &planted, &lost, loss, window);
+                    let (mut failed, unread) = lists(&lost, loss);
+                    failed.insert(0, 0);
+                    assert_eq!(load.verdict, Ok(()), "{what}");
+                    assert_eq!(
+                        load.damage.as_ref().map(|damage| damage.first),
+                        Some(stale),
+                        "{what}"
+                    );
+                    assert_warm(&load, &kept, (failed, unread), &what);
+                }
+            }
+        }
+    }
+    assert!(
+        refuted >= 1_000 && whole >= 500,
+        "premise: {refuted} plants whose counts refuse the slot under the later identity, {whole} beside no lost \
+         unit"
+    );
 }

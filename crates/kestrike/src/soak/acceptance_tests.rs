@@ -14,19 +14,22 @@ use super::acceptance::{
 use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
 use super::inputs::Given;
 use super::output::{Descriptor, Output, Sink, Threaded};
+use crate::bind::fixture::device_acquired_once_free;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::registration_tests::UndoStep;
 use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
-use crate::native::{Environment, Reserved, Watchdog, registration_tests};
+use crate::native::{
+    DmaObserved, Environment, OpenRoad, OpenRoads, Reserved, Watchdog, registration_tests,
+};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::{
     HELD, Inspected, Within, parking_watchdog, stop, teardown_watchdog,
 };
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, pause, recorded_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded,
+    scripted_connect_host_id, scripted_device_commanded, scripted_writes,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -200,6 +203,7 @@ fn reserving(
         instance,
         boot,
         nvme,
+        ..
     } = recorded(setup.host(), &setup.lock).unwrap();
     let provenance = Provenance {
         instance: &instance,
@@ -922,6 +926,37 @@ fn a_sigterm_sent_to_a_process_started_with_it_blocked_ends_the_mode_with_status
     drop(blocked);
 }
 
+/// The control of the refusal of a second owner. A copy of a claim, dropped beside a live guard, gives that
+/// guard's hold back, as a guard that keeps no hold would leave it: the next install takes SIGTERM and clears
+/// the request the live guard had taken, where the install ahead of that drop is refused and leaves it.
+#[test]
+fn negative_control_a_hold_given_back_beside_a_live_guard_admits_a_second_owner_that_clears_its_request()
+ {
+    child(
+        "negative_control_a_hold_given_back_beside_a_live_guard_admits_a_second_owner_that_clears_its_request",
+        || {
+            use crate::net::serving::Serving;
+            let claim = Serving::claimed().unwrap();
+            // SAFETY: a claim holds no data, and its drop stores the free word alone, so the copy's drop repeats
+            // that store and frees nothing twice.
+            let copy = unsafe { std::ptr::read(&claim) };
+            drop(claim);
+            let _live = Serving::try_installed().unwrap();
+            terminate();
+            assert!(
+                Serving::try_installed().is_err() && Serving::requested(),
+                "the premise: the live guard's hold refuses a second owner and keeps the request"
+            );
+            drop(copy);
+            let second = Serving::try_installed();
+            assert!(
+                second.is_ok() && !Serving::requested(),
+                "a second owner installed beside a live guard and cleared its request"
+            );
+        },
+    );
+}
+
 #[test]
 fn a_sigterm_during_a_refused_attach_s_rollback_prints_nothing_and_ends_with_status_2() {
     child(
@@ -1108,6 +1143,7 @@ fn a_record_of_another_boot_or_instance_behind_the_checked_read_prints_nothing_a
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let mut other = setup.lock.mappings().unwrap();
                 match part {
@@ -1150,6 +1186,7 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -1390,6 +1427,7 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                 );
                 let line = match line {
                     "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    "mappings: Instance" => super::bound_tests::another_instance(&setup.state),
                     line => line.to_owned(),
                 };
                 assert_eq!(
@@ -1452,6 +1490,7 @@ fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_c
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 assert_eq!(nvme.volume, CHECKED, "{verdict}: the checked read");
                 let provenance = Provenance {
@@ -1816,7 +1855,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             };
             assert_eq!(
                 other(|mappings| mappings.instance.push('1')),
-                Err("mappings: Instance".to_owned())
+                Err(super::bound_tests::another_instance(&setup.state))
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
@@ -1924,6 +1963,64 @@ impl Sink for Shared {
     fn print(&mut self, record: String) -> std::io::Result<()> {
         direct(self, &record)
     }
+}
+
+const PRINT: &str = "planted in the print";
+
+/// An output whose print panics.
+struct Unwinding;
+
+impl Sink for Unwinding {
+    fn print(&mut self, _: String) -> std::io::Result<()> {
+        panic!("{PRINT}")
+    }
+}
+
+/// A panic between the attach and the proven stop parks the step, with the controller attached and still able to
+/// write host memory: the scripted controller ends its writes at its own disable alone. The panic stands in turn
+/// in the record's print and in the stop's disconnect, ahead of every register read. A step whose unwind reaches
+/// its caller ends the process, which gives its pages back while the controller still writes them.
+#[test]
+fn a_step_that_panics_behind_its_attach_parks_while_its_controller_can_still_write() {
+    child(
+        "a_step_that_panics_behind_its_attach_parks_while_its_controller_can_still_write",
+        || {
+            const DISCONNECT: &str = "planted in the stop's disconnect";
+            for (bdf, planted) in [("0000:5c:1d.1", PRINT), ("0000:5c:1d.2", DISCONNECT)] {
+                let (left, leaving) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let parked = left.clone();
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = parked.send((Some(why.to_owned()), scripted_writes()));
+                    })));
+                    let ran = std::panic::catch_unwind(|| {
+                        if planted == PRINT {
+                            run(0, Live::Recorded, bdf, &mut Unwinding);
+                        }
+                        hooked(0, Live::Recorded, bdf, &mut Watched::default(), || {
+                            Scripted::on_disconnect(Box::new(|| panic!("{DISCONNECT}")));
+                        });
+                    });
+                    drop(ran);
+                    let _ = left.send((None, scripted_writes()));
+                });
+                let (parked, writes) = leaving
+                    .recv_timeout(Duration::from_secs(60))
+                    .expect("the step parks or ends");
+                assert!(
+                    writes && scripted_attached(bdf),
+                    "premise: {planted}: the attached controller can still write"
+                );
+                assert_eq!(
+                    parked,
+                    Some(format!(
+                        "step: {planted}\nkestrike: the step unwound with its controller's stop unproven"
+                    )),
+                    "{planted}: the step ended while its controller can still write host memory"
+                );
+            }
+        },
+    );
 }
 
 /// When the scripted detach fails during attach rollback, the step parks before printing.
@@ -2183,6 +2280,7 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2287,6 +2385,7 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2326,6 +2425,7 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_and_ends_wi
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2361,6 +2461,7 @@ fn a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -2395,6 +2496,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2438,6 +2540,7 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -3121,7 +3224,12 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
                     "{bdf}: at the step's one print, (the device lock is held, the record refuses the serial)"
                 );
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
-                assert!(!claimed(&locks, bdf), "{bdf}: the step released the lock");
+                let released = device_acquired_once_free(&locks, bdf);
+                assert_eq!(
+                    released.map(drop).map_err(|error| error.kind()),
+                    Ok(()),
+                    "{bdf}: the step released the lock"
+                );
             }
         },
     );
@@ -3252,8 +3360,10 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                 }
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{how}");
                 assert!(!scripted_attached(bdf), "{how}: no address is attached");
-                assert!(
-                    !claimed(&locks, bdf),
+                let free = device_acquired_once_free(&locks, bdf);
+                assert_eq!(
+                    free.map(drop).map_err(|error| error.kind()),
+                    Ok(()),
                     "{how}: the device lock is free for a second acquisition"
                 );
                 assert!(!attaching.is_finished(), "{how}: the owner stays parked");
@@ -3835,7 +3945,7 @@ fn proc_below_the_mount(
 fn through_a_proc_mount(base: &Path) {
     let state = state_dir(base, 0o700);
     let mount = base.join("else where");
-    std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    crate::bind::fixture::owner_dir(mount.join("self/fd")).unwrap();
     PROC_MOUNT.set(Some(mount.clone()));
     let through = mount.join("self/fd/7");
     std::os::unix::fs::symlink(&state, &through).unwrap();
@@ -4589,9 +4699,12 @@ fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thre
             );
             assert_eq!(outcome, Ok(Ok(Judged::Accepted)));
             assert_eq!(calls().last(), Some(&Call::Detach));
-            assert!(
-                !scripted_attached(BDF) && !claimed(&locks, BDF),
-                "the step detached its driver and released the lock"
+            assert!(!scripted_attached(BDF), "the step detached its driver");
+            let released = device_acquired_once_free(&locks, BDF);
+            assert_eq!(
+                released.map(drop).map_err(|error| error.kind()),
+                Ok(()),
+                "the step released the lock"
             );
             assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
         },
@@ -4682,6 +4795,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -4710,7 +4824,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
             );
             let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
             assert!(
-                DeviceLock::acquire(&locks, BDF).is_ok(),
+                device_acquired_once_free(&locks, BDF).is_ok(),
                 "the refusal released the device lock"
             );
             let unprinted = claimed(setup.host(), provenance, device, &mut Closed).err();
@@ -4724,10 +4838,38 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 "the exit status of an undelivered record"
             );
             assert!(
-                DeviceLock::acquire(&locks, BDF).is_ok(),
+                device_acquired_once_free(&locks, BDF).is_ok(),
                 "the refusal whose print failed released the device lock"
             );
             stamp(nvme.pci.1);
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let marked = device.marked(Some(crate::bind::InstanceMark::of(41)));
+            shows("7\n");
+            let mut out = Watched::default();
+            let ended = claimed(setup.host(), provenance, marked, &mut out).err();
+            assert_eq!(ended, Some(Ok(Judged::Refused)));
+            let (text, at_flush) = out.flushed.expect("the refusal was printed and flushed");
+            assert!(
+                text.ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n"),
+                "{text}"
+            );
+            assert!(
+                at_flush.is_empty() && calls().is_empty(),
+                "the refusal of another mark precedes every native call: {:?}",
+                calls()
+            );
+            assert!(
+                device_acquired_once_free(&locks, BDF).is_ok(),
+                "the refusal of another mark released the device lock"
+            );
+            shows("41\n");
+            let own = claimed(setup.host(), provenance, marked, &mut Watched::default());
+            assert!(own.is_ok(), "the function of the recorded mark is claimed");
+            drop(own);
+            shows("7\n");
             let mut out = Watched::default();
             let claim = claimed(setup.host(), provenance, device, &mut out);
             assert!(claim.is_ok(), "the recorded pair is claimed");
@@ -4739,6 +4881,80 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 ),
                 "the step holds the device lock for its attach"
             );
+        },
+    );
+}
+
+#[test]
+fn the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address() {
+    use super::acceptance::claimed;
+    const BDF: &str = "0000:5c:1f.6";
+    child(
+        "the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let recorded = Some(crate::bind::InstanceMark::of(41));
+            let mut file = setup.lock.mappings().unwrap();
+            file.marks.nvme = recorded;
+            file.write(&setup.state.join("mappings")).unwrap();
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-mark", 0o700);
+            let report = std::fs::File::create(dir.join("out")).unwrap();
+            shows("7\n");
+            // The mode ends at its claim, ahead of its check and of its environment: a read of the posture fails
+            // the case, and the process's one environment start is held, so a mode that went on would end with that
+            // stage's refusal.
+            let start = Environment::reserve()
+                .expect("the process's environment start is unspent ahead of the mode");
+            let ended = on_standard_output(&report, || {
+                ordered(
+                    setup.host(),
+                    OFF,
+                    || Ok::<_, String>(&setup.lock),
+                    |lock, provenance, device, out| {
+                        let host = setup.host();
+                        let observed = || -> DmaObserved {
+                            panic!("a mode that ends at its claim reads no posture")
+                        };
+                        super::acceptance::opened(
+                            host, lock, provenance, device, OFF.value, observed, out,
+                        )
+                    },
+                )
+            });
+            drop(start);
+            assert_eq!(ended, Ok(Judged::Refused), "the mode ends at its claim");
+            let printed = std::fs::read_to_string(dir.join("out")).unwrap();
+            assert!(
+                printed
+                    .ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n"),
+                "the refusal of another mark is printed: {printed}"
+            );
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            assert!(
+                device_acquired_once_free(&locks, BDF).is_ok(),
+                "the refusal released the device lock"
+            );
+            shows("41\n");
+            let own = ordered(
+                setup.host(),
+                OFF,
+                || Ok::<_, String>(&setup.lock),
+                |_, provenance, device, out| {
+                    assert_eq!(device.mark(), recorded, "the open's device");
+                    let claim = claimed(setup.host(), provenance, device, out);
+                    assert!(
+                        claim.is_ok(),
+                        "the function of the recorded mark is claimed"
+                    );
+                    Ok(Judged::Accepted)
+                },
+            );
+            assert_eq!(own, Ok(Judged::Accepted));
+            std::fs::remove_dir_all(&dir).unwrap();
         },
     );
 }
@@ -4761,6 +4977,7 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                 given: true,
             };
             let line = "kestrike-soak: inputs in force: mode acceptance; KESTRIKE_ALLOW_NO_IOMMU=on (given)\n";
+            let reads = std::cell::Cell::new(0);
             let mode = |state: std::path::PathBuf| {
                 crate::exact_child::on_standard_error(file.as_fd(), || {
                     on_standard_output(&report, || {
@@ -4774,8 +4991,19 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                             |lock, provenance, device, out| {
                                 assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
                                 let host = setup.host();
+                                // No policy admits an address mode for an IOMMU class that cannot be read, so a
+                                // mode that held its policy to the posture ahead of its claim would end on the
+                                // posture's line.
+                                let observed = || {
+                                    reads.set(reads.get() + 1);
+                                    DmaObserved {
+                                        guest_iommu: None,
+                                        vfio_no_iommu: Some(false),
+                                        movable: None,
+                                    }
+                                };
                                 super::acceptance::opened(
-                                    host, lock, provenance, device, on.value, out,
+                                    host, lock, provenance, device, on.value, observed, out,
                                 )
                             },
                         )
@@ -4796,14 +5024,196 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
                 Some(Ok(Judged::Refused)),
                 "the mode ends at its claim"
             );
+            assert_eq!(
+                reads.get(),
+                0,
+                "a mode that ends at its claim reads no posture"
+            );
             assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
             let printed = std::fs::read_to_string(dir.join("out")).unwrap();
             assert!(
-                printed.contains("verdict=refused") && calls().is_empty(),
-                "the refused claim is printed with no native call: {printed} {:?}",
-                calls()
+                printed.contains("verdict=refused"),
+                "the refused claim is printed: {printed}"
             );
             std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
+/// The mode holds its DMA policy to the host's posture behind its claim and ahead of its arena. In the first row
+/// the host shows no guest IOMMU and VFIO in no-IOMMU mode under the policy that allows no host without an IOMMU;
+/// in the second the IOMMU class cannot be read under the policy that allows one. The registration's rule admits
+/// neither address mode for either row, so the mode ends with the line of that posture, which names the row's
+/// policy and both readings as the row set them, behind one read. The read finds the device lock held, so it
+/// stands behind the mode's claim. No record is printed, and the device lock is free behind the end.
+///
+/// The case holds the process's one environment start across the mode, so no initialization can be entered: a
+/// mode that went on to its environment would end with that stage's refusal. The mode's arena has no stand-in.
+/// The returned line separates the two orders only where the arena was asked ahead of the check and failed, as
+/// it does on a host with no hugepages; on a host whose arena stands the case does not separate a check placed
+/// behind the arena.
+///
+/// A premise stands ahead of the rows: the child's thread may use a CPU below the native environment's limit on a
+/// core's number. The mode asks for such a CPU behind its claim and ahead of its check, and a thread with none
+/// ends there in every row, with no read of the posture, which the case does not take for an end of a row.
+///
+/// In the third row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
+/// that allows such a host. The mode goes on past its check, behind one read. It ends at its arena on a host
+/// whose arena fails, as on one with no hugepages, and at its environment, whose one start the case holds, on a
+/// host whose arena stands. The row shows that the mode went on past the check and no more: the stages behind
+/// the check have no stand-in.
+///
+/// In the fourth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
+/// page. The mode ends at its check on the registration's own line for such a host, behind the same one read:
+/// the check holds FRAME-HELD to the seam's reading. A mode that read the host itself for that rule would pass it
+/// on a host that shows no such road, and end on the posture's line, since the rule of the address modes refuses
+/// a reading that holds a road.
+#[test]
+fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
+{
+    const BDF: &str = "0000:5c:1f.6";
+    child(
+        "the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let Recorded {
+                instance,
+                boot,
+                nvme,
+                mark,
+            } = recorded(setup.host(), &setup.lock).unwrap();
+            let provenance = Provenance {
+                instance: &instance,
+                boot: &boot,
+            };
+            let device = Named::of(&nvme).unwrap().marked(mark);
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            let allowed = crate::storage::CpuSet::current()
+                .expect("premise: the child's affinity mask reads");
+            let limit = spdk_sys::RTE_MAX_LCORE as usize;
+            assert!(
+                allowed.cpus().any(|cpu| cpu < limit),
+                "premise: the child's thread may use a CPU below {limit}, the native environment's limit on a \
+                 core's number: the mode asks for one ahead of its check, and ends there without one"
+            );
+            let physical = DmaObserved {
+                guest_iommu: Some(false),
+                vfio_no_iommu: Some(true),
+                movable: None,
+            };
+            let rows = [
+                (
+                    false,
+                    physical,
+                    Some(
+                        "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                         DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
+                    ),
+                ),
+                (
+                    true,
+                    DmaObserved {
+                        guest_iommu: None,
+                        vfio_no_iommu: Some(false),
+                        movable: None,
+                    },
+                    Some(
+                        "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
+                         DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false), movable: None }",
+                    ),
+                ),
+                (true, physical, None),
+                (
+                    true,
+                    DmaObserved {
+                        movable: Some(OpenRoads(
+                            OpenRoad::ContiguousMemory { bytes: 128 << 20 },
+                            None,
+                        )),
+                        ..physical
+                    },
+                    Some(
+                        "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a \
+                         device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add \
+                         cma=0 there and boot the host",
+                    ),
+                ),
+            ];
+            let iommu = DmaObserved {
+                guest_iommu: Some(true),
+                vfio_no_iommu: Some(false),
+                movable: None,
+            };
+            let marked = super::bound_tests::marked_tests::MARKED;
+            let rows = rows.map(|row| (row, false)).into_iter().chain([
+                ((true, physical, Some(marked)), true),
+                ((true, iommu, None), true),
+            ]);
+            for ((allow_no_iommu, shown, line), marked) in rows {
+                let laid = marked.then(|| setup.lock.lay_boot_mark(&boot).unwrap());
+                let row = format!("{shown:?} under allow_no_iommu={allow_no_iommu}");
+                let reads = std::cell::Cell::new(0);
+                let observed = || {
+                    reads.set(reads.get() + 1);
+                    assert!(
+                        claimed(&locks, BDF),
+                        "{row}: the mode reads the posture under its device claim"
+                    );
+                    shown
+                };
+                let mut out = Watched::default();
+                let _start = Environment::reserve()
+                    .expect("the process's environment start is unspent ahead of the mode");
+                let ended = super::acceptance::opened(
+                    setup.host(),
+                    &setup.lock,
+                    provenance,
+                    device,
+                    allow_no_iommu,
+                    observed,
+                    &mut out,
+                );
+                match line {
+                    Some(line) => assert_eq!(
+                        ended,
+                        unprinted(&super::bound_tests::refusal_of(line, allow_no_iommu)),
+                        "the mode ends with the posture's line"
+                    ),
+                    None => assert!(
+                        matches!(
+                            &ended,
+                            Err(Unjudged::Error(stage))
+                                if stage.starts_with("arena: ")
+                                    || stage.starts_with("the start's directory under the hugepage pool ")
+                                    || stage.starts_with("the hugepage pool ")
+                                    || stage.starts_with("environment: AlreadyInitialized")
+                        ),
+                        "{row}: the mode goes on past its check to its arena or its environment: {ended:?}"
+                    ),
+                }
+                assert_eq!(reads.get(), 1, "{row}: the mode reads the posture once");
+                let mark = setup.state.join(crate::bind::BOOT_MARK_NAME);
+                assert_eq!(mark.exists(), marked, "{row}: the mark behind the end");
+                if let Some(laid) = laid {
+                    setup.lock.lift_boot_mark(laid).unwrap();
+                }
+                assert_eq!(
+                    exit_status(ended).0,
+                    2,
+                    "{row}: the exit status of an error"
+                );
+                assert!(
+                    out.bytes.is_empty() && out.flushed.is_none(),
+                    "{row}: the mode printed {:?}",
+                    String::from_utf8_lossy(&out.bytes)
+                );
+                let released = device_acquired_once_free(&locks, BDF);
+                assert_eq!(
+                    released.map(drop).map_err(|error| error.kind()),
+                    Ok(()),
+                    "{row}: the end released the device lock"
+                );
+            }
         },
     );
 }
@@ -5260,7 +5670,7 @@ fn stalled_start(term: bool) {
                         assert!(!term || unsafe { libc::raise(libc::SIGTERM) } == 0);
                     };
                     // SAFETY: the child's sole thread uses SPDK's and DPDK's log.
-                    let started = unsafe { crate::native::held_start(log, at_init) };
+                    let started = unsafe { crate::native::held_start(None, log, at_init) };
                     assert_eq!(
                         Serving::requested(),
                         term,

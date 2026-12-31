@@ -13,6 +13,7 @@ use rustix::fs::inotify;
 
 use super::{Checkout, Rejudges, bounds, imported, request};
 use crate::args::Parsed;
+use crate::environ::{self, Environ};
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -33,6 +34,52 @@ fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = crate::paths::tests::Scratch::new("verify-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let environ = std::env::vars_os().collect();
+    let fault = super::git_revision(&copy, &environ).expect_err("the copy has no commit");
+    assert!(
+        fault
+            .to_string()
+            .contains("returned non-zero exit status 128."),
+        "{fault}"
+    );
+    assert!(super::git_revision(&repository.0, &environ).is_ok());
+}
+
+#[test]
+fn an_inherited_git_directory_of_another_repository_gives_the_checkout_s_own_revision() {
+    let own = Scratch::new("verify-own");
+    crate::kani::top::tests::copy_below_a_repository(&own);
+    let plain: Environ = std::env::vars_os().collect();
+    let revision = super::git_revision(&own.0, &plain).expect("the checkout's commit");
+    let other = checkout();
+    let named = super::git_revision(&other, &plain).expect("the other repository's commit");
+    assert_ne!(revision, named);
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(&other)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ])
+        .output()
+        .expect("git names the other repository");
+    let printed = String::from_utf8(git.stdout).expect("the paths are UTF-8");
+    let mut inherited = plain;
+    for (name, path) in ["GIT_DIR", "GIT_COMMON_DIR"]
+        .into_iter()
+        .zip(printed.lines())
+    {
+        environ::set(&mut inherited, name, path.into());
+    }
+    assert_eq!(super::git_revision(&own.0, &inherited).ok(), Some(revision));
+}
+
 fn record(id: &str, job: &str, tests: &str) -> String {
     format!(
         r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": {tests}, "controls": [], "reference": "r"}}"#
@@ -50,6 +97,7 @@ fn again(records: &str) -> Vec<Refused> {
             quint: Runner::new(Starts::own(&top)),
             declaration: QuintDeclaration::new(&top),
             catalog: json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap(),
+            committed: inventory.clone(),
             inventory: inventory.clone(),
             fuzz: vec![Text::from("fuzz")],
             qualified: Vec::new(),
@@ -586,7 +634,7 @@ fn a_mount_case_behind_a_carriage_return_in_a_comment_is_no_case_that_credit_ask
         fs::write(scratch.0.join("unheld.txt"), unheld).expect("the output is written");
         let digest = python::hexdigest(unheld.as_bytes());
         let inputs = json::parse(&format!(r#"{{"unheld.txt": "{digest}"}}"#)).unwrap();
-        super::unheld_gap(&bounds.script, &scratch.0, &inputs)
+        super::listed_gap(&super::MOUNTED, &bounds.script, &scratch.0, &inputs)
             .expect("the inputs are an object")
             .map(|gap| gap.to_string())
     };
@@ -616,6 +664,7 @@ fn a_fault_of_the_lane_s_settings_stops_the_credit_of_the_workspace_lane_alone()
                 quint: Runner::new(Starts::own(&top.0)),
                 declaration: QuintDeclaration::new(&top.0),
                 catalog: json::parse(r#"{"records": []}"#).unwrap(),
+                committed: json::parse(inventory).unwrap(),
                 inventory: json::parse(inventory).unwrap(),
                 fuzz: vec![Text::from("fuzz")],
                 qualified: Vec::new(),
@@ -706,11 +755,15 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
-    let mounts = format!("{LANE}MOUNT_CASE=unit::one\nMOUNT_CASE=(\n  unit::two\n)\n");
-    assert_eq!(
-        declared("bounds-two-mounts", &mounts).map(|_| ()),
-        Err("AttributeError: scripts/rust-lane.sh assigns MOUNT_CASE on 2 lines".to_owned())
-    );
+    for list in ["MOUNT_CASE", "LAB_CASES"] {
+        let twice = format!("{LANE}{list}=unit::one\n{list}=(\n  unit::two\n)\n");
+        assert_eq!(
+            declared("bounds-two-lists", &twice).map(|_| ()),
+            Err(format!(
+                "AttributeError: scripts/rust-lane.sh assigns {list} on 2 lines"
+            ))
+        );
+    }
     let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
                 echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
                 for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n\
@@ -797,6 +850,7 @@ fn a_refused_reservation_in_the_credit_of_an_imported_receipt_is_the_command_s_f
         quint: Runner::new(Starts::own(&top)),
         declaration: QuintDeclaration::new(&top),
         catalog: json::parse(r#"{"records": []}"#).unwrap(),
+        committed: json::parse(inventory).unwrap(),
         inventory: json::parse(inventory).unwrap(),
         fuzz: Vec::new(),
         qualified: vec![Text::from("isa-x86-64")],

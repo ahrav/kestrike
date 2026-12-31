@@ -49,6 +49,7 @@ pub(super) const COPY: &str = "cell-refused-store";
 const COPY_ENTRIES: usize = 1 << 10;
 const COPY_BYTES: u64 = 1 << 24;
 const RESERVE: usize = 8;
+const PROBE_ROOM: usize = 1 << 12;
 
 fn failed(why: &str) -> i32 {
     told(format_args!("{why}"));
@@ -215,6 +216,13 @@ pub(super) fn marking(
         former_end: None,
     };
     let (name, line) = (record_name(KIND, last), record.line());
+    let most = state::TEXT_LIMIT - PROBE_ROOM;
+    if line.len() > most {
+        let (bytes, lines) = (line.len(), record.invalidated.len());
+        return failed(&format!(
+            "{name}: {lines} invalidations take {bytes} bytes, more than the {most} that leave a probe its room"
+        ));
+    }
     let published = state::lodged_first(dir, &name, line.as_bytes());
     drop((book, admitted, hold));
     match published {
@@ -883,6 +891,13 @@ fn recorded(op: Op, replied: &Replied) -> Outcome {
         ) => Outcome::Hit,
         (Op::Fill, Replied::Hit { .. } | Replied::Mismatched) => Outcome::Mismatched,
         (Op::Fill, Replied::Miss) => Outcome::Miss,
+        (
+            Op::Get,
+            Replied::Hit {
+                judged_error: false,
+                ..
+            },
+        ) => Outcome::Hit,
         _ => outcome(op, replied),
     }
 }

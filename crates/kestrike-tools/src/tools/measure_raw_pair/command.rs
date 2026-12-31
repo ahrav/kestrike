@@ -69,6 +69,8 @@ docs/agents/tools.md, section The measurement road.
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
+plan and lines refuse a workload file whose sizes.volume_gib is above 95 or whose rates.requests_per_second
+is above 13900, with exit 1.
 lines reads the raw samples file of the volume and of the wire, builds the tape of their seed again from the
 workload file, in memory and whole, about 30 bytes for each row of the tape, since the tape's digest is
 taken of all of it, and refuses a file unless: each of its lines is one value of the form, with its
@@ -391,7 +393,28 @@ and says in words where its rate stands above the cap, which refutes nothing. Th
 line whatever the word or its absence. The record holds no line's low and high as such: the least and the
 greatest of a wire part's ten tenths are the low and the high of a line that the wire's part gives, ahead
 of the cap. It holds none of the counts by record size that the bound on a throughput line reads: a
-line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is
+line that a bound withholds is named with its counts or its slot times on standard error alone.
+Ahead of reference the record states, under paired, one figure over both files for each of the five
+latency rows, which no MEASURE line and no bound reads. The pairing is by the tape's position, and by
+states that rule's word, tape-position: a position is one row of the open section's steady span, the
+open part of either file holds its rows in the tape's order, and row i of the open part of a volume's
+file of a run that wrote nothing, which holds the reads alone, stands at the tape's read i. Under rows
+and its name each row states us, the nearest-rank figure at the row's quantile, in microseconds, over
+the sums of the volume's and the wire's latency at each position that the row counts and that ended ok
+in both files, or null where there is none; paired, the count of those positions; and left_out, the
+count of the row's positions left out, which are each position whose row did not end ok in one file or
+in both and each position that the volume's file does not hold, so fill-latency-p99 states null for a
+run that wrote nothing. A row counts the positions of its operation, and hit-latency-large-p99 those of
+the large object's body size. A held read is no row, stands at no position and enters neither count.
+unpaired is null or, where the volume's open part holds another count of rows than the positions its
+run holds, an object of reason, the word row-count, and the two counts, volume_rows and positions: no
+row is then paired, each row leaves out every position it counts and each figure is null. lines
+refuses a volume's file of another count ahead of the record, so a record that it writes states
+unpaired as null. The reads of a run that wrote nothing ran with no write beside them, so a pair of such
+a run states figures of another run than a pair whose volume's file holds every row, in the hits' rows
+as well: the volume's header names the arm under reads_only, and the figures of the two are never pooled.
+A sum is taken whole, in 128 bits, 16 bytes for each paired position of a row while the row is
+ranked, in a list that can hold up to twice its sums while it grows. FILE is
 synced ahead of the
 lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
@@ -462,15 +485,16 @@ impl Reference {
 }
 
 /// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
-/// the open part holds no more rows than a part of a raw samples file may, and no section of the workload's
-/// tape holds more rows than that.
+/// the workload stands within the span's and the rate's ceiling, the open part holds no more rows than a part
+/// of a raw samples file may, and no section of the workload's tape holds more rows than that.
 ///
 /// # Errors
 ///
-/// The workload reader's refusal, the count of an open part above a part's rows and the count of a section of
-/// the tape above them, each as its sentence.
+/// The workload reader's refusal, the member above its ceiling, the count of an open part above a part's rows
+/// and the count of a section of the tape above them, each as its sentence.
 fn admitted(bytes: &[u8]) -> Result<Workload, String> {
     let workload = Workload::read(bytes).map_err(|refusal| refusal.to_string())?;
+    plan::within_ceilings(&workload)?;
     schedule::open_rows(&workload).map_err(|unbuilt| unbuilt.to_string())?;
     Ok(workload)
 }
@@ -716,8 +740,8 @@ pub type Written = (String, [Vec<String>; 2], Option<(PathBuf, String)>);
 /// # Errors
 ///
 /// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
-/// a workload whose open part holds more rows than a part may, a reference of another form and a
-/// reservation that finds no memory among them.
+/// a workload above the span's or the rate's ceiling, one whose open part holds more rows than a part may, a
+/// reference of another form and a reservation that finds no memory among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));

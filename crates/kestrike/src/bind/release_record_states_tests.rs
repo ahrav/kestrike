@@ -188,7 +188,7 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
         let raw = binder.release(&[]);
         drop(ahead);
         let listing = listing(&binder.state_dir);
-        let owner_lock_free = OwnerLock::acquire(&binder.state_dir).is_ok();
+        let owner_lock_free = super::fixture::acquired_once_free(&binder.state_dir).is_ok();
         let kernel = &binder.kernel;
         let logs = Logs {
             writes: kernel.writes.borrow().len(),

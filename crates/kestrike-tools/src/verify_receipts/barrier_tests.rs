@@ -99,6 +99,8 @@ impl Lane {
             let text = json::line(&Value::Object(value.clone()));
             fs::write(self.evidence().join(name), text).unwrap();
         }
+        fs::write(self.evidence().join("commit.txt"), "r1\n").unwrap();
+        fs::write(self.evidence().join("end.txt"), "0\n").unwrap();
     }
 
     /// The derived receipt and the codes of its refusals at the revision `r1`.
@@ -163,12 +165,35 @@ fn an_honest_lane_derives_a_completed_receipt_of_its_passing_sites() {
         &no_gap,
     )
     .unwrap();
-    assert_eq!(refusals.len(), 1);
-    assert_eq!(refusals[0].code, "unbound-revision");
+    let reasons: Vec<String> = refusals
+        .iter()
+        .map(|refused| format!("{}: {}", refused.code, json::line(&refused.reason)))
+        .collect();
     assert_eq!(
-        json::line(&refusals[0].reason),
-        r#""the scan's revision 'r1', expected r2""#
+        reasons,
+        [
+            r#"unbound-revision: "the scan's revision 'r1', expected r2""#,
+            r#"unbound-revision: "the lane run is held to no commit it ran on: its commit.txt holds \"r1\\n\", and the judged commit is r2""#,
+        ]
     );
+    fs::remove_file(lane.evidence().join("commit.txt")).unwrap();
+    assert_eq!(lane.judged(None).1, ["unbound-revision"]);
+}
+
+#[test]
+fn a_credited_report_stands_only_beside_its_lane_s_end_of_0_and_no_failure() {
+    let lane = Lane::new();
+    let end = lane.evidence().join("end.txt");
+    let failure = lane.evidence().join("failure.txt");
+    let codes = || lane.judged(None).1;
+    assert_eq!(codes(), [] as [&str; 0]);
+    fs::write(&failure, "the barrier scan exited 120; see report.json\n").unwrap();
+    assert_eq!(codes(), ["tool-failure"], "a failed lane");
+    fs::remove_file(&failure).unwrap();
+    fs::write(&end, "120\n").unwrap();
+    assert_eq!(codes(), ["tool-failure"], "an end other than 0");
+    fs::remove_file(&end).unwrap();
+    assert_eq!(codes(), ["tool-failure"], "a lane that was killed");
 }
 
 #[test]

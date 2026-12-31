@@ -55,7 +55,9 @@ use std::sync::atomic::Ordering;
 
 use super::budget::{WorkBudget, WorkKind};
 use super::capture::PoisonOnUnwind;
-use super::completed::{CompleteError, Completed};
+use super::completed::CompleteError;
+#[cfg(test)]
+use super::completed::Completed;
 use super::extent::{ExtentLocator, HeldPhase};
 use super::layout::AllocationLayout;
 use super::os::Platform;
@@ -68,7 +70,7 @@ use super::release::{ReturnTransfer, park_marked};
 use super::reserve::return_extent;
 use super::slot::deadline_seconds;
 use super::tables::{Naming, SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, LINKED, RETIRED};
+use super::word::{self, ABANDONED, ANCHORED, LINKED, RETIRED};
 use crate::index::Key;
 
 /// Opaque identity of one allocation: the slot and the incarnation the slot
@@ -377,6 +379,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
     /// also keeps the key on the completed owner so test-only publication
     /// can route by it.
     /// `naming` holds the writer session and the cache version of the record's header.
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn complete_routed(
         self,
@@ -404,7 +407,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
     /// record is bound and the ledger says resident. Borrowed so
     /// a refusal leaves the owner in the caller's hands.
     #[inline(always)]
-    fn bind(
+    pub(super) fn bind(
         &self,
         key: Key,
         fingerprint: u64,
@@ -450,7 +453,8 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
         // The whole object's payload, which the slot's extents hold together.
-        tables.publish_payload(self.layout.payload());
+        tables.publish_payload(self.layout.held_payload());
+        tables.record_in(slot);
         tables.state.ledger.filling -= 1;
         tables.state.ledger.resident += 1;
         access.release();
@@ -648,6 +652,7 @@ pub(crate) fn retire_held(
             // Reserved bytes reach retired through resident, in this
             // one hold, so no reader sees the intermediate ledger.
             tables.publish_payload(payload);
+            tables.record_in(slot);
             tables.state.ledger.filling -= 1;
         }
         Owned::Resident => {
@@ -659,14 +664,26 @@ pub(crate) fn retire_held(
     }
     tables.retire_payload(payload);
     tables.state.ledger.retired += 1;
-    // The capture's removal hook covers the removed entry. A resident waits for the suffix block of the newest
-    // recorded removal, at or after its own removal's block: the raise happens before this retirement, on the
-    // recording thread or through the park's release exchange that service acquires, so coherence gives this load
-    // that value or a later one.
-    let held = (from == Owned::Resident)
+    // The capture's removal hook covers the removed entry. A resident that was mapped waits for the suffix block of
+    // the newest recorded removal, at or after its own removal's block: the raise happens before this retirement,
+    // on the recording thread or through the park's release exchange that service acquires, so coherence gives
+    // this load that value or a later one. The mapping's anchor marks a resident that was mapped: its retirement
+    // passes the mark, or its park set it in the word this exchange replaced. A completed object whose
+    // publication was refused carries none, no record names it, and it waits on no block.
+    let mapped = (word::checked(previous) | marks) & ANCHORED != 0;
+    let held = (from == Owned::Resident && mapped)
         .then(|| pool.suffix_tail.load(Ordering::Acquire).checked_sub(1))
         .flatten();
     tables.journal().retire(slot, held, counted);
+    // A slot that waits for a block stands in the order of those blocks, behind every slot retired before it.
+    if held.is_some() {
+        tables.order(slot);
+        // An eviction that found the anchor alone leaves nothing for a visit to do ahead of the block: the visit at
+        // the order's head drops the anchor under the certificate and judges the count that this leaves.
+        if cause == Departure::Evicted && word::refs(previous) == 1 {
+            tables.mark_waiting(slot);
+        }
+    }
     if word::checked(previous) & ABANDONED != 0 {
         pool.telemetry()
             .pending_marks

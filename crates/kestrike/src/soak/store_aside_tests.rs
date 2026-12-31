@@ -5,7 +5,6 @@ use std::os::unix::fs::DirBuilderExt;
 use super::super::*;
 use super::record_mount::run_over;
 use super::state;
-use crate::bind::move_kept;
 
 #[test]
 fn a_move_leaves_a_staged_watermark_for_the_sweep_that_removes_it_and_takes_one_that_sweep_keeps() {
@@ -142,9 +141,7 @@ fn names(dir: &Path) -> Vec<OsString> {
 }
 
 fn run_move(held: &Path) -> (Result<usize, crate::bind::Unmoved>, Vec<String>) {
-    let mut lines = Vec::new();
-    let ended = move_kept(held, &mut |line| lines.push(line));
-    (ended, lines)
+    crate::bind::fixture::kept_moved_once_free(held)
 }
 
 fn marks(root: &Path) -> Vec<u8> {

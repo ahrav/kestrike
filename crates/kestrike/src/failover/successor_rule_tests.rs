@@ -1105,6 +1105,7 @@ fn a_coverage_page_successor_never_lowers_its_fence_or_clears_saturation() {
         fence: session(10),
         saturated: false,
         entries: vec![1, 2, 3],
+        ..CoveragePage::default()
     };
     let saturated = CoveragePage {
         saturated: true,
@@ -1286,12 +1287,12 @@ fn a_changed_name_over_a_named_shard_record_is_of_an_activated_session_of_its_ge
 }
 
 #[test]
-fn a_volume_record_successor_keeps_the_limits_of_each_pair_it_keeps() {
+fn a_volume_record_successor_changes_the_limits_of_one_live_pair_alone_and_clears_none() {
     use core::num::NonZeroU64;
 
     use super::records::StatedLimits;
     use crate::storage::device::BlockWrite;
-    let stated = StatedLimits {
+    let small = StatedLimits {
         slots: NonZeroU64::new(64).expect("premise: a nonzero slot count"),
         payload_units: NonZeroU64::new(4096).expect("premise: nonzero payload units"),
         reserve_units: NonZeroU64::new(1).expect("premise: nonzero reserve units"),
@@ -1300,50 +1301,116 @@ fn a_volume_record_successor_keeps_the_limits_of_each_pair_it_keeps() {
         largest_units: NonZeroU32::new(17).expect("premise: nonzero largest units"),
         admitted: true,
     };
-    let other = StatedLimits {
-        reserve_units: NonZeroU64::new(2).expect("premise: nonzero reserve units"),
-        ..stated
+    let large = StatedLimits {
+        largest_units: NonZeroU32::new(62).expect("premise: nonzero largest units"),
+        ..small
     };
-    let with = |limits: Option<StatedLimits>, fence: u64| {
-        let mut next = volume();
-        next.pairs[0].limits = limits;
-        next.fence = fence;
+    let second = RecordedPair {
+        host: host(9),
+        pair: Pair {
+            exhid: Exhid::new([0xE2; 16]).expect("premise: a nonzero host identifier"),
+            key: Key::decode((3 << 32) | 8).expect("premise: a key of epoch 3 and incarnation 8"),
+        },
+        attach: 4,
+        limits: None,
+    };
+    let two = |limits: [Option<StatedLimits>; 2], fourth: EventKind| VolumeRecord {
+        next: 5,
+        events: vec![
+            event(2, EventKind::Force, 9),
+            event(3, EventKind::Attach, 12),
+            event(4, fourth, 9),
+        ],
+        pairs: vec![
+            RecordedPair {
+                limits: limits[0],
+                ..recorded(12, 0xE1, 3)
+            },
+            RecordedPair {
+                limits: limits[1],
+                ..second
+            },
+        ],
+        ..volume()
+    };
+    let (live, ended) = (EventKind::Attach, EventKind::Ended);
+    let renamed = {
+        let mut next = two([Some(large), None], live);
+        next.pairs[0].pair.exhid =
+            Exhid::new([0xE3; 16]).expect("premise: a nonzero host identifier");
         next
     };
-    let held = session(10);
-    let raised = session(12);
-    for (prior, what, next, expected) in [
+    let alone = {
+        let mut next = two([Some(large), None], ended);
+        next.pairs.truncate(1);
+        next
+    };
+    let raised = VolumeRecord {
+        fence: session(12),
+        ..two([Some(large), None], live)
+    };
+    for (what, prior, next, expected) in [
         (
-            Some(stated),
             "the limits kept",
-            with(Some(stated), held),
+            two([Some(small), None], live),
+            two([Some(small), None], live),
             Ok(()),
         ),
         (
-            Some(stated),
-            "one limit changed",
-            with(Some(other), held),
+            "one pair's limits lowered",
+            two([Some(large), None], live),
+            two([Some(small), None], live),
+            Ok(()),
+        ),
+        (
+            "one pair's limits raised",
+            two([Some(small), None], live),
+            two([Some(large), None], live),
+            Ok(()),
+        ),
+        (
+            "one pair's first statement",
+            two([None, None], live),
+            two([Some(small), None], live),
+            Ok(()),
+        ),
+        (
+            "a statement cleared",
+            two([Some(small), None], live),
+            two([None, None], live),
             Err(SuccessorRule::Pairs),
         ),
         (
-            Some(stated),
-            "the limits dropped",
-            with(None, held),
+            "two pairs' limits changed in one write",
+            two([Some(small), Some(small)], live),
+            two([Some(large), Some(large)], live),
             Err(SuccessorRule::Pairs),
         ),
         (
-            None,
-            "limits added to a kept pair",
-            with(Some(stated), held),
+            "the limits of a pair that pins an ended entry",
+            two([None, Some(small)], ended),
+            two([None, Some(large)], ended),
             Err(SuccessorRule::Pairs),
         ),
         (
-            Some(stated),
-            "one limit changed under a raised fence",
-            with(Some(other), raised),
+            "limits changed with the pair's EXHID",
+            two([Some(small), None], live),
+            renamed,
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            "limits changed beside an ended pair's drop",
+            two([Some(small), None], ended),
+            alone,
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            "one pair's limits changed under a raised fence",
+            two([Some(small), None], live),
+            raised,
             Ok(()),
         ),
     ] {
-        assert_eq!(next.succeeds(&with(prior, held)), expected, "{what}");
+        assert_eq!(next.succeeds(&prior), expected, "{what}");
     }
 }

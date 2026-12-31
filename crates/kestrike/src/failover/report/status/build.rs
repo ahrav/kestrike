@@ -19,7 +19,8 @@
 //!   serving for a shard at a tenure below the shard record's `(g, 2E)` is stale once per host and shard, and counts
 //!   once it has been observed stale for longer than the fresh window, so a predecessor's last report from before a
 //!   takeover or a restart ages out before it counts. The time observed ends at the last tick whose fresh report of
-//!   the host showed the claim.
+//!   the host showed the claim. A counted claim keeps its count and its observed time on each tick that holds the
+//!   host's report past the fresh window while the host's verdict reads live, unknown or conflict.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
 //! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost. While the
@@ -29,10 +30,11 @@
 //!   shard drops it. A tick that cannot read the shard keeps the entry while its volume listing failed or shows
 //!   the kept volume in state `error`. A complete listing that omits the volume or lists it in another state
 //!   clears the entry.
-//! - UNFENCED-LOST: a read shard of class `Fresh` or `Blocked` counts in [`ZonePart::owners_lost_unfenced`] where
-//!   the tick's verdict reads the record's owner lost and the record stands at `E = 0`, or at the `(g, owner, E)`
-//!   of an unfenced read of the shard's coverage page 0, which the caller reports through
-//!   [`Builder::page_zero`]. Such a shard counts in
+//! - UNFENCED-LOST: a read shard of class `Fresh` or `Blocked`, but for one whose row reads `Replacing`, which the
+//!   blocked class holds where no listed disk fits, counts in [`ZonePart::owners_lost_unfenced`] where the tick's
+//!   verdict reads the record's owner lost and the record stands at `E = 0`, or at the `(g, owner, E)` of an
+//!   unfenced read of the shard's coverage page 0, which the caller reports through [`Builder::page_zero`]. Such a
+//!   shard counts in
 //!   [`ZonePart::owners_lost_unfenced_replaced`] too where its active volume's record names the shard and its
 //!   receipt reads created for the record's generation and names the active volume.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
@@ -54,7 +56,7 @@ use super::part::{
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
-use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::loss::{Health, Phase as ReceiptPhase, tick_judges};
 use crate::failover::reconcile;
 use crate::failover::records::{
     ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -121,8 +123,8 @@ pub struct Memory {
     spare: Vec<(Shard, u64)>,
     /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
     lost: BTreeMap<Shard, VolumeId>,
-    /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted` beside a lost
-    /// active volume.
+    /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted`. A shard with an
+    /// entry in `lost` holds its count by that volume; any other holds it by the evidence of its tenure.
     exhausted: BTreeSet<Shard>,
     /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
     /// alarm beginning.
@@ -130,6 +132,10 @@ pub struct Memory {
 }
 
 impl Memory {
+    pub(crate) fn keeps_exhausted(&self, shard: Shard, judged: bool) -> bool {
+        !judged && self.exhausted.contains(&shard) && !self.lost.contains_key(&shard)
+    }
+
     /// When `judged` is false, the tick preserves the alarm count and any standing alarm.
     pub(crate) fn alarmed(
         &mut self,
@@ -393,6 +399,7 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
+        part.volumes[health_at(None)] = zone_status.unjudged;
         if let Some(gate) = &zone_status.gate {
             (part.gate_state, part.gate_reason) = (Some(gate.state), gate.reason);
             if gate.hold_alarm {
@@ -542,13 +549,13 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            if let Some(&volume) = self.memory.lost.get(&status.shard)
-                && (!self.part.flags.volumes || self.errored.contains(&volume))
-            {
+            let kept = (self.memory.lost.get(&status.shard).copied())
+                .filter(|volume| !self.part.flags.volumes || self.errored.contains(volume));
+            if let Some(volume) = kept {
                 self.lost.insert(status.shard, volume);
                 count_one(&mut self.part.volumes[health_at(Some(Health::Lost))]);
-                self.exhausted(status, volume, false);
             }
+            self.exhausted(status, None, kept.map(|volume| (volume, false)));
             return class;
         };
         let record = &records.record;
@@ -580,11 +587,11 @@ impl<'a> Builder<'a> {
         }
         let health = self.carried(status.shard, records);
         count_one(&mut self.part.volumes[health_at(health)]);
-        if health == Some(Health::Lost) {
+        let lost = (health == Some(Health::Lost)).then(|| {
             let judged = records.judgement.health == Some(Health::Lost);
-            let served = judged && self.serves(status.shard, record);
-            self.exhausted(status, record.active, served);
-        }
+            (record.active, judged && self.serves(status.shard, record))
+        });
+        self.exhausted(status, Some(records), lost);
         self.attaches(&records.active);
         if records.active.volume == record.active && records.active.ended(record.owner) {
             count_one(&mut self.part.owners_ended);
@@ -632,19 +639,31 @@ impl<'a> Builder<'a> {
         Some(Health::Lost)
     }
 
-    /// EXHAUSTED-CARRIED for one shard whose active `volume` this tick counts lost. [`Builder::shard`] counts the
-    /// row's own blocker. For a kept shard, `exhausted` adds the `ReplacementExhausted` count when `status.blocker`
-    /// is `None` or names a different blocker. `served` is true where the tick's own judgement reads `volume` lost
-    /// and [`Builder::serves`] holds for the shard's record: a row that reads `Protected` on such a tick ends the
-    /// shard's kept count.
-    fn exhausted(&mut self, status: &ShardStatus, volume: VolumeId, served: bool) {
+    fn exhausted(
+        &mut self,
+        status: &ShardStatus,
+        records: Option<&ShardRecords>,
+        lost: Option<(VolumeId, bool)>,
+    ) {
         let shard = status.shard;
         let read = status.blocker == Some(Blocker::ReplacementExhausted);
-        let ended = served && status.state == ShardState::Protected;
-        let kept = self.memory.exhausted.contains(&shard)
-            && self.memory.lost.get(&shard) == Some(&volume)
-            && !status.state.retires_or_replaces()
-            && !ended;
+        let unread = matches!(status.state, ShardState::Unobserved(_));
+        let stands = match (self.memory.lost.get(&shard), lost) {
+            (Some(kept), Some((volume, served))) => {
+                *kept == volume && !(served && status.state == ShardState::Protected)
+            }
+            (Some(_), None) => false,
+            (None, _) => {
+                let listed = (self.part.flags.instances, self.part.flags.volumes);
+                let judged = match records {
+                    Some(held) => tick_judges(held, Some(self.verdict(held.record.owner)), listed),
+                    None => listed.0,
+                };
+                self.memory.keeps_exhausted(shard, !unread && judged)
+            }
+        };
+        let kept =
+            stands && self.memory.exhausted.contains(&shard) && !status.state.retires_or_replaces();
         if kept && !read {
             count_one(&mut self.part.blockers[Blocker::ReplacementExhausted.position()]);
         }
@@ -707,9 +726,9 @@ impl<'a> Builder<'a> {
         since
     }
 
-    /// For an unread shard, the builder preserves a stale claim's original `since` when its host view is missing or
-    /// a serving claim matches its host and tenure. A matching claim moves the claim's `seen` to this tick, and a
-    /// missing host view preserves `seen`.
+    /// For an unread shard, the builder preserves a stale claim's original `since` when its host view is missing, a
+    /// serving claim matches its host and tenure, or [`Builder::outlasts`] holds for it. A matching claim moves the
+    /// claim's `seen` to this tick, and the other two preserve `seen`.
     fn carry_stale(&mut self, shard: Shard) {
         let (Some(first), Some(last)) = (Host::new(1), Host::new(u64::MAX)) else {
             return;
@@ -719,10 +738,18 @@ impl<'a> Builder<'a> {
         for (key, claim) in self.memory.stale.range((shard, first)..=(shard, last)) {
             if claims.contains(&(key.1, claim.held)) {
                 self.unread_stale.insert(*key, Claim { seen, ..*claim });
-            } else if !self.hosts.contains_key(&key.1) {
+            } else if !self.hosts.contains_key(&key.1) || self.outlasts(key.1, claim) {
                 self.unread_stale.insert(*key, *claim);
             }
         }
+    }
+
+    /// `outlasts` is true for a counted `claim` of `host` on a tick that holds the host's report past the fresh
+    /// window under a verdict of live, unknown or conflict.
+    fn outlasts(&self, host: Host, claim: &Claim) -> bool {
+        let counted = claim.seen.saturating_sub(claim.since) > self.clock.fresh_us;
+        let quiet = |seen: &Seen| seen.fresh.is_none() && seen.verdict != HostEvidence::Lost;
+        counted && self.hosts.get(&host).is_some_and(quiet)
     }
 
     /// Under ONE-CLASSIFICATION, a fixed survey class takes precedence. For a lost owner, the shard's class is
@@ -806,6 +833,15 @@ impl<'a> Builder<'a> {
             let since = kept.map_or(seen, |claim| claim.since);
             if self.stale.get(&key).is_none_or(|other| since < other.since) {
                 self.stale.insert(key, Claim { held, since, seen });
+            }
+        }
+        let (Some(first), Some(last)) = (Host::new(1), Host::new(u64::MAX)) else {
+            return;
+        };
+        let kept = (self.memory.stale).range((record.shard, first)..=(record.shard, last));
+        for (key, claim) in kept {
+            if claim.held < current && self.outlasts(key.1, claim) {
+                self.stale.entry(*key).or_insert(*claim);
             }
         }
     }

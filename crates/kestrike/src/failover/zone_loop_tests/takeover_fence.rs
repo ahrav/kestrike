@@ -1072,9 +1072,9 @@ fn a_deposed_host_whose_last_report_shows_a_serving_machine_is_no_candidate_behi
                 phase,
                 host: owner
             },
-            None
+            Some(Blocker::NoEligibleHost)
         ),
-        "a report that shows no serving machine makes the host the candidate"
+        "a report that shows no serving machine makes the host the candidate, and the zone host hold stops its new attach"
     );
     cell.clean();
 }
@@ -4186,7 +4186,8 @@ fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_
         (Owner::Lost, Cause::GoneRelisted),
         (Owner::Serving, Cause::GoneRelisted),
     ];
-    for (is, cause) in table {
+    crate::failover::sim::on_threads(table.len(), |at| {
+        let (is, cause) = table[at];
         let row = format!("{is:?} {cause:?}");
         let mut held = Held::new(is);
         let owner = held.owner;
@@ -4222,7 +4223,7 @@ fn a_nominated_end_that_any_cause_holds_back_alarms_fence_at_the_bound_and_goes_
         });
         assert!(gone, "{row}: no End behind the cause");
         held.cell.clean();
-    }
+    });
 }
 
 #[test]

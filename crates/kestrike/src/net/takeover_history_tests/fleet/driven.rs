@@ -87,7 +87,7 @@ impl Driven<'_, '_> {
     fn replace_client(&mut self, at: usize) {
         let (grounds, pools) = self.spare.remove(0);
         let routes = Arc::clone(&self.fleet.cells[at].world.routes);
-        let (client_end, _, _) = network(64, 8384, 21, [Faults::default(); 2]);
+        let (client_end, _, _) = network(64, 8400, 21, [Faults::default(); 2]);
         let nonce = |nonce: &mut [u8; 16]| {
             nonce[..2].copy_from_slice(&[u8::MAX, 2]);
             Ok(())
@@ -810,6 +810,43 @@ fn a_sweep_the_fence_meets_at_a_get_leaves_no_counts_and_no_unserved_object() {
             "the fence at the GET of object {met}"
         );
     }
+}
+
+#[test]
+fn a_fence_at_a_sweep_s_last_get_leaves_no_counts_where_every_counted_object_was_served() {
+    let config = six();
+    let (objects, fill) = (config.shape.objects, config.shape.objects + 1);
+    let (whole, fenced) = driven(
+        &config,
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let Driven { fleet, live, .. } = &mut fleet;
+            let serving = live[0].as_mut().expect("s0's boot tenure");
+            let tenure = serving.tenure;
+            let mut turn = super::cell_turn(&mut fleet.flights, 0);
+            let world = &mut fleet.cells[0].world;
+            assert!(super::filled(world, serving, fill, &mut turn));
+            let last = world.objects.last().map(|object| object.n);
+            assert_eq!(
+                last,
+                Some(fill),
+                "premise: the sweep asks for the fill last"
+            );
+            drop(turn);
+            let mut sweep = |fence: Option<(usize, u8)>| {
+                fleet.fence_sweep = fence;
+                let swept = fleet.recovered(live, 0, tenure, 0, (false, false));
+                swept.expect("a sweep that stops on no wait");
+                let recovered = fleet.cells[0].recoveries.last();
+                (recovered.expect("the sweep's recovery").sweep, fleet.swept)
+            };
+            (sweep(None), sweep(Some((0, fill))))
+        },
+    );
+    let served = u32::from(objects);
+    assert_eq!(whole, (Some((served, served)), served));
+    assert_eq!(fenced, (None, served), "the fence at the GET of the fill");
 }
 
 #[test]

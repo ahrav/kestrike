@@ -45,7 +45,9 @@ fn a_new_lock_file_reads_mode_0600() {
     let dir = scratch("new");
     let _live = Live::enter();
     let first = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
-    let second = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
+    let second = super::fixture::acquired_once_free(&dir)
+        .map(drop)
+        .map(|()| mode(&dir));
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(first.unwrap(), 0o600, "the lock file as made");
     assert_eq!(second.unwrap(), 0o600, "the lock file as found");
@@ -258,7 +260,7 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
     let refused = OwnerLock::acquire_expecting_owner(&dir, other).map(drop);
     let refusal = refused.as_ref().err().and_then(LockOwnerRefusal::of);
     let kind = refused.as_ref().err().map(io::Error::kind);
-    let free = OwnerLock::acquire(&dir).map(drop);
+    let free = super::fixture::acquired_once_free(&dir).map(drop);
     let entry = dir.join("bind.lock");
     let given = std::os::unix::fs::chown(&entry, Some(other), None).is_ok();
     let reopens = given && fs::File::options().write(true).open(&entry).is_ok();
@@ -300,7 +302,7 @@ fn a_second_acquisition_of_a_held_lock_displays_as_the_bare_kind_would_block() {
     let first = OwnerLock::acquire(&dir);
     let second = OwnerLock::acquire(&dir).map(drop).map_err(BindError::Lock);
     let held = first.map(drop);
-    let free = OwnerLock::acquire(&dir).map(drop);
+    let free = super::fixture::acquired_once_free(&dir).map(drop);
     let _ = fs::remove_dir_all(&dir);
     held.expect("the premise: the first acquisition holds the lock");
     let refused = second.expect_err("a held lock refuses a second acquisition");

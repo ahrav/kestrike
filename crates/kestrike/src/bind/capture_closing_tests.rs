@@ -216,7 +216,8 @@ impl Bound {
             "the refused bind removed its record"
         );
         drop(fixture.lock_device(BDF));
-        OwnerLock::acquire(&fixture.state_dir()).expect("the refused bind released its owner lock");
+        super::fixture::acquired_once_free(&fixture.state_dir())
+            .expect("the refused bind released its owner lock");
         assert!(
             untouched(&self.binder),
             "{:?}",

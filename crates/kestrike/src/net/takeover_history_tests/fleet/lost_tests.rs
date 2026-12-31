@@ -64,6 +64,7 @@ fn a_lost_disk_excuses_the_receipt_and_the_volume_record_of_its_own_shard_alone(
         volume_writes: 1,
         receipts: 1,
         flip_requests: 0,
+        void_requests: 0,
     };
     assert_eq!(fleet.volumes(), counted);
 }

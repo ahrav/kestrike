@@ -4,7 +4,7 @@ use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
 use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
-use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
+use super::super::device::sim::{Captured, Event, Fault, QuiesceMode, media};
 use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
@@ -14,7 +14,10 @@ use super::super::recovery::{Capture, CaptureEntry, CaptureEpoch, GuardedLoad, S
 use super::super::store::Key;
 use super::super::store_tests::{OWNER, client, record, shard, stored};
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{DEPTH, Device, OneBlock, attach_shaped, step};
+use super::super::volume_fixture::{
+    BUFFER, DEPTH, Device, LONG_READ, LONG_WRITE, MEDIA, OneBlock, attach_shaped, attach_under,
+    step,
+};
 use super::AttachError;
 use super::bootstrap_tests::{arena_maintaining, submitted};
 use super::checkpoint::{UnitDone, UnitRefused};
@@ -23,7 +26,7 @@ use super::metadata::JOURNAL;
 use super::placement_tests::{finish, finish_for, tenure_volume, test_layout};
 use crate::failover::records::{FIRST_SLOT_UNIT, Host, ShardRecord, UNIT_ENTRIES};
 use crate::failover::retire::Target;
-use crate::storage::{EngineBudget, HostShare, IO_UNIT};
+use crate::storage::{EngineBudget, HostShare, IO_UNIT, ServingAuthority};
 
 const JOIN: u32 = 16384;
 const RUN: u32 = JOIN / UNIT_LEN as u32;
@@ -161,6 +164,39 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
         "a run refused Busy records no unit written"
     );
     assert_eq!(slot_writes(&dev, slot), [(slot_start(slot), JOIN)]);
+}
+
+#[test]
+fn a_run_of_checkpoint_units_counts_in_the_rate_that_sets_the_hold_and_its_read_back_does_not() {
+    use super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    for (counted, hold) in [(JOIN, HOLD_NEAR_FULL), (JOIN + 1, HOLD_WRITES)] {
+        let storage = storage(JOIN);
+        let buffers = arena_maintaining(2, JOIN);
+        let mut dev = Device::laid_out(&storage, &buffers, test_layout());
+        published(&storage, &mut dev, 1..=3);
+        let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+        let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+        let slot = stage.slot();
+        dev.control.clear_capture();
+        dev.volume.pace = Pace::at(Some(4 * u64::from(counted)));
+        dev.volume.begin_write_turn(8, 0);
+        dev.volume
+            .stage_unit_run(&possible, &mut stage, (0, RUN))
+            .unwrap();
+        finish(&mut dev);
+        dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+        finish_for(&mut dev, &mut stage);
+        assert_eq!(
+            (
+                submitted(&dev.control, Operation::Write).len(),
+                submitted(&dev.control, Operation::Read).len()
+            ),
+            (1, 1),
+            "premise: one run and one read-back"
+        );
+        dev.volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(dev.volume.pace.hold(), hold, "{counted} bytes a window");
+    }
 }
 
 /// With `write_join` set to 0 and a maintenance buffer of one unit, a two-unit run returns
@@ -549,6 +585,7 @@ fn read_slot(
     prefix: &[u8],
     named: crate::failover::records::NamedCheckpoint,
     entries: usize,
+    unreadable: Option<u32>,
 ) -> super::super::checkpoint::SlotLoad {
     let layout = test_layout();
     let mut reader = SlotReader::with_read_len(
@@ -561,10 +598,15 @@ fn read_slot(
         routing(4),
         (READ_LEN, WINDOWS),
     )
-    .unwrap();
+    .unwrap()
+    .reading_units(2, u64::MAX);
+    let at = |unit: u32| slot_start(named.slot) + u64::from(unit) * UNIT_LEN as u64;
     while let Some(range) = reader.next_read() {
         let start = range.start() as usize;
-        reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
+        match unreadable.is_some_and(|unit| (range.start()..range.end()).contains(&at(unit))) {
+            true => reader.unread(range),
+            false => reader.complete(range, &prefix[start..start + range.byte_len() as usize]),
+        }
     }
     reader.load()
 }
@@ -733,7 +775,7 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
         [(run.start as u64, JOIN)],
         "{write:?} {landing:?}: the run's write is the one write the device accepted in the prefix"
     );
-    let load = read_slot(write, &prefix, named, entries.len());
+    let load = read_slot(write, &prefix, named, entries.len(), None);
     assert_eq!(load.damage, None, "{write:?} {landing:?}: the named slot");
     assert_eq!(load.load(), GuardedLoad::Warm(entries.clone()));
     let start = slot_start(exposed) as usize;
@@ -743,7 +785,30 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
             prefix[at..at + UNIT_LEN] != retained[unit as usize][..]
         })
         .collect();
-    let load = read_slot(write, &prefix, torn, entries.len());
+    for unit in 1..RUN {
+        let load = read_slot(write, &prefix, named, entries.len(), Some(unit));
+        assert_eq!(load.lost, [unit], "{write:?}: a unit of the joined run");
+        assert_eq!(loaded(load.load()), outside_units(&entries, &[unit]));
+
+        let what = format!("{write:?} {landing:?}: unit {unit} of the torn run");
+        let load = read_slot(write, &prefix, torn, entries.len(), Some(unit));
+        let damage = load.damage.as_ref().expect("the unread unit");
+        let others: Vec<u32> = (damaged.iter().copied()).filter(|&at| at != unit).collect();
+        let gone: Vec<u32> = others.iter().copied().chain([unit]).collect();
+        let kept = outside_units(&entries, &gone);
+        assert_eq!(damage.failed, others, "{what}");
+        match kept.is_empty() {
+            true => {
+                assert_eq!((&load.lost[..], &damage.unread[..]), (&[][..], &[unit][..]));
+                assert!(!load.installable(), "{what}: no whole entry is left");
+            }
+            false => {
+                assert_eq!((&load.lost[..], &damage.unread[..]), (&[unit][..], &[][..]));
+                assert_eq!(loaded(load.load()), kept, "{what}");
+            }
+        }
+    }
+    let load = read_slot(write, &prefix, torn, entries.len(), None);
     let failed = (load.damage.as_ref()).map_or(Vec::new(), |damage| damage.failed.clone());
     let unread = (load.damage.as_ref()).map_or(Vec::new(), |damage| damage.unread.clone());
     assert_eq!(
@@ -866,6 +931,33 @@ fn the_pass_run_is_the_least_of_the_buffer_the_transfer_and_the_share_and_the_ch
         2 * UNIT_LEN as u64,
         "the share charges the run's bytes"
     );
+}
+
+/// A pass writes a run and reads it back, so a driver that takes the one length for writes alone holds a run to a
+/// transfer.
+#[test]
+fn the_pass_run_is_longer_than_a_transfer_where_the_driver_takes_such_a_write_and_such_a_read() {
+    let run = |write, read| {
+        let storage = storage(JOIN);
+        let buffers = arena_maintaining(2, 4 * BUFFER);
+        LONG_WRITE.set(write);
+        LONG_READ.set(read);
+        let authority = ServingAuthority::fixture();
+        let attached = attach_under(&storage, &buffers, &media(MEDIA), authority);
+        LONG_WRITE.set(0);
+        LONG_READ.set(0);
+        let (volume, _) = attached.expect("the volume attaches");
+        volume.pass_run()
+    };
+    let transfer = BUFFER / UNIT_LEN as u32;
+    let runs = [
+        run(0, 0),
+        run(4 * BUFFER, 0),
+        run(0, 4 * BUFFER),
+        run(4 * BUFFER, 2 * BUFFER),
+        run(8 * BUFFER, 8 * BUFFER),
+    ];
+    assert_eq!(runs, [1, 1, 1, 2, 4].map(|transfers| transfers * transfer));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The C boundary of the hosted client: the records of `kestrike.h`, the checks of what a C caller passes, the token tables and one function for each exported call. The C interface's crate holds the exported items alone, each one guarded call of a function here.
 //!
-//! The boundary adds no meaning to the handle's calls but in one place, in a start: a start whose places for each entry the boundary could not reserve returns the number of `entries`, which otherwise names the handle's own refusal of that field (THE PLACES STAND AHEAD OF THE NATIVE BRING-UP in `calls`). A call returns [`OK`], [`REFUSED`] for an argument the boundary itself refused, or [`PANICKED`]; a start alone returns more, its start error's number, under that reading for `entries`. Whether a start returns at all is the handle's own decision, which the boundary neither makes nor repeats: where the hosted start ends with its network function in reach it does not return, and the boundary's call waits on it. The version call is the one exception: it returns the ABI's generation, [`VERSION`], and zero where its body panicked, a number no generation holds, so its answer is no status. What else a call of the handle answers is a member of the call's out-record: an optional value under a presence member, an enumeration under its number. Each submodule states the invariants it owns: the layouts and the numbers, the checks, the build of the handle's configuration, the reads behind a caller's pointer, the tables, the lifecycle calls and the request calls.
+//! The boundary adds no meaning to the handle's calls but in one place, in a start: a start whose places for each entry the boundary could not reserve returns the number of `entries`, which otherwise names the handle's own refusal of that field (THE PLACES STAND AHEAD OF THE NATIVE BRING-UP in `calls`). A call returns [`OK`], [`REFUSED`] for an argument the boundary itself refused, or [`PANICKED`]; a start alone returns more, its start error's number, under that reading for `entries`. Whether a start returns a runtime, a refusal or a containment is the handle's own decision, which the boundary neither makes nor repeats: where the hosted start ends with its network function in reach, or its release is contained, the hosted start returns contained, and the boundary's call returns [`START_CONTAINED`] with the stages that start holds written and no token. The version call is the one exception: it returns the ABI's generation, [`VERSION`], and zero where its body panicked, a number no generation holds, so its answer is no status. What else a call of the handle answers is a member of the call's out-record: an optional value under a presence member, an enumeration under its number. Each submodule states the invariants it owns: the layouts and the numbers, the checks, the build of the handle's configuration, the reads behind a caller's pointer, the tables, the lifecycle calls and the request calls.
 //!
 //! A configuration record whose two head words are not the library's own is refused as the configuration's start error, under [`START_CONFIG_RECORD`]: the boundary writes no other number for that mismatch, and a start refused there has read the two words alone.
 
@@ -22,7 +22,7 @@ mod tables;
 mod verification {
     //! The proofs of the boundary's checks, each over every value of the words and the address a C caller can pass.
     //!
-    //! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the four enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise. It is proved at four element types, one of each alignment the boundary passes a pointer at: a byte's one, a peer's two, a pool's four and a client's eight; the out-records and the configuration record stand on four or on eight. No other instance is proved.
+    //! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the five enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. Of the supervisors it builds the parking one alone, since the controller one holds two open files: a word that numbers the controller supervisor is held to be neither zero nor the parking one's number and to be the one word that numbers it, and the cases hold it to the controller's own. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise. It is proved at four element types, one of each alignment the boundary passes a pointer at: a byte's one, a peer's two, a pool's four and a client's eight; the out-records and the configuration record stand on four or on eight. No other instance is proved.
     //!
     //! Each of these three harnesses holds a cover on each branch its assertions guard, the admitted ones among them, so a passing run shows that each assertion ran.
     //!
@@ -32,7 +32,7 @@ mod verification {
     //!
     //! Bounds of the two: two places; [`LOAN_STEPS`] symbolic steps for the loans and [`STEPS`] for the kept values, each harness at an unwinding of its steps plus one; a token's slot and a ticket's entry range one past the table, since a wider index names no place, and a generation over every value of its 64 bits, so a history reaches a place's second loan, a stale token of its first and a token whose low half alone is a held loan's. The loans' fifth step lets a spent token's `back` meet its place's later loan while that loan is out, which four steps reach only while the later loan is held. The record array the loans stand on has proofs of its own, of its generations and its retirement; a loan's place is not retired within these bounds. Six checks of each of the two read unreachable, each an overflow check inside the standard library's own code (a vector's growth, the allocator's, a pointer's alignment test, an absolute difference and a format's arguments) and none an assertion of a harness.
 
-    use super::super::config::KeyFunction;
+    use super::super::config::{KeyFunction, Supervision};
     use super::abi::{self, Client, Config, CountersRecord, Peer, Pool, VERSION};
     use super::checks::{counted, head_words, placed, sized};
     use super::tables::{Kept, Loans};
@@ -79,6 +79,19 @@ mod verification {
         if let Some(function) = abi::key_function_of(word) {
             assert!(abi::key_function(function) == word && word != 0);
         }
+        let parking = abi::supervisor(&Supervision::Parking);
+        if let Some(controlled) = abi::supervisor_of(word) {
+            assert!(word != 0 && (word == parking) != controlled);
+        }
+        assert!(abi::supervisor_of(parking) == Some(false));
+        let other: u32 = kani::any();
+        if abi::supervisor_of(word) == Some(true) && abi::supervisor_of(other) == Some(true) {
+            assert!(word == other);
+        }
+        kani::cover!(
+            abi::supervisor_of(word) == Some(true) && abi::supervisor_of(other) == Some(true),
+            "two words number the controller supervisor"
+        );
         for kind in PoolKind::ALL {
             assert!(abi::pool_kind_of(abi::pool_kind(kind)) == Some(kind));
         }
@@ -105,6 +118,14 @@ mod verification {
         kani::cover!(
             abi::key_function_of(word).is_some(),
             "a word numbers a key function"
+        );
+        kani::cover!(
+            abi::supervisor_of(word) == Some(false),
+            "a word numbers the parking supervisor"
+        );
+        kani::cover!(
+            abi::supervisor_of(word) == Some(true),
+            "a word numbers the controller supervisor"
         );
         kani::cover!(present, "a value is present");
         kani::cover!(!present, "a value is absent");
@@ -305,13 +326,14 @@ mod verification {
 pub use abi::{
     ABSENT, CANCEL_ENDED, CANCEL_NOTHING, Client, Completion, Config, CountersRecord, HandleToken,
     LIST_CAP, LendResult, LoanToken, OK, PANICKED, PATH_CAP, PRESENT, Peer, PeerRow, Pool, Put,
-    REFUSED, RuntimeToken, START_CONFIG_RECORD, START_STARTED, Slot, StartResult, StopReport,
-    SubmitResult, TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket, VERSION, admitted,
-    cancelled, cause, key_function, key_function_of, no_iommu, no_iommu_of, outcome, page, page_of,
-    pool_kind, pool_kind_of, presence, release_stage, session_state, start_error, taken,
+    REFUSED, RekeyResult, RuntimeToken, STAGES, START_CONFIG_RECORD, START_CONTAINED,
+    START_STARTED, Slot, StartResult, StopReport, SubmitResult, TAKEN_DONE, TAKEN_GONE,
+    TAKEN_PENDING, Taken, Ticket, VERSION, admitted, cancelled, cause, key_function,
+    key_function_of, no_iommu, no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of,
+    presence, rekeyed, release_stage, session_state, start_error, supervisor, supervisor_of, taken,
 };
 pub use calls::{Guarded, counters, counters_peers, guarded, handle, now_us, start, stop, version};
 pub use requests::{
-    cancel, completion_release, get, invalidate, lend, lent_put, lent_release, lent_write, take,
-    wait,
+    cancel, completion_release, get, invalidate, lend, lent_put, lent_release, lent_write, rekey,
+    take, wait,
 };

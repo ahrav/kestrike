@@ -56,6 +56,13 @@ const PEAK: (&str, &str, &str) = (
     "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n",
     "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n",
 );
+/// The lab step's log that the fixture's lane run holds beside the recorded evidence: the passing
+/// line of the one case that the stand-in lane's `LAB_CASES` lists and, as its last line, the line
+/// by which the lane says that each of its lab commands returned 0.
+const LAB: (&str, &str) = (
+    "e/lab-test.txt",
+    "test lab::one ... ok\nlab commands ended: every command returned 0\n",
+);
 /// The words every judge of the fixture's ledger opens with.
 const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json";
 /// The mutant of the fixture's rows: the one line of the target that the stand-in test
@@ -516,9 +523,11 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// directory `moved` of the checkout that the command judges, and leaves a link to the moved
 /// directory at the old name, so that a path through that name leads to the same directory,
 /// now inside the checkout.
-/// Behind its first line it holds the two arrays in which the lane's script holds what its
+/// Behind its first two lines, the tree's bound and the list of the lab cases, it holds the two
+/// arrays in which the lane's script holds what its
 /// two builds of library test targets leave out, the first on two lines.
 const LANE: &str = r#"LIBRARY_TREE_PEAK_MIB=128
+LAB_CASES=lab::one
 library=(--exclude replay-guest
   --exclude replay-step)
 tools_library=(--exclude replay-step)
@@ -589,7 +598,7 @@ case "${1-}:${ROW_STANDIN-}" in
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-built-under-another-profile-than-its-own"
     [ -z "$(git status --porcelain)" ] || exit 1
     [ ! -L scripts/part.sh ] || . scripts/part.sh || exit 1
-    mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
+    mkdir -p "$EVIDENCE" && git rev-parse HEAD > "$EVIDENCE/commit.txt" && cp fixture/e/* "$EVIDENCE"/
     if [ "${ROW_STANDIN-}" = move-head ]; then
       git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
         commit -q --allow-empty -m "a commit behind the run's start" || exit 1
@@ -1188,6 +1197,7 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
     };
     assert_eq!(files.get(PEAK.0).map(text).as_deref(), Some(PEAK.1));
     files.insert(PEAK.0, Value::String(PEAK.2.into()));
+    files.insert(LAB.0, Value::String(LAB.1.into()));
     let head = built(case, top, git_directory, &checkout, files);
     (head, evidence)
 }

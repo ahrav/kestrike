@@ -417,6 +417,7 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     warm.suffix_tails = 5;
     warm.suffix_dropped = 6;
     warm.suffix_unread = 8;
+    warm.suffix_wide = 15;
     warm.slot_superseded = 9;
     warm.slot_withheld = 10;
     warm.installed = 41;
@@ -438,6 +439,7 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
             suffix_tails: 5,
             suffix_dropped: 6,
             suffix_unread: 8,
+            suffix_wide: Some(15),
             slot_superseded: 9,
             slot_withheld: 10,
         }
@@ -573,4 +575,56 @@ fn the_retention_account_s_disputed_counts_stop_at_65_534() {
             "{units} {blocks}"
         );
     }
+}
+
+#[test]
+fn each_refused_put_counts_at_one_cause_and_a_cause_with_no_place_counts_in_other() {
+    let puts = PutReport {
+        begun: 1 << 40,
+        refused_live: 0b1111,
+        refused_peer_share: 1,
+        refused_global_cap: 1 << 1,
+        refused_get_backlog: 1 << 2,
+        refused_lane_guard: 1 << 3,
+        refused_namespace: 1 << 4,
+        refused_fill_slots: 1 << 5,
+        refused_in_progress: 1 << 6,
+        refused_other: 1 << 7,
+        run_wait_refused: 1 << 8,
+        reserve_refused: (1 << 20) - (1 << 9),
+        refused_journal: 1 << 9,
+        reserve_refused_history_full: 1 << 10,
+        refused_class: 1 << 11,
+        reserve_refused_slots: 1 << 12,
+        reserve_refused_payload: 1 << 13,
+        reserve_refused_retired: 1 << 14,
+        reserve_refused_clean_reserve: 1 << 15,
+        reserve_refused_writes_failed: 1 << 16,
+        reserve_refused_bootstrapping: 1 << 17,
+        reserve_refused_history_unready: 1 << 18,
+        failed_other: 1 << 41,
+        cancelled: 1 << 42,
+        ..PutReport::default()
+    };
+    let expected = PutRefusals {
+        client: Some(1),
+        journal: Some((1 << 9) + (1 << 10)),
+        class: Some(1 << 11),
+        slots: Some(1 << 12),
+        runs: Some((1 << 8) + (1 << 13)),
+        retired: Some(1 << 14),
+        other: Some(0b1111_1110 + (0b1_1111 << 15)),
+    };
+    assert_eq!(PutRefusals::of(&puts), expected);
+    let none = PutRefusals::of(&PutReport::default());
+    assert_eq!((none.journal, none.other), (Some(0), Some(0)));
+    let most = PutRefusals::of(&PutReport {
+        refused_journal: u64::MAX,
+        reserve_refused: u64::MAX,
+        reserve_refused_history_full: u64::MAX,
+        refused_live: u64::MAX,
+        ..PutReport::default()
+    });
+    let wide = Some(u32::MAX - 1);
+    assert_eq!((most.journal, most.other), (wide, wide));
 }

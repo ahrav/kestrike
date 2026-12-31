@@ -366,19 +366,13 @@ fn the_report_reads_its_two_io_figures_from_the_share_and_the_record_reads_them_
 
 #[test]
 fn the_report_carries_each_recorded_value_in_its_own_field() {
-    use super::super::record::RecordIdentity;
+    use super::super::device::DeviceStatus;
     use super::super::recovery::LoadCause;
-    use super::super::recovery::checkpoint::{Damage, SlotLoad, UnitDamage};
+    use super::super::recovery::checkpoint::{Damage, ReadEnd, SlotLoad, UnitDamage};
     use super::super::recovery::delta::BlockHole;
     use super::super::recovery::delta_replay::Hole;
     use super::report::WarmReport;
 
-    let identity = RecordIdentity {
-        key: [0; 32],
-        allocation: 0,
-        session: 0,
-        version: 0,
-    };
     let hole = Hole {
         lsn: 0,
         cause: BlockHole::Chunk,
@@ -398,15 +392,20 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     };
     load.suffix.tails = [vec![hole; 4], vec![closed; 18]].concat();
     load.suffix.behind = vec![(0, 12), (1, 7)];
-    load.suffix.dropped = vec![identity; 5];
+    load.suffix.dropped = 5;
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
+    load.suffix.wide = 20;
     load.suffix.first_missed = Some(19);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
+    load.version = Some(21);
     load.suffix.disputed = vec![0; 2];
     load.disputed_units = 17;
     load.second_reads = 18;
+    let (failed, stopped) = (ReadEnd::Status(DeviceStatus::Kernel(-5)), ReadEnd::Stopped);
+    (load.first_unit_read, load.first_lsn_read) = (Some(failed), Some(stopped));
     let mut recorder = Recorder::default();
+    recorder.warm_failed_reads(true, &[64, 0]);
     recorder.warm_load(&load);
     recorder.warm_converted(11, 18);
     recorder.warm_installed(12);
@@ -437,6 +436,10 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
             warm: WarmReport {
                 failed_units: 1,
                 unread_units: 2,
+                failed_reads: super::report::FailedReads {
+                    any: true,
+                    first_units: [Some(64), Some(0), None, None],
+                },
                 first_damage: Some(first),
                 suffix_damage: 3,
                 suffix_tails: 4,
@@ -444,16 +447,21 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_behind: 19,
                 suffix_dropped: 5,
                 suffix_unread: 6,
+                suffix_wide: 20,
                 suffix_missed: 7,
                 disputed_blocks: 2,
                 disputed_units: 17,
                 second_reads: 18,
                 first_unread_unit: Some(3),
                 first_unread_lsn: Some(19),
+                first_unit_read: Some(failed),
+                first_lsn_read: Some(stopped),
                 suffix_overlong: 8,
                 slot_superseded: 9,
                 slot_withheld: 10,
+                slot_version: Some(21),
                 omitted: 11,
+                omitted_places: 0,
                 expired: 18,
                 installed: 12,
                 cause,
@@ -494,6 +502,7 @@ fn a_clock_refusal_of_a_load_with_unread_units_prints_the_reason_then_the_unread
     assert_eq!(
         reason.to_string(),
         "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing unread_units=2 \
-         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0"
+         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0 \
+         first_unit_read=- first_lsn_read=-"
     );
 }

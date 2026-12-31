@@ -1,11 +1,12 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
 use super::{
-    Case, CaseFields, Command, Declaration, Expected, InputTexts, Refusal, Settings, Trace,
+    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Trace,
 };
 use crate::json::{Integer, Object, Value};
 use crate::{classes, fixtures, paths, python};
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,44 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
         witnesses(model).collect::<Vec<_>>(),
         ["witness²", "witnessα", "witness²"]
     );
+}
+
+pub fn opening_end(model: &[u8]) -> usize {
+    const CLOSE: &[u8] = b"\n}\n";
+    let close = model.windows(CLOSE.len()).position(|at| at == CLOSE);
+    let further = |end: &usize| {
+        let mut lines = model[*end..].split(|&byte| byte == b'\n');
+        lines.any(|line| line.starts_with(b"module "))
+    };
+    close
+        .map(|at| at + CLOSE.len())
+        .filter(further)
+        .unwrap_or(model.len())
+}
+
+pub(crate) fn is_copy(input: &str, file: &str) -> bool {
+    input == file || input == &file[..opening_end(file.as_bytes())]
+}
+
+#[test]
+fn a_model_s_first_module_ends_behind_its_closing_line_only_where_a_further_module_follows() {
+    let one = "/// The head.\nmodule one {\n  val a = {\n  }\n}\n";
+    let ends = |text: &str| opening_end(text.as_bytes());
+    for alone in [one, "", "module one {}\n", "module one {\n}"] {
+        assert_eq!(ends(alone), alone.len(), "{alone:?}");
+    }
+    for behind in ["// a module line\n", "\n  module two {\n}\n"] {
+        let text = format!("{one}{behind}");
+        assert_eq!(ends(&text), text.len(), "{behind:?} opens no module");
+    }
+    let further = "\n/// The next.\nmodule two {\n}\n";
+    let both = format!("{one}{further}");
+    assert_eq!(ends(&both), one.len());
+    assert_eq!(ends(&format!("{both}{further}")), one.len());
+    assert!(is_copy(&both, &both) && is_copy(one, &both));
+    for other in [further, "", one.trim_end()] {
+        assert!(!is_copy(other, &both), "{other:?}");
+    }
 }
 
 /// The committed traces under `directory`, recorded under `key` of their `#meta`: one trace of `model` for each name and
@@ -186,19 +225,32 @@ pub fn verify_argv(
     argv
 }
 
+pub(super) fn temporal_argv(
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    main: &str,
+    property: &str,
+    step: Option<&str>,
+) -> Vec<OsString> {
+    let mut argv = verify_argv(quint, directory, port, main, property, step);
+    if let Some(flag) = argv.iter_mut().skip(1).find(|arg| *arg == "--invariant") {
+        *flag = "--temporal".into();
+    }
+    argv
+}
+
 pub fn replay_argv(test: &str) -> Vec<OsString> {
+    target_replay_argv(&["--lib"], test)
+}
+
+pub fn target_replay_argv(target: &[&str], test: &str) -> Vec<OsString> {
     [
-        "cargo",
-        "test",
-        "-p",
-        "kestrike",
-        "--lib",
-        "--",
-        "--ignored",
-        "--exact",
-        test,
-        "--nocapture",
+        &["cargo", "test", "-p", "kestrike"],
+        target,
+        &["--", "--ignored", "--exact", test, "--nocapture"],
     ]
+    .concat()
     .into_iter()
     .map(Into::into)
     .collect()
@@ -235,6 +287,55 @@ pub(super) fn checked<'w>(
     for &((row, recipe), outcome) in runs {
         let name = format!("{family}-run-{}", row.replace('_', "-"));
         cases.extend(directed(family, &name, recipe, outcome)?);
+    }
+    Ok(cases)
+}
+
+/// `bounded` selects cases by name. It sets the depth of `<family>-safety` to `Depth::after(bound)`, and the
+/// `after` of `<family>-reach-<witness>` to 1 for each name in `witnesses`. It returns every other case
+/// unchanged and keeps the order of `cases`.
+///
+/// # Errors
+///
+/// `bounded` returns a `Refusal` if a selected name repeats, if `Case::try_from` rejects the updated fields,
+/// or if the count of distinct selected names differs from `1 + witnesses.len()`.
+pub(super) fn bounded(
+    family: &str,
+    bound: &str,
+    witnesses: &[&str],
+    mut cases: Vec<Case>,
+) -> Result<Vec<Case>, Refusal> {
+    let bound: u64 = bound
+        .parse()
+        .expect("a family's bound is a decimal literal");
+    let safety = format!("{family}-safety");
+    let reach = format!("{family}-reach-");
+    let mut given = BTreeSet::new();
+    for case in &mut cases {
+        let mut fields = case.fields().clone();
+        let witness = fields.name.strip_prefix(&reach);
+        if fields.name == safety {
+            fields.depth = Some(Depth::after(&Integer::from(bound)));
+        } else if witness.is_some_and(|witness| witnesses.contains(&witness)) {
+            fields.after = Some(Integer::from(1u64));
+        } else {
+            continue;
+        }
+        if !given.insert(fields.name.clone()) {
+            return Err(Refusal(format!(
+                "{}: the case is listed twice",
+                fields.name
+            )));
+        }
+        *case = Case::try_from(fields)?;
+    }
+    if given.len() != 1 + witnesses.len() {
+        return Err(Refusal(format!(
+            "{family}: {} cases take a bound, not the safety case and the reach case of each of the {} \
+             witnesses",
+            given.len(),
+            witnesses.len()
+        )));
     }
     Ok(cases)
 }
@@ -341,6 +442,16 @@ pub(super) fn instance_as(
     let extra = f.extra.clone() + &frame(Some(&recipe));
     let instance = fixtures::case::module(main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// `text` without the lines that open with `///`. Quint repeats each doc comment of a case's copy in the string
+/// it hands the checker, twice in its table and once in its modules, and the checker's server reads at most
+/// 20,000,000 characters of that string.
+pub(super) fn undocumented(text: &str) -> String {
+    let kept = text
+        .split('\n')
+        .filter(|line| !line.trim_start().starts_with("///"));
+    kept.collect::<Vec<_>>().join("\n")
 }
 
 /// `pure_joined` strips `.` components before the model reader receives the path.

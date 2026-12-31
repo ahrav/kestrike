@@ -32,7 +32,7 @@ fn fixture() -> (Raw, Raw) {
 }
 
 /// The lines of a fixture file, counted from 0, that hold the open part's 3,000 rows.
-const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
+pub(crate) const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
 
 /// One line of a fixture file with `us` added to each of its stamps: the three of a row, or the begin or the
 /// end of a part's opening or closing line.
@@ -1220,7 +1220,7 @@ fn the_derivation_ends_where_the_files_stand_out_of_their_places() {
 /// The fixture file of `which` and seed 3 with every open row started `wait_us` later than the fixture's and
 /// lasting as long from its start, and with the open part's close and every part behind it that much later.
 /// Each open row keeps its intended send, so each latency of the open part is `wait_us` longer.
-fn held_back(which: Which, wait_us: u64) -> String {
+pub(crate) fn held_back(which: Which, wait_us: u64) -> String {
     let rewritten = |(at, line): (usize, &str)| match at {
         row if OPEN_ROWS.contains(&row) => {
             let fields: Vec<&str> = line.trim_start_matches('[').splitn(4, ',').collect();
@@ -1383,6 +1383,42 @@ fn the_classes_of_one_body_size_are_one_record_size() {
     let short = std::panic::catch_unwind(|| stands(&[[0, 1]], &[1, 1], &[8192, 8076]));
     let long = std::panic::catch_unwind(|| stands(&[[0, 1], [1, 1]], &[1], &[8192]));
     assert!(short.is_err() && long.is_err(), "counts of other classes");
+}
+
+/// The derivation holds the bound on a throughput line by record size, and a line stands where a class of
+/// one record size alone would break it. In the workload whose second class holds the large object's body,
+/// the volume's part `read` is given 600 rows of the second class, the first of them failed, 600 of the
+/// third and one of each other class, each started and ended inside the part's second: one failed row in a
+/// class's 600 is more than one in a thousand, and one in the record size's 1,200 is not. `derive` prints
+/// `hit-throughput` with no note of the row, and the line's value is the wire's part's, which counts fewer
+/// bytes: its 500 hits over the saturation section's classes at that workload's body sizes.
+#[test]
+fn a_rate_part_with_one_failed_row_in_a_record_size_s_1200_gives_its_throughput_line() {
+    let doubled = doubled();
+    let taken = |which| read_for(which, &doubled_of(&samples(which, 3)), &doubled).expect("reads");
+    let (volume, wire) = (taken(Which::Volume), taken(Which::Wire));
+    let begin_us = volume.rate(false).begin_us();
+    let classes = [0u8, 3].into_iter().chain([1; 600]).chain([2; 600]);
+    let rows = classes
+        .zip(begin_us + 1..)
+        .enumerate()
+        .map(|(at, (class, end_us))| sample(end_us, 1, class, false, at != 2));
+    let read = part("read", 4, (begin_us, begin_us + 1_000_000), rows.collect());
+    let volume = with_part(volume, 2, read);
+    assert_eq!(
+        started(volume.rate(false), 4, 1_000_000),
+        [[0, 1], [1, 600], [0, 600], [0, 1]]
+    );
+    let verdict = derive(&doubled, &volume, &wire);
+    let saturation = taped(3).saturation;
+    let bodies = [8192u128, 241_011, 241_011, 8076];
+    let hits: u128 = (0..500)
+        .map(|k| bodies[saturation[k % saturation.len()]])
+        .sum();
+    let line = &verdict.lines()[5];
+    assert_eq!((line.name(), line.value()), ("hit-throughput", hits));
+    let named = |note: &&String| note.starts_with("hit-throughput");
+    assert_eq!(verdict.notes().iter().find(named), None);
 }
 
 /// The derivation reaches the record for a volume's file of either arm of the raw volume case. A run that held

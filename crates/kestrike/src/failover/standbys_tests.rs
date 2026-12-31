@@ -28,6 +28,7 @@ pub(crate) fn report_of(writer: Host, attachments: Gauge, recovery: Gauge) -> Ho
             },
         ),
         entries: Vec::new(),
+        second_owners: Vec::new(),
     }
 }
 

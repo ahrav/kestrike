@@ -1025,7 +1025,8 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
     private(&dir.join("mappings.tmp"), &mappings_bytes());
     super::mappings::PROCFS_USER.set(Some(("/proc/thread-self", other)));
-    let at_thread = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
+    let at_thread =
+        super::fixture::acquired_once_free(&dir).map(|mut lock| reports(&lock.take_kept()));
     super::mappings::PROCFS_USER.set(None);
     let kept = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
@@ -1110,7 +1111,7 @@ fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
         std::rc::Rc::clone(&runs),
         std::rc::Rc::clone(&kept),
     );
-    let refused = OwnerLock::acquire(&dir).map(drop);
+    let refused = super::fixture::acquired_once_free(&dir).map(drop);
     kept.borrow_mut().clear();
     let named = refused
         .as_ref()

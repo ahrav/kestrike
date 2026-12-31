@@ -1,6 +1,6 @@
 //! The links and addresses a scripted `ip` lists: a typed description of
 //! each device and of each address, and the JSON `ip` prints for them, in
-//! a link listing (`ip -json -details link show`) and in the address
+//! a link listing (`ip -json link show`) and in the address
 //! listing of one device (`ip -json -details -N addr show dev <name>`).
 //!
 //! A case describes the host's devices once, and both link listings a
@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use super::fixture::{ENI_MAC, FakeKernel};
 
 /// The command line of each of a restore's two link listings.
-pub(super) const LINKS: &str = "ip -json -details link show";
+pub(super) const LINKS: &str = "ip -json link show";
 /// The command line of the listing a bind and a release read the tool's
 /// version from.
 pub(super) const VERSION: &str = "ip -V";
@@ -43,7 +43,8 @@ pub(super) struct Link {
     /// The name of the device this one is stacked on, which the JSON
     /// prints as the member `link`.
     pub(super) lower: Option<String>,
-    /// JSON members printed as they stand behind `max_mtu`, each led by a
+    /// JSON members printed as they stand behind `max_mtu`, or behind the
+    /// device's address in a listing without `-details`, each led by a
     /// comma, for a member the binder does not read: `,"link_netnsid":-1`.
     pub(super) members: String,
 }
@@ -233,9 +234,10 @@ impl Address {
 }
 
 /// The fixture's ENI as a capture's listing shows it: `ens6` at the
-/// interface index 3, with no alternative name and no alias.
+/// interface index 6, the index the fixture's kernel holds for it, with
+/// no alternative name and no alias.
 pub(super) fn ens6() -> Link {
-    Link::ether(3, "ens6", ENI_MAC)
+    Link::ether(6, "ens6", ENI_MAC)
 }
 
 /// The one address of the fixture's ENI: 10.0.1.5/24 at metric 1003 with
@@ -257,7 +259,7 @@ pub(super) fn address_listing(name: &str) -> String {
 /// `addresses`: one array and a newline, the device's link object as `-N`
 /// prints it with the member `addr_info` behind its other members.
 pub(super) fn addressed(link: &Link, addresses: &[Address]) -> String {
-    format!("[{}]\n", object(link, Some(addresses)))
+    format!("[{}]\n", object(link, true, Some(addresses)))
 }
 
 /// Scripts `kernel` to show `link` with `addresses` in a capture's address
@@ -288,16 +290,28 @@ pub(super) fn quoted(text: &str) -> String {
     quoted + "\""
 }
 
-/// What `ip -json -details link show` prints for `links`: one array and a
+/// What `ip -json link show` prints for `links`: one array and a
 /// newline, each device an object whose typed members stand in the tool's
-/// order, with the members a case gave raw at their fixed place.
+/// order, with the members a case gave raw at their fixed place. The
+/// members the tool prints under `-details` alone are left out.
 pub(super) fn json(links: &[Link]) -> String {
-    let devices: Vec<String> = links.iter().map(|link| object(link, None)).collect();
+    let devices: Vec<String> = (links.iter())
+        .map(|link| object(link, false, None))
+        .collect();
     format!("[{}]\n", devices.join(","))
 }
 
-fn object(link: &Link, addresses: Option<&[Address]>) -> String {
-    let numeric = addresses.is_some();
+/// What `ip -json -details -N link show` prints for `links`, as [`json`]
+/// does without the two flags: a device's group and its link type print
+/// as their numbers, and the members of `-details` stand in it.
+pub(super) fn json_numeric(links: &[Link]) -> String {
+    let devices: Vec<String> = (links.iter())
+        .map(|link| object(link, true, None))
+        .collect();
+    format!("[{}]\n", devices.join(","))
+}
+
+fn object(link: &Link, numeric: bool, addresses: Option<&[Address]>) -> String {
     let mut device = format!("{{\"ifindex\":{}", link.index);
     if let Some(lower) = &link.lower {
         let _ = write!(device, ",\"link\":{}", quoted(lower));
@@ -308,7 +322,7 @@ fn object(link: &Link, addresses: Option<&[Address]>) -> String {
          \"mtu\":9001,\"qdisc\":\"mq\",\"operstate\":\"UP\"",
         quoted(&link.name),
     );
-    if !numeric {
+    if addresses.is_none() {
         device.push_str(",\"linkmode\":\"DEFAULT\"");
     }
     let group = match (numeric, link.group.as_str()) {
@@ -332,14 +346,18 @@ fn object(link: &Link, addresses: Option<&[Address]>) -> String {
             quoted(address)
         );
     }
-    let _ = write!(
-        device,
-        ",\"promiscuity\":0,\"allmulti\":0,\"min_mtu\":128,\"max_mtu\":9216{},\
-         \"num_tx_queues\":2,\"num_rx_queues\":2,\"gso_max_size\":65536,\
-         \"gso_max_segs\":65535,\"tso_max_size\":65536,\"tso_max_segs\":65535,\
-         \"gro_max_size\":65536",
-        link.members,
-    );
+    // The listings under `-N` are the two a capture reads, each under `-details` as well.
+    if numeric {
+        device.push_str(",\"promiscuity\":0,\"allmulti\":0,\"min_mtu\":128,\"max_mtu\":9216");
+    }
+    device.push_str(&link.members);
+    if numeric {
+        device.push_str(
+            ",\"num_tx_queues\":2,\"num_rx_queues\":2,\"gso_max_size\":65536,\
+             \"gso_max_segs\":65535,\"tso_max_size\":65536,\"tso_max_segs\":65535,\
+             \"gro_max_size\":65536",
+        );
+    }
     if let Some(alias) = &link.alias {
         let _ = write!(device, ",\"ifalias\":{}", quoted(alias));
     }

@@ -330,11 +330,12 @@ fn mixed_candidates_name_their_producers_meaning() {
 }
 
 /// One candidate code names a different operation in each world: code 5
-/// is the mixed world's script step, the cluster world's PREPARE and the
-/// recovery world's hold, and a world this decoder does not list leaves
-/// the workload bytes spare. A cluster disk candidate carries its cell in
-/// its ordinal's top byte, which the mixed world reads as its second
-/// owner's device and an unlisted world leaves spare with the ordinal.
+/// is the mixed world's script step, the PREPARE of a cluster bundle
+/// recorded before generator version 5 and the recovery world's hold, and
+/// a world this decoder does not list leaves the workload bytes spare. A
+/// cluster disk candidate carries its cell in its ordinal's top byte,
+/// which the mixed world reads as its second owner's device and an
+/// unlisted world leaves spare with the ordinal.
 /// Each world's own test module checks every code its producer writes.
 #[test]
 fn colliding_codes_take_their_worlds_meaning() {
@@ -2370,7 +2371,7 @@ fn observed_turn(observation: [u8; 12]) -> [u8; RECORD] {
 /// Every collection a turn records names its result, its status, client
 /// and owner on the turn's line under request field names, and writes back
 /// byte for byte: each GET and PUT result with every status. A status no
-/// wire code names, 0 and 29 among them, reads unknown. An absent
+/// wire code names, 0 and 31 among them, reads unknown. An absent
 /// observation names no request field; multiple names neither client nor
 /// owner, so a byte past the variant reads as spare, as does a status
 /// beside a result that carries none; and an unknown variant reads unknown.
@@ -2404,7 +2405,7 @@ fn observations_name_their_collection() {
             );
         }
     }
-    for wire in [0u16, 29, u16::MAX] {
+    for wire in [0u16, 31, u16::MAX] {
         let mut bad = Collected::Get(1, 2, Get::Pressure(Status::Missing)).code();
         bad[1..3].copy_from_slice(&wire.to_le_bytes());
         assert_eq!(

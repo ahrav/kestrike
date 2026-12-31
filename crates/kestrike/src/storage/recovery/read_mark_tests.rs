@@ -1,8 +1,9 @@
 //! A checkpoint whose unit 0 states the eviction hand carries each member's read mark in the member's first row.
 
-use super::capture::{CaptureEntry, CutHand};
+use super::capture::{CaptureEntry, Captured};
 use super::checkpoint::{
     Checkpoint, Cut, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode_counted, layout, run,
+    stated_version,
 };
 use super::checkpoint_tests::{Fed, SESSION, checkpoint, entries, limits};
 use super::delta::{Cause, Record, identity_of};
@@ -16,30 +17,30 @@ use crate::storage::record::Crc32c;
 
 const BOTH: [BlockWrite; 2] = [BlockWrite::Atomic, BlockWrite::Sealed];
 
-const HAND: CutHand = CutHand {
-    slot: 77,
-    swept: true,
-};
-
-fn third(at: usize) -> bool {
+pub(crate) fn third(at: usize) -> bool {
     at.is_multiple_of(3)
 }
 
-fn encoded(
+pub(crate) fn encoded(
     write: BlockWrite,
     checkpoint: Checkpoint,
     entries: &[CaptureEntry],
-    (pair, hand): (Option<KeyPair>, Option<CutHand>),
+    (pair, marks): (Option<KeyPair>, bool),
 ) -> Units {
     let (mut cut, budget) = (Cut::new(), EngineBudget::unlimited());
     for (at, entry) in entries.iter().enumerate() {
-        (cut.push_marked(entry, third(at), &budget)).expect("an unlimited budget");
+        let visited = third(at);
+        let captured = Captured {
+            visited,
+            ..Captured::default()
+        };
+        (cut.push_captured(entry, captured, &budget)).expect("an unlimited budget");
     }
     if let Some(pair) = pair {
         cut.key(pair);
     }
-    if let Some(hand) = hand {
-        cut.hand_at(hand);
+    if marks {
+        cut.state_marks();
     }
     let members = (&cut, cut.counted());
     let crc = (Crc32c::detect(), write);
@@ -85,62 +86,39 @@ fn stated(units: &Units, at: usize) -> u64 {
 }
 
 #[test]
-fn a_slot_that_states_the_hand_restores_each_member_s_mark_and_the_hand_its_capturing_session_set()
-{
+fn a_slot_that_states_the_hand_restores_each_member_s_mark() {
     let entries = entries(100);
     let every: Vec<usize> = (0..100).collect();
     let thirds: Vec<usize> = (0..100).filter(|&at| third(at)).collect();
     for write in BOTH {
         for (pair, word) in [(Some(writer()), 3), (None, 2)] {
-            let units = encoded(write, checkpoint(5), &entries, (pair, Some(HAND)));
+            let units = encoded(write, checkpoint(5), &entries, (pair, true));
             if write == BlockWrite::Atomic {
                 let words = [24, 48, 56].map(|at| stated(&units, at));
-                assert_eq!(words, [word, 77, SESSION], "unit 0 states the hand");
+                assert_eq!(words, [word, 0, 0], "unit 0 states the hand's part as zero");
             }
             let load = landed(write, &units);
             assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{write:?}");
-            assert_eq!((load.pair, load.hand), (pair, Some(77)), "{write:?}");
+            assert_eq!(load.pair, pair, "{write:?}");
             assert_eq!(marks(&load), (every.clone(), thirds.clone()), "{write:?}");
         }
     }
 }
 
 #[test]
-fn a_hand_that_no_selection_of_the_capturing_session_set_gives_the_load_its_marks_and_no_hand() {
-    let entries = entries(100);
-    let thirds: Vec<usize> = (0..100).filter(|&at| third(at)).collect();
-    let unswept = CutHand {
-        slot: 77,
-        swept: false,
-    };
-    let pair = Some(writer());
-    let units = encoded(
-        BlockWrite::Atomic,
-        checkpoint(5),
-        &entries,
-        (pair, Some(unswept)),
-    );
-    let words = [24, 48, 56].map(|at| stated(&units, at));
-    assert_eq!(words, [3, 77, 0], "unit 0 states the hand under no session");
-    let load = landed(BlockWrite::Atomic, &units);
-    assert_eq!((load.verdict, load.hand), (Ok(()), None));
-    assert_eq!(marks(&load).1, thirds);
-}
-
-#[test]
-fn a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark_and_gives_no_hand() {
+fn a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark() {
     let entries = entries(100);
     let every: Vec<usize> = (0..100).collect();
     for write in BOTH {
         for (pair, word) in [(Some(writer()), 1), (None, 0)] {
-            let units = encoded(write, checkpoint(5), &entries, (pair, None));
+            let units = encoded(write, checkpoint(5), &entries, (pair, false));
             if write == BlockWrite::Atomic {
                 let words = [24, 48, 56].map(|at| stated(&units, at));
                 assert_eq!(words, [word, 0, 0], "unit 0 states no hand");
             }
             let load = landed(write, &units);
             assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{write:?}");
-            assert_eq!((load.pair, load.hand), (pair, None), "{write:?}");
+            assert_eq!(load.pair, pair, "{write:?}");
             assert_eq!(marks(&load), (every.clone(), Vec::new()), "{write:?}");
         }
     }
@@ -151,8 +129,8 @@ fn a_read_mark_under_a_unit_0_that_states_no_hand_fails_its_unit_s_content_check
     let entries = entries(100);
     for write in BOTH {
         let pair = Some(writer());
-        let mut units = encoded(write, checkpoint(5), &entries, (pair, Some(HAND)));
-        let keyed = encoded(write, checkpoint(5), &entries, (pair, None));
+        let mut units = encoded(write, checkpoint(5), &entries, (pair, true));
+        let keyed = encoded(write, checkpoint(5), &entries, (pair, false));
         assert_eq!(units.len(), keyed.len());
         units[0] = keyed[0].clone();
         let load = landed(write, &units);
@@ -170,7 +148,7 @@ fn a_unit_0_that_goes_unread_leaves_each_data_unit_s_marked_rows_decoded() {
         BlockWrite::Atomic,
         checkpoint(5),
         &entries,
-        (Some(writer()), Some(HAND)),
+        (Some(writer()), true),
     );
     let named = units.len() as u32;
     let write = BlockWrite::Atomic;
@@ -181,7 +159,7 @@ fn a_unit_0_that_goes_unread_leaves_each_data_unit_s_marked_rows_decoded() {
     let load = fed.finish();
     let damage = load.damage.clone().expect("the slot is damaged");
     assert_eq!((damage.failed, damage.unread), (vec![], vec![0]));
-    assert_eq!((load.slot_found, load.hand), (100, None));
+    assert_eq!(load.slot_found, 100);
 }
 
 #[test]
@@ -190,7 +168,7 @@ fn a_unit_0_damaged_at_rest_in_one_read_with_marked_data_units_leaves_their_rows
     let every: Vec<usize> = (0..100).collect();
     let thirds: Vec<usize> = (0..100).filter(|&at| third(at)).collect();
     for write in BOTH {
-        let hand = (Some(writer()), Some(HAND));
+        let hand = (Some(writer()), true);
         let mut units = encoded(write, checkpoint(5), &entries, hand);
         assert!(units.len() >= 2, "{write:?}: the slot holds a data unit");
         units[0].fill(0);
@@ -204,7 +182,7 @@ fn a_unit_0_damaged_at_rest_in_one_read_with_marked_data_units_leaves_their_rows
             (vec![0], vec![]),
             "{write:?}"
         );
-        assert_eq!((load.slot_found, load.hand), (100, None), "{write:?}");
+        assert_eq!(load.slot_found, 100, "{write:?}");
         assert_eq!(marks(&load), (every.clone(), thirds.clone()), "{write:?}");
     }
 }
@@ -225,7 +203,7 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
         },
         Record::Insert(new.clone()),
     ];
-    let hand = (Some(writer()), Some(HAND));
+    let hand = (Some(writer()), true);
     let units = encoded(BlockWrite::Atomic, checkpoint(5), &entries, hand);
     let mut fed = Fed::with_suffix(units.len(), &records, limits());
     let replay = fed.decode.work().expect("every suffix block landed");
@@ -235,7 +213,7 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
         fed.land(at, &unit[..]);
     }
     let load = fed.finish();
-    assert_eq!((load.verdict, load.hand), (Ok(()), Some(77)));
+    assert_eq!(load.verdict, Ok(()));
     let every: Vec<usize> = (0..100).collect();
     let kept: Vec<usize> = (0..100).filter(|&at| third(at) && at != 3).collect();
     assert_eq!(marks(&load), (every, kept));
@@ -252,6 +230,51 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
 }
 
 #[test]
+fn a_slot_s_version_is_the_one_its_unit_0_states_and_a_later_or_unread_unit_0_gives_none() {
+    let (entries, pair) = (entries(50), Some(writer()));
+    for write in BOTH {
+        let rows = |stated| encoded(write, checkpoint(5), &entries, stated);
+        let least = if write == BlockWrite::Atomic { 48 } else { 46 };
+        let plan = [(0, least), (0, least), (0, 99 - 2 * least)];
+        let compact =
+            super::compact_unit_tests::compact_slot(write, checkpoint(5), &entries, &plan);
+        for (units, version) in [
+            (rows((None, false)), 0),
+            (compact, 1),
+            (rows((pair, false)), 2),
+            (rows((None, true)), 3),
+            (rows((pair, true)), 3),
+        ] {
+            let load = landed(write, &units);
+            let read = (load.verdict, load.version, stated_version(&units[0]));
+            let expected = (Ok(()), Some(version), Some(version));
+            assert_eq!(read, expected, "{write:?}");
+        }
+        let units = rows((pair, true));
+        let mut fed = Fed::reading_under(
+            write,
+            units.len(),
+            (limits(), units.len() as u32),
+            4,
+            (SESSION, 5),
+        );
+        for (at, unit) in units.iter().enumerate().skip(1) {
+            fed.land(at, &unit[..]);
+        }
+        assert_eq!(fed.finish().version, None, "{write:?}: unit 0 went unread");
+    }
+    let start = layout().1.header_bytes();
+    for (at, byte, version) in [(20, 2, Some(4)), (20, 3, None), (24, 7, None)] {
+        let mut units = encoded(BlockWrite::Atomic, checkpoint(5), &entries, (pair, true));
+        units[0][start + at] = byte;
+        super::checkpoint_tests::reseal(&mut units[0], 0);
+        let load = landed(BlockWrite::Atomic, &units);
+        let read = (load.version, stated_version(&units[0]));
+        assert_eq!(read, (version, version), "byte {at} at {byte}");
+    }
+}
+
+#[test]
 fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_the_cause_later() {
     use super::{LoadCause, LoadRefusal};
     type Change = fn(&mut [u8]);
@@ -259,22 +282,22 @@ fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_t
     let cases: [(&str, Change, Option<LoadCause>); 6] = [
         ("bit 2 of the parts word", |unit| unit[24] |= 4, later),
         ("bit 63 of the parts word", |unit| unit[31] |= 0x80, later),
-        ("form 2", |unit| unit[20] = 2, later),
+        ("form 3", |unit| unit[20] = 3, later),
         (
-            "form 2 beside another unit count",
-            |unit| (unit[20], unit[16]) = (2, unit[16] + 1),
+            "form 3 beside another unit count",
+            |unit| (unit[20], unit[16]) = (3, unit[16] + 1),
             later,
         ),
         (
             "the hand's bytes under a clear hand bit",
-            |unit| unit[24] &= !2,
+            |unit| (unit[24], unit[48]) = (unit[24] & !2, 77),
             saved,
         ),
         ("a byte behind the hand's part", |unit| unit[64] = 1, saved),
     ];
     let entries = entries(100);
     let write = BlockWrite::Atomic;
-    let hand = (Some(writer()), Some(HAND));
+    let hand = (Some(writer()), true);
     let start = layout().1.header_bytes();
     for (case, change, cause) in cases {
         let mut units = encoded(write, checkpoint(5), &entries, hand);
@@ -288,8 +311,5 @@ fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_t
     let mut units = encoded(write, checkpoint(5), &entries, hand);
     super::checkpoint_tests::reseal(&mut units[0], 0);
     let load = landed(write, &units);
-    assert_eq!(
-        (load.verdict, load.cause, load.hand),
-        (Ok(()), None, Some(77))
-    );
+    assert_eq!((load.verdict, load.cause), (Ok(()), None));
 }

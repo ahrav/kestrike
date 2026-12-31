@@ -36,12 +36,6 @@
 //!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one`).
 //!   At `E = 1` the next restart refuses the named checkpoint as `SingleReachCheck::Unconfirmed` while the hold
 //!   stands (HoldUntilConfirmed).
-//! - RereadJudges: the fresh sequence rereads the shard record.
-//!   A later tenure yields `Superseded`, a named checkpoint yields
-//!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
-//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`
-//!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
-//!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
 //! - HoldUntilConfirmed: the fresh sequence writes the hold of its attachment after its host-local record write and
 //!   before its enrollment and bump, and returns `SingleReachCheck::Hold` if the hold write fails. Each sequence
 //!   releases the hold after the store acknowledges the sequence's exact-version write of a record that names no
@@ -93,7 +87,8 @@ use crate::failover::records::{
     ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
-    self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
+    self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, THROTTLE_HOLDS, bump_target,
+    exhausted,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::host::Acquired;
@@ -118,7 +113,7 @@ pub const WINDOW_MAX_US: u64 = 10_000_000;
 pub const GENERATION_WAIT_US: u64 = 20_000_000;
 
 /// The wait's length assumes that each serving clock runs within this many parts per million of true time.
-const CLOCK_RATE_PPM: u64 = 226_000;
+pub(crate) const CLOCK_RATE_PPM: u64 = 226_000;
 
 /// The generation wait version this build writes. The [`WAIT_CEILINGS`] row of this version bounds `WINDOW_MAX_US`.
 /// Raising `WINDOW_MAX_US` above that row's ceiling requires a new row and a new version. Lowering `WINDOW_MAX_US`
@@ -374,7 +369,8 @@ impl Restart<'_> {
         }
         connect(device, own, record.reach).map_err(refuse)?;
         let binding = binding(&self.holder, self.execution);
-        let (session, committed) = bump(client, &shard, binding, read)?;
+        let (session, committed) =
+            client.again(THROTTLE_HOLDS, |client| bump(client, &shard, binding, read))?;
         let target = session.target();
         let bumped = |check| Refused {
             check,

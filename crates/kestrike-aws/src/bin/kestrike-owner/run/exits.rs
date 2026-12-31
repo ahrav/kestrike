@@ -1,7 +1,7 @@
 //! The one table of the statuses `run` ends with, and the words of its command line.
 //!
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
-//! starter reads and the text an operator reads cannot differ. The closed set of labels holds eight, of which three park, and a park leaves through a stop or a
+//! starter reads and the text an operator reads cannot differ. A park leaves through a stop or a
 //! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
 //! status, and the usage text says so in one line behind the table's. [`exited`] is the supervisor's reading
 //! of the same table: the label of an end and whether a next start follows it.
@@ -30,7 +30,8 @@ pub(crate) enum End {
     /// not read among them; at the mappings, the assignment, the store's client or the incarnation's inputs;
     /// or at a bring-up that was refused with nothing in reach.
     Failed = 1,
-    /// The command line, the configuration, the key file or a value the start is planned from is refused.
+    /// The command line, the configuration, the key file or a value the start is planned from is refused, or the build
+    /// names another host as its builder.
     Refused = 2,
     /// The incarnation ended for a cause the next one resolves from the records, or left its park so.
     Rerun = 3,
@@ -56,10 +57,13 @@ pub(crate) enum End {
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
     Planned = 11,
+    /// A stop of a device was not proven on a listed host, inside the incarnation's stop, at a deadline or
+    /// behind an unwind: the start's files and the mark of the boot stay.
+    Left = 13,
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 12] = [
+pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Stopped,
         End::Stopped.status(),
@@ -69,13 +73,14 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
     (
         End::Failed,
         End::Failed.status(),
-        "the start ended short behind an accepted configuration and key file, with no device left in reach \
-         of memory: the run's line says where",
+        "the start ended short behind an accepted configuration and key file: the run's line says where, and \
+         says what the next start does where a device was left in reach of memory",
     ),
     (
         End::Refused,
         End::Refused.status(),
-        "the command line, the configuration, the key file or a value the start is planned from is refused",
+        "the command line, the configuration, the key file or a value the start is planned from is refused, or \
+         another host built this program",
     ),
     (
         End::Rerun,
@@ -122,10 +127,11 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
         "the mark of the boot in the state directory ended the start, with no memory of the dataplane \
          taken: a mark of this boot stands that no proven stop lifted, at its name or where a removal set \
          it aside, or the mark cannot be read, told stale or removed, or the directory cannot be listed \
-         for it, or this start's proof of a quiet controller lifted the mark; the run's line says which \
-         end it is, and names the reboot where one is asked; a proof that the line names by a step has \
-         read the volume's controller, and from step 6 on, as behind a lift, it can have written the \
-         controller's disable",
+         for it, or this start's proofs of each function the mappings record lifted the mark; the run's \
+         line says which end it is, and names the reboot where one is asked; a proof that the line \
+         names by a step has read its function, the volume's controller or the network function the \
+         line names, and from step 6 on, as behind a lift, it can have written the controller's \
+         disable or the network device's reset",
     ),
     (
         End::Planned,
@@ -133,12 +139,18 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
         "the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that \
          left the records naming the tenure; the next incarnation resolves its role from the records",
     ),
+    (
+        End::Left,
+        End::Left.status(),
+        "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
+         incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot \
+         proves the devices quiet or asks for a reboot of the host, and one that finds none goes on",
+    ),
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
-/// start and behind an end by a signal, and the labels. The table is the one table of the exit labels'
-/// words, which the supervisor's shell holds (`kestrike::bind::supervise`): the word a starter gives a run
-/// is the word the supervisor's record states for the volume's last end.
+/// start, and the labels. The table is the one table of the exit labels'
+/// words, which the supervisor's shell holds (`kestrike::bind::supervise`).
 pub(crate) use kestrike::bind::supervise::LABELS;
 /// The word of [`LABELS`] that names a label.
 pub(crate) use kestrike::bind::supervise::word;
@@ -192,7 +204,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
         Some(End::Held) => Some(Label::Held),
         Some(End::Deposed) => Some(Label::Deposed),
         Some(End::Fault | End::Cycle) => Some(Label::Fault),
-        Some(End::Waits | End::Unwritten) | None => None,
+        Some(End::Waits | End::Unwritten | End::Left) | None => None,
     };
     Exited {
         label,
@@ -218,8 +230,8 @@ pub(crate) fn usage() -> String {
         usage.push_str(&format!("\n  {status}  {words}"));
     }
     usage.push_str(
-        "\n  behind a start or a stop that leaves a device unproven the process does not end: it keeps its \
-         custody and waits to be contained",
+        "\n  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does \
+         not end: it keeps its custody, and its line asks for its end",
     );
     usage
 }

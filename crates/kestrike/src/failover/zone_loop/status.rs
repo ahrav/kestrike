@@ -6,7 +6,7 @@
 //!   (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later
 //!   generation, `LossUnconfirmed` (`LossUnconfirmed`), `Replacing`, `ReplacementHeld` or `ReplacementExhausted`
 //!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `LossUnconfirmed`
-//!   (`LossUnconfirmed`) for a record of `Instance` or `Attached` reach whose owner's report is stale or absent
+//!   for a record of `Instance` or `Attached` reach whose owner's report is stale or absent
 //!   outside warm-up, `Initial` for a record at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
 //!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. A shard whose named standby reads silent
@@ -32,7 +32,8 @@
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
 //!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
 //!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
-//!   `Enrolling` shard's step, the plan's holds report it.
+//!   `Enrolling` shard's step, the plan's holds report it. A standby need's start whose new attach the zone host hold
+//!   stops while the operator hold is off also carries `NoEligibleHost`, behind the host-side blocker.
 //!   [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
 //!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
 //!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
@@ -206,7 +207,8 @@ pub enum Blocker {
     /// freed place took the in-flight unit or the start credit that re-reservation needed.
     CensusFull,
     /// The zone has zero live, active non-owner hosts, or `Zone::opens` refuses every live candidate for a new
-    /// attach, including the census slot's own host.
+    /// attach, including the census slot's own host, or the zone host hold blocks a standby need's new attach
+    /// while the operator hold is off.
     NoEligibleHost,
     AttachClosed,
     /// Every remaining candidate lacks recovery or attachment headroom.
@@ -246,11 +248,12 @@ pub enum Blocker {
     StandbyStalled,
     /// `MoveBound` applies when the shard needs a standby and `walk.count >= MOVES_MAX`.
     MoveBound,
+    OwnerRetired,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 24;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -277,6 +280,7 @@ impl Blocker {
         Self::ForeignVolume,
         Self::StandbyStalled,
         Self::MoveBound,
+        Self::OwnerRetired,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -307,6 +311,7 @@ impl Blocker {
             foreign_volume,
             standby_stalled,
             move_bound,
+            owner_retired,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -332,6 +337,7 @@ impl Blocker {
             Self::ForeignVolume => foreign_volume,
             Self::StandbyStalled => standby_stalled,
             Self::MoveBound => move_bound,
+            Self::OwnerRetired => owner_retired,
         }
     }
 }
@@ -473,6 +479,7 @@ pub struct ZoneStatus {
     /// [`ZoneView::unnamed`](crate::failover::zone_loop::observe::ZoneView::unnamed) of the tick's observation,
     /// `None` without one.
     pub unnamed: Option<u32>,
+    pub unjudged: u32,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
     pub gate: Option<GateReading>,
     /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.

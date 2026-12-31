@@ -1,0 +1,1015 @@
+//! The cases hold the three measuring tools of the device kind `io2-served` to the files that the kind's
+//! workload file lists under `inputs`. They read the list through the workload reader, from the workload file
+//! of the checkout they run in, which [`WORKLOAD`] alone names, and each file of the three tool directories
+//! whose name does not end in `_tests.rs` through the crate's token reader. They read the paths of the list
+//! and compare no row's digest with its file. They open no file outside the three directories: of the tools
+//! crate's other sources they ask only whether a file stands at a path.
+//!
+//! [`scan`] states what a file passes. Of the names that reach other code it judges each `use`, each path
+//! written with `::`, each module's declaration, each `extern crate`, the word `super` in a root and the
+//! names of [`LOADERS`]. Code that a text reaches by none of these passes the scan: a method whose `impl`
+//! stands in a file outside the list, a macro called by its bare name, the loaders aside, a function of an
+//! `extern` block. So do a full path into another crate outside a `use`, an item that a listed module
+//! re-exports from a file the list lacks, a declaration or a path that a macro's expansion writes, a
+//! visibility that the macro is given among them, and a `path` attribute in a file outside the three
+//! directories that names a `_tests.rs` file inside them. The scan evaluates no `cfg`: a module that a text
+//! declares under a false one still opens a `use`, and of the `cfg` on a module of a `_tests.rs` file it
+//! reads the words alone. The cases hold the tools of the checkout to the list of the checkout and nothing
+//! more.
+//!
+//! One name of another crate is admitted, in one file: [`ADMITTED`]. The scan takes the name and reads nothing
+//! behind it. The lock of the commit that the tools are built at selects the crate, and the order of a counted
+//! run pins the built tool by its digest; the run's record does not carry that digest. The scan checks
+//! none of this.
+//!
+//! The scan looks at each entry of a file's token table a fixed number of times. It reads a path up to
+//! [`NAMES_MAX`] names of [`NAME_MAX_BYTES`] bytes and takes one such path for a name that a `use` binds, so
+//! its work grows with the text and not with the square of it.
+//!
+//! The cases are compiled on Linux, where a file's name is matched by its bytes: on a file system that folds
+//! case, a type's name would be found as the file of a module.
+
+#![cfg(target_os = "linux")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kestrike_tools::measure::workload::Workload;
+use kestrike_tools::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind};
+
+/// The workload file of the kind whose tools the cases hold, from the top of the checkout.
+const WORKLOAD: &str = "verification/measurement/targets/workload-io2-served.json";
+
+/// The tools crate's sources, from the top of the checkout.
+const SOURCES: &str = "crates/kestrike-tools/src";
+
+/// The three tool directories under `tools/` of [`SOURCES`].
+const TOOLS: [&str; 3] = ["measure_drive", "measure_pair", "measure_raw_pair"];
+
+/// The one file, under `tools/` of [`SOURCES`], whose `use` opens with the name of another crate, and that
+/// name. No other file's `use` opens with it, and this file's `use` opens with no other crate.
+const ADMITTED: (&str, &str) = ("measure_drive/command.rs", "sha2");
+
+/// For each tool directory one of its files, a path that a case plants ahead of that file's text, and the
+/// file of that path under [`SOURCES`], which the cases take out of their list.
+const UNLISTED: [(&str, &str, &str); 3] = [
+    ("measure_drive/stand_in.rs", "crate::args", "args.rs"),
+    (
+        "measure_pair/rows.rs",
+        "crate::hit_gate::generator",
+        "hit_gate/generator.rs",
+    ),
+    ("measure_raw_pair/derive.rs", "crate::git", "git.rs"),
+];
+
+/// The names a `use` opens with, beside a module the file itself declares.
+const ROOTS: [&str; 5] = ["std", "core", "self", "super", "crate"];
+
+/// The names no file holds: each loads a file by a path the scan does not read.
+const LOADERS: [&str; 3] = ["include", "include_str", "include_bytes"];
+
+/// The most names of a path the scan reads, and the most bytes of one of them. A path past either is
+/// refused.
+const NAMES_MAX: usize = 16;
+const NAME_MAX_BYTES: usize = 64;
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The paths under `inputs` of the workload file of the checkout at `top`.
+fn listed(top: &Path) -> BTreeSet<String> {
+    let bytes = fs::read(top.join(WORKLOAD)).expect("the workload file reads");
+    let workload = Workload::read(&bytes).expect("the workload reader takes the workload file");
+    let paths = workload.inputs().iter();
+    paths.map(|input| input.path().to_owned()).collect()
+}
+
+/// The list of the checkout at `top` without the files that the cases plant as unlisted, those of
+/// [`UNLISTED`] and the crate's root, so that a path to one of them is refused whatever the workload file
+/// lists.
+fn listed_without_the_planted(top: &Path) -> BTreeSet<String> {
+    let mut listed = listed(top);
+    for file in UNLISTED.iter().map(|(_, _, file)| *file).chain(["lib.rs"]) {
+        listed.remove(&format!("{SOURCES}/{file}"));
+    }
+    listed
+}
+
+/// Whether `name`, the text of a `path`, names a file of the same directory whose name ends in `_tests.rs`.
+fn tests_file(name: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.';
+    name.ends_with("_tests.rs") && name.bytes().all(plain)
+}
+
+/// One path of a `use` declaration: its names from the declaration's first, the entry of its last name and
+/// the name the declaration binds to it, which `as _` and a path ahead of empty braces leave out.
+struct Leaf<'t> {
+    at: usize,
+    path: Vec<&'t str>,
+    bound: Option<&'t str>,
+}
+
+struct Scan<'t> {
+    text: &'t str,
+    entries: &'t [Entry],
+    /// The two paths that name the text's own module, under `super` and under `crate`.
+    own: [Vec<&'t str>; 2],
+    listed: &'t BTreeSet<String>,
+    top: &'t Path,
+    /// The files outside the list that a refusal names, each named once.
+    lacked: BTreeSet<String>,
+    /// Each refusal with its line.
+    refusals: Vec<(usize, String)>,
+}
+
+impl<'t> Scan<'t> {
+    fn ident(&self, at: usize) -> bool {
+        matches!(
+            self.entries.get(at).map(Entry::kind),
+            Some(Kind::Ident { .. })
+        )
+    }
+
+    /// The name or the sign at `at`, a raw name without its `r#`, and no text for another entry or none.
+    fn word(&self, at: usize) -> &'t str {
+        match self.entries.get(at).map(Entry::kind) {
+            Some(Kind::Ident { .. } | Kind::Punct) => {
+                self.text[self.entries[at].range()].trim_start_matches("r#")
+            }
+            _ => "",
+        }
+    }
+
+    /// Whether the entries at `at` and `to` stand in one group. The table holds no entry for a closing
+    /// bracket, so two neighbours of the table that one group holds stand side by side in the text.
+    fn joined(&self, at: usize, to: usize) -> bool {
+        let group = |at: usize| self.entries.get(at).map(Entry::group);
+        group(at).is_some() && group(at) == group(to)
+    }
+
+    /// The word directly behind the name or the sign at `at`, in its own group.
+    fn behind(&self, at: usize) -> &'t str {
+        let next = at + 1;
+        if self.joined(at, next) {
+            self.word(next)
+        } else {
+            ""
+        }
+    }
+
+    /// The word directly ahead of the entry at `at`, in its own group.
+    fn ahead(&self, at: usize) -> &'t str {
+        match at.checked_sub(1) {
+            Some(before) if self.joined(before, at) => self.word(before),
+            _ => "",
+        }
+    }
+
+    fn refuse(&mut self, at: usize, what: &str) {
+        let line = self.entries[at].line();
+        self.refusals.push((line, format!("line {line}: {what}")));
+    }
+
+    /// Whether `path` stands within the two bounds of a path the scan reads.
+    fn bounded(path: &[&str]) -> bool {
+        path.len() <= NAMES_MAX && path.iter().all(|name| name.len() <= NAME_MAX_BYTES)
+    }
+
+    /// The file of the longest module prefix of the path `crate::names`, from the top of the checkout: the
+    /// file that stands at [`SOURCES`] under the most of the names, as a module's own file or as its
+    /// `mod.rs`, and the crate's root where none stands.
+    fn file_of(&self, names: &[&str]) -> String {
+        let modules = (1..=names.len())
+            .rev()
+            .map(|count| names[..count].join("/"));
+        let files = modules.flat_map(|module| {
+            [
+                format!("{SOURCES}/{module}.rs"),
+                format!("{SOURCES}/{module}/mod.rs"),
+            ]
+        });
+        let mut files = files.chain([format!("{SOURCES}/lib.rs")]);
+        let file = files.find(|file| self.top.join(file).is_file());
+        file.expect("the tools crate holds its root")
+    }
+
+    /// Whether `path`, a bounded path under `crate`, names a module: the crate itself, or a file that
+    /// stands under all of its names. A name bound to a module opens paths into the module's files.
+    fn module(&self, path: &[&str]) -> bool {
+        let whole = path[1..].join("/");
+        let own = [
+            format!("{SOURCES}/{whole}.rs"),
+            format!("{SOURCES}/{whole}/mod.rs"),
+        ];
+        path.len() == 1 || own.iter().any(|file| self.top.join(file).is_file())
+    }
+
+    /// Refuses a path, as written or with the path of the `use` that binds its first name in that name's
+    /// place: one past a bound, one that holds `super` behind its first name, which leaves the directory
+    /// whatever stands ahead, one that names the text's own module, whose names it would reach unread, as
+    /// `self` alone does, and one under `crate` whose file the list lacks.
+    fn judge(&mut self, at: usize, path: &[&'t str]) {
+        if !Self::bounded(path) {
+            let what =
+                format!("a path of more than {NAMES_MAX} names or {NAME_MAX_BYTES} bytes a name");
+            return self.refuse(at, &what);
+        }
+        let shown = path.join("::");
+        if path.iter().skip(1).any(|name| *name == "super") {
+            return self.refuse(at, &format!("{shown} holds super behind its first name"));
+        }
+        if path == ["self"] || self.own.iter().any(|own| path.starts_with(own)) {
+            return self.refuse(at, &format!("{shown} names the text's own module"));
+        }
+        if path[0] == "crate" {
+            let file = self.file_of(&path[1..]);
+            if !self.listed.contains(&file) && self.lacked.insert(file.clone()) {
+                self.refuse(at, &format!("{shown} names {file}, which the list lacks"));
+            }
+        }
+    }
+
+    /// Whether the name at `at` stands directly in an attribute's brackets or directly in the parentheses of
+    /// a `cfg_attr`, where a `path` names the file of a module.
+    fn attribute(&self, at: usize) -> bool {
+        let Some(group) = self.entries[at].group() else {
+            return false;
+        };
+        match self.entries[group].kind() {
+            Kind::Group { bracket, .. } if *bracket == Bracket::Square => true,
+            Kind::Group { bracket, .. } if *bracket == Bracket::Parenthesis => {
+                self.ahead(group) == "cfg_attr"
+            }
+            _ => false,
+        }
+    }
+
+    /// The file name that the attribute `path` at `at` gives a module, and no text where the attribute holds
+    /// no string behind its `=`.
+    fn named(&self, at: usize) -> &'t str {
+        match self.entries.get(at + 2).map(Entry::kind) {
+            Some(Kind::Literal {
+                kind: LiteralKind::Str | LiteralKind::RawStr,
+                content: Some(content),
+            }) if self.joined(at, at + 2) => &self.text[content.clone()],
+            _ => "",
+        }
+    }
+
+    /// The file name that the `path` at `at` gives a module, where the entry is the `path` of an attribute.
+    fn path(&self, at: usize) -> Option<&'t str> {
+        let path = self.word(at) == "path" && self.behind(at) == "=" && self.attribute(at);
+        path.then(|| self.named(at))
+    }
+
+    /// The entry directly ahead of the entry at `at` in its own group, and none ahead of the group's first.
+    /// The entry ahead of any other in its own group is its neighbour in the table or a group that holds
+    /// that neighbour, and each such group closes ahead of the entry at `at`.
+    fn before(&self, at: usize) -> Option<usize> {
+        if self.entries[at].place() == 0 {
+            return None;
+        }
+        let mut before = at - 1;
+        while !self.joined(before, at) {
+            let group = self.entries[before].group();
+            before =
+                group.expect("an entry behind the first of its group stands behind a neighbour");
+        }
+        Some(before)
+    }
+
+    /// The attributes on the item whose keyword stands at `at`: each bracket group behind a `#` that stands
+    /// ahead of the keyword in its group, past a doc comment and past `pub` with its reach.
+    fn attributes(&self, mut at: usize) -> Vec<usize> {
+        let mut attributes = Vec::new();
+        while let Some(before) = self.before(at) {
+            let ahead = self.ahead(before);
+            match self.entries[before].kind() {
+                Kind::Group { bracket, .. } if *bracket == Bracket::Square && ahead == "#" => {
+                    attributes.push(before);
+                    at = before - 1;
+                }
+                Kind::Group { bracket, .. }
+                    if *bracket == Bracket::Parenthesis && ahead == "pub" =>
+                {
+                    at = before;
+                }
+                Kind::DocComment => at = before,
+                Kind::Ident { .. } if self.word(before) == "pub" => at = before,
+                _ => break,
+            }
+        }
+        attributes
+    }
+
+    /// Whether the attribute at `at`, a bracket group, is a `cfg` that requires `test`: `cfg(test)`, or
+    /// `cfg(all(test, ..))`, with `test` the first predicate of the `all`. The words are read as they stand
+    /// and no predicate is evaluated, so `cfg(any(test, ..))` requires nothing.
+    fn tested(&self, at: usize) -> bool {
+        let holds =
+            |group: usize, at: usize| self.entries.get(at).map(Entry::group) == Some(Some(group));
+        let (cfg, predicate, first) = (at + 1, at + 2, at + 3);
+        if self.word(cfg) != "cfg" || !holds(at, predicate) || !holds(predicate, first) {
+            return false;
+        }
+        let (group, test) = match self.word(first) {
+            "all" => (first + 1, first + 2),
+            _ => (predicate, first),
+        };
+        let ends = !holds(group, test + 1) || self.word(test + 1) == ",";
+        holds(group, test) && self.word(test) == "test" && ends
+    }
+
+    /// Whether the `use` at `at` stands behind `pub`, with a reach in parentheses or without one. A `use`
+    /// that opens its group stands behind nothing.
+    fn public(&self, at: usize) -> bool {
+        let public = |before: usize| self.word(before) == "pub" || self.ahead(before) == "pub";
+        self.before(at).is_some_and(public)
+    }
+
+    /// Adds the path of `names` under `prefix` to `leaves`, with the entry `at` of its last name and the
+    /// name it binds: `alias` where the path is renamed, and its last name otherwise. A closing `self`
+    /// names the module ahead of it. No names give no path.
+    fn leaf(
+        leaves: &mut Vec<Leaf<'t>>,
+        at: usize,
+        prefix: &[&'t str],
+        names: Vec<&'t str>,
+        alias: Option<&'t str>,
+    ) {
+        if names.is_empty() {
+            return;
+        }
+        let mut path = prefix.to_vec();
+        path.extend(names);
+        if path.len() > 1 && path.last() == Some(&"self") {
+            path.pop();
+        }
+        let bound = alias.or(path.last().copied()).filter(|name| *name != "_");
+        leaves.push(Leaf { at, path, bound });
+    }
+
+    /// Reads the `use` declaration whose word stands at `at` into `leaves` and returns the entry behind
+    /// it: the one behind its `;`, or the first that stands outside the group of its word. A path in
+    /// braces holds the names ahead of the braces, of which the reader keeps one more than [`NAMES_MAX`],
+    /// and braces that hold no entry give those names as a path that binds no name. A path that opens with
+    /// `::`, a glob and an entry of no form of a `use` are refused.
+    fn declaration(&mut self, at: usize, leaves: &mut Vec<Leaf<'t>>) -> usize {
+        let group = self.entries[at].group();
+        // The open braces, the innermost last, each with the names ahead of it.
+        let mut open: Vec<(Option<usize>, Vec<&'t str>)> = vec![(group, Vec::new())];
+        // The names of the path being read.
+        let mut names: Vec<&'t str> = Vec::new();
+        let (mut last, mut next) = (at, at + 1);
+        while let Some(entry) = self.entries.get(next) {
+            while let Some((_, prefix)) = open.pop_if(|(brace, _)| *brace != entry.group()) {
+                Self::leaf(leaves, last, &prefix, std::mem::take(&mut names), None);
+            }
+            let Some((_, prefix)) = open.last() else {
+                return next;
+            };
+            let word = self.word(next);
+            match entry.kind() {
+                Kind::Group { .. } => {
+                    let mut path = prefix.clone();
+                    path.append(&mut names);
+                    path.truncate(NAMES_MAX + 1);
+                    let empty = self.entries.get(next + 1).map(Entry::group) != Some(Some(next));
+                    if empty && !path.is_empty() {
+                        let (path, bound) = (path.clone(), None);
+                        leaves.push(Leaf {
+                            at: last,
+                            path,
+                            bound,
+                        });
+                    }
+                    open.push((Some(next), path));
+                }
+                Kind::Ident { raw: false } if word == "as" => {
+                    let alias = Some(self.behind(next)).filter(|alias| !alias.is_empty());
+                    Self::leaf(leaves, last, prefix, std::mem::take(&mut names), alias);
+                    next += 1;
+                }
+                Kind::Ident { .. } => {
+                    names.push(word);
+                    last = next;
+                }
+                Kind::Punct if word == ";" && entry.group() == group => {
+                    Self::leaf(leaves, last, prefix, names, None);
+                    return next + 1;
+                }
+                Kind::Punct if word == "," => {
+                    Self::leaf(leaves, last, prefix, std::mem::take(&mut names), None);
+                }
+                Kind::Punct if word == "::" && !(prefix.is_empty() && names.is_empty()) => {}
+                Kind::Punct if word == "::" => self.refuse(next, "a use that opens with ::"),
+                _ => {
+                    names.clear();
+                    self.refuse(
+                        next,
+                        "a use of a glob or of another form the scan does not read",
+                    );
+                }
+            }
+            next += 1;
+        }
+        while let Some((_, prefix)) = open.pop() {
+            Self::leaf(leaves, last, &prefix, std::mem::take(&mut names), None);
+        }
+        next
+    }
+}
+
+/// The refusals of the text of `file`, a file of a tool directory by its path under `tools/` of [`SOURCES`],
+/// in the order of their lines. The directory's root is its `mod.rs`. A text passes where:
+///
+/// 1. each `use` opens with `std`, `core`, `self`, `super`, `crate` or a module the text declares at its top
+///    level, and under `self` with such a module; the `use` of the file of [`ADMITTED`] opens with that
+///    entry's name as well. A name that a `use` binds opens no `use`, no module of the crate is bound to one
+///    of those names, the parent module through `super` no more than another, and `use<..>`, the bound of
+///    a return type, is no declaration;
+/// 2. each path that opens with `crate`, in a `use` or elsewhere, names a listed file: the file of its
+///    longest module prefix under [`SOURCES`] stands in `listed`. A path that opens with a name a `use` binds
+///    under `crate` or `super` is read with that `use`'s path in the name's place, and a name is bound by one
+///    such path. A module of the crate is bound for its own text alone: not in a root, whose names the
+///    files beside it read through `super`, and not behind `pub`; and no path names the text's own module,
+///    through which it would reach its own bound names unread, as a `use` of `self` alone does. A name that
+///    another file of the directory binds to the text's own module falls to the two refusals ahead: the text
+///    reads such a name in its root or behind `pub` alone. No `use` holds a glob;
+/// 3. no path holds `super` behind its first name, and the root names no `super`;
+/// 4. each `path` of an attribute names a file of the same directory whose name ends in `_tests.rs`, and a
+///    module of such a file, which a `path` or the module's own name gives it, stands under a `cfg`
+///    attribute that requires `test`: `cfg(test)`, or `cfg(all(test, ..))` with `test` the first of its
+///    predicates. The words of the attribute are read and nothing is evaluated, so `cfg(any(test, ..))` is
+///    refused;
+/// 5. it holds none of [`LOADERS`], no `extern crate`, which names a crate anew, and no module in braces,
+///    whose names would be read as the text's own.
+///
+/// A `use` binds a module of the crate where a file stands at its path under `crate` or under `super`, which
+/// stands for the tool's own module, and in a root where its path is one module that the root declares, by
+/// the module's name or under `self`. The crate of `pub(crate)` opens no path. A text the token reader
+/// refuses gives that refusal alone.
+fn scan(text: &str, file: &str, listed: &BTreeSet<String>, top: &Path) -> Vec<String> {
+    let tokens = match rust_tokens::read(text) {
+        Ok(tokens) => tokens,
+        Err(refusal) => return vec![format!("line {}: {}", refusal.line(), refusal.reason())],
+    };
+    let (tool, name) = file.split_once('/').expect("a file of a tool directory");
+    let (root, stem) = (name == "mod.rs", name.trim_end_matches(".rs"));
+    let own = [vec!["super", stem], vec!["crate", "tools", tool, stem]];
+    let (lacked, refusals) = (BTreeSet::new(), Vec::new());
+    let entries = tokens.entries();
+    let mut scan = Scan {
+        text,
+        entries,
+        own,
+        listed,
+        top,
+        lacked,
+        refusals,
+    };
+    // The modules the text declares, the paths of its `use` declarations, whether each stands behind `pub`,
+    // and whether an entry stands in a declaration, whose names are read as that declaration's paths.
+    let (mut modules, mut leaves, mut public) = (BTreeSet::new(), Vec::new(), Vec::new());
+    let mut declared = vec![false; entries.len()];
+    // The attributes that hold the entry at hand, the innermost last, and whether an attribute holds a
+    // `path` of a file that ends in `_tests.rs`.
+    let (mut open, mut pathed) = (Vec::new(), vec![false; entries.len()]);
+    for (at, entry) in entries.iter().enumerate() {
+        let word = scan.word(at);
+        while open.pop_if(|group| entry.group() < Some(*group)).is_some() {}
+        if matches!(entry.kind(), Kind::Group { bracket, .. } if *bracket == Bracket::Square)
+            && scan.ahead(at) == "#"
+        {
+            open.push(at);
+        }
+        if root && word == "super" {
+            scan.refuse(at, "the directory's root names super");
+        }
+        if LOADERS.contains(&word) {
+            scan.refuse(at, &format!("names {word}"));
+        }
+        match (scan.path(at), open.last()) {
+            (Some(sibling), _) if !tests_file(sibling) => {
+                let what = format!(
+                    "a path of {sibling:?}, no file of the directory that ends in _tests.rs"
+                );
+                scan.refuse(at, &what);
+            }
+            (Some(_), Some(attribute)) => pathed[*attribute] = true,
+            _ => {}
+        }
+        let named = scan.ident(at + 1) && scan.joined(at, at + 1);
+        match word {
+            // A keyword is a name written without `r#`.
+            _ if declared[at] || !matches!(entry.kind(), Kind::Ident { raw: false }) => {}
+            "extern" if scan.behind(at) == "crate" => scan.refuse(at, "an extern crate"),
+            "mod" if named && scan.behind(at + 1) != ";" => scan.refuse(at, "a module in braces"),
+            "mod" if named => {
+                let name = scan.word(at + 1);
+                if entry.group().is_none() {
+                    modules.insert(name);
+                }
+                let attributes = scan.attributes(at);
+                let tests = name.ends_with("_tests") || attributes.iter().any(|at| pathed[*at]);
+                if tests && !attributes.iter().any(|at| scan.tested(*at)) {
+                    let what = "a module of a _tests.rs file under no cfg that requires test";
+                    scan.refuse(at, what);
+                }
+            }
+            "use" if scan.behind(at) != "<" => {
+                let end = scan.declaration(at, &mut leaves);
+                declared[at..end].fill(true);
+                public.resize(leaves.len(), scan.public(at));
+            }
+            _ => {}
+        }
+    }
+    // The path each name is bound to by a `use` under `crate` or `super`.
+    let mut bound: BTreeMap<&str, &[&str]> = BTreeMap::new();
+    for (leaf, public) in leaves.iter().zip(public) {
+        let first = leaf.path[0];
+        let own = leaf.path.iter().find(|name| **name != "self");
+        if !Scan::bounded(&leaf.path) {
+            scan.judge(leaf.at, &leaf.path);
+            continue;
+        }
+        if !ROOTS.contains(&first) && !modules.contains(first) && (file, first) != ADMITTED {
+            scan.refuse(leaf.at, &format!("a use that opens with {first}"));
+        } else if let ("self", Some(name)) = (first, own.filter(|name| !modules.contains(*name))) {
+            let what = format!("a use under self of {name}, which the text does not declare");
+            scan.refuse(leaf.at, &what);
+        } else {
+            scan.judge(leaf.at, &leaf.path);
+        }
+        let Some(name) = leaf.bound else {
+            continue;
+        };
+        let selfs = leaf.path.iter().take_while(|name| **name == "self");
+        let module = match first {
+            "crate" => scan.module(&leaf.path),
+            "super" => scan.module(&[&["crate", "tools", tool], &leaf.path[1..]].concat()),
+            _ => root && matches!(&leaf.path[selfs.count()..], [name] if modules.contains(name)),
+        };
+        if module && (ROOTS.contains(&name) || modules.contains(name)) {
+            let what = format!("a module of the crate bound to {name}, a name that opens a use");
+            scan.refuse(leaf.at, &what);
+        }
+        if module && (root || public) {
+            let what =
+                "a module of the crate bound in a root or behind pub, where another file reads it";
+            scan.refuse(leaf.at, what);
+        }
+        if matches!(first, "crate" | "super")
+            && bound
+                .insert(name, &leaf.path)
+                .is_some_and(|other| other != leaf.path)
+        {
+            scan.refuse(
+                leaf.at,
+                &format!("a second path that a use binds {name} to"),
+            );
+        }
+    }
+    for at in (0..entries.len()).filter(|at| !declared[*at]) {
+        if !scan.ident(at) || scan.ahead(at) == "::" || scan.behind(at) != "::" {
+            continue;
+        }
+        let (mut names, mut last) = (vec![scan.word(at)], at);
+        while names.len() <= NAMES_MAX
+            && scan.behind(last) == "::"
+            && scan.ident(last + 2)
+            && scan.joined(last, last + 2)
+        {
+            last += 2;
+            names.push(scan.word(last));
+        }
+        let own = names.iter().position(|name| *name != "self");
+        let names = &names[own.unwrap_or(names.len())..];
+        let binding = names.first().and_then(|first| bound.get(first));
+        match (binding, names) {
+            (Some(path), [_, rest @ ..]) => scan.judge(at, &[*path, rest].concat()),
+            (None, [_, ..]) => scan.judge(at, names),
+            _ => {}
+        }
+    }
+    scan.refusals.sort();
+    scan.refusals.dedup();
+    scan.refusals.into_iter().map(|(_, what)| what).collect()
+}
+
+/// The names of the entries of the tool directory `tool` that do not end in `_tests.rs`, in their order.
+fn files(top: &Path, tool: &str) -> Vec<String> {
+    let directory = top.join(SOURCES).join("tools").join(tool);
+    let entries = fs::read_dir(&directory).expect("the tool's directory lists");
+    let names = entries.map(|entry| entry.expect("an entry reads").file_name());
+    let names = names.map(|name| name.into_string().expect("a UTF-8 name"));
+    let mut names: Vec<String> = names.filter(|name| !name.ends_with("_tests.rs")).collect();
+    names.sort();
+    names
+}
+
+/// The refusals of the three tool directories of the checkout at `top` against the list `listed`, each
+/// behind its file: an entry whose name does not end in `_tests.rs` is a Rust file that the list names and
+/// that passes [`scan`], and each directory holds its root.
+fn held(top: &Path, listed: &BTreeSet<String>) -> Vec<String> {
+    let mut refusals = Vec::new();
+    for tool in TOOLS {
+        let names = files(top, tool);
+        assert!(
+            names.iter().any(|name| name == "mod.rs"),
+            "{tool} holds its root"
+        );
+        for name in names {
+            let file = format!("{tool}/{name}");
+            if !name.ends_with(".rs") {
+                refusals.push(format!(
+                    "{file}: no Rust file, so the scan reads none of it"
+                ));
+                continue;
+            }
+            if !listed.contains(&format!("{SOURCES}/tools/{file}")) {
+                refusals.push(format!("{file}: the list lacks the file"));
+            }
+            let text = top.join(SOURCES).join("tools").join(&file);
+            let text = fs::read_to_string(text).expect("the file reads");
+            let refused = scan(&text, &file, listed, top);
+            refusals.extend(refused.iter().map(|refusal| format!("{file}: {refusal}")));
+        }
+    }
+    refusals
+}
+
+/// Each entry of the three tool directories whose name does not end in `_tests.rs` is a Rust file that the
+/// list of the checkout's workload file names and that passes [`scan`] against that list. A file whose name
+/// ends in `_tests.rs` is left unread: a text passes only where each module it declares of such a file
+/// stands under a `cfg` that requires `test`, which a build of the tools does not set. So the scan reads
+/// every production file of the three, as far as it reads a module's declaration, and a figure is computed
+/// through listed files as far as the scan reads.
+#[test]
+fn the_three_measuring_tools_name_std_their_own_directory_and_listed_files_alone() {
+    let top = top();
+    let refusals = held(&top, &listed(&top));
+    assert!(
+        refusals.is_empty(),
+        "the list of {WORKLOAD} does not hold the three tools:\n{}",
+        refusals.join("\n")
+    );
+}
+
+/// A file of a tool directory that the list does not name is refused by its name, whatever it names itself:
+/// with the row of one file taken out of the list that the workload file gives, the three directories are
+/// refused on that file alone. No file names the chosen one by a path under `crate`, so no other line
+/// changes.
+#[test]
+fn a_file_of_a_tool_directory_that_the_list_lacks_is_refused() {
+    let top = top();
+    let mut listed = listed(&top);
+    let row = format!("{SOURCES}/tools/measure_pair/rows.rs");
+    assert!(listed.remove(&row), "the list names {row}");
+    assert_eq!(
+        held(&top, &listed),
+        ["measure_pair/rows.rs: the list lacks the file"]
+    );
+}
+
+/// A planted `use`, set ahead of the text of a file of the three directories, is refused at line 1 and is the
+/// one refusal of that text. For each directory the path of a file that stands in the tree and that the case
+/// takes out of its list is refused with the path and the file. The name of [`ADMITTED`] is refused in
+/// another file than its own, where a scan that admitted it in every file passes it, and another crate's name
+/// is refused in that entry's file, where a scan that admitted every crate there passes it.
+#[test]
+fn a_planted_use_is_refused_in_each_directory_and_beside_the_admitted_name() {
+    let top = top();
+    let listed = listed_without_the_planted(&top);
+    let planted = |file: &str, line: &str| {
+        let text = top.join(SOURCES).join("tools").join(file);
+        let text = fs::read_to_string(text).expect("the file reads");
+        scan(&format!("{line}\n{text}"), file, &listed, &top)
+    };
+    for (file, path, unlisted) in UNLISTED {
+        let unlisted = format!("{SOURCES}/{unlisted}");
+        assert!(
+            top.join(&unlisted).is_file(),
+            "{unlisted} stands in the tree"
+        );
+        let refusal = format!("line 1: {path} names {unlisted}, which the list lacks");
+        assert_eq!(planted(file, &format!("use {path};")), [refusal], "{file}");
+    }
+    let (own, name) = ADMITTED;
+    let other = "measure_drive/stand_in.rs";
+    let refusal = format!("line 1: a use that opens with {name}");
+    assert_eq!(
+        planted(other, &format!("use {name}::Sha256;")),
+        [refusal],
+        "{other}"
+    );
+    let refusal = "line 1: a use that opens with libc";
+    assert_eq!(planted(own, "use libc::c_int;"), [refusal], "{own}");
+}
+
+/// Each way out of the list is refused with its line, and each form the tools use is taken. The texts are
+/// read as `measure_pair/gate.rs`, a file beside its root, or as that root. The planted paths name files of
+/// the tree: `args.rs`, `git.rs`, `hit_gate/generator.rs` and the crate's root, which the case takes out of
+/// its list, the third under a listed module, and files of the `measure` module, which the list holds.
+///
+/// Three texts hold what a looser reading passes or a stricter one refuses. A `use` that opens with a name
+/// another `use` binds to a function is refused, where a scan that took every bound name for a root passes
+/// it. A path that leaves the directory through a name bound to the whole parent module is refused, where a
+/// scan that looked for the text `super::super` passes it. The bound `use<'a>` of a return type is taken,
+/// where a scan that read every `use` as a declaration refuses it.
+///
+/// The last five texts hold what the scan does not read: a full path into another crate outside a `use`, a
+/// path that a macro builds from a name it is given, a method called on a value, a macro called by its bare
+/// name and a function of an `extern` block.
+#[test]
+fn the_scan_refuses_each_way_out_of_the_list_and_takes_the_forms_the_tools_use() {
+    let top = top();
+    let listed = listed_without_the_planted(&top);
+    let refused = |text: &str, file: &str| scan(text, file, &listed, &top);
+    let check = |text: &str, refusals: &[&str]| {
+        assert_eq!(refused(text, "measure_pair/gate.rs"), refusals, "{text}");
+    };
+    let lacks = |line: usize, path: &str, file: &str| {
+        format!("line {line}: {path} names {SOURCES}/{file}, which the list lacks")
+    };
+    // The first rule: what a `use` opens with, and what it binds.
+    check(
+        "use regex::Regex;",
+        &["line 1: a use that opens with regex"],
+    );
+    check("use ::std::io;", &["line 1: a use that opens with ::"]);
+    let function = "use std::convert::identity as regex;\nuse regex::escape;";
+    check(function, &["line 2: a use that opens with regex"]);
+    let named =
+        |name: &str| format!("a module of the crate bound to {name}, a name that opens a use");
+    let root = "use crate::measure::input as core;\nuse core::flags;";
+    check(root, &[&format!("line 1: {}", named("core"))]);
+    let declared =
+        "mod command;\nfn f() { use crate::hit_gate as command; use command::generator::draw; }";
+    check(declared, &[&format!("line 2: {}", named("command"))]);
+    // The parent module bound to a root's name opens a `use` into the text's own module, and so into the
+    // names that the text binds.
+    let aliased = "use crate::hit_gate;\nuse super as core;\nuse core::gate::hit_gate::generator;";
+    check(aliased, &[&format!("line 2: {}", named("core"))]);
+    check(
+        "use super::rows as core;",
+        &[&format!("line 1: {}", named("core"))],
+    );
+    let tests = "#[cfg(test)]\n#[path = \"gate_tests.rs\"]\nmod tests;\nuse super as tests;";
+    check(tests, &[&format!("line 4: {}", named("tests"))]);
+    check(
+        "mod inner { pub fn f() {} }",
+        &["line 1: a module in braces"],
+    );
+    check(
+        "fn f() { mod sha2 {} }\nuse sha2::Sha256;",
+        &[
+            "line 1: a module in braces",
+            "line 2: a use that opens with sha2",
+        ],
+    );
+    // The module in the function stands under no `cfg`, so the fourth rule refuses it as well.
+    let untested = "a module of a _tests.rs file under no cfg that requires test";
+    let nested = "fn f() {\n    #[path = \"plan_tests.rs\"]\n    mod sha2;\n}\nuse sha2::Sha256;";
+    check(
+        nested,
+        &[
+            &format!("line 3: {untested}"),
+            "line 5: a use that opens with sha2",
+        ],
+    );
+    check(
+        "use self::regex::Regex;",
+        &["line 1: a use under self of regex, which the text does not declare"],
+    );
+    check(
+        "use crate::measure::*;",
+        &["line 1: a use of a glob or of another form the scan does not read"],
+    );
+
+    // The second rule: the file of a path under `crate`, as written and through a bound name.
+    let flags = lacks(1, "crate::args::flags", "args.rs");
+    check("fn f() -> usize { crate::args::flags as usize }", &[&flags]);
+    check(
+        "use crate::args::{};",
+        &[&lacks(1, "crate::args", "args.rs")],
+    );
+    let generator = lacks(1, "crate::hit_gate::generator", "hit_gate/generator.rs");
+    check("use crate::hit_gate::{self, generator};", &[&generator]);
+    let drawn = lacks(
+        2,
+        "crate::hit_gate::generator::draw",
+        "hit_gate/generator.rs",
+    );
+    check(
+        "use crate::hit_gate;\nfn f() { hit_gate::generator::draw(); }",
+        &[&drawn],
+    );
+    check(
+        "use crate::hit_gate as gate;\nfn f() { gate::generator::draw(); }",
+        &[&drawn],
+    );
+    check(
+        "use crate::hit_gate as gate;\nfn f() { self::gate::generator::draw(); }",
+        &[&drawn],
+    );
+    let renamed = [
+        lacks(1, "crate", "lib.rs"),
+        lacks(2, "crate::args::flags", "args.rs"),
+    ];
+    let whole = "use crate as tools;\nfn f() { tools::args::flags(); }";
+    check(whole, &[&renamed[0], &renamed[1]]);
+    let raw = "fn r#use<T>(x: T) -> T { x }\nfn f() { r#use(crate::git::caller_environ()); }";
+    check(raw, &[&lacks(2, "crate::git::caller_environ", "git.rs")]);
+    let twice = "fn f() { use crate::measure::input as read; }\nfn g() { use crate::measure::tape as read; }";
+    check(twice, &["line 2: a second path that a use binds read to"]);
+    check("extern crate self as tools;", &["line 1: an extern crate"]);
+    // A module of the crate is bound for its own text: in a root or behind `pub` a file beside it reads the
+    // name, and through the text's own module the text reads it past the scan. An item is bound in either
+    // place, and a file beside the text is named through `super`.
+    let shared = |line: usize| {
+        format!(
+            "line {line}: a module of the crate bound in a root or behind pub, where another file reads it"
+        )
+    };
+    assert_eq!(
+        refused("use crate::hit_gate;", "measure_pair/mod.rs"),
+        [shared(1)]
+    );
+    check("pub(super) use crate::hit_gate;", &[&shared(1)]);
+    check(
+        "pub use crate::{\n    hit_gate,\n    measure::input,\n};",
+        &[&shared(2), &shared(3)],
+    );
+    let item = "pub(crate) use crate::measure::workload::Workload;";
+    assert_eq!(refused(item, "measure_pair/mod.rs"), [""; 0]);
+    // A text reads the names of its root, and behind `pub` the names of a file beside it. There a module
+    // that the root declares, a file beside the text and the parent module are refused as a module under
+    // `crate` is, and a path through a declared module to an item is taken.
+    for twin in [
+        "mod gate;\nuse gate as twin;",
+        "mod gate;\nuse self::gate as twin;",
+    ] {
+        assert_eq!(refused(twin, "measure_pair/mod.rs"), [shared(2)], "{twin}");
+    }
+    for text in [
+        "pub(super) use super::gate;",
+        "pub(super) use super as parent;",
+    ] {
+        assert_eq!(refused(text, "measure_pair/rows.rs"), [shared(1)], "{text}");
+    }
+    let reexported = "mod command;\npub use command::run;\npub use self::command::USAGE;";
+    assert_eq!(refused(reexported, "measure_pair/mod.rs"), [""; 0]);
+    let own = "names the text's own module";
+    let through = "use crate::hit_gate;\nfn f() { super::gate::hit_gate::generator::draw(); }";
+    check(
+        through,
+        &[&format!(
+            "line 2: super::gate::hit_gate::generator::draw {own}"
+        )],
+    );
+    let whole = "crate::tools::measure_pair::gate::hit_gate::generator::draw";
+    let through = format!("use crate::hit_gate;\nfn f() {{ {whole}(); }}");
+    check(&through, &[&format!("line 2: {whole} {own}")]);
+    let itself =
+        "use crate::hit_gate;\nuse self as me;\nfn f() { me::hit_gate::generator::draw(); }";
+    check(itself, &[&format!("line 2: self {own}")]);
+
+    // The third rule: no way out of the directory through `super`.
+    let above = "super::super::measure_tape::NAME holds super behind its first name";
+    let parent =
+        "use super as parent;\nfn f() -> &'static str { parent::super::measure_tape::NAME }";
+    check(parent, &[&format!("line 2: {above}")]);
+    let outward = "fn f() -> &'static str { super::super::measure_tape::NAME }";
+    check(outward, &[&format!("line 1: {above}")]);
+    for text in [
+        "use super::measure_tape::NAME;",
+        "fn f() -> &'static str { super::measure_tape::NAME }",
+        "pub(super) fn f() {}",
+    ] {
+        let named = "line 1: the directory's root names super";
+        assert_eq!(refused(text, "measure_pair/mod.rs"), [named], "{text}");
+        check(text, &[]);
+    }
+
+    // The fourth and the fifth rule: a module's file, and a file that a macro loads. A module of a file
+    // that ends in `_tests.rs`, by a `path` or by its own name, is refused under no `cfg` and under one
+    // that holds without `test`.
+    for (text, line) in [
+        ("#[path = \"helper_tests.rs\"]\nmod helper;", 2),
+        (
+            "#[cfg(any(test, unix))]\n#[path = \"helper_tests.rs\"]\nmod helper;",
+            3,
+        ),
+        (
+            "#[cfg_attr(not(test), path = \"helper_tests.rs\")]\nmod helper;",
+            2,
+        ),
+    ] {
+        check(text, &[&format!("line {line}: {untested}")]);
+    }
+    let bare = |text: &str| refused(text, "measure_pair/mod.rs");
+    for (text, line) in [
+        ("mod helper_tests;", 1),
+        ("#[cfg(not(test))]\nmod helper_tests;", 2),
+        ("#[cfg(test)]\nmod a_tests;\nmod helper_tests;", 3),
+    ] {
+        assert_eq!(bare(text), [format!("line {line}: {untested}")], "{text}");
+    }
+    assert_eq!(bare("#[cfg(test)]\nmod helper_tests;"), [""; 0]);
+    let sibling = |name: &str| {
+        format!("line 1: a path of {name}, no file of the directory that ends in _tests.rs")
+    };
+    let other = "#[path = \"../measure_tape.rs\"]\nmod other;";
+    check(other, &[&sibling("\"../measure_tape.rs\"")]);
+    check(
+        "#[path = \"plan.rs\"]\nmod twin;",
+        &[&sibling("\"plan.rs\"")],
+    );
+    let escaped = "#[cfg_attr(test, path = \"..\\x2fraw_tests.rs\")]\nmod tests;";
+    check(escaped, &[&sibling("\"..\\\\x2fraw_tests.rs\"")]);
+    check("include!(\"plan.rs\");", &["line 1: names include"]);
+    check(
+        "const ROOT: &str = include_str!(\"mod.rs\");",
+        &["line 1: names include_str"],
+    );
+    check(
+        "use std::include_bytes as bytes_of;",
+        &["line 1: names include_bytes"],
+    );
+
+    // The bounds: a path past `NAMES_MAX` names or `NAME_MAX_BYTES` bytes a name is refused and binds no
+    // name, and a text that does not lex is refused whole.
+    let long = format!("std::{}", ["a"; NAMES_MAX].join("::"));
+    let past =
+        format!("line 1: a path of more than {NAMES_MAX} names or {NAME_MAX_BYTES} bytes a name");
+    check(&format!("fn f() {{ {long}::f(); }}"), &[&past]);
+    check(&format!("use {long};"), &[&past]);
+    let far = ["a"; NAMES_MAX].join("::");
+    check(
+        &format!("use crate::{far} as far;\nfn f() {{ far::g(); }}"),
+        &[&past],
+    );
+    let wide = "a".repeat(NAME_MAX_BYTES + 1);
+    check(&format!("use std::{wide}::{{b, c}};"), &[&past]);
+    let lex = format!("line 1: {}", rust_tokens::Reason::Lex);
+    check("fn f() { let _ = \"unclosed; }", &[&lex]);
+
+    let longest = format!(
+        "std::{}::{}",
+        ["a"; NAMES_MAX - 2].join("::"),
+        "a".repeat(NAME_MAX_BYTES)
+    );
+    for text in [
+        "fn f<'a>(x: &'a u8) -> impl Sized + use<'a> { x }",
+        "fn f(r#use: u8) -> u8 { r#use }",
+        "use std::io::{self, Write};\nuse core::fmt;\nfn f() -> io::Result<()> { io::stdout().flush() }",
+        "use crate::measure::workload::Workload;\nfn f(b: &[u8]) -> bool { Workload::read(b).is_ok() }",
+        "use crate::measure::reader::{self, Value};\nfn f() -> Option<Value> { reader::parse(b\"1\").ok() }",
+        "use crate::measure::{input as read, sha256 as _};\nfn f() { read::flags(&[], []); }",
+        "use super::rows::ROWS;\nfn f() -> usize { ROWS.len() + super::NAME.len() }",
+        "use super::rows;\nfn f() -> usize { rows::ROWS.len() }",
+        "mod command;\npub use command::run;\npub use self::command::USAGE;",
+        "#[cfg(test)]\n#[path = \"plan_tests.rs\"]\npub(crate) mod tests;",
+        "#[cfg(test)]\n/// The cases.\n#[path = \"plan_tests.rs\"]\nmod tests;",
+        "#[cfg(test)]\n#[cfg_attr(test, path = \"raw_tests.rs\")]\nmod tests;",
+        "#[cfg(all(test, target_os = \"linux\"))]\n#[path = \"helper_tests.rs\"]\nmod helper;",
+        "use super::NAME;\npub(super) fn f() -> &'static str { NAME }\npub(crate) fn g() {}",
+        "/// Names crate::args in a comment.\nconst TEXT: &str = \"use crate::git;\";",
+        "fn f() -> &'static str { let path = \"../measure_tape.rs\"; path }",
+        &format!("fn f() {{ {longest}(); }}"),
+        "fn f() -> i32 { libc::EINTR }",
+        "macro_rules! named { ($root:ident) => { $root::args::flags() } }",
+        "fn f(drawn: &Drawn) -> u64 { drawn.caller_environ() }",
+        "fn f() { flags!(); }",
+        "unsafe extern \"C\" { fn flags() -> i32; }\nfn f() -> i32 { unsafe { flags() } }",
+    ] {
+        check(text, &[]);
+    }
+}
+
+/// A `use` with no `;` behind it is read once, to the end of the group it stands in, and the names behind
+/// it are one path. Two such words on two lines give no refusal, where a scan that read the second as a
+/// declaration of its own refuses the crate it opens with; 65,536 of them give the one refusal of a path
+/// past [`NAMES_MAX`] names, at the path's last name, where a search from each of them to the text's end
+/// reads the text 65,536 times. With the rows of the case above on the two bounds of a path and on a name's
+/// one path, this is the scan's bound: no step of it looks further than a bounded path or at a second path
+/// of a name.
+#[test]
+fn a_use_with_no_end_is_read_once() {
+    let top = top();
+    let listed = listed(&top);
+    let file = "measure_pair/gate.rs";
+    assert_eq!(
+        scan("use std::io\nuse regex::Regex", file, &listed, &top),
+        [""; 0]
+    );
+    let text = "use std::io\n".repeat(1 << 16);
+    let refusal = format!(
+        "line 65536: a path of more than {NAMES_MAX} names or {NAME_MAX_BYTES} bytes a name"
+    );
+    assert_eq!(scan(&text, file, &listed, &top), [refusal]);
+}

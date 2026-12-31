@@ -270,6 +270,8 @@ fn the_listed_cases_run_once_with_the_body_required_and_the_lines_behind_the_run
         "--locked",
         "--workspace",
         "--lib",
+        "--test",
+        "tools",
         "--exclude",
         "kestrike-c",
         "--",
@@ -348,7 +350,7 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
 }
 
 #[test]
-fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
+fn each_listed_case_is_a_test_that_mounts_and_prints_that_its_body_ran() {
     for case in cases() {
         let (module, name) = case.rsplit_once("::").expect("a case is a path");
         let file = source_path(module);
@@ -365,7 +367,9 @@ fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
             source.contains("libc::mount(")
                 || source.contains("mounted(")
                 || source.contains("mount_code(")
+                || source.contains("mount_fuse(")
                 || source.contains("covered(")
+                || source.contains("over_mount(")
                 || source.contains("Command::new(\"mount\")"),
             "{case}"
         );
@@ -385,6 +389,15 @@ fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
                 flat.contains(&format!("const ID: &str = \"{case}\";"))
                     && flat.contains("in_a_mount_namespace(ID) { return; }")
                     && flat.ends_with("println!(\"body ran {ID}\");"),
+                "{case}"
+            );
+            continue;
+        }
+        if TOOLS.contains(&module) {
+            assert!(
+                flat.contains(&format!("const ID: &str = \"{case}\";"))
+                    && flat.contains(".mount_kept(")
+                    && flat.contains("println!(\"body ran {ID}\");"),
                 "{case}"
             );
             continue;
@@ -471,7 +484,24 @@ const SUPERVISOR: [(&str, &str); 2] = [
     ("campaign::seeds::fuzz::tests", "campaign/seeds/fuzz_tests"),
 ];
 
+const TOOLS: [&str; 3] = [
+    "rust_lane_fuzz",
+    "rust_lane_tsan",
+    "rust_lane_checkers::kani::batches",
+];
+
+#[test]
+fn each_case_of_the_lane_scripts_that_runs_a_lane_over_a_mount_is_listed() {
+    let mounting = mounting(&TOOLS, &[".mount_kept("]);
+    assert_eq!(mounting.len(), 3, "{mounting:?}");
+    assert_eq!(listed_of(&TOOLS), mounting);
+}
+
 pub(crate) fn source_path(module: &str) -> String {
+    if TOOLS.contains(&module) {
+        let file = module.replace("::", "/");
+        return format!("crates/kestrike-tools/tests/{file}.rs");
+    }
     if module == KEPT_THREADS {
         return "crates/kept-threads/src/descriptor_tests.rs".to_owned();
     }
@@ -653,19 +683,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_forty_six_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_fifty_four_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..45], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[45]);
+    let with = |last: &str| [&cases[..53], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[53]);
     let rows = [
         (
-            cases[..45].to_vec(),
-            "MOUNT_CASE lists 45 cases that mount, not forty-six".to_owned(),
+            cases[..53].to_vec(),
+            "MOUNT_CASE lists 53 cases that mount, not fifty-four".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 47 cases that mount, not forty-six".to_owned(),
+            "MOUNT_CASE lists 55 cases that mount, not fifty-four".to_owned(),
         ),
         (
             with(&cases[1]),

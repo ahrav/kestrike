@@ -1,7 +1,7 @@
 use super::*;
 use crate::failover::bounds::Bounds;
-use crate::failover::loss::{Health, Receipt};
-use crate::failover::records::{EventKind, Host, Record, ShardRecord, VolumeRecord};
+use crate::failover::loss::{Health, Receipt, refused};
+use crate::failover::records::{EventKind, Host, Reach, Record, ShardRecord, VolumeRecord};
 use crate::failover::report::status::{
     ATTACHES, AttachOutcome, CLASSES, CREATES, Class, Create, DECISIONS, Decided, ENROLLMENTS,
     Enrollment, RECLAIMS, REFUSED, RESERVATIONS, Reclaim, Refused, Reservation, STANDBYS,
@@ -9,7 +9,7 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Gauge, Hold, HostReport, Members, Metadata, Phase, REFUSALS, RecordedRole, Refusal,
+    Ended, Gauge, Hold, HostReport, Members, Metadata, Phase, REFUSALS, RecordedRole, Refusal,
     ReportError, VolumeEntry,
 };
 use crate::failover::serving::{Denial, State};
@@ -58,6 +58,7 @@ pub(crate) fn zone_status(shards: Vec<ShardStatus>) -> ZoneStatus {
             store: true,
         },
         unnamed: Some(0),
+        unjudged: 0,
         gate: None,
         owed: 0,
         tick: 1,
@@ -928,6 +929,117 @@ fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
         ([0; 3], None),
         "another shard"
     );
+}
+
+/// What a tick reads of host 12: a fresh report with the stale claim, a fresh report without it, a report past the
+/// fresh window under the given verdict, or a directory that omits the host.
+#[derive(Clone, Copy)]
+enum Heard {
+    Claim,
+    Clear,
+    Silent(HostEvidence),
+    Omitted,
+}
+
+/// The stale count and the oldest dwell on each tick of `ticks`. A tick names what it reads of host 12, whether it
+/// reads shard 1, and the loop time in microseconds.
+fn stale_over(ticks: &[(Heard, bool, u64)]) -> Vec<(u32, Option<u64>)> {
+    let (_, claim) = owner_entry(1, |_| {});
+    let owner = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let mut held = records(1, v3(), vec![]);
+    held.record.attempts = 2;
+    let read = [(row(1, ShardState::Protected, None), Some(held))];
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    let gap = [(row(1, unread, None), None)];
+    let mut memory = Memory::default();
+    let tick = |&(heard, reads, now): &(Heard, bool, u64)| {
+        let (verdict, entries, silent) = match heard {
+            Heard::Claim => (HostEvidence::Live, vec![claim], false),
+            Heard::Clear | Heard::Omitted => (HostEvidence::Live, vec![], false),
+            Heard::Silent(verdict) => (verdict, vec![claim], true),
+        };
+        let other = host_view(12, verdict, Some(reported(12, entries)));
+        let mut fed = vec![(&owner, false)];
+        if !matches!(heard, Heard::Omitted) {
+            fed.push((&other, silent));
+        }
+        let shards = if reads { &read } else { &gap };
+        let part = build_fed(&fed, shards, &mut memory, &wide(), now);
+        (part.stale_serving, part.stale_oldest_us)
+    };
+    ticks.iter().map(tick).collect()
+}
+
+/// The first fresh report starts the dwell; the second counts the claim with a dwell of 1,500.
+const COUNTED: [(Heard, bool, u64); 2] = [(Heard::Claim, true, 1_000), (Heard::Claim, true, 2_500)];
+
+/// After [`COUNTED`], `stale_behind_counted` returns the stale count and oldest dwell for each tick of `later`.
+fn stale_behind_counted(later: &[(Heard, bool, u64)]) -> Vec<(u32, Option<u64>)> {
+    stale_over(&[&COUNTED[..], later].concat())[COUNTED.len()..].to_vec()
+}
+
+#[test]
+fn a_stale_claim_whose_reports_stop_inside_its_first_fresh_window_counts_nothing() {
+    let quiet = Heard::Silent(HostEvidence::Unknown);
+    let dwelling = [
+        (Heard::Claim, true, 1_000),
+        (quiet, true, 1_500),
+        (quiet, true, 2_500),
+        (quiet, true, 9_000),
+        (Heard::Claim, true, 10_000),
+        (Heard::Claim, true, 11_500),
+    ];
+    let mut counts = [(0, None); 6];
+    counts[5] = (1, Some(1_500));
+    assert_eq!(stale_over(&dwelling), counts);
+}
+
+#[test]
+fn a_counted_stale_claim_keeps_its_count_while_its_host_is_silent_and_short_of_lost() {
+    let stands = (1, Some(1_500));
+    for verdict in [HostEvidence::Unknown, HostEvidence::Conflict] {
+        let silent = Heard::Silent(verdict);
+        for reads in [true, false] {
+            assert_eq!(
+                stale_behind_counted(&[(silent, reads, 3_000), (silent, reads, 9_000)]),
+                [stands, stands],
+                "{verdict:?}, the shard read: {reads}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_counted_stale_claim_continues_its_dwell_when_the_report_returns_with_it() {
+    let quiet = Heard::Silent(HostEvidence::Unknown);
+    let returned = [
+        (quiet, true, 3_000),
+        (quiet, true, 4_000),
+        (Heard::Claim, true, 5_000),
+    ];
+    let stands = (1, Some(1_500));
+    assert_eq!(
+        stale_behind_counted(&returned),
+        [stands, stands, (1, Some(4_000))]
+    );
+}
+
+#[test]
+fn a_counted_stale_claim_falls_with_a_lost_verdict_a_clear_report_or_an_omitted_host() {
+    let quiet = Heard::Silent(HostEvidence::Unknown);
+    let lost = Heard::Silent(HostEvidence::Lost);
+    assert_eq!(stale_behind_counted(&[(lost, true, 3_000)]), [(0, None)]);
+    let stands = (1, Some(1_500));
+    for (ends, case) in [
+        (Heard::Clear, "a fresh report without the claim"),
+        (Heard::Omitted, "a directory that omits the host"),
+    ] {
+        assert_eq!(
+            stale_behind_counted(&[(quiet, true, 3_000), (ends, true, 3_500)]),
+            [stands, (0, None)],
+            "{case}"
+        );
+    }
 }
 
 /// A shard the tick could not read reads `silent` and keeps the class and first-observed time it held when last read,
@@ -1878,6 +1990,16 @@ fn variant(value: &impl core::fmt::Debug) -> String {
 fn counted<T: core::fmt::Debug>(table: &[T], counts: &[u32]) -> String {
     assert_eq!(counts.iter().sum::<u32>(), 1, "{counts:?}");
     variant(&table[counts.iter().position(|&n| n == 1).unwrap()])
+}
+
+#[test]
+fn a_refused_second_owner_counts_as_a_refused_field() {
+    use crate::failover::report::SecondOwnerRefusal::{Entry, Index, Order, Ranges, Shard};
+    for refusal in [Entry, Order, Ranges, Index, Shard] {
+        let mut events = Events::default();
+        events.refused(ReportError::SecondOwner(refusal));
+        assert_eq!(counted(REFUSED, &events.refused), "Field", "{refusal:?}");
+    }
 }
 
 /// CLOSED-LABELS at the conversions: every variant of each step type counts once, under the label of its own name.
@@ -3466,4 +3588,210 @@ fn the_part_counts_each_row_that_holds_moved_once() {
     ];
     let part = build(&[], &rows, &mut Memory::default(), &wide(), 5);
     assert_eq!(part.moved_unserved, 2);
+}
+
+#[test]
+fn a_shard_counted_exhausted_on_its_tenure_s_evidence_stays_counted_through_a_tick_with_no_instance_listing()
+ {
+    type Step = ((ShardState, Option<Blocker>), bool, u32);
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    let protected = (ShardState::Protected, None);
+    let unconfirmed = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+    let histories: [&[Step]; 3] = [
+        &[
+            (exhausted, true, 1),
+            (protected, false, 1),
+            (exhausted, true, 1),
+        ],
+        &[
+            (exhausted, true, 1),
+            (unconfirmed, false, 1),
+            (unconfirmed, false, 1),
+            (exhausted, true, 1),
+        ],
+        &[
+            (exhausted, true, 1),
+            (protected, true, 0),
+            (protected, false, 0),
+        ],
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    for (history, steps) in histories.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, &((state, blocker), instances, expected)) in steps.iter().enumerate() {
+            let mut fed = records(1, v3(), Vec::new());
+            fed.judgement.health = Some(Health::Available);
+            let mut status = zone_status(vec![ShardStatus {
+                blocker,
+                ..row(1, state, None)
+            }]);
+            status.complete.instances = instances;
+            let clock = Clock {
+                now_us: 1_000,
+                fresh_us: FRESH_US,
+                stuck_us: STUCK_US,
+            };
+            let store = (Alarm::Clear, &tally);
+            let hosts = std::iter::empty::<(&HostView, bool)>();
+            let mut builder = Builder::new(
+                (Zone(1), &status),
+                hosts,
+                &mut memory,
+                &bounds,
+                store,
+                clock,
+            );
+            builder.shard(&status.shards[0], Some(&fed), false);
+            let part = builder.finish();
+            assert_eq!(
+                part.blockers[Blocker::ReplacementExhausted.position()],
+                expected,
+                "history {history} step {step}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_shard_counted_exhausted_on_its_tenure_s_evidence_stays_counted_behind_an_unread_tick_with_no_instance_listing()
+ {
+    type Step = ((ShardState, Option<Blocker>), bool, bool, Option<u32>);
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    let unread = (
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        Some(Blocker::StoreUnavailable),
+    );
+    let protected = (ShardState::Protected, None);
+    let steps: [Step; 4] = [
+        (exhausted, true, true, Some(1)),
+        (unread, false, true, None),
+        (protected, true, false, Some(1)),
+        (exhausted, true, true, Some(1)),
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    let mut memory = Memory::default();
+    for (step, &((state, blocker), read, instances, expected)) in steps.iter().enumerate() {
+        let mut fed = records(1, v3(), Vec::new());
+        fed.judgement.health = Some(Health::Available);
+        let mut status = zone_status(vec![ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        }]);
+        status.complete.instances = instances;
+        status.complete.store = read;
+        let clock = Clock {
+            now_us: 1_000,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let store = (Alarm::Clear, &tally);
+        let hosts = std::iter::empty::<(&HostView, bool)>();
+        let mut builder = Builder::new(
+            (Zone(1), &status),
+            hosts,
+            &mut memory,
+            &bounds,
+            store,
+            clock,
+        );
+        builder.shard(&status.shards[0], read.then_some(&fed), false);
+        let part = builder.finish();
+        let counted = part.blockers[Blocker::ReplacementExhausted.position()];
+        assert!(
+            expected.is_none_or(|expected| counted == expected),
+            "step {step} counts {counted}"
+        );
+    }
+}
+
+#[test]
+fn a_shard_counted_exhausted_beside_a_parked_owner_stays_counted_while_a_tick_leaves_the_park_unjudged()
+ {
+    type Step = ((ShardState, Option<Blocker>), HostEvidence, bool, u32);
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    let protected = (ShardState::Protected, None);
+    let unconfirmed = (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
+    let (live, lost) = (HostEvidence::Live, HostEvidence::Lost);
+    let histories: [(Reach, &[Step]); 3] = [
+        (
+            Reach::Attached,
+            &[
+                (exhausted, live, true, 1),
+                (protected, live, false, 1),
+                (unconfirmed, HostEvidence::Unknown, true, 1),
+                (unconfirmed, HostEvidence::Conflict, true, 1),
+                (exhausted, live, true, 1),
+                (unconfirmed, lost, true, 0),
+                (protected, live, false, 0),
+            ],
+        ),
+        (
+            Reach::Attached,
+            &[(exhausted, live, true, 1), (protected, live, true, 0)],
+        ),
+        (
+            Reach::Instance,
+            &[
+                (exhausted, live, true, 1),
+                (unconfirmed, HostEvidence::Unknown, false, 1),
+                (protected, live, false, 0),
+            ],
+        ),
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    for (history, (reach, steps)) in histories.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, &((state, blocker), verdict, volumes, expected)) in steps.iter().enumerate() {
+            let parked = owner_entry(1, |entry| {
+                entry.serving = None;
+                entry.phase = Some(Phase::Parked);
+                entry.ended = Some(Ended::Refused);
+                entry.metadata = Some(Metadata::OtherDevice);
+            });
+            let mut fed = records(1, v3(), vec![parked]);
+            fed.record.reach = reach;
+            fed.judgement.health = volumes.then_some(Health::Available);
+            assert!(refused(&fed), "premise: the owner's entry reads refused");
+            let mut status = zone_status(vec![ShardStatus {
+                blocker,
+                ..row(1, state, None)
+            }]);
+            status.complete.volumes = volumes;
+            let clock = Clock {
+                now_us: 1_000,
+                fresh_us: FRESH_US,
+                stuck_us: STUCK_US,
+            };
+            let store = (Alarm::Clear, &tally);
+            let owner = host_view(11, verdict, None);
+            let hosts = [(&owner, false)];
+            let mut builder = Builder::new(
+                (Zone(1), &status),
+                hosts,
+                &mut memory,
+                &bounds,
+                store,
+                clock,
+            );
+            builder.shard(&status.shards[0], Some(&fed), false);
+            let part = builder.finish();
+            assert_eq!(
+                part.blockers[Blocker::ReplacementExhausted.position()],
+                expected,
+                "history {history} step {step}"
+            );
+        }
+    }
 }

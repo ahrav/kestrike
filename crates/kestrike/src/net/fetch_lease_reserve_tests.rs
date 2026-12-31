@@ -20,7 +20,7 @@
 //! so a failure ends in the test's own result line.
 
 use super::fetch::{FetchPressure, FragmentLease, Releases};
-use super::fetch_tests::{Fetcher, SESSION, client, deliver, last_sent, start_for};
+use super::fetch_tests::{Fetcher, SESSION, client, deliver, hit_for, last_sent};
 use super::frame::{Header, Kind};
 use super::packet::{PacketPool, test_pool};
 use super::requests::RequestId;
@@ -61,21 +61,19 @@ fn sent(core: &mut Fetcher<'_>) -> Vec<(Kind, u32, u32)> {
     frames
 }
 
-/// Sends `core`'s GET and answers it with the START of an object of `FRAGMENTS` fragments, which is returned.
-fn started(core: &mut Fetcher<'_>) -> Header {
+/// The helper sends `core`'s GET and returns the DATA header for fragment 0 of the requested `FRAGMENTS`-fragment object.
+fn asked(core: &mut Fetcher<'_>) -> Header {
     let get = last_sent(core, 0);
-    let start = start_for(&get, u64::from(FRAGMENTS * FRAGMENT));
-    core.start(SESSION, &start, 0);
-    start
+    hit_for(&get, u64::from(FRAGMENTS * FRAGMENT))
 }
 
 /// The first core's part: a GET that receives `HELD` fragments, each handed to the application. Returns the
 /// leases the application holds, fewer than `HELD` when the core handed out fewer.
 fn hand_out<'p>(core: &mut Fetcher<'p>, pool: &'p PacketPool<'_>) -> Vec<FragmentLease<'p>> {
     let id = get(core).expect("the first core admits its GET");
-    let start = started(core);
+    let hit = asked(core);
     for index in 0..HELD {
-        deliver(core, pool, Crc32c::detect(), SESSION, &start, index);
+        deliver(core, pool, Crc32c::detect(), SESSION, &hit, index);
     }
     (0..HELD).filter_map(|_| core.take(id)).collect()
 }
@@ -139,17 +137,17 @@ fn run(outlive: bool) -> Seen {
     let mut reserved_after_old_drops = second.reserved();
     if let Ok(id) = id {
         let crc = Crc32c::detect();
-        let start = started(&mut second);
-        deliver(&mut second, &pool, crc, SESSION, &start, 0);
+        let hit = asked(&mut second);
+        deliver(&mut second, &pool, crc, SESSION, &hit, 0);
         let own = second.take(id);
         before_old_drops = sent(&mut second);
         // A release raises the grant the next ACK carries, so each drop is followed by a fragment's receipt.
         old.clear();
-        deliver(&mut second, &pool, crc, SESSION, &start, 1);
+        deliver(&mut second, &pool, crc, SESSION, &hit, 1);
         after_old_drops = sent(&mut second);
         reserved_after_old_drops = second.reserved();
         drop(own);
-        deliver(&mut second, &pool, crc, SESSION, &start, 2);
+        deliver(&mut second, &pool, crc, SESSION, &hit, 2);
         after_own_drop = sent(&mut second);
     }
     drop(second);

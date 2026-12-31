@@ -21,8 +21,10 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! enforces that rule: the number reads 2 since the change that bound the
-//! several owners' lines. The controls plant a defect for each check and show
+//! enforces that rule: the cases hold the table's number, 6, equal to the
+//! boundary's constant, the header's, its initializer's second head word and
+//! the version call's answer, and they pass a change that moves a row and
+//! not the number. The controls plant a defect for each check and show
 //! that it then fails, and [`pins::PLANTS`] names three stored patches, each
 //! beside the case that reads it red.
 //!
@@ -52,12 +54,13 @@ use std::sync::OnceLock;
 
 use kestrike::native::hosted::boundary;
 use kestrike::native::hosted::{
-    ConfigError as Field, Failure, Handle, KeyFunction, Outcome, PrincipalKey, Refusal, Stage,
-    StageRefusal, StartError,
+    ConfigError as Field, Controller, Failure, Handle, KeyFunction, Outcome, PrincipalKey, Refusal,
+    Rekeyed, Stage, StageRefusal, StartError, Supervision,
 };
-use kestrike::native::{ReleaseReport, ReleaseStage, Stage as Up};
+use kestrike::native::{EndpointError, ReleaseReport, ReleaseStage, Stage as Up};
 use kestrike::net::{
-    EndpointConfigError, FetchConfig, FetchLadderError, PacketPoolError, SessionState,
+    EndpointConfigError, EntropyError, FetchBoxesError, FetchConfig, FetchLadderError,
+    PacketPoolError, SessionState,
 };
 use kestrike::storage::{BufferConfigError, EngineBudgetExceeded, HugepageSize, PoolKind};
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
@@ -171,23 +174,26 @@ fn rust() -> (Vec<Row>, Structs) {
         fetch_attempts fetch_window fetch_boxes upload_attempts bootstrap_attempts batch);
     record!(rows, "kestrike_slot", boundary::Slot: endpoints endpoints_count shard);
     record!(rows, "kestrike_config", boundary::Config:
-        size version pools nodes peers hugepage_dir mappings key clients slots batch
-        recovery_us teardown_us engine_bytes idle_sleep_us backoff_ceiling_us silence_floor_us
-        pools_count nodes_count peers_count hugepage_dir_len mappings_len clients_count
-        slots_count page reserve descriptors no_iommu principal key_epoch entries metadata_cap
-        body_cap key_function port);
+        size version pools nodes peers hugepage_dir mappings key clients slots
+        controller_endpoint batch recovery_us teardown_us engine_bytes idle_sleep_us
+        backoff_ceiling_us silence_floor_us pools_count nodes_count peers_count
+        hugepage_dir_len mappings_len clients_count slots_count page reserve descriptors
+        no_iommu principal key_epoch entries metadata_cap body_cap key_function supervisor
+        controller_endpoint_len controller_requests controller_acknowledgements port);
     record!(rows, "kestrike_runtime_token", boundary::RuntimeToken: slot generation);
     record!(rows, "kestrike_handle_token", boundary::HandleToken: slot generation);
-    record!(rows, "kestrike_start_result", boundary::StartResult: runtime);
+    record!(rows, "kestrike_start_result", boundary::StartResult:
+        runtime held_present held_count held);
     record!(rows, "kestrike_stop_report", boundary::StopReport:
-        outcome_present held_present held outcome);
+        outcome_present held_present held stages_present stages_count stages outcome);
     record!(rows, "kestrike_counters_record", boundary::CountersRecord:
         entries_in_use busy late_results fetch_get_retries fetch_ack_retries fetch_gap_acks
         fetch_parked_answers fetch_reordered fetch_dropped fetch_data_pressure fetch_complete
         fetch_missing fetch_pressure fetch_failed fetch_incomplete fetch_timed_out
         fetch_cancelled fetch_session_ended fetch_gets_per_datagram fetch_first_send_us
         fetch_first_sends refusals_no_session refusals_receive_pressure
-        refusals_request_pressure refusals_unrouted strangers fetch_present refusals_present);
+        refusals_request_pressure refusals_unrouted strangers rekeys_decided fetch_present
+        refusals_present key_epoch);
     record!(rows, "kestrike_peer_row", boundary::PeerRow:
         activations tenure_generation slot admitted fault_present fault state active_present
         shard tenure_epoch owner_nonce tenure_host);
@@ -204,6 +210,8 @@ fn rust() -> (Vec<Row>, Structs) {
         body_len endpoint status_present endpoint_present allocation_present admitted_present
         status outcome);
     record!(rows, "kestrike_taken", boundary::Taken: completion state);
+    record!(rows, "kestrike_rekey_result", boundary::RekeyResult:
+        decision result cause_present decision_present cause);
     rows
 }
 
@@ -323,7 +331,7 @@ fn declared(header: &str) -> Result<Structs, String> {
 
 /// The committed list of the names the shipped library defines as dynamic
 /// symbols: the settled list, in the order of their bytes.
-const EXPORTS: [&str; 17] = [
+const EXPORTS: [&str; 18] = [
     "kestrike_cancel",
     "kestrike_completion_release",
     "kestrike_counters",
@@ -336,6 +344,7 @@ const EXPORTS: [&str; 17] = [
     "kestrike_lent_release",
     "kestrike_lent_write",
     "kestrike_now_us",
+    "kestrike_rekey",
     "kestrike_start",
     "kestrike_stop",
     "kestrike_take",
@@ -497,6 +506,17 @@ const SHORT: EngineBudgetExceeded = EngineBudgetExceeded {
     requested: 1,
 };
 
+/// The number of the controller supervisor, over a channel no number reads:
+/// no endpoint's id, and the null device as both of its files.
+fn controller() -> u32 {
+    let null = || fs::File::open("/dev/null").expect("the null device opens");
+    boundary::supervisor(&Supervision::Controller(Controller {
+        endpoint: String::new(),
+        requests: null().into(),
+        acknowledgements: null().into(),
+    }))
+}
+
 /// The rows of [`VALUES`]: `<name> = <number>;` for a row of the literal and
 /// the compilers alone, and `<name> = <number>, <Rust reading>;` otherwise.
 macro_rules! values {
@@ -512,11 +532,13 @@ macro_rules! values {
 /// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
 /// and the two compilers.
 const VALUES: &[Value] = values! {
-    KESTRIKE_ABI_VERSION = 2, boundary::VERSION;
+    KESTRIKE_ABI_VERSION = 6, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
     KESTRIKE_REFUSED = 1, boundary::REFUSED;
     KESTRIKE_PANICKED = 2, boundary::PANICKED;
     KESTRIKE_START_STARTED = 3, boundary::start_error(&StartError::Started);
+    KESTRIKE_START_CONTAINED = 4,
+        boundary::start_error(&StartError::Contained { held: Vec::new() });
     KESTRIKE_START_CONFIG_RECORD = 100, boundary::START_CONFIG_RECORD;
     KESTRIKE_START_CONFIG_DATAPLANE_NODES = 101,
         field(Field::Arena(BufferConfigError::EmptyNodeMask));
@@ -551,6 +573,9 @@ const VALUES: &[Value] = values! {
     KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES = 123,
         field(Field::EngineBytes { exceeded: SHORT, part: "entries" });
     KESTRIKE_START_CONFIG_SLOTS = 124, field(Field::Slots);
+    KESTRIKE_START_CONFIG_SUPERVISOR = 125, field(Field::Supervisor(EndpointError::Empty));
+    KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES = 126,
+        field(Field::FetchBoxes(FetchBoxesError { found: 0, window: 1 }));
     KESTRIKE_START_STAGE_THREAD = 200, stage(Stage::Thread);
     KESTRIKE_START_STAGE_ARENA = 201, up(Up::Arena);
     KESTRIKE_START_STAGE_ENVIRONMENT = 202, up(Up::Environment);
@@ -584,11 +609,11 @@ const VALUES: &[Value] = values! {
     KESTRIKE_OUTCOME_EXPIRED = 10, boundary::outcome(Outcome::Expired);
     KESTRIKE_OUTCOME_CANCELLED = 11, boundary::outcome(Outcome::Cancelled);
     KESTRIKE_OUTCOME_STOPPED = 12, boundary::outcome(Outcome::Stopped);
-    KESTRIKE_OUTCOME_CONTAINED = 13;
+    KESTRIKE_OUTCOME_CONTAINED = 13, boundary::outcome(Outcome::Contained);
     KESTRIKE_CAUSE_BUSY = 1, boundary::cause(Refusal::Busy);
     KESTRIKE_CAUSE_INVALID = 2, boundary::cause(Refusal::Invalid);
     KESTRIKE_CAUSE_STOPPED = 3, boundary::cause(Refusal::Stopped);
-    KESTRIKE_CAUSE_CONTAINED = 4;
+    KESTRIKE_CAUSE_CONTAINED = 4, boundary::cause(Refusal::Contained);
     KESTRIKE_TAKEN_PENDING = 1, boundary::TAKEN_PENDING;
     KESTRIKE_TAKEN_DONE = 2, boundary::TAKEN_DONE;
     KESTRIKE_TAKEN_GONE = 3, boundary::TAKEN_GONE;
@@ -614,11 +639,14 @@ const VALUES: &[Value] = values! {
     KESTRIKE_POOL_PACKET_RECEIVE = 4, boundary::pool_kind(PoolKind::PacketReceive);
     KESTRIKE_POOL_PACKET_HEADER = 5, boundary::pool_kind(PoolKind::PacketHeader);
     KESTRIKE_POOL_RESERVATION = 6, boundary::pool_kind(PoolKind::Reservation);
+    KESTRIKE_POOL_RECEIVE_SMALL = 7, boundary::pool_kind(PoolKind::ReceiveSmall);
     KESTRIKE_PAGE_2M = 1, boundary::page(HugepageSize::TwoMiB);
     KESTRIKE_PAGE_1G = 2, boundary::page(HugepageSize::OneGiB);
     KESTRIKE_NO_IOMMU_REFUSED = 1, boundary::no_iommu(false);
     KESTRIKE_NO_IOMMU_ALLOWED = 2, boundary::no_iommu(true);
     KESTRIKE_KEY_FUNCTION_KEY_NUMBER = 1, boundary::key_function(KeyFunction::KeyNumber);
+    KESTRIKE_SUPERVISOR_PARKING = 1, boundary::supervisor(&Supervision::Parking);
+    KESTRIKE_SUPERVISOR_CONTROLLER = 2, controller();
     KESTRIKE_LIST_CAP = 65535, boundary::LIST_CAP;
     KESTRIKE_PATH_CAP = 4096, boundary::PATH_CAP;
     KESTRIKE_KEY_LEN = 32, size_of::<PrincipalKey>();
@@ -632,6 +660,19 @@ const VALUES: &[Value] = values! {
     KESTRIKE_SESSION_OPENING = 2, boundary::session_state(SessionState::Opening);
     KESTRIKE_SESSION_ACTIVE = 3, boundary::session_state(SessionState::Active);
     KESTRIKE_SESSION_FAILED = 4, boundary::session_state(SessionState::Failed);
+    KESTRIKE_REKEY_DONE = 1, boundary::rekeyed(&Rekeyed::Done { decision: 0 });
+    KESTRIKE_REKEY_REFUSED = 2, boundary::rekeyed(&Rekeyed::Refused {
+        cause: Refusal::Busy,
+        live: None,
+        decision: None,
+    });
+    KESTRIKE_REKEY_SAME_EPOCH = 3, boundary::rekeyed(&Rekeyed::SameEpoch { decision: 0 });
+    KESTRIKE_REKEY_DRAW = 4, boundary::rekeyed(&Rekeyed::Draw {
+        error: EntropyError::Zero,
+        decision: 0,
+    });
+    KESTRIKE_REKEY_EXPIRED = 5, boundary::rekeyed(&Rekeyed::Expired);
+    KESTRIKE_REKEY_UNKNOWN = 6, boundary::rekeyed(&Rekeyed::Unknown { decision: 0 });
 };
 
 /// The name of the table's one number, the interface's generation: the
@@ -644,10 +685,11 @@ const GENERATION: &str = "KESTRIKE_ABI_VERSION";
 /// initializer writes, and the version call's answer.
 const READINGS: [&str; 2] = ["config.version", "kestrike_version()"];
 
-/// The rows no Rust item reads: the containment's outcome and its cause,
-/// which no enumerator holds yet. A row joins or leaves this list in the
-/// change that writes it.
-const LITERAL: [&str; 2] = ["KESTRIKE_OUTCOME_CONTAINED", "KESTRIKE_CAUSE_CONTAINED"];
+/// The rows no Rust item reads. None stands at this revision: every number
+/// the header defines has its Rust reading, the containment's outcome and
+/// its cause among them. A row joins or leaves this list in the change
+/// that writes it.
+const LITERAL: [&str; 0] = [];
 
 /// Names every outcome and every cause with no catch-all arm, so the
 /// enumerator a later change adds stops the build here until the match
@@ -658,17 +700,17 @@ const fn every_member_has_its_reading(outcome: Outcome, cause: Refusal) {
     match outcome {
         O::Complete | O::Missing | O::Published | O::Acknowledged | O::NotStarted | O::Failed => {}
         O::Pressure | O::Unknown | O::OwnerUnavailable | O::Expired | O::Cancelled => {}
-        O::Stopped => {}
+        O::Stopped | O::Contained => {}
     }
     match cause {
-        Refusal::Busy | Refusal::Invalid | Refusal::Stopped => {}
+        Refusal::Busy | Refusal::Invalid | Refusal::Stopped | Refusal::Contained => {}
     }
 }
 
 /// The table's rows of the calls: for each name of [`EXPORTS`], in its
 /// order, the result's type, the name and each parameter's type in order,
 /// as the header spells them.
-const CALLS: [&str; 17] = [
+const CALLS: [&str; 18] = [
     "int32_t kestrike_cancel(kestrike_handle_token, kestrike_ticket, uint32_t *)",
     "int32_t kestrike_completion_release(kestrike_handle_token, kestrike_ticket)",
     "int32_t kestrike_counters(kestrike_handle_token, uint32_t, kestrike_counters_record *)",
@@ -681,6 +723,7 @@ const CALLS: [&str; 17] = [
     "int32_t kestrike_lent_release(kestrike_handle_token, kestrike_loan_token)",
     "int32_t kestrike_lent_write(kestrike_handle_token, kestrike_loan_token, const uint8_t *, uint32_t, uint64_t *)",
     "int32_t kestrike_now_us(kestrike_handle_token, uint64_t *)",
+    "int32_t kestrike_rekey(kestrike_handle_token, uint32_t, const uint8_t *, uint64_t, kestrike_rekey_result *)",
     "int32_t kestrike_start(const kestrike_config *, kestrike_start_result *)",
     "int32_t kestrike_stop(kestrike_runtime_token, kestrike_stop_report *)",
     "int32_t kestrike_take(kestrike_handle_token, kestrike_ticket, kestrike_taken *)",
@@ -729,6 +772,7 @@ spelled! {
     boundary::Client => "kestrike_client",
     boundary::Slot => "kestrike_slot",
     boundary::Completion => "kestrike_completion",
+    boundary::RekeyResult => "kestrike_rekey_result",
 }
 
 impl<Element: Spelled, const COUNT: usize> Spelled for [Element; COUNT] {
@@ -804,6 +848,7 @@ fn items() -> Vec<String> {
         item!(kestrike_lent_release(_ _)),
         item!(kestrike_lent_write(_ _ _ _ _)),
         item!(kestrike_now_us(_ _)),
+        item!(kestrike_rekey(_ _ _ _ _)),
         item!(kestrike_start(_ _)),
         item!(kestrike_stop(_ _)),
         item!(kestrike_take(_ _ _)),

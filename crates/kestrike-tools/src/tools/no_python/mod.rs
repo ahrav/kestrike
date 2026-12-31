@@ -14,6 +14,9 @@
 //! commit on the head's first-parent chain that `BASE` cannot reach. [`judged`] serves the
 //! hooks, the build script and a bare `--commit`. [`ranged`] reads each commit's tree by the
 //! same rule and compares its port list and its shell files with its first parent's.
+//!
+//! Where a doc or a comment of this tool says that a tree holds a file or a line at a path, the
+//! listing of that tree gives an entry there, and no path is looked up in the tree.
 
 pub const NAME: &str = "no-python";
 
@@ -94,16 +97,17 @@ fn help() -> String {
         "{USAGE}\n\n\
          Fail a tree that holds Python. A tree fails for each path whose name ends in .py, .pyi,\n\
          .pyw or .ipynb in any case, for each regular file whose first line opens with #! and a\n\
-         word and holds the letters python in any case, and for each line that starts a Python\n\
-         interpreter in a file whose name ends in .sh, a file whose first line opens with #! and\n\
-         a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
-         than a .json or .jsonl file, where the file's name does not end in .rs. A file whose\n\
+         word that does not open with [, and holds the letters python in any case, and for each\n\
+         line that starts a Python interpreter in a file whose name ends in .sh, a file whose\n\
+         first line opens with #! and such a word, a .yml or .yaml file under .github/, a\n\
+         Makefile, and a file under scripts/ other than a .json or .jsonl file, where the file's\n\
+         name does not end in .rs. A file whose\n\
          name ends in .rs and whose first line is a shell's, as a shell file's below, is a\n\
-         shell text: it is read line by line as well, and then as every file whose name ends\n\
-         in .rs is read, by the two paragraphs below, where a line that the reading by lines\n\
-         took counts once and a comment line of the shell that holds a form of theirs is a\n\
-         line of theirs. A line that starts a Python interpreter in the reading by lines is\n\
-         no comment line and holds python as a\n\
+         shell text: it is read line by line as well, and as every file whose name ends in .rs\n\
+         is read, by the two paragraphs below, where a line counts once, as a line of the first\n\
+         of the two where that one takes it, and a comment line of the shell that holds a form\n\
+         of theirs is a line of theirs. A line that starts a Python interpreter in the\n\
+         reading by lines is no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
          digit. The port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
@@ -116,16 +120,20 @@ fn help() -> String {
          itself or as the last part of a path, or a constant or static of the file whose value\n\
          is such a literal; a constant or static whose value is a literal that spells an\n\
          absolute path to such a name; and a literal that spells a script's text, opening with\n\
-         #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
-         passes, and so does a start the file spells in no such form.\n\n\
+         #! and a word that does not open with [, in which the word behind an exec on a later\n\
+         line is such an absolute path. A comment of the Rust source\n\
+         passes, and so can a start the file spells in no such form or whose name it spells in\n\
+         pieces, with an escape or behind a backslash at a line's end.\n\n\
          A line of a file whose name ends in .rs, outside the rule's own directories\n\
          crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
          starts a Python interpreter as well, and passes on a row of the port list as every\n\
          starting line does, where it holds one of two forms in a string literal's text and\n\
          names no interpreter as a program to start: the opening of a literal whose first line\n\
-         opens with #! and a word and holds the letters python in any case; or exec or env,\n\
+         opens with #!, directly behind the quote, and a word that does not open with [, and\n\
+         holds the letters python in any case; or exec or env,\n\
          spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
-         word, by itself or as the last part of a path. The text is read one line at a time,\n\
+         word, by itself or as the last part of a path. A form whose name the file spells in\n\
+         pieces or with an escape can pass. The text is read one line at a time,\n\
          with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
          second form stands on the line of the file that holds it. A line of the text ends at\n\
          the escape \\n as at a line feed: of \"#!/bin/sh\\n\\, exec python3 \\\"$@\\\"\\n\\ and\n\
@@ -141,18 +149,21 @@ fn help() -> String {
          that BASE does not reach, and COMMIT's own tree alone, compared with no parent, where\n\
          BASE reaches it. A commit of the range also fails for each row of its port list beyond\n\
          those its first parent allows, where that parent holds a list: of one path and line the\n\
-         commit's list may hold as many rows as the parent's list holds, or as many as the\n\
-         parent's tree holds lines that start a Python interpreter where that is more, so a row\n\
-         enters only for a line the parent's tree already holds. To tell, the tool reads the\n\
-         parent's file at the path of each row that the parent's list lacks. Such a commit fails\n\
+         commit's list may hold as many rows as the parent's list holds, or as many as the file\n\
+         that the listing of the parent's tree gives at that path holds lines that the reading\n\
+         by lines or one of the two forms takes, where that is more, so a row enters only for a\n\
+         line that file already holds. To tell, the tool reads those files for the rows that the\n\
+         parent's list lacks. Such a commit fails\n\
          as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
-         or a file whose first line opens with #! and a word and holds a piece that ends in sh,\n\
-         cut at white space, /, = and quote marks. A commit whose stored header names no parent\n\
+         or a file whose first line opens with #! and a word that does not open with [, and\n\
+         holds a piece that ends in sh, cut at ASCII white space, /, = and quote marks. A commit\n\
+         whose stored header names no parent\n\
          is read by its tree alone. A range that a shallow history cuts has no verdict: where the\n\
          repository leaves out a parent of a commit of the range, and where it cuts BASE's\n\
          history at a commit from which the range's oldest commit does not descend. Fetch the\n\
          history below the commit or below BASE and run again.\n\n\
-         The tool reads the repository Git finds from the working directory. From a working\n\
+         The tool reads the repository Git finds from the working directory. It takes each path\n\
+         of a tree from Git's listing of the tree and looks none up in it. From a working\n\
          directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
          exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\
          .git entry inside another checkout.\n\n\
@@ -176,8 +187,8 @@ fn help() -> String {
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
-         --pushed         read the tip of each ref line Git gives a pre-push hook on standard\n                   \
-         input, a deleted ref's line aside\n  \
+         --pushed         read the tree of each local id in the ref lines Git gives a pre-push\n                   \
+         hook on standard input, each id once, a deleted ref's line aside\n  \
          --commit COMMIT  read the tree of one commit\n  \
          --since BASE     with --commit, read each commit of its first-parent chain above BASE\n",
         STALL.as_secs()
@@ -274,9 +285,10 @@ fn commit(start: Start<'_>, option: &str, rev: &OsStr) -> Result<String, String>
     }
 }
 
-/// `verdicts` judges each tree of `mode` and returns its label, `the index` or the commit's
-/// full object ID, alongside that tree's faults. The fault lines of every tree are charged to
-/// `room`.
+/// `verdicts` judges each tree of `mode` and returns its label, `the index` or the full object
+/// ID that the tree was judged by, alongside that tree's faults. The ID is a commit's under
+/// `--commit` and, under `--pushed`, one that [`tips`] returned, whatever object it names. The
+/// fault lines of every tree are charged to `room`.
 fn verdicts(
     start: Start<'_>,
     mode: &Mode,

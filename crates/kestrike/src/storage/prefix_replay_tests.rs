@@ -1,9 +1,6 @@
 //! Replays the prefix model's committed traces against the checkpoint's possibly-named set, its Publish, its Confirm
 //! and its slot reader.
 //!
-//! Each trace under `prefix_replay_fixtures` is one registered run of `quint/prefix.qnt`, its recipe as the unchanged
-//! model takes it: seven traces of 45 steps. The world is one shared store double behind a store that parks the writes
-//! it is told to, one client, one [`PossiblyNamed`] under a layout of three slots and an image of the layout's prefix.
 //! The model starts with slot 0 named by its capture 0, so the driver first publishes a capture into slot 0, builds the
 //! tenure's set anew over the record that names it and reads the record again; that setup is no step.
 //!
@@ -13,6 +10,12 @@
 //! | --- | --- |
 //! | `capture(n)`, accepted | `StagedCheckpoint::new`, each unit landed in the image and read back, then `publish` |
 //! | `capture(n)`, refused | the constructor's refusal: `NoFreeSlot`, or `Entries` past the layout's cap |
+//! | `drain` | the tenure's set built again by `PossiblyNamed::drained`, ahead of its first write |
+//! | `placed(n,false)` | the calls of an accepted `capture(n)` |
+//! | `placed(n,true)` | the same, with `PossiblyNamed::stray` behind the stage and ahead of its `publish` |
+//! | `place(n)` | `StagedCheckpoint::new`, which reserves the stage's slot in the set |
+//! | `writeUnits(s)` | each unit of that stage landed in the image and read back, and `PossiblyNamed::stray` where `s` |
+//! | `publish` | `publish` of that stage |
 //! | `confirm` | `confirm` over the read the host holds |
 //! | `apply` | the double's application inside that `publish` or `confirm`, or of one write [`Parking`] kept |
 //! | `succeed` | the call's acknowledged reply, which the host adopts |
@@ -20,16 +23,9 @@
 //! | `read` | the client's one read of the shard record |
 //! | `recover` | a [`SlotReader`] of the stored record's checkpoint, cut and chain over the image, and its load |
 //!
-//! Where the `apply` of a write directly follows its submission, one `publish` or `confirm` spans the submission, the
-//! `apply` and the `succeed`. The call is open from the submission's state on: the driver makes it at the `apply` and
-//! hands its reply to the host at the `succeed`. Every other write is delayed: the driver makes its call at the
-//! submission, and [`Parking`] keeps the write and answers unknown. A later `apply`, which three of these eight writes
-//! have, takes that one write from it and hands it to the double, which applies it under its condition. `recover`
-//! makes no Confirm ahead of its read.
-//!
 //! # What is compared
 //!
-//! After each step, and at the initial state, every variable of the model but the five of [`LEFT`], and but `possible`
+//! After each step, and at the initial state, every variable of the model but the seven of [`LEFT`], and but `possible`
 //! and `quar` inside an open call:
 //!
 //! - `named`, `namedId` and `ver`: the stored record's slot, capture and version. `committed`: the writes the store
@@ -37,9 +33,8 @@
 //!   capture and the version its call is about to hand the store.
 //! - `known`, `knownNamed` and `knownId`: the version, slot and capture of the read the host holds. `succeeded`: the
 //!   writes whose success the host adopted.
-//! - `possible` and `quar`: the set's slots and its quarantine, at each state outside an open call. The driver makes
-//!   an open call at its `apply`, so the set has not taken the write at the submission and has settled at the `apply`,
-//!   and the two are compared at neither: 16 of the 52 states.
+//! - `possible` and `quar`: the set's slots and its quarantine. `reuses`: whether the set takes a quarantined slot
+//!   again (`PossiblyNamed::reuses`).
 //! - `content`: for each slot, the capture whose staged units its leading bytes equal. `written` and `submits`: the
 //!   stages made, each by its slot, its data units and its capture, and their count.
 //! - `ev`: at a `capture`, whether the constructor staged or which refusal it gave. `recovered`: at `recover`, warm
@@ -63,13 +58,6 @@
 //! an own write pending until a success settles the set or a later write of its slot supersedes it. One case shows the
 //! two counts apart at two states.
 //!
-//! # What is not reached
-//!
-//! No trace takes `stale`: a written slot never becomes free in the unchanged model, so no later capture writes it.
-//! No write is submitted at a version the record has passed, so no call returns the store's refusal. No parked write
-//! commits when it is applied: each is refused on its version. Each `read` returns the record the host already holds, no
-//! success leaves the set unshrunk, and every `recover` is warm. No load is installed: the replay ends at the slot
-//! reader's report and starts no warm bootstrap.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -107,13 +95,12 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::replay_trace::{Trace, edited, fixtures, opened};
 
-const FIXTURES: [(&str, &str); 7] = fixtures![
+const FIXTURES: [(&str, &str); 11] = fixtures![
     "prefix_replay_fixtures";
-    "slotsExhausted", "entriesAboveCap", "cxA2", "cxA2f", "confirmExact", "ceWarm", "ceE4",
+    "slotsExhausted", "entriesAboveCap", "cxA2", "cxA2f", "confirmExact", "ceWarm", "ceE4", "unknownLands",
+    "reusedBehindSuccess", "strayedKeepsTheQuarantine", "successUnderAStage",
 ];
-/// The recipe of each committed trace, in the order of `FIXTURES`: 45 steps together. The tools crate declares them too,
-/// and the two sides hold the committed files each on its own.
-const RECIPES: [&str; 7] = [
+const RECIPES: [&str; 11] = [
     "capture(1) capture(1) capture(1)",
     "capture(2) capture(3)",
     "capture(1) unresolvedId(1) read confirm applyId(2) succeedId(2) applyId(1)",
@@ -124,25 +111,45 @@ const RECIPES: [&str; 7] = [
         "capture(1) applyId(1) succeedId(1) capture(1) applyId(2) succeedId(2) capture(1) applyId(3) succeedId(3) ",
         "capture(1) recover"
     ),
+    concat!(
+        "capture(1) unresolvedId(1) applyId(1) recover read confirm applyId(2) succeedId(2) ",
+        "capture(1) applyId(3) succeedId(3)"
+    ),
+    concat!(
+        "drain placed(1,false) applyId(1) succeedId(1) placed(1,false) applyId(2) succeedId(2) ",
+        "placed(1,false) applyId(3) succeedId(3) recover"
+    ),
+    concat!(
+        "drain placed(1,true) applyId(1) succeedId(1) placed(1,false) applyId(2) succeedId(2) ",
+        "placed(1,false) applyId(3) succeedId(3) recover"
+    ),
+    "place(1) writeUnits(true) confirm applyId(1) succeedId(1) publish applyId(2) succeedId(2)",
 ];
 /// The steps of the committed traces that take each action of the model.
-const TAKEN: [(&str, usize); 8] = [
-    ("capture", 16),
-    ("apply", 11),
-    ("succeed", 8),
-    ("unresolved", 2),
-    ("read", 3),
-    ("confirm", 3),
+const TAKEN: [(&str, usize); 12] = [
+    ("drain", 2),
+    ("capture", 24),
+    ("place", 1),
+    ("writeUnits", 1),
+    ("publish", 1),
+    ("apply", 22),
+    ("succeed", 18),
+    ("unresolved", 3),
+    ("read", 4),
+    ("confirm", 5),
     ("stale", 0),
-    ("recover", 2),
+    ("recover", 5),
 ];
 /// The model's other actions: its start, the frames its actions share, the names a recipe calls four of them by, and
 /// its own step.
-const HELPERS: [&str; 9] = [
+const HELPERS: [&str; 12] = [
     "init",
     "tick",
     "unchangedStore",
     "unchangedHost",
+    "sameUse",
+    "staged",
+    "placed",
     "applyId",
     "succeedId",
     "unresolvedId",
@@ -150,7 +157,15 @@ const HELPERS: [&str; 9] = [
     "step",
 ];
 /// The variables of the model that the replay compares at no state.
-const LEFT: [&str; 5] = ["nextId", "pending", "prior", "priorSubmits", "turn"];
+const LEFT: [&str; 7] = [
+    "loose",
+    "nextId",
+    "pending",
+    "prior",
+    "priorSubmits",
+    "stage",
+    "turn",
+];
 const MODEL: &[u8] = include_bytes!("../../../../quint/prefix.qnt");
 /// What Quint puts ahead of a variable's name in a trace.
 const PREFIX: &str = "prefixCase::prefix::";
@@ -223,6 +238,7 @@ struct State {
     possible: BTreeSet<i64>,
     #[serde(deserialize_with = "set")]
     quar: BTreeSet<i64>,
+    reuses: bool,
     #[serde(deserialize_with = "set")]
     inflight: BTreeSet<Own>,
     #[serde(deserialize_with = "set")]
@@ -248,7 +264,7 @@ fn variables(state: &Value) -> Result<serde_json::Map<String, Value>, String> {
 }
 
 /// The list that ITF records as the one member `tag` of an object.
-fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
+pub(super) fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -259,7 +275,7 @@ where
 }
 
 /// A set of the model, which ITF records as a `#set` with no repeat.
-fn set<'de, T, D>(itf: D) -> Result<BTreeSet<T>, D::Error>
+pub(super) fn set<'de, T, D>(itf: D) -> Result<BTreeSet<T>, D::Error>
 where
     T: Deserialize<'de> + Ord,
     D: Deserializer<'de>,
@@ -287,7 +303,14 @@ fn content<'de, D: Deserializer<'de>>(itf: D) -> Result<BTreeMap<i64, i64>, D::E
 /// One step of a recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
+    Drain,
     Capture(u64),
+    /// A capture whose unit command ended in another way than a posted success where the flag is set.
+    Placed(u64, bool),
+    /// The three steps of a capture taken apart: its placement, its unit writes and its Publish.
+    Place(u64),
+    WriteUnits(bool),
+    Publish,
     Apply(i64),
     Succeed(i64),
     Unresolved(i64),
@@ -304,7 +327,15 @@ impl Step {
             None => (entry, None),
         };
         let step = match (action, argument) {
+            ("drain", None) => Self::Drain,
             ("capture", Some(entries)) => Self::Capture(entries.parse().ok()?),
+            ("placed", Some(arguments)) => {
+                let (entries, strays) = arguments.split_once(',')?;
+                Self::Placed(entries.parse().ok()?, strays.parse().ok()?)
+            }
+            ("place", Some(entries)) => Self::Place(entries.parse().ok()?),
+            ("writeUnits", Some(strays)) => Self::WriteUnits(strays.parse().ok()?),
+            ("publish", None) => Self::Publish,
             ("applyId", Some(id)) => Self::Apply(id.parse().ok()?),
             ("succeedId", Some(id)) => Self::Succeed(id.parse().ok()?),
             ("unresolvedId", Some(id)) => Self::Unresolved(id.parse().ok()?),
@@ -319,7 +350,11 @@ impl Step {
     /// The model's action, which its state names in `ev` unless a capture is refused.
     fn action(self) -> &'static str {
         match self {
-            Self::Capture(_) => "capture",
+            Self::Drain => "drain",
+            Self::Capture(_) | Self::Placed(..) => "capture",
+            Self::Place(_) => "place",
+            Self::WriteUnits(_) => "writeUnits",
+            Self::Publish => "publish",
             Self::Apply(_) => "apply",
             Self::Succeed(_) => "succeed",
             Self::Unresolved(_) => "unresolved",
@@ -391,6 +426,10 @@ impl Store for Parking {
 
     fn namespace(&self) -> Namespace {
         self.double.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.double.request_us()
     }
 }
 
@@ -522,6 +561,8 @@ struct Driver {
     next: i64,
     /// The setup's stage, then each capture's.
     stages: Vec<Staged>,
+    /// The stage of a capture taken apart, from its placement to its Publish, with its capture and its entries.
+    placed: Option<(StagedCheckpoint, i64, u64)>,
     /// The call from its submission to its `succeed`. It holds its reply from its `apply` on.
     open: Option<Call>,
     /// The writes answered unknown that no `unresolved` took.
@@ -543,6 +584,7 @@ impl Driver {
             held,
             next: 1,
             stages: Vec::new(),
+            placed: None,
             open: None,
             unknown: BTreeSet::new(),
             committed: BTreeSet::new(),
@@ -567,18 +609,27 @@ impl Driver {
         driver
     }
 
-    /// Stages capture `id` of `entries` entries, keeps the stage, then writes each of its units into the image and reads
-    /// it back.
-    fn stage(
+    /// Stages capture `id` of `entries` entries, which reserves its slot in the set.
+    fn place(
         &mut self,
         world: &mut World,
         id: i64,
         entries: u64,
     ) -> Result<StagedCheckpoint, StageRefusal> {
-        let mut stage = match self.fault {
+        match self.fault {
             Fault::RowsSwapped => world.stage(id, &rows(id + 1, entries)),
             _ => world.stage(id, &rows(id, entries)),
-        }?;
+        }
+    }
+
+    /// Keeps `stage`, capture `id` of `entries` entries, then writes each of its units into the image and reads it
+    /// back.
+    fn write(
+        &mut self,
+        world: &mut World,
+        (id, entries): (i64, u64),
+        stage: &mut StagedCheckpoint,
+    ) {
         let units = stage.units().iter().flat_map(|unit| unit.iter());
         self.stages.push(Staged {
             slot: stage.slot(),
@@ -589,8 +640,20 @@ impl Driver {
         // The setup's stage lands under every fault, since a Publish refuses a unit that was not read back.
         if id == 0 || self.fault != Fault::LandingDropped {
             let layout = *world.possible.layout();
-            land(&layout, &mut stage, &mut world.image);
+            land(&layout, stage, &mut world.image);
         }
+    }
+
+    /// Stages capture `id` of `entries` entries, keeps the stage, then writes each of its units into the image and reads
+    /// it back.
+    fn stage(
+        &mut self,
+        world: &mut World,
+        id: i64,
+        entries: u64,
+    ) -> Result<StagedCheckpoint, StageRefusal> {
+        let mut stage = self.place(world, id, entries)?;
+        self.write(world, (id, entries), &mut stage);
         Ok(stage)
     }
 
@@ -608,10 +671,40 @@ impl Driver {
             return Err(format!("{} inside call {}", self.ev, call.id));
         }
         match step {
-            Step::Capture(entries) => match self.stage(world, self.next, entries) {
-                Ok(stage) => self.submit(world, Some(stage), following)?,
-                Err(refusal) => self.ev = refused(refusal)?,
-            },
+            Step::Drain => {
+                let layout = *world.possible.layout();
+                let fresh = PossiblyNamed::new((shard(), SESSION), layout, None);
+                world.possible = std::mem::replace(&mut world.possible, fresh).drained(true);
+            }
+            Step::Capture(entries) | Step::Placed(entries, _) => {
+                match self.stage(world, self.next, entries) {
+                    Ok(stage) => {
+                        if step == Step::Placed(entries, true) {
+                            world.possible.stray();
+                        }
+                        self.submit(world, Some(stage), following)?;
+                    }
+                    Err(refusal) => self.ev = refused(refusal)?,
+                }
+            }
+            Step::Place(entries) => {
+                let stage = self.place(world, self.next, entries);
+                let stage = stage.map_err(|refusal| format!("place: {refusal:?}"))?;
+                self.placed = Some((stage, self.next, entries));
+            }
+            Step::WriteUnits(strays) => {
+                let placed = self.placed.take().ok_or("writeUnits with no stage")?;
+                let (mut stage, id, entries) = placed;
+                self.write(world, (id, entries), &mut stage);
+                if strays {
+                    world.possible.stray();
+                }
+                self.placed = Some((stage, id, entries));
+            }
+            Step::Publish => {
+                let (stage, ..) = self.placed.take().ok_or("publish with no stage")?;
+                self.submit(world, Some(stage), following)?;
+            }
             Step::Confirm => self.submit(world, None, following)?,
             Step::Apply(id) => self.apply(world, id)?,
             Step::Succeed(id) => {
@@ -727,7 +820,7 @@ impl Driver {
         .map_err(|refusal| format!("recover: {refusal:?}"))?;
         drive(&mut reader, &image, |_| 0);
         let slot = Inline::load(reader);
-        let withheld = slot.slot_withheld > 0 || !slot.suffix.withheld.is_empty();
+        let withheld = slot.slot_withheld > 0 || slot.suffix.withheld > 0;
         match (&slot.damage, slot.load()) {
             (None, GuardedLoad::Warm(_)) if withheld || !slot.installable() => {
                 Err("recover: a load that does not install".into())
@@ -797,6 +890,7 @@ impl Driver {
             recovered: self.recovered.into(),
             possible: slots(&world.possible.slots()),
             quar: slots(world.possible.quarantined()),
+            reuses: world.possible.reuses(),
             inflight: parked.chain(unsent).collect(),
             committed: self.committed.clone(),
             succeeded: self.succeeded.clone(),
@@ -826,6 +920,7 @@ impl Driver {
             ("succeeded", code.succeeded == st.succeeded),
             ("possible", in_call || code.possible == st.possible),
             ("quar", in_call || code.quar == st.quar),
+            ("reuses", code.reuses == st.reuses),
             ("content", code.content == st.content),
             ("written", code.written == st.written),
             ("submits", code.submits == st.submits),
@@ -902,9 +997,6 @@ fn trace(name: &str) -> (&'static str, &'static str) {
     (json, recipe)
 }
 
-/// Each committed trace replays to its last state with every compared variable equal at each state that compares it, 45
-/// steps together, which take each action of the model as [`TAKEN`] counts them. The set is compared at 36 of the 52
-/// states, those outside a call. The model declares the actions of [`TAKEN`] and [`HELPERS`] and no other.
 #[test]
 fn committed_prefix_traces_replay() {
     let (mut actions, mut states) = (Vec::new(), Vec::new());
@@ -920,7 +1012,7 @@ fn committed_prefix_traces_replay() {
     let outside = states.iter().flatten().count();
     assert_eq!(
         (actions.len(), states.len(), outside),
-        (45, 52, 36),
+        (86, 97, 61),
         "steps, states, and the states outside a call"
     );
     let declared = std::str::from_utf8(MODEL).unwrap().lines();
@@ -936,8 +1028,7 @@ fn committed_prefix_traces_replay() {
 
 /// The one difference between the model and the set, which no comparison reads, at the two states that the ruled
 /// difference names: a write answered unknown leaves the model's `pending` and stays in the set's, and a success that
-/// settles the set drops an earlier write from the set's and not from the model's. The correspondence record lists five
-/// further states where the two counts differ, and this case holds none of them.
+/// settles the set drops an earlier write from the set's and not from the model's.
 #[test]
 fn the_model_and_the_set_count_other_pending_writes_at_two_states() {
     for (name, state, counts) in [("cxA2", 2, (0, 1)), ("confirmExact", 10, (2, 1))] {
@@ -986,7 +1077,7 @@ fn a_departure_of_the_driver_the_store_the_set_or_the_reader_fails_at_its_state(
 /// store has not received.
 #[test]
 fn an_altered_prefix_trace_fails_at_the_state_and_the_variable_it_changes() {
-    let rows: [(&str, &str, Edit); 17] = [
+    let rows: [(&str, &str, Edit); 18] = [
         ("cxA2f", "state 8: named", |v| *v = json!(1)),
         ("ceWarm", "state 2: namedId", |v| *v = json!(0)),
         ("confirmExact", "state 10: ver", |v| *v = json!(3)),
@@ -1009,6 +1100,9 @@ fn an_altered_prefix_trace_fails_at_the_state_and_the_variable_it_changes() {
             *v = json!({ "#set": [0] });
         }),
         ("ceE4", "state 9: quar", |v| *v = json!({ "#set": [1] })),
+        ("reusedBehindSuccess", "state 1: reuses", |v| {
+            *v = json!(false);
+        }),
         ("confirmExact", "state 6: content", |v| {
             v["#map"][0][1] = json!(0);
         }),
