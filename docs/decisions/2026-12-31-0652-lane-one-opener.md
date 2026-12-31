@@ -70,7 +70,12 @@ What a user of the lane reads differently:
   be read, with no profile, role or episode in its line. The two copies
   of a `case` that fills 32 KiB take at most 384 KiB. The marker's
   number is the lane's own for a listing of a case and stands far above
-  every marker the tools write.
+  the markers of the lane's own cases, which hold some hundreds of
+  bytes and some twenty for each member of a group. No writer holds a
+  record to it: the marker of a group of tens of thousands of processes
+  passes it, is written all the same, and holds the host as one that
+  cannot be read. Each bound is the most bytes its reader accepts, and
+  the reader takes one byte more to decide.
 
 This replaces, in the entry of 2026-12-30 in [Decisions](../DECISIONS.md)
 that opens "The hardware lane's tools make four reads of a run's
