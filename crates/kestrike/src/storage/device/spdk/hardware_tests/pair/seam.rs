@@ -362,7 +362,7 @@ unsafe impl<N: Native> Native for Seam<N> {
         if !admitted(|counts| &mut counts.write) {
             return BARRED;
         }
-        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
         unsafe { N::writev(ns, qpair, lba, count, callback, arg, list) }
     }
 

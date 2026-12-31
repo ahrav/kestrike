@@ -4664,22 +4664,23 @@ mod places;
 #[path = "write_pages_tests.rs"]
 mod pages;
 
-/// The page behind a run belongs to the run from its segment's join on. A page that was lent out and painted and
-/// that no segment joined leaves the run's command at one unit, and its set's own segment then goes whole.
+/// The page behind a run belongs to the run from its segment's join on. A page that was painted and given up leaves the
+/// run's command at one unit, and its set's own segment then goes whole.
 #[test]
 fn a_page_lent_behind_a_run_that_no_segment_joins_is_no_part_of_the_run_s_command() {
     let (storage, arena) = (joined_storage(JOIN), arena_with(4, 6));
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let sets = adjacent(&storage, &mut volume, &[1, 1]);
     control.clear_capture();
-    assert!(
-        volume.page_behind_run(sets[0].1).is_none(),
-        "no run is open"
-    );
+    let idle = volume.lay_behind_run(sets[0].1, |_| Ok::<_, ()>(()));
+    assert_eq!(idle, Ok(false), "no run is open");
     assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
-    let (_, page) = (volume.page_behind_run(sets[1].1)).expect("the page behind the run");
-    assert_eq!(page.len(), IO_UNIT);
-    page.fill(paint(3));
+    let given_up = volume.lay_behind_run(sets[1].1, |page| {
+        assert_eq!(page.len(), IO_UNIT);
+        page.fill(paint(3));
+        Err(())
+    });
+    assert_eq!(given_up, Err(()));
     volume.flush_writes();
     assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 1), Ok(()));
     volume.flush_writes();
