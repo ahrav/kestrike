@@ -1161,6 +1161,20 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
     }
 }
 
+#[test]
+fn the_shipped_loop_hands_its_store_handle_to_the_step_that_writes_the_pending_label() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-loop-handed");
+    let backstop = Some(std::time::Duration::from_secs(30));
+    let run = run_with(&mut lock, &media(MEDIA), (WIDE, backstop), |_, lock| {
+        refuse_the_next_label_write(lock);
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
 /// Tenancies drawn ahead of their opens each take their session at the open, so each names the shard record its
 /// own bump left and a second draw standing beside the first supersedes nothing.
 #[test]
