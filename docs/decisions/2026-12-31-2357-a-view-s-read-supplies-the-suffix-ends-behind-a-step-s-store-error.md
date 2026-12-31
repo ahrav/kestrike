@@ -1,0 +1,35 @@
+# 2026-12-31. Behind a suffix step's store error, the next view's read supplies the log's ends and the volume's certain end
+
+A suffix step (`storage::checkpoint::suffix_step`) returns a store error
+ahead of any apply, and such an error can follow a write that committed.
+The duties (`host/duties.rs`) now take the ends of the tenure's suffix
+from the next view that they adopt as their read, behind every store
+error of a step and behind any other refusal of a step that left an end
+unlanded. On the turn that adopts that view, the owner thread's one try
+of the capture mutex raises the log's certified and reserved ends to the
+ends the view read (`Duties::land`), and the duties raise the volume's
+certain end, under which retired slots return, to the certified end of
+that read (`Owner::certify_to`). No write of the shard record goes out
+for it.
+
+Before this, the log's ends moved only behind an acknowledged commit of
+the tenure's own write, or behind a view where a step had lost a try of
+the capture mutex. Behind a write that committed with a lost reply, the
+log stood below the store until a later step wrote the same ends again,
+and the volume's certain end stood where the last adopted write had put
+it.
+
+Reason: a view's read of the shard record is a read of what the store
+committed, so the rule that the log admits no further than the store
+records holds for it as it holds for an acknowledged write. An end the
+store already holds needs no second write, and until the log takes it
+a fill or a logical removal is refused that the store's record admits.
+
+What stands as it was: a write that did not commit moves no end, since
+the view then reads the ends the log holds. The log raises its certified
+end no further than its durable prefix and its reserved end no further
+than its capacity. Retired slots return under the lower of the certain
+end and the journal's durable prefix. A view that the duties do not take
+for their read supplies nothing.
+
+This replaces no decision.
