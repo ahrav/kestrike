@@ -246,8 +246,8 @@ tens of millions of objects than under a million. The start's line
 `bytes in 2 MiB pages:` says whether an owner has them.
 
 A checkpoint pass takes longer the more slots the owner holds. A pass begins with
-half of the journal's region left, 131,073 blocks of a region of 262,147, and
-while the journal presses it goes at 533 MB a second, writes and read-backs
+half of the journal's region left, 131,073 blocks of a region of 262,147. On `nvme`
+it goes at 533 MB a second while the journal presses, writes and read-backs
 together. On a local drive an owner alone took uploads of 1,000 bytes as fast as
 it could, each of which evicted one object, over 15.1 million slots: each pass
 ended while the region had room, and no upload was sent again.
@@ -722,12 +722,12 @@ resumes too
 gives the time a request needs).
 
 The first pass behind a start is the one that a restart soon behind it meets.
-On a rotating disk a restart asked at any instant of that pass ends planned inside
-its 10 seconds: the simulated case
-`host::plan::tests::first_pass::a_restart_asked_at_any_instant_of_the_first_pass_behind_a_start_ends_planned_inside_its_10_seconds_at_2_000_000_objects`
-holds it at 7,150 fills a second. The rate
-of fills bounds it. Where a pass lets in nearly half the region, a restart asked at
-the middle of the walk or at the first unit ended `resumed-deadline` in
+On a simulated rotating disk of 2,000,000 objects, under 7,150 fills a second, a
+restart ended planned inside its 10 seconds where it was asked at the pass's first
+turn, at its first unit and at half of its units:
+`host::plan::tests::first_pass::a_restart_asked_at_any_instant_of_the_first_pass_behind_a_start_ends_planned_inside_its_10_seconds_at_2_000_000_objects`.
+The case asks at no other instant. The rate of fills bounds it. Where a pass lets in
+nearly half the region, a restart asked at the middle of the walk or at the first unit ended `resumed-deadline` in
 simulation. The third restart in a row that is asked inside the first pass of its
 tenure meets a record of four suffixes, and it waits for that pass at each load.
 
@@ -776,10 +776,10 @@ deadline alone. A slower pace widens the reach. No run of the wider reach on an
 owner of that size stands behind this.
 
 The time of a pass that an exit waits for holds a turn of the owner for each
-41 key slots of its walk
+41 key slots of its walk on `ebs` and on `hdd`, and for each 410 on `nvme`
 ([How a tenure ends](#how-a-tenure-ends)), so it grows with the time of a
-turn. A request that waits for a whole pass waits the pass's units and one turn for
-each 41 slots, so hold the turn of a loaded owner short.
+turn. A request that waits for a whole pass waits the pass's units and those
+turns, so hold the turn of a loaded owner short.
 A request asked inside a pass whose Publish is unsent, over a checkpoint
 within half the region, now drops that pass and waits for none of it. The
 rule holds for the two other acts of the list above: a request that runs a
@@ -1044,7 +1044,8 @@ a client no place.
 
 A client process has one polling thread, and that thread bounds what the
 process reads. What a process may have open is set by its own `--slots`, with a
-`--pool packet-receive:` of 32 buffers for each slot beside its `--reserve`
+`--pool packet-receive:` of 32 buffers for each slot and each owner that it names,
+beside its `--reserve`: 64 a slot for an owner and its standby
 ([the client's pools](client-host.md#hugepages)), and by the slots that the
 owner's plan gives a session. No figure stands here for what one thread carries.
 A service whose process falls behind the rate that it is asked, with slots free,
@@ -1192,9 +1193,9 @@ starts. The zone's file repeats the four times and the two counts under
 ([Configuration file](agents/reconciler.md#configuration-file)).
 
 A Report leaves once a period, or where a Report takes longer than the period, as
-the one before it returns. So a period of 10,000 gives 100 Reports a second, one of
-1,000 gives 1,000 where a Report takes 1 ms or less and 200 where it takes 5 ms, at
-rest and beside hits. At rest the owner sends its volume no other command.
+the one before it returns. So a period of 10,000, the shortest that the loader takes,
+gives at most 100 Reports a second, at rest and beside hits. At rest the owner sends
+its volume no other command.
 
 The sum with `view_us` is the rule POLL-WITHIN-WINDOW. The serving authority
 defers a registrant that no record names for one serving window from the
@@ -1225,7 +1226,6 @@ then serves until the window of its last Report in time runs out,
 nothing, whatever the volume could still read. So a stretch of late
 answers that lasts `window_us` always ends so, and a shorter one can, since the
 last Report in time left up to a period ahead of the stretch. Behind the window's end the owner's
-owner served for the first 9.1 s of the stretch. Behind the window's end the owner's
 entry goes on reading `serving`, with the refusal `report-timeout`; the
 owner sends no answer, so a get ends at its client, and it keeps its tenure and its
 state, and the first Report that returns inside the deadline opens the
@@ -1360,9 +1360,8 @@ An owner whose file states more than 2,980,000,000 bytes and at least 64,000
 operations a second checks the bodies of its uploads and of its hits on one
 thread beside its own, bound to a CPU on which it polls without rest
 (`AttachShape::body_checkers` in
-`crates/kestrike/src/storage/device/shape.rs`). Up to that rate of bytes the
-plan leaves the checks to the owner's own thread. One such thread carries the
-checks of a volume of 4,194,304,000 bytes a second. The thread
+`crates/kestrike/src/storage/device/shape.rs`). Else the plan leaves
+the checks to the owner's own thread. The thread beside it
 holds its CPU at every load, so an owner whose file states fewer operations asks
 none, whatever bytes it states. It checks each body on its own thread, which is
 then its limit where large bodies fill the volume. Permit an owner that asks the
@@ -1550,7 +1549,7 @@ first is the one that the volume ends on.
 | Its operations | The stated operations a second, 64,000 on that volume | One for each hit and at most two for each PUT, more where a large object leaves in up to 8 commands, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
 | The journal's room | The blocks of two passes. By the start's count, which takes in the walk of the slots, two passes over 1.53 million objects fill 16,387 blocks at 3,380 a second, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)). The line `journal` of `kestrike-inspect plan` counts the units of a pass alone, so it gives a higher rate for the same keys | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
 | The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The passage on a slow store, below |
-| The owner's one thread | 108,000 PUTs of 4,096 bytes a second. 2,980 MB of PUTs a second where that thread checks the bodies itself, the most that the plan leaves to it | Each PUT | [Under a stated rate](#under-a-stated-rate) |
+| The owner's one thread | 108,000 PUTs of 4,096 bytes a second. The plan asks a second thread for the checks of the bodies where the file states more than 2,980,000,000 bytes and at least 64,000 operations a second. What one thread carries of large bodies is not known here | Each PUT | [Under a stated rate](#under-a-stated-rate) |
 
 Past the first two a request takes longer. Past the journal's room and past
 the certified end a PUT waits and then ends refused, with none of its bytes
@@ -1581,10 +1580,10 @@ free. So
 neither a shorter pass nor a larger volume mends it. A store that answers
 sooner does, or fewer blocks a second.
 
-**A step of load can be refused in part while the pass is late.** The simulated
-cases of `host::plan::tests::pace` hold a step from 900 blocks a second to 3,960
-over 1,532,000 objects, and to 6,000 over 968,000, to no fill refused. A higher step
-is held by none.
+**A step of load can be refused in part while the pass is late.** In the simulated
+cases of `host::plan::tests::pace` the journal took the records of each fill through
+a step of 4 s from 900 blocks a second to 3,960 over 1,532,000 objects, and to 6,000
+over 968,000. No client's PUT ran there, and no case holds a higher step.
 
 ## On a local NVMe device
 
@@ -2149,7 +2148,9 @@ bytes against the drive's for drive-writes a day. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
 reads it from the vendor. For each 1,000 MB of hits a second the shares come to
 96 GB written an hour for bodies of 8 KiB, whose records take three pages, and to
-30 for 64 KiB: multiply by your own rate of hits and divide by the drive's bytes.
+30 for 64 KiB. For drive writes a day, take those gigabytes times your own rate of
+hits in 1,000 MB a second, times 24 hours, over the drive's gigabytes: 2,000 MB of
+hits a second of bodies of 8 KiB write a drive of 3,750 GB 1.2 times a day.
 Both are reckoned upper bounds and no run: at
 most two rewrites stand at once, and a hit whose rewrite finds no room goes
 on without it. Read `percentage_used` of the drive's own health log ahead of
@@ -2462,7 +2463,8 @@ one, so it takes longer there.
 On a rotating disk the longer region carries more fills over the same objects, and
 the gain grows with their count. The simulated case
 `host::plan::tests::spread::an_owner_on_a_new_rotating_volume_of_12_800_gib_takes_125_000_small_fills_a_second_over_3_000_000_objects_and_refuses_none`
-holds it to 125,000 fills of one unit a second over 3,000,000 objects.
+ran over 3,000,000 objects: for a minute the journal took the records of 125,000
+fills of one unit a second and refused none. No client's PUT ran there.
 
 The longer region costs such an owner a longer start behind a crash. On 12,800
 GiB with objects of 1,024 bytes and an `engine_bytes` of 8,589,934,592, the
@@ -2470,8 +2472,9 @@ allowance of a start of 8,700,000 keys is 9,215,740,559 bytes over 262,147
 blocks and 6,571,824,090 over 65,539. With the engine's bytes and the headroom
 of a capture pass that start asks its host for 19,494,860,366 bytes over the
 longer region. How long it takes behind a full region is not known: no
-rotating volume was started so. Reckon it as the bytes of the checkpoint and of the
-region over the volume's bytes a second. The plan knows no limit of the host, since an owner's
+rotating volume was started so. The bytes of the checkpoint and of the region over
+the volume's bytes a second are the least time that the reading takes, and the rest of
+the start comes on top. The plan knows no limit of the host, since an owner's
 file states no rate for `hdd`: a host that carries 125,000,000 bytes a second
 to its volume reads the 1,073,754,112 bytes of the region in 8.6 s.
 
@@ -3137,21 +3140,22 @@ behind such a write:
   reads back one unit for each 41 objects, so its length follows the objects
   that the volume holds. The start's line and the table of
   [The delta region of a volume](#the-delta-region-of-a-volume) give the count for
-  your keys. Simulated cases of `host::plan::tests::pace` hold owners over this
-  region to no fill refused beside a store of 20 ms a call:
+  your keys. In simulated cases of `host::plan::tests::pace` the journal took the
+  records of each fill for 20 seconds at these rates over this region, beside a store
+  of 20 ms a call. No client's PUT ran there:
 
   | Objects the volume holds | Blocks a second |
   | --- | --- |
   | 1,500,000 | 3,500 |
   | 1,532,000, with unit commands of 2.2 ms | 3,400 |
-  | 3,000,000, on a volume that states 256,000 operations a second | 3,200 |
+  | 3,000,000, with unit commands of 0.5 ms, on a volume that states 256,000 operations and 4,194,304,000 bytes a second | 3,200 |
 
   A pass on a device can take longer. On one volume under a high load,
   beside passes over 1.53 million objects, the journal had no room for some of the
   PUTs, and at half of the volume's rate none was refused: one run each, under a
   build whose pass sent one command at a time.
-  These figures are of a journal that sends one block a command. What a journal that
-  sends up to 16 carries
+  The first two rows are of a journal that sends one block a command. An owner that
+  states both rates, as in the third, sends up to 16, and what such a journal carries
   stands under [What a region carries](#what-a-region-carries).
 
   At a moderate rate a block carries one to five records, and a fill that evicts
