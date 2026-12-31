@@ -3919,7 +3919,9 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     });
     // The publisher stores the record of a pass behind the pass, and so
     // behind the removal of its work directory, which follows the put of
-    // `current.json`.
+    // `current.json`. The fake reads that directory while it stores the
+    // record, ahead of the publisher's next pass, whose start removes it
+    // too.
     case.wait_for("the record of the next head's publication", |case| {
         publisher_records(case)
             .iter()
@@ -3927,6 +3929,15 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     });
     let output = stop(publisher);
     assert!(output.status.success(), "{output:?}");
+    let stored = case
+        .events("aws", "stored")
+        .into_iter()
+        .find(|stored| stored["body"]["outcome"] == "published" && stored["body"]["head"] == next)
+        .expect("the record of the next head's publication");
+    assert!(
+        stored["work"] == "absent" || stored["work"] == "empty",
+        "the pass that published left its work directory: {stored}"
+    );
     assert_eq!(calls(&case, "cargo").len(), 2);
     assert_eq!(puts(&case, "current.json"), 2);
     assert_eq!(
