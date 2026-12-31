@@ -43,7 +43,9 @@ escalates nothing only where the entry's record shows the same
 `ActiveState` and the same `InvocationID` under the unit's lock ahead
 of the rename, and escalates every other such unit, since a start
 between the rename and the put-back can leave a unit stopped that
-nobody restarts.
+nobody restarts. The exemption is of the unit's state alone, which
+then asks no escalation of its own: the failed entry escalates with
+its record, as the step's Deviation states.
 
 Limits: no case and no run started the unit under a service manager.
 What was read is `systemd.service(5)` of systemd 252 and the manager's
