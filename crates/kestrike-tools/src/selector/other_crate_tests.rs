@@ -691,6 +691,16 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "viewers::sealed::a_refused_seal_prints_no_named_field_also_beside_a_status_json",
     "viewers::report::report_prints_each_entry_of_a_report_of_two_volumes_in_the_report_s_order",
     "viewers::tests::the_second_read_refuses_a_valid_directory_of_another_zone_put_there_behind_the_load",
+    "build_record::a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_and_path",
+    "build_record::a_write_of_the_record_that_fails_leaves_no_entry_of_the_record_s_name",
+    "build_record::an_output_that_prints_another_file_s_digest_is_refused_and_no_record_is_written",
+    "build_record::a_reconciler_that_refuses_the_word_is_refused_and_the_inspector_s_print_does_not_stand_for_it",
+    "build_record::an_owner_that_prints_a_set_is_refused_and_no_record_is_written",
+    "build_record::a_print_that_differs_from_the_others_in_one_row_is_refused_and_no_record_is_written",
+    "build_record::a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_build_and_behind_it",
+    "build_record::an_output_that_is_not_this_build_s_one_file_of_its_program_is_refused",
+    "build_record::a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_start",
+    "build_record::the_fixture_s_outputs_are_the_binary_targets_cargo_lists_for_the_three_packages",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

@@ -55,7 +55,7 @@
 //!   predecessor's, the session the takeover would preempt.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts on the owner's
 //!   turn clock from the later of two times, this owner tenure's first read of a shard record naming the checkpoint
-//!   and the last turn on which its capture duty found that checkpoint current and deferred a start, and restarts
+//!   and the last turn on which its capture duty found that checkpoint current, and restarts
 //!   with each tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across
 //!   tenures.
 //! - `own_records` is the own host ID's record count among the rows the authority inspected in the last Report it
@@ -898,7 +898,7 @@ pub struct VolumeEntry {
     /// The checkpoint the shard record names.
     pub checkpoint: Option<NamedCheckpoint>,
     /// The time on the owner's turn clock since the later of this owner tenure's first read of a shard record naming
-    /// `checkpoint` and the last turn on which its capture duty found `checkpoint` current and deferred a start,
+    /// `checkpoint` and the last turn on which its capture duty found `checkpoint` current,
     /// present only with `checkpoint` and absent when the clock reads before that time; each tenure restarts it.
     pub checkpoint_age_us: Option<u64>,
     pub captures: Captures,

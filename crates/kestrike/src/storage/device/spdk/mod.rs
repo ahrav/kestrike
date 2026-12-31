@@ -132,6 +132,10 @@ test_module! { mod notice_tests; }
 mod outstanding_tests;
 #[cfg(test)]
 mod page_list_tests;
+// The lines of a statistics page's reading and the ask that takes one compile for tests and under the lab
+// cfg alone: outside the cases their one caller is a lab build of the owner binary.
+#[cfg(any(test, kestrike_lab))]
+pub mod page_reading;
 #[cfg(test)]
 mod pairs_tests;
 mod place;
