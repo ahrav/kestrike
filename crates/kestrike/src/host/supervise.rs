@@ -112,6 +112,30 @@ pub const SPACED_NAME: &str = "KESTRIKE_OWNER_SPACED";
 /// `launch` encodes `spaced` as `"1"` for `true` and `"0"` for `false`.
 pub(crate) const SPACED_WORDS: [&str; 2] = ["1", "0"];
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Faulted(bool);
+
+impl Faulted {
+    pub const LATCHED: Self = Self(true);
+
+    #[must_use]
+    pub fn behind(
+        self,
+        (label, planned): (Option<Ended>, bool),
+        served: bool,
+        keeps: bool,
+    ) -> Self {
+        Self(label == Some(Ended::Rerun) && !planned && served || self.0 && keeps)
+    }
+
+    pub fn shown(self, label: Option<Ended>) -> Option<Ended> {
+        match label {
+            None | Some(Ended::Rerun) if self.0 => Some(Ended::Fault),
+            label => label,
+        }
+    }
+}
+
 pub fn spaced_of(word: Option<&std::ffi::OsStr>) -> bool {
     word.is_some_and(|word| word == SPACED_WORDS[0])
 }

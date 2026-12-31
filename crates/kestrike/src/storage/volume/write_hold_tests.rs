@@ -1869,3 +1869,41 @@ fn an_ebs_and_an_nvme_volume_send_the_commands_of_their_own_rows_for_one_order_o
         "nvme: the place and the length of each command, in units"
     );
 }
+
+/// The run of upload 4 takes the last write command. Upload 5 finds none and joins the run, as a segment or as a page
+/// laid behind it. The run leaves at the turn's end, as it would have without that upload: a join that sets the mark of a
+/// run that adjoins keeps it open until a command comes back.
+#[test]
+fn a_run_that_an_upload_with_no_command_joins_leaves_at_the_turn_s_end() {
+    for lays in [false, true] {
+        let arena = deep_arena();
+        let storage = full_storage(JOIN);
+        let (mut volume, control) = wide(&storage, &arena);
+        volume.join_stalled(true);
+        let sets = adjacent(&storage, &mut volume, &[1; 8]);
+        occupy(&mut volume, &arena, &control, &sets, 1);
+        volume.bound_open_writes(2);
+        volume.begin_write_turn(8, TURN_US);
+        volume.expect_company(Company::Comes);
+        assert_eq!(segment(&mut volume, &arena, sets[4].1, 4, 1), Ok(()));
+        assert_eq!(volume.write_room(), 0, "premise: no command is free");
+        match lays {
+            true => {
+                let laid = volume.lay_behind_run(sets[5].1, |page| {
+                    page.fill(5);
+                    Ok::<_, ()>(())
+                });
+                assert_eq!(laid, Ok(true));
+            }
+            false => assert_eq!(segment(&mut volume, &arena, sets[5].1, 5, 1), Ok(())),
+        }
+        volume.flush_writes();
+        assert_eq!(
+            accepted_writes(&control)[1..],
+            [(start(&storage, &sets, 4), 2 * UNIT)],
+            "laid {lays}"
+        );
+        drain(&mut volume, &control);
+        assert_eq!(volume.write_held, 0);
+    }
+}

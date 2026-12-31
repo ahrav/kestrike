@@ -31,7 +31,7 @@ use super::dataplane::{
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
-use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
+use super::ena::{EnaPort, Llq, PortError, PortReading, PortReport, Unclosed};
 use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{
@@ -1041,7 +1041,11 @@ impl Stages<TestPlatform> for Scripted {
         let eni = &mappings.eni.as_ref().unwrap().eni;
         Ok(StartupReport {
             dma: registration.report(),
-            port: port.report(),
+            port: PortReport {
+                rx_ring: 512,
+                rx_wanted: 1_024,
+                ..port.report()
+            },
             wc: mappings.wc.clone(),
             instance: mappings.instance.clone(),
             eni: eni.id.clone(),

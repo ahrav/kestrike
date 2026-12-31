@@ -703,6 +703,7 @@ where
         holder,
         ranges: &ranges,
         policy: POLICY,
+        ended: None,
         time: &time,
         stop: &process.stop,
         now_us: &mut now_us,
@@ -996,10 +997,13 @@ pub(super) fn phase(name: &str, paced: bool, owners: &[Offered<'_>]) -> Result<V
 pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
     let limit = spdk_sys::RTE_MAX_LCORE;
     let mut named = BTreeMap::<usize, String>::new();
-    let watches = |thread: &str| thread.starts_with("the watcher of");
+    // Owners may share the thread that hands their datagrams over, and the set that their lanes and their checks stand on.
+    let shared = |first: &str, thread: &str| {
+        let roles = ["the watcher of", "the lane of", "the checks of"];
+        (roles.iter()).any(|role| first.starts_with(role) && thread.starts_with(role))
+    };
     let mut name = |processor: usize, thread: String| match named.get(&processor) {
-        // Two owners may share the thread that hands their datagrams over.
-        Some(first) if watches(first) && watches(&thread) => Ok(()),
+        Some(first) if shared(first, &thread) => Ok(()),
         Some(first) => Err(format!(
             "processor {processor} is named for {first} and for {thread}"
         )),

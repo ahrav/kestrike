@@ -9,7 +9,7 @@
 //! - A client's HELLO and CONFIRM carry its bootstrap sequence, separate from session sequences, which rises by one per bootstrap frame; the owner's CHALLENGE and READY echo the sequence of the frame they answer. A client takes a CHALLENGE only where its last bootstrap frame is a HELLO and the CHALLENGE echoes it, and a READY activates only the pending handshake it names, with its caps, and only where it echoes one of that handshake's CONFIRMs, the first or a repeat. So a CHALLENGE to an earlier frame, or to a CONFIRM, is a counted `Stale` and leaves the handshake as it stands, and a handshake stands for a READY only until the HELLO that follows it, which drops it: a READY of an earlier or an abandoned opening, from this or an earlier owner boot, is a counted `Mismatch` or a copy of the standing session's READY.
 //! - An owner keeps a floor of the highest bootstrap sequence per client boot nonce for the active session's nonce and the most recent other nonce, and treats the nonce the last activation displaced as stale; a frame at or below its nonce's floor is dropped. A replayed HELLO from a client boot older than both can replace the pending handshake, which leaves the active session unchanged. A HELLO under such a nonce also replaces the other-nonce floor, so the replaced nonce's earlier bootstrap sequences pass again; each such HELLO leaves the active session and its floor unchanged.
 //! - The owner takes a HELLO under every nonce whose floor it passes, because client boot nonces are unordered and a rebooted client's HELLO looks like a stale one. A client therefore repeats the CONFIRM of one pending handshake at most [`CONFIRM_REPEATS`] times and then restarts with a fresh HELLO, so a stale HELLO that replaced the owner's pending handshake delays activation by those repeats and one HELLO round trip once delivery recovers.
-//! - A session's sequences start at 1 in each direction, and each frame staged for sending takes the next one, retransmissions included, so each GET frame of a packed datagram carries its own. A frame that a transport call was offered keeps its sequence, whatever the transport answered, with one exception: an owner's frame whose one offer the transport refused as recovery due, an answer by which it guarantees that it posted no frame of the call, gives its sequence back through [`Sessions::give_back`]. A staged frame that fails to encode or tag keeps its sequence as well, unless the owner's send round returns it through [`Sessions::give_back`] ahead of any offer. The sequences a peer receives therefore rise with gaps. The receiver keeps the highest sequence accepted and a bitmap of `window_cap + 64` entries rounded up to whole words, charged at initialization: sequence 0 and a sequence at or below `highest` minus the bitmap's entry count are stale, a seen one is a duplicate, and either is dropped before any session or request state changes.
+//! - A session's sequences start at 1 in each direction, and each frame staged for sending takes the next one, retransmissions included, so each GET frame of a packed datagram carries its own. A frame that a transport call was offered keeps its sequence, whatever the transport answered, with one exception: an owner's frame whose one offer the transport refused as recovery due, an answer by which it guarantees that it posted no frame of the call, gives its sequence back through [`Sessions::give_back`]. A staged frame that fails to encode or tag keeps its sequence as well, unless the owner's send round returns it through [`Sessions::give_back`] ahead of any offer. The sequences a peer receives therefore rise with gaps. The receiver keeps the highest sequence accepted and a bitmap of `window_cap` and [`FLOWS_APART`] entries together, rounded up to whole words, charged at initialization: sequence 0 and a sequence at or below `highest` minus the bitmap's entry count are stale, a seen one is a duplicate, and either is dropped before any session or request state changes.
 //! - Activating a session for a client boot nonce other than the active one displaces the old session; the caller retires its matched work with drain custody, and the displacement is counted.
 //! - Re-key replaces the ring's keys and key epoch, retires every session and pending handshake and replaces the boot nonce in place, as one operation that runs only while no request is active or draining.
 
@@ -150,6 +150,13 @@ pub struct SessionReport {
     pub exhausted_sessions: u64,
 }
 
+/// The frames of one session that may pass a frame of a slower flow and leave it inside the replay window.
+///
+/// A sender spreads a session's DATA over eight source ports, and the network keeps no order between two of them, while one sequence runs over every request of the session. A receiver waits [`GAP_WAIT_US`](super::fetch::GAP_WAIT_US), 500 microseconds, for a fragment that others passed before it has the fragment sent again. In that time a link of 100 gigabits a second carries 742 full frames of 8,426 bytes; the count is the next power of two.
+///
+/// The count is of frames and not of time. It spans those 500 microseconds up to some 2 million frames a second, which full frames reach on no link of 100 gigabits and short ones can pass. It bounds no flow's delay: a frame that more than the window's numbers passed is refused as stale, whatever made it late, and its fragment comes again by the receiver's own request.
+const FLOWS_APART: usize = 1_024;
+
 /// A pending or active session's identity. Its epoch is at least 1: an owner issues epochs from 1, and the codec requires a nonzero epoch on every bootstrap kind but HELLO.
 #[derive(Debug, Clone, Copy)]
 struct Handshake {
@@ -260,9 +267,9 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// Replay bitmap words per peer for a `window_cap`-fragment window.
+    /// Replay bitmap words per peer: a request's window of `window_cap` fragments and [`FLOWS_APART`] frames beside them.
     pub fn words(window_cap: u32) -> usize {
-        (window_cap as usize + 64).div_ceil(64)
+        (window_cap as usize + FLOWS_APART).div_ceil(64)
     }
 
     /// Bytes a table of `peers` peers with a `window_cap` window charges.

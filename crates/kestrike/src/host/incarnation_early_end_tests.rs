@@ -674,6 +674,12 @@ fn a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end() {
         if retires {
             let request = foreign_format_entry(&ran, &shard_now(&world.store));
             assert_eq!(sealed.entries, [request], "{outcome}");
+            let (firing, _) = crate::failover::report::alarm_tests::report_rows_firing(request);
+            assert_eq!(
+                firing,
+                [("retirement-by-format".to_owned(), 1)],
+                "{outcome}: the alarm rows over the park's entry"
+            );
         }
     }
 }

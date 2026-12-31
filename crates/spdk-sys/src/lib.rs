@@ -396,15 +396,14 @@ unsafe extern "C" {
 
     /// # Safety
     ///
-    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ns_cmd_writev`.
-    pub fn spdk_nvme_ns_cmd_writev(
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_cmd_iov_raw_with_md`.
+    pub fn spdk_sys_nvme_ns_writev_whole(
         ns: *mut spdk_nvme_ns,
         qpair: *mut spdk_nvme_qpair,
         lba: u64,
         lba_count: u32,
         cb_fn: spdk_nvme_cmd_cb,
         cb_arg: *mut core::ffi::c_void,
-        io_flags: u32,
         reset_sgl_fn: spdk_nvme_req_reset_sgl_cb,
         next_sge_fn: spdk_nvme_req_next_sge_cb,
     ) -> core::ffi::c_int;
@@ -600,6 +599,9 @@ mod kept_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod reap_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod writev_tests;
 
 #[cfg(test)]
 #[path = "../../kestrike-tools/src/tools/native_install/reader.rs"]

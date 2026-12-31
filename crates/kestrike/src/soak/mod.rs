@@ -1492,13 +1492,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// takes as the table held commands end them all,
     /// and the one further take leaves room for a single take that ends no command. A take spends one of the
     /// bound however many entries its pick takes, and a take whose pick takes only entries that end no command
-    /// spends one and ends none: a completion that matches no command, a child of a command that the namespace
-    /// splits, a part of a read or a write that the driver itself split, whose end pushes nothing until the
+    /// spends one and ends none: a completion that matches no command, a part of a read or a write that the driver itself split, whose end pushes nothing until the
     /// command's last part, and a completion that the driver's layer answers by writing its command again,
     /// which the shipped driver's connect rules out with a transport retry count of 0. Two such takes can end
-    /// the taking at its bound while a command's completion stands posted, and a namespace that splits commands
-    /// at its optimal I/O boundary is a sound device that can bring the taking there, as is a device of kind
-    /// `hdd` whose reads or writes the driver splits.
+    /// the taking at its bound while a command's completion stands posted, and a device of kind
+    /// `hdd` whose reads or writes the driver splits is a sound device that can bring the taking there.
     ///
     /// The judgment reads the clock behind the last take. A read that stands with no verdict and is due at that
     /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command

@@ -635,6 +635,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             kept_tails: 0,
             kept_bytes: crate::storage::KeptBytes::NONE,
             shared_tails: false,
+            tails_short: None,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {
                 low_units: derived.low_units,
@@ -685,6 +686,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             publish_work: 1 << 12,
             ahead: 0,
             ahead_large: 0,
+            joins_stalled: false,
         },
         ..OWNER
     }

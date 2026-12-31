@@ -531,6 +531,8 @@ test_module! { mod extent_census_churn_tests; }
 test_module! { mod facade_drop_tests; }
 #[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
 mod failed_write_model;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+test_module! { mod few_writes_tests; }
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod fill;
 #[cfg(all(test, loom))]
@@ -715,7 +717,7 @@ pub(crate) mod store_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod store_transfer_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use extent::work_bound;
+pub(crate) use extent::{SHARE_UNITS, work_bound};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod capture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1477,7 +1479,9 @@ pub use volume::{
     VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress, result_words,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY, take_ring_words};
+pub(crate) use volume::{
+    Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY, WAIT_RECOVERY, take_ring_words,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ByteBound, Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
