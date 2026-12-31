@@ -106,17 +106,24 @@ tracked connections and link-local traffic, and then the receiving port's count 
 frames, each a whole
 number or null where the client gave none, and handle_counters, the client's own counters, each
 a whole number under the name the client gives it, with a counter the client does not have
-absent. Behind those two a phase line may state poll_turns, a whole number, the cumulative
-count of turns of the thread that turns the client's poll, read at that bound; a line with no
-count states no such member, the command requires it of no line and reads it for nothing, and
-a header whose members name poll_turns is refused, since the count belongs to a phase's bound.
+absent. Behind those two a phase line states poll_turns, a whole number, the cumulative
+count of turns of the thread that turns the client's poll, read at that bound, and a header
+whose members name poll_turns is refused, since the count belongs to a phase's bound. A
+driver's file is a candidate's, and the command refuses, with exit 1, no line and no record, a
+file whose opening or closing line of load, steady or saturation states no poll_turns and a
+file whose count stands lower on a phase's closing line than on its opening line, by one
+sentence that names the line, the phase and the fault. Equal counts are taken, and no order is
+held between two phases. The counts are held once every line of the file stands in its form,
+so a fault of a line's form is named ahead of a fault of a count.
 Between the closing line of steady and the opening line of saturation stand the opening
 and the closing line of read_back, with the same members and no row between them; the two lines
 bound the read-back's checks and open no measured phase, and the command reads them for no
-span, count, width or rate. A driver's file whose phase lines state no counters and that holds
+span, count, width or rate and requires no poll_turns of them. A driver's file whose phase
+lines state no counters and that holds
 no lines of read_back is the earlier form: every phase line of a file is of the form of its
 first one, so a file that states counters on some lines alone is refused, and so is a row
-between the two lines of read_back. A file that states counters may hold one group of page
+between the two lines of read_back. A file of the earlier form states no poll_turns, so one
+that is otherwise whole is refused at its line 2 and gives no line. A file that states counters may hold one group of page
 lines directly ahead of the opening line of saturation and one directly behind its closing
 line, each a reading of the volume's statistics page at that bound of the span in the raw
 volume case's forms: the three lines of a page, or the one line of a reading that gave none
@@ -151,7 +158,7 @@ above 95 or whose rates.requests_per_second is above 13,900 is refused at exit 1
 Beside each latency line it prints from a driver's file the command writes one note on standard
 error that names the row and the phase steady and states how far the client's counter
 fetch.get_retries rose over the phase, its closing reading less its opening one, or the word
-unknown where either reading is missing, as in every file of the earlier form, or the later
+unknown where either reading is missing or the later
 is the lower. The count is of GET retries that fell due in the phase; it names no request and
 changes no member or figure of a line.
 A driver's header may state, as caller, how the driver takes the client's decisions, which a
@@ -670,8 +677,8 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
 /// lines the command prints, from a driver's file, and none from the hit gate's.
 /// Each names its row and the steady phase, which every latency row stands on, and states how
 /// far the client's counter [`GET_RETRIES`] rose over that phase, or the word `unknown` where
-/// the phase's two lines do not give the rise: a reading is missing, as in a file of the
-/// earlier form, or the later one is the lower.
+/// the phase's two lines do not give the rise: a reading is missing or the later one is the
+/// lower.
 fn retried(run: &Run, lines: &[Line]) -> Vec<String> {
     let steady = run.phases.iter().find(|phase| phase.stage == Stage::Steady);
     let Some(steady) = steady else {
