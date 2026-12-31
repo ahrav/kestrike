@@ -532,8 +532,11 @@ fn asked(
 }
 
 /// A whole command line of `serve`, with a scene's three paths for `STATE`,
-/// `MAPPINGS` and `KEY`: the `header` target's first program's values.
-const WORDS: &str = "serve --state STATE --mappings MAPPINGS --peer 10.0.2.7:9000 --shard 1 --principal 7 --endpoint 1 --key-file KEY --slots 64 --idle-sleep-us 0 --pool read-response:1x16384 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused";
+/// `MAPPINGS` and `KEY`: the `header` target's first program's values, but
+/// for the slots. The program asks 32 fetch boxes for each slot of each
+/// peer, and the 424 receive buffers that the reserve leaves hold the 192
+/// boxes of 6 slots for one peer and the 384 for two.
+const WORDS: &str = "serve --state STATE --mappings MAPPINGS --peer 10.0.2.7:9000 --shard 1 --principal 7 --endpoint 1 --key-file KEY --slots 6 --idle-sleep-us 0 --pool read-response:1x16384 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused";
 
 /// A directory of a case's own, which the case removes once its checks
 /// passed, with what a start's words name: a state directory, a key file of
@@ -934,10 +937,17 @@ mod program {
     /// socket are gone behind it, where an entry `requests` that is no
     /// socket refuses the start and stays with them. The reload host reads
     /// the number through both its loads and asks no stop. The line with one
-    /// word's value changed reads the header's number for that word's
-    /// member, the budget's being the last check a start makes of its
-    /// record: each of the eight reaches its own member, and the whole
-    /// line's record passes every check. Where a service is up, the hosted
+    /// word's value changed reads the header's number for the member that
+    /// value fails, the budget's being the last check a start makes of its
+    /// record, and the whole line's record passes every check. Of the nine
+    /// rows that fail, eight fail the member their word states, a count of
+    /// zero slots among them, which no client's caps take; the ninth, 14
+    /// slots, passes the slots' own member and fails the client's fetch
+    /// boxes, which the program derives from the slots: 448 boxes are more
+    /// than the 424 receive buffers the reserve leaves. A tenth row holds
+    /// the other side of that bound: the 416 boxes of 13 slots fit the 424,
+    /// so that record passes every check as well and reads the mappings'
+    /// number. Where a service is up, the hosted
     /// program's by its lock or this program's by its own, the start is
     /// refused with every entry as it stood, and so it is with a lock's
     /// entry that is open to others or has a second name, with a state
@@ -990,6 +1000,8 @@ mod program {
             ("--batch", "0", 112),
             ("--reserve", "1024", 113),
             ("--slots", "0", 114),
+            ("--slots", "13", 109),
+            ("--slots", "14", 126),
             ("--engine-bytes", "0", 123),
             ("--shard", "0", 124),
         ];
@@ -1336,8 +1348,8 @@ mod program {
     /// a client's members in the header's order are the fetch, upload and
     /// bootstrap retry times, 3000, 3000 and 5000 microseconds, the
     /// endpoint, principal 7
-    /// and 64 slots, the window of 32, 30 fetch
-    /// resends, the fetch window of 32, 2048 fetch boxes for 64 slots, 20
+    /// and 6 slots, the window of 32, 30 fetch
+    /// resends, the fetch window of 32, 192 fetch boxes for 6 slots, 20
     /// upload and 4 bootstrap resends, and the words' batch of 8. The two
     /// identifiers are 9 and 4, which neither ascend nor follow from the
     /// clients' places. The line
@@ -1362,7 +1374,7 @@ mod program {
             let script = [("KESTRIKE_SCRIPT_START", "told")];
             asked(&scene, words, &service, &script, &[]).1
         };
-        let client = |endpoint: u32| format!("3000:3000:5000:{endpoint}:7:64:32:30:32:2048:20:4:8");
+        let client = |endpoint: u32| format!("3000:3000:5000:{endpoint}:7:6:32:30:32:192:20:4:8");
         let peers = "peers=10.0.2.7:9000,10.0.2.8:9000";
         let clients = format!("clients={},{}", client(9), client(4));
         let both = format!("scripted: start {peers} {clients} slots=1:0:1\n");
