@@ -203,7 +203,8 @@ pub(crate) enum Inconclusive {
     /// can be a recovery's refusal leaves an entry one class where it is
     /// recorded and another where it is set aside; or a label was attempted
     /// again behind what took its earlier publication out, or a restore
-    /// behind an end may have brought another publication, and the readings
+    /// behind an end may have brought another publication, or a restore of
+    /// the end's own tenure overlaps the end, and the readings
     /// of the rows part. The
     /// key model lands a
     /// label once and the joint

@@ -6058,13 +6058,16 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// current across the end of T0's eviction of A holds that eviction ahead
 /// of the fill, and so ahead of the capture that stands behind the fill:
 /// the eviction counts by its response, behind the capture. The visibility
-/// end of an eviction closes behind the capture, or behind a restore that
-/// undid the eviction, and reads as a new end. An expiry stands that no
+/// end of an eviction closes behind the capture and reads as a new end.
+/// An expiry stands that no
 /// restore undoes, though the deadline that passed was a later attempt's.
 /// And an attempt
 /// whose tenure was open read its clock behind a
 /// timed-out cover and ahead of a hit: its refused copy leaves that
 /// sample off, and the cover lands behind the hit.
+///
+/// One is undecided where a loss is due: the visibility end of an eviction
+/// that a restore undid, where a restore of its tenure overlaps the end.
 #[test]
 fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     use super::preservation::preserved;
@@ -6956,6 +6959,87 @@ fn an_end_takes_an_entry_out_behind_its_capture_until_a_restore_puts_it_back() {
         let case = format!("a restore inside the end's interval, a hit {hits}");
         judges(&case, &s.finish(), Due::Undecided);
     }
+    // An end of an earlier tenure that was invoked ahead of the
+    // activation and answers behind it. As the rows stand it ends no
+    // residence below the activation; in one reading more its answer
+    // stands just ahead of the activation and it does. T1 restores A,
+    // evicts it and restores it again, and T2 omits A: the restore undid
+    // the eviction, and the loss stands. A second eviction of T1 that
+    // closes ahead of T2's activation takes A out again. One that is
+    // open across the activation leaves the key undecided, where a pass
+    // is due; so does T1's one eviction that is open across it.
+    for (form, due) in [
+        ("no second eviction", Due::Lost),
+        ("a second eviction, closed ahead of T2", Due::Passes),
+        (
+            "a second eviction, open across T2's activation",
+            Due::Undecided,
+        ),
+        ("one eviction, open across T2's activation", Due::Undecided),
+    ] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, A, CUT);
+        let mut open = None;
+        if form.starts_with("one") {
+            open = Some(s.begin_evict(K, A));
+        } else {
+            s.evict(K, A);
+            s.restore(K, A, CUT);
+            if form.ends_with("closed ahead of T2") {
+                s.evict(K, A);
+            }
+            if form.ends_with("open across T2's activation") {
+                open = Some(s.begin_evict(K, A));
+            }
+        }
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        if let Some(open) = open {
+            s.close(open, None);
+        }
+        judges(form, &s.finish(), due);
+    }
+    // The second eviction with a fill of B behind its start, which stays
+    // current across T2's activation: the eviction took effect ahead of
+    // the fill, so a pass is due. Undecided, as without the fill.
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.restore(K, A, CUT);
+    s.evict(K, A);
+    s.restore(K, A, CUT);
+    let eviction = s.begin_evict(K, A);
+    let other = s.begin_publish(K, B, BODY, None);
+    s.activate(RECOVERED, Some(T2), Some(CUT));
+    s.close(eviction, None);
+    s.close(other, Some(Outcome::NoInformation(NoInformation::Refused)));
+    judges(
+        "a second eviction ahead of a fill of B",
+        &s.finish(),
+        Due::Undecided,
+    );
+    // T0's eviction is open across T1's activation, and T0 hits A behind
+    // that activation and ahead of the eviction's answer: the eviction
+    // took effect behind the activation, and the loss is due. The
+    // reading in which it answers ahead of the activation parts from the
+    // rows as they stand: undecided.
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    let eviction = s.begin_evict(K, A);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.in_tenure(Some(Tenure::INITIAL));
+    hit(&mut s, K, A);
+    s.in_tenure(None);
+    s.close(eviction, None);
+    judges(
+        "an eviction of T0 behind its hit behind T1's activation",
+        &s.finish(),
+        Due::Undecided,
+    );
 }
 
 /// An end of the label ahead of the capture leaves open which attempt the
@@ -7969,6 +8053,118 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
         let case = format!("an end of the activated tenure, by a slot's release {released}");
         judges(&case, &s.finish(), Due::Undecided);
     }
+    // A cover that a live row shows to have taken no hold gives each
+    // point a second reading, in which it records nothing. T0 times out
+    // a cover of versions three to seven and
+    // version three with the witness, evicts A and times out version
+    // five, and the cut captures A. The eviction selected version three,
+    // which the cover reaches, so the cover did not land, the cut holds
+    // version five, and a loss is due. In the reading at the eviction
+    // that row records nothing; in its second copy the cover is set aside
+    // as well, and that copy reports the loss. As the rows stand version five is
+    // refused and the omission passes, so the key is undecided. So it is
+    // where version three is plain and an acknowledged cover of it stands
+    // behind the capture, and where T0's hit shows the first cover out
+    // and an acknowledged cover of version three stands ahead of version
+    // five. A cover that is open across the eviction, or one of version
+    // five alone, is forced out by no row, and the omission passes.
+    for (form, due) in [
+        (0, Due::Undecided),
+        (1, Due::Undecided),
+        (2, Due::Passes),
+        (3, Due::Passes),
+        (4, Due::Undecided),
+        (5, Due::Undecided),
+    ] {
+        let mut s = Script::new();
+        let covers = |s: &mut Script, lo: u64, hi: u64| {
+            let mut cover = s.begin_invalidate(K);
+            cover.set_covers(Cover::Range { lo, hi });
+            cover
+        };
+        let case = match form {
+            0 => {
+                let cover = covers(&mut s, 3, 7);
+                s.close_custody(cover, TIMED_OUT);
+                publish(&mut s, A, 3, true, false);
+                s.evict(K, A);
+                "a cover of three to seven ahead of version three"
+            }
+            1 => {
+                publish(&mut s, A, 3, true, false);
+                let cover = covers(&mut s, 3, 7);
+                s.close_custody(cover, TIMED_OUT);
+                s.evict(K, A);
+                "a cover of three to seven behind version three"
+            }
+            2 => {
+                publish(&mut s, A, 3, true, false);
+                let cover = covers(&mut s, 3, 7);
+                s.evict(K, A);
+                s.close_custody(cover, TIMED_OUT);
+                "a cover of three to seven open across the eviction"
+            }
+            3 => {
+                let cover = covers(&mut s, 5, 5);
+                s.close_custody(cover, TIMED_OUT);
+                publish(&mut s, A, 3, true, false);
+                s.evict(K, A);
+                "a cover of version five alone"
+            }
+            4 => {
+                let cover = covers(&mut s, 3, 7);
+                s.close_custody(cover, TIMED_OUT);
+                publish(&mut s, A, 3, false, false);
+                s.evict(K, A);
+                "version three plain, covered behind the capture"
+            }
+            _ => {
+                let cover = covers(&mut s, 3, 7);
+                s.close_custody(cover, TIMED_OUT);
+                publish(&mut s, A, 3, true, false);
+                hit(&mut s, K, A);
+                invalidate_version(&mut s, 3, ACK);
+                "a hit and a cover of version three ahead of version five"
+            }
+        };
+        publish(&mut s, A, 5, false, false);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if form == 4 {
+            invalidate_version(&mut s, 3, ACK);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        judges(case, &s.finish(), due);
+    }
+    // Version three is open across T0's eviction, across version five
+    // and across B's acknowledged publication, and a cover of versions
+    // three to four times out behind both captures; T1 restores A and
+    // names B nowhere. The key is undecided, as it is with no second
+    // copy of a point's reading.
+    let mut s = Script::new();
+    let mut early = s.begin_publish(K, A, BODY, None);
+    early.set_version(3);
+    s.evict(K, A);
+    let mut late = s.begin_publish(K, A, BODY, None);
+    late.set_version(5);
+    late.set_clock(ClockSample::Seconds(4));
+    s.close_custody(late, TIMED_OUT);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    let mut other = s.begin_publish(K, B, BODY, None);
+    other.set_version(4);
+    other.set_clock(ClockSample::Seconds(5));
+    s.close(other, Some(ACK));
+    s.close(early, Some(ACK));
+    s.captured(RECOVERED, (K, B), CUT, (1, 2));
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 3, hi: 4 });
+    s.close_custody(cover, TIMED_OUT);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.restore(K, A, CUT);
+    judges(
+        "version three open across the eviction and both attempts",
+        &s.finish(),
+        Due::Undecided,
+    );
     // A capture of A that recorded nothing stands ahead of the eviction:
     // it names no entry, and the verdict names the later attempt.
     let mut s = Script::new();

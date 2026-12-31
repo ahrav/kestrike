@@ -1,7 +1,7 @@
 {
   "id": "contract-change-takeover-history-omits-a-live-only-member-on-the-scripts-witness",
   "kind": "contract-change",
-  "changed": "The invariant of takeover-history-omits-a-live-only-member-on-the-scripts-witness no longer restates the oracle's rule for a live-only entry. Before, it described the rule in general and listed nine shapes of witnessed history. Now it names oracle/retention.rs as the place of the rule, credits the check on the history of the record's own arms alone, and says what the check decides there. The rule itself changes with this row's commit; its module text states what it decides, what it leaves undecided and what it judges wrongly. The record's one test, its two controls and their rule texts stay as they were.",
+  "changed": "The invariant of takeover-history-omits-a-live-only-member-on-the-scripts-witness no longer restates the oracle's rule for a live-only entry. Before, it described the rule in general and listed nine shapes of witnessed history. Now it names oracle/retention.rs as the place of the rule, credits the check on the history of the record's own arms alone, and says what the check decides there. The rule itself changes with this row's landing. The record's one test, its two controls and their rule texts stay as they were.",
   "property_action": {
     "action": "added",
     "place": "obligation",
