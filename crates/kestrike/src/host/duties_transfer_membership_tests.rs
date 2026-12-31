@@ -61,12 +61,12 @@ struct Met {
     /// The membership by the test's own operations: the warm volume's objects and each acknowledged mutation.
     record: Held,
     session: u64,
-    /// The tenure's own checkpoint and its cut, where one stood ahead of the pass.
+    /// The tenure's own checkpoint and its cut, where one stood when the request was delivered.
     standing: Option<(NamedCheckpoint, u64)>,
     /// The pass as it stood in its walk when the request was delivered.
     pass: Option<PassEnd>,
-    /// The counter of the pass that walked at the end of the turn whose exit asked for its drop.
-    dropped: Option<u32>,
+    /// Set on the first turn whose exit asked for a drop: the counter of the pass that walked at the end of that turn.
+    dropped: Option<Option<u32>>,
     /// The stage that the drain entered first, and the counter of the pass that walked at the end of that turn.
     at_stop: Option<(DrainStage, Option<u32>)>,
     /// The last two passes of the tenure that ended.
@@ -109,7 +109,7 @@ fn transfer_over_a_walk(
         if met.pass.is_some() {
             let capture = turn.duties.capture.as_ref().expect("the capture policy");
             if capture.dropped {
-                met.dropped = met.dropped.or(walks);
+                met.dropped.get_or_insert(walks);
             }
             if let Some(stage) = turn.owner.draining() {
                 met.at_stop.get_or_insert((stage, walks));
@@ -122,13 +122,12 @@ fn transfer_over_a_walk(
             && standing.is_some()
             && let Some(ops) = ahead.take()
         {
-            met.standing = standing;
             ops.iter().for_each(|op| op.run(&mut turn, &mut met.record));
         }
         let passes = turn.duties.last_passes(turn.owner, turn.now);
         let copied = passes.last().filter(|pass| pass.objects > 0);
         if walks.is_some() && ahead.is_none() && copied.is_some() {
-            met.pass = copied.copied();
+            (met.pass, met.standing) = (copied.copied(), standing);
             beside
                 .iter()
                 .for_each(|op| op.run(&mut turn, &mut met.record));
@@ -159,12 +158,6 @@ fn transfer_over_a_walk(
     (left, met.into_inner())
 }
 
-/// The session, the counter and the cut of the checkpoint that the transfer's record names.
-fn handed_over(left: &Requested) -> Option<(u64, u32, u64)> {
-    let named = left.record.checkpoint?;
-    Some((named.session, named.capture, left.record.cut))
-}
-
 /// A successor that loaded the pass's cut with no suffix behind it would serve object 2 and the first object 3, and
 /// would answer missing for object 5. A record that holds object 2 again ahead of the last line fails the case there.
 #[test]
@@ -180,14 +173,17 @@ fn a_transfer_that_waits_for_a_walking_pass_hands_its_standby_exactly_the_member
     ];
     let (left, met) = transfer_over_a_walk(None, beside);
     let pass = met.pass.expect("premise: the request met a pass");
+    assert_eq!(met.standing, None, "premise: no checkpoint of the tenure");
     let stopped_fills = (DrainStage::Fills, Some(pass.capture));
     assert_eq!(met.at_stop, Some(stopped_fills), "in its walk");
     assert_eq!(met.dropped, None, "the exit waits for the pass");
     let ended = met.ends.last().map(|end| (end.capture, end.published));
     assert_eq!(ended, Some((pass.capture, Ok(()))));
     assert_eq!(left.status, Some(ExitStatus::Exited));
+    let named = left.record.checkpoint.expect("a checkpoint");
+    let handed_over = (named.session, named.capture, left.record.cut);
     let waited_for = (met.session, pass.capture, pass.cut);
-    assert_eq!(handed_over(&left), Some(waited_for), "the pass's cut");
+    assert_eq!(handed_over, waited_for, "the pass's cut");
     assert!(met.record.keys().eq(&[1, 3, 4, 5]), "{:?}", met.record);
     standby_serves_exactly(&left, met.record).unwrap_or_else(|failure| panic!("{failure}"));
 }
@@ -203,14 +199,14 @@ fn a_transfer_that_drops_a_walking_pass_hands_its_standby_exactly_the_membership
     let pass = met.pass.expect("premise: the request met a pass");
     let (named, cut) = met.standing.expect("premise: a checkpoint stood");
     assert!(named.capture < pass.capture && cut < pass.cut, "{pass:?}");
-    assert_eq!(met.dropped, Some(pass.capture), "dropped in its walk");
+    assert_eq!(met.dropped, Some(Some(pass.capture)), "dropped in its walk");
     let stopped_fills = (DrainStage::Fills, None);
     assert_eq!(met.at_stop, Some(stopped_fills), "behind the drop");
     let ended = met.ends.last().map(|end| (end.capture, end.published));
     assert_eq!(ended, Some((pass.capture, Err(Unpublished::Dropped))));
     assert_eq!(left.status, Some(ExitStatus::Exited));
-    let standing = (met.session, named.capture, cut);
-    assert_eq!(handed_over(&left), Some(standing), "the standing cut");
+    let handed_over = (left.record.checkpoint, left.record.cut);
+    assert_eq!(handed_over, (Some(named), cut), "the standing cut");
     assert!(met.record.keys().eq(&[1, 3, 4, 5, 7]), "{:?}", met.record);
     standby_serves_exactly(&left, met.record).unwrap_or_else(|failure| panic!("{failure}"));
 }

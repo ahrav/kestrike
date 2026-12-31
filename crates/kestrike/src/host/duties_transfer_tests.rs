@@ -1100,15 +1100,16 @@ const LARGE: u8 = 78;
 
 type Due = fn(&TestDuties<'_>) -> bool;
 
-/// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
-/// the first object or step that failed.
+/// [`standby_serves_exactly`] for the warm volume's objects.
 fn standby_serves(left: &Requested) -> Result<(), String> {
     standby_serves_exactly(left, super::step_tests::warm_objects())
 }
 
-/// [`standby_serves`] for the membership `held`, exact over the keys of [`KEYS`](super::step_tests::KEYS): each object
-/// of `held` is served with its bytes and each other of those keys answers missing. `Err` as well for an object of
-/// `held` outside those keys, and for a standby that ended before it answered for every one of them.
+/// Runs the standby's tenure over what `requested` left, its restart and its serve of exactly `held` over the keys of
+/// [`KEYS`](super::step_tests::KEYS): each object of `held` is served with its bytes and each other of those keys
+/// answers missing. `Err` names an object of `held` outside those keys, the first object or step of the serving tenure
+/// that failed, or the count of the answers where that tenure ended clean ahead of the last key. A refused restart and
+/// a bring-up that ends short of `Live` panic in the harness.
 fn standby_serves_exactly(
     left: &Requested,
     mut held: super::step_tests::Held,
