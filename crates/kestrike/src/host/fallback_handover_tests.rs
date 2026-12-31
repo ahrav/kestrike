@@ -770,3 +770,71 @@ fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_clea
     );
     assert!(!ended.named, "the clear committed");
 }
+
+/// A lost reply: the store commits the clear and its reply is lost, and the next incarnation of the same owner opens
+/// cold. Its decoded entry reads the metadata `open` beside the refusal and the cause of the planted damage, and
+/// `load-refused` fires once. `handed` gives the recovery status the next incarnation starts from, from the status
+/// the clearing incarnation left.
+fn the_next_cold_entry_behind_a_lost_reply_reads_the_dropped_load(
+    handed: fn(RecoveryStatus) -> RecoveryStatus,
+) {
+    use crate::storage::store::StoreError;
+    use crate::storage::store::sim::Arm;
+    let gate = HostGate::qualified();
+    let registry = own_holds();
+    let (store, media, _) = warm_volume_with(true);
+    let world = (&store, &registry, &media);
+    assert!(shard_now(&store).checkpoint.is_some(), "a named record");
+    let mut status = no_attempt();
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    let fallen = incarnation(world, |brought, _, _, given| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        store.schedule(Arm::Timeout { commit: true });
+        fall_back(&gate, unbrought, &mut client(&store), given, &mut status)
+    });
+    assert_eq!(fallen, Fallback::Refused(StoreError::Unknown), "premise");
+    assert_eq!(
+        shard_now(&store).checkpoint,
+        None,
+        "premise: the clear committed"
+    );
+    let mut next = handed(status);
+    next.start(RecoveryKind::Restart, 1_000);
+    next.complete();
+    let (entry, installed) = live_entry(world, next);
+    assert_eq!(installed, 0, "premise: the next incarnation opens cold");
+    reads_the_dropped_load(entry);
+}
+
+/// Holds `entry`, decoded from its own encoding, to the dropped load's refusal and cause beside an open volume, and
+/// to one firing of `load-refused`.
+fn reads_the_dropped_load(entry: crate::failover::report::VolumeEntry) {
+    use crate::failover::report::{Metadata, VolumeEntry};
+    let encoded = entry.encode().expect("the entry encodes");
+    let entry = VolumeEntry::decode(&encoded).expect("the entry decodes");
+    assert_eq!(
+        (entry.metadata, entry.load_refusal, entry.load_cause),
+        (
+            Some(Metadata::Open),
+            Some(DROPPED.refusal),
+            Some(DROPPED.cause)
+        ),
+        "the decoded entry of the cold open"
+    );
+    assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+}
+
+#[test]
+fn a_cold_open_behind_a_clear_whose_reply_was_lost_reports_the_dropped_load_under_the_status_the_clear_left()
+ {
+    the_next_cold_entry_behind_a_lost_reply_reads_the_dropped_load(|left| left);
+}
+
+#[test]
+fn a_cold_open_behind_a_clear_whose_reply_was_lost_reports_the_dropped_load_under_a_status_of_no_attempt()
+ {
+    the_next_cold_entry_behind_a_lost_reply_reads_the_dropped_load(|_| no_attempt());
+}

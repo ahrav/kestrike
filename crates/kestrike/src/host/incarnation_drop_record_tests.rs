@@ -478,3 +478,83 @@ fn a_cold_incarnation_given_no_attempt_reports_no_refusal_and_halts_the_gate_as_
     assert!(run.reads.iter().any(|read| read.entry));
     assert_eq!(run.last, (Wave::Halted, Some(Reason::LoadDamage)));
 }
+
+/// A lost host: the store acknowledges the clear and the clearing host is lost. The named standby then takes the
+/// shard over with a store client and a recovery status of its own and opens cold. Each entry its takeover's tenure
+/// hands to the status cell, decoded from its own encoding, reads the metadata `open` beside the refusal and the
+/// cause of the load that the lost host dropped, and `load-refused` fires once on it.
+#[test]
+fn a_standby_that_takes_over_behind_an_acknowledged_clear_and_opens_cold_reports_the_dropped_load()
+{
+    let mut world = World::warm(true);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let clearing = super::incarnation(&world, &Link::default(), Drive::plain());
+    let ending = clearing.ending.expect("the clearing incarnation's end");
+    assert!(
+        matches!(ending.fallback, Some(Fell::Back(Fallback::Dropped(_)))),
+        "premise: the store acknowledged the clear: {:?}",
+        ending.fallback
+    );
+    let cleared = shard_now(&world.store);
+    assert_eq!(cleared.checkpoint, None, "premise: the clear committed");
+    world.standby = true;
+    crate::failover::takeover::tests::fence_owner(&world.store);
+    let link = Link::default();
+    let witness = standby::witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(crate::host::Inbound::Nominate(witness));
+    };
+    let taken = RefCell::new(Vec::new());
+    let mut turns = 0;
+    let drive = Drive {
+        entered: true,
+        hooked: Some(Box::new(move |_| {
+            turns += 1;
+            (turns > TURNS).then_some(Exit::Stopped)
+        })),
+        reading: Box::new(|_, _, _| {
+            let status = link.status.take();
+            taken
+                .borrow_mut()
+                .extend(status.and_then(|status| status.entry));
+        }),
+        ..standby::nominated(&mut deliver)
+    };
+    let successor = super::incarnation(&world, &link, drive);
+    assert!(
+        matches!(successor.opened, Some(Opening::Cold(..))),
+        "premise: the takeover's tenure opens cold: {:?}",
+        successor.opened
+    );
+    let record = shard_now(&world.store);
+    assert_eq!(
+        (record.owner, record.attempts, record.checkpoint),
+        (c_host(), cleared.attempts + 1, None),
+        "premise: the tenure is the takeover's own"
+    );
+    let entries: Vec<_> = (taken.into_inner().into_iter())
+        .filter(|entry| entry.metadata == Some(Metadata::Open))
+        .map(|entry| {
+            let encoded = entry.encode().expect("the entry encodes");
+            VolumeEntry::decode(&encoded).expect("the entry decodes")
+        })
+        .collect();
+    assert!(!entries.is_empty(), "premise: the cold tenure reports");
+    for entry in entries {
+        let (_, epoch) = entry.tenure.expect("an owner's entry");
+        assert_eq!(
+            epoch.get(),
+            2 * record.attempts,
+            "premise: the entry is the takeover's"
+        );
+        assert_eq!(
+            (entry.metadata, entry.load_refusal, entry.load_cause),
+            (Some(Metadata::Open), DROPPED.0, DROPPED.1),
+            "the decoded entry of the cold open"
+        );
+        assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+    }
+}
