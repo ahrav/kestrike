@@ -3401,7 +3401,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
          of a block's first record share it"
     ));
     page.states(&format!(
-        "as the records within {wait} microseconds of a block's first do on an NVMe device"
+        "as the records within {} milliseconds of a block's first do on an EBS volume",
+        gather / 1_000_000
     ));
     let (paced_unit, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let paced_unit = super::super::unit_ns(paced_unit);
@@ -3693,17 +3694,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(gathered)
     ));
     page.states(&format!(
-        "A start reads those blocks beside its replay: {} blocks are {} bytes, 42 ms of an NVMe device's \
-         recovery share of 200 MB a second.",
+        "A start reads those blocks beside its replay: {} blocks are {} bytes, read at the device's pace, \
+         and in 42 ms under a part of 200 MB a second where owners divide a drive.",
         grouped(row.limits.uncertified),
         grouped(row.limits.uncertified * 4096)
-    ));
-    let (unit, _) = crate::storage::AttachShape::pass_share(Hdd);
-    page.states(&format!(
-        "On a rotating disk the same {} blocks are {} ms of its recovery share of {} MiB a second.",
-        grouped(turning.limits.uncertified),
-        turning.limits.uncertified * 4096 * 1_000 / unit,
-        unit >> 20
     ));
     page.states(&format!(
         "at most {} on an NVMe device, {} fills where a block holds 22, {} on a rotating disk, {} fills, and \
@@ -3984,11 +3978,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A power cut replays at most a quarter of the region, one ceiling's blocks and the blocks that come while \
          the pass runs and publishes: 4,141 at 3 blocks a second, 4,321 at 6 and 4,201 at 10. On a shard of \
          shared reach whose changes take two blocks each, cuts at 3 and at 10 changes a second read 4,892 blocks \
-         at the most. The recovery share of 64 MiB a second admits those in 0.3 s, and the runs' starts took \
-         0.5 s over them.",
+         at the most. The runs' starts took 0.5 s over them.",
     );
     assert!(4_892 <= cut(20));
-    assert_eq!((4_892 * IO_UNIT as u64 * 10).div_ceil(64 << 20), 3);
     page.states(&format!(
         "passes run back to back where each lets in more than a quarter of the region's blocks, above {} blocks \
          a second",
@@ -4280,7 +4272,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A region of 262,144 blocks was read as well: 14.5 million objects had no fill refused up to the \
          drive's rate, with 15,263 blocks free at the least.",
     );
-    page.states("A start reads up to 1,074 MB of it back, 5.4 s at a share of 200 MB a second.");
+    page.states("A start reads up to 1,074 MB of it back at the drive's pace, and in 5.4 s under a part of 200 MB a second where owners divide the drive.");
     page.states(
         "**What the journal's region of an `hdd` owner carries.** Its region is 65,536 blocks too, and 262,144 on a new \
          volume of 4,370 GiB or more from 335,832 keys on.",

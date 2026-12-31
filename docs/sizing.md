@@ -2826,8 +2826,7 @@ every reach:
   come while the pass runs and publishes: 4,141 at 3 blocks a
   second, 4,321 at 6 and 4,201 at 10. On a shard of shared reach whose
   changes take two blocks each, cuts at 3 and at 10 changes a second read
-  4,892 blocks at the most. The recovery share of 64 MiB a second admits
-  those in 0.3 s, and the runs' starts took 0.5 s over them.
+  4,892 blocks at the most. The runs' starts took 0.5 s over them.
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
@@ -2894,9 +2893,9 @@ every reach:
   records of 2,048 blocks that way where its region holds its kind's row,
   of 256 over a smaller region of 1,024 blocks or more
   and of 64 in the smallest region. A start reads those blocks beside
-  its replay: 2,048 blocks are 8,388,608 bytes, 42 ms of an NVMe device's
-  recovery share of 200 MB a second. On a rotating disk the same 2,048
-  blocks are 125 ms of its recovery share of 64 MiB a second. On a rotating disk the wider bound
+  its replay: 2,048 blocks are 8,388,608 bytes, read at the device's
+  pace, and in 42 ms under a part of 200 MB a second where owners divide a
+  drive. On a rotating disk the wider bound
   changes nothing of what a cut takes: a sealed block's command is due 215
   milliseconds behind the block's first record at the latest, and the next
   start reads each written block above the certified end.
@@ -3246,8 +3245,8 @@ behind such a write:
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
   10 of those changes a second. Changes that share a block raise those
-  counts, as the records within 250 microseconds of a block's first do on
-  an NVMe device.
+  counts, as the records within 2 milliseconds of a block's first do on
+  an EBS volume.
   Past that pace the tenure reaches its last
   block, and until its roll each PUT ends failed and each removal that
   needs a record is refused.
@@ -3464,8 +3463,9 @@ behind such a write:
   at that rate: at 3.8 us an object and 1,200 blocks a second each would hold 7.2
   million, some 29 million on the drive. A region of 262,144 blocks was read as
   well: 14.5 million objects had no fill refused up to the drive's rate, with
-  15,263 blocks free at the least. A start reads up to 1,074 MB of it back,
-  5.4 s at a share of 200 MB a second. These are times
+  15,263 blocks free at the least. A start reads up to 1,074 MB of it back
+  at the drive's pace, and in 5.4 s under a part of 200 MB a second where
+  owners divide the drive. These are times
   seen on drives, one run each, and no bound.
 
   **What the journal's region of an `hdd` owner carries.** Its region is 65,536
