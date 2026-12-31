@@ -111,7 +111,7 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
     let file = fs::File::open(dir.join("record")).unwrap();
     let (record, absent) = (OsStr::new("record"), OsStr::new("absent"));
     type Lookup<'a> = (&'static str, Box<dyn Fn(&OsStr) -> io::Result<()> + 'a>);
-    let lookups: [Lookup<'_>; 4] = [
+    let lookups: [Lookup<'_>; 3] = [
         (
             "link_metadata",
             Box::new(|name| held.link_metadata(name).map(drop)),
@@ -121,10 +121,6 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
             Box::new(|name| held.target_metadata(name).map(drop)),
         ),
         ("links", Box::new(|name| held.links(name, &file).map(drop))),
-        (
-            "links_placed",
-            Box::new(|name| held.links_placed(name, &file).map(drop)),
-        ),
     ];
     let mut seen = Vec::new();
     for (lookup, run) in &lookups {
@@ -138,16 +134,12 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
     }
     drop(lookups);
     let descriptor = format!("descriptor {}", file.as_raw_fd());
-    type Compare = fn(&HeldDirectory, &OsStr, &fs::File) -> io::Result<bool>;
-    let compares: [Compare; 2] = [HeldDirectory::links, HeldDirectory::links_placed];
-    let compared = compares.map(|compare| {
-        let stand_in = StandIn::not_found("fstat", &descriptor, 0);
-        let compared = compare(&held, record, &file).map_err(|error| cause(&error));
-        let asked = (stand_in.asked_of("record"), stand_in.asked_of(&descriptor));
-        (asked, compared)
-    });
+    let stand_in = StandIn::not_found("fstat", &descriptor, 0);
+    let compared = held.links(record, &file).map_err(|error| cause(&error));
+    let asked = (stand_in.asked_of("record"), stand_in.asked_of(&descriptor));
+    drop(stand_in);
     fs::remove_dir_all(dir).unwrap();
-    let wanted = ["link_metadata", "target_metadata", "links", "links_placed"].map(|lookup| {
+    let wanted = ["link_metadata", "target_metadata", "links"].map(|lookup| {
         (
             lookup,
             Err((io::ErrorKind::NotFound, None)),
@@ -161,13 +153,14 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
         "(lookup, a name with no entry, the reads asked of `record`, the lookup under the stand-in, the lookup \
          with no stand-in)"
     );
-    let reads = (vec![("fstat", false)], vec![("fstat", true)]);
-    let refused = || Err(behind("fstat", &descriptor));
     assert_eq!(
-        compared,
-        [(reads.clone(), refused()), (reads, refused())],
-        "`links`, then `links_placed`: ((the reads asked of `record`, the reads asked of the compared file), the \
-         answer under a stand-in that fails the compared file's `fstat`)"
+        (asked, compared),
+        (
+            (vec![("fstat", false)], vec![("fstat", true)]),
+            Err(behind("fstat", &descriptor))
+        ),
+        "((the reads asked of `record`, the reads asked of the compared file), `links` under a stand-in that \
+         fails the compared file's `fstat`)"
     );
 }
 

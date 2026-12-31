@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-a-fast-volume-holds-61-write-commands",
+  "kind": "contract-change",
+  "changed": "The plan of an ebs owner whose file states 172,856 operations a second or more grants its shape 109 write buffers of 262,144 bytes where it granted 96 (HostGrant::stated and FAST_OPERATIONS of crates/kestrike/src/storage/device/shape.rs). The rule of AttachShape::derive is unchanged: beside 48 PUTs the writes then take the 61 slots that 128 reads, the metadata command and the two reservation commands leave of 192. So over a volume that keeps 96 slots free the table is 192 for 179, the write commands are 61 for 48 and the open writes 62 for 49. The reads, the GETs, the PUTs and the layout stay. A volume that keeps 64 slots free holds 61 write commands already and gains the buffers alone. Every slower volume, an owner with no stated rate, nvme and hdd keep each member. The invariant of the record attach-shape-follows-the-kind-held-to-the-grant gains one clause on such a volume. No model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

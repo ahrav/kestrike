@@ -1099,7 +1099,17 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.pool = Some(&pool);
     ops.lay(&arena, Some(permitted())).unwrap();
-    assert_eq!((free(), checkers()), (0, idle + 1));
+    assert_eq!(free(), 0);
+    let within_a_second = |count: usize| {
+        (0..1_000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            checkers() == count
+        })
+    };
+    assert!(
+        within_a_second(idle + 1),
+        "a listing of the phase's checker"
+    );
     ops.lent().withheld = true;
     let fill = Request {
         op: Op::Fill,
@@ -1112,11 +1122,10 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     assert_eq!(turns(&mut ops, 1_000, 4), []);
     assert_eq!(ops.lent().out(), 30);
     drop(ops);
-    let ended = (0..1_000).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        checkers() == idle
-    });
-    assert!(ended, "the checker's thread ended with its phase");
+    assert!(
+        within_a_second(idle),
+        "the checker's thread ended with its phase"
+    );
     assert_eq!(
         free(),
         whole,

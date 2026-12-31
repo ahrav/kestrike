@@ -1,4 +1,8 @@
-//! The PUT owner family checks `quint/put.qnt`.
+//! The PUT owner family checks `quint/put.qnt`. The cases of a publication that waits search the model's
+//! `stepWaits`.
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use super::dispatch::{Family, Module};
 use super::{Case, CaseFields, Depth, Refusal, Traces, forms};
@@ -8,11 +12,23 @@ use crate::json::Integer;
 pub const BOUND: &str = "10";
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 16] = [
+const WITNESSES: [&str; 17] = [
     "witnessPublished", "witnessOutOfOrder", "witnessDuplicate", "witnessConflictEnded", "witnessConflictDraining",
     "witnessCancelAtAuthority", "witnessCancelDraining", "witnessDrained", "witnessDeviceErrorDraining",
     "witnessDeviceErrorEnded", "witnessRevokedAtData", "witnessRevokedAtCompletion", "witnessSuccessorBesideOldWrite",
     "witnessLateTerminalAfterSuccessor", "witnessSuccessorFailed", "witnessRevokedBehindBase",
+    "witnessSuccessorBesideWaiting",
+];
+
+/// The step that adds the end of an upload revoked ahead of its READY and a publication that waits behind
+/// its last write's end.
+const WAITS: &str = "stepWaits";
+
+/// Each witness is reached under [`WAITS`].
+const WAITS_WITNESSES: [&str; 3] = [
+    "witnessRevokedAheadOfReady",
+    "witnessPublishedLater",
+    "witnessRevokedBeforePublication",
 ];
 
 macro_rules! ready {
@@ -29,14 +45,25 @@ pub const READY: &[&str] = ready![];
 pub const SUCCESSOR: &[&str] = ready!["invalidate", "sbegin", "sterminal(true)", "terminal(1, true)", "terminal(0, true)"];
 pub const FAILED_HEADER: &[&str] = ready!["terminal(1, true)", "terminal(0, false)"];
 
+/// An INVALIDATE revokes the upload ahead of its READY, a successor begins beside it, the upload ends with no
+/// write and the successor publishes.
+#[rustfmt::skip]
+pub const REVOKED_AHEAD: &[&str] = &["begin", "invalidate", "sbegin", "endRevoked", "sterminal(true)"];
+
 /// Each entry pairs a case name and recipe with the predicate its final state must satisfy.
 #[rustfmt::skip]
-const RUNS: [(&str, &[&str], &str); 3] = [
+const RUNS: [(&str, &[&str], &str); 6] = [
     ("put-run-published", ready!["terminal(1, true)", "terminal(0, true)"],
      r#"witnessPublished and st.stage == "ended""#),
     ("put-run-late-write-beside-successor", SUCCESSOR,
      r#"witnessLateTerminalAfterSuccessor and st.ev.reply == "Contended" and st.stage == "ended""#),
     ("put-run-failed-header", FAILED_HEADER, "witnessDeviceErrorEnded and st.published == 0"),
+    ("put-run-revoked-ahead-of-ready", REVOKED_AHEAD,
+     r#"st.stage == "ended" and st.succ == "published" and st.published == 2 and st.credit.get(0) == 0 and not(outstanding(st.ws))"#),
+    ("put-run-published-later", ready!["terminal(1, true)", "terminalWaits(0)", "publish"],
+     r#"witnessPublishedLater and st.stage == "ended""#),
+    ("put-run-revoked-before-publication", ready!["terminal(1, true)", "terminalWaits(0)", "invalidate", "publish"],
+     r#"witnessRevokedBeforePublication and st.stage == "ended" and st.published == 0"#),
 ];
 
 /// Each `BESIDE` recipe reaches the expected final state with the named witness false despite a matching
@@ -53,7 +80,7 @@ const BESIDE: [(&str, &[&str], &str); 2] = [
 
 /// Each recipe exposes a violation of the named invariant after the model edit.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 7] = [
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 9] = [
     ("PublishedComplete-missing-range", "PublishedComplete", ready!["terminal(0, true)"], (
         r#"val complete = RANGES.forall(x => ws.get(x) == "written")"#,
         r#"val complete = ws.get(0) == "written""#,
@@ -81,6 +108,15 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 7] = [
         r#"st' = {...st, succ: "writing", ev: event("sbegin", 0, true, "ACK", 1)}"#,
         r#"st' = {...st, succ: "published", published: 2, ev: event("sbegin", 0, true, "ACK", 1)}"#,
     )),
+    ("GrantNeedsStandingRecord", "GrantNeedsStandingRecord", &["begin", "invalidate", "prepare"], (
+        r#"tick, st.stage == "authority", not(st.revoked),"#,
+        r#"tick, st.stage == "authority","#,
+    )),
+    ("PublishedComplete-publishes-behind-a-revocation", "PublishedComplete",
+     ready!["terminal(1, true)", "terminalWaits(0)", "invalidate", "publish"], (
+        "st' = if (st.revoked) {...st, stage: \"ended\", ev: event(\"publish\", 0, true, \"Contended\", 0)}\n      else {...st, stage: \"ended\", published: 1,",
+        "st' = {...st, stage: \"ended\", published: 1,",
+    )),
 ];
 
 pub(super) const FAMILY: Family = Family {
@@ -90,11 +126,31 @@ pub(super) const FAMILY: Family = Family {
         cases,
     },
     inputs: |case, source| forms::instance(case, source, "put", BOUND, grouped),
-    argv: |case, quint, directory, port, _| {
-        forms::instance_argv(case, quint, directory, port, "put")
-    },
+    argv: |case, quint, directory, port, _| argv(case, quint, directory, port),
     binds_traces: Traces::None,
 };
+
+/// A case that names [`WAITS`] searches it; every other case takes the family's command, which passes no
+/// other step.
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    match (f.step.as_deref(), f.invariant.as_deref()) {
+        (Some(WAITS), Some(invariant)) => Ok(forms::verify_argv(
+            quint,
+            directory,
+            port,
+            "putCase",
+            invariant,
+            Some(WAITS),
+        )),
+        _ => forms::instance_argv(case, quint, directory, port, "put"),
+    }
+}
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck("put")?, forms::safety("put")?];
@@ -129,6 +185,15 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             mutation,
             None,
         )?);
+    }
+    let mut waits = forms::safety("put")?.fields().clone();
+    waits.name.push_str("-waits");
+    waits.step = Some(WAITS.into());
+    cases.push(Case::try_from(waits)?);
+    for witness in WAITS_WITNESSES {
+        let mut f = forms::reach("put", witness)?.fields().clone();
+        f.step = Some(WAITS.into());
+        cases.push(Case::try_from(f)?);
     }
     Ok(cases)
 }
