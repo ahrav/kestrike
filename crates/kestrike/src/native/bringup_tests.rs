@@ -337,6 +337,8 @@ pub(super) struct Script {
     pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
+    /// The effective receive ring the scripted port reports, where a case sets one. Unset, the port reports a ring of zero, under which no reserve that holds a client's batch lies below the ring plus that batch.
+    pub(super) ring: Cell<Option<u16>>,
     pub(super) lending: Cell<Option<(u32, usize, Duration)>>,
     /// Each case can override `(payload pool descriptor count, transport batch size)` as a pair.
     pub(super) counts: Cell<Option<(u32, usize)>>,
@@ -888,6 +890,10 @@ impl Stages<TestPlatform> for Scripted {
         // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
         let receive = Some(std::ptr::NonNull::dangling());
         let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
+        let port = match self.script.ring.get() {
+            Some(ring) => port.ringed(ring),
+            None => port,
+        };
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
