@@ -5351,7 +5351,7 @@ thread_local! {
 /// fresh activation of s3 due, and then turned once, so the activation is due and has not run. `then` takes the
 /// stopped fleet and its slots, under the scenario's horizon. An episode with no effect, a store arm that reaches no
 /// actor, finds the activation's round in a first run and runs in the second too, so both draw alike.
-fn at_the_due_fresh_activation<'c>(
+pub(super) fn at_the_due_fresh_activation<'c>(
     config: &'c Config,
     then: impl for<'w> FnOnce(&mut Fleet<'c>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
 ) -> Result<Report, Stopped> {

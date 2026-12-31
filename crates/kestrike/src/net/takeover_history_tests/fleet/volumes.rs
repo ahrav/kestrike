@@ -519,10 +519,8 @@ impl Fleet<'_> {
         // A park that ended in a turn of the drains above frees its slot before this incarnation takes one.
         self.free_unparked(slots);
         // Under the rerun arm a hold of the process can stand with its next incarnation queued. This incarnation
-        // replaces both, as a restart's does.
-        if self.held_rerun_rounds.is_some() {
-            self.end_earlier(at, member);
-        }
+        // replaces both, as a restart's does, and takes over what is open of them.
+        let returns = self.held_rerun_rounds.is_some() && self.replace_held(at, member);
         let ground = slots.take(member);
         let mut client = self.client(member);
         let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
@@ -563,6 +561,9 @@ impl Fleet<'_> {
                     "a restart over a device that completes no reservation command acquired a tenure"
                 )
             }
+        }
+        if returns && self.refused.contains_key(&(at, member)) {
+            self.returning.insert((at, member));
         }
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)
     }
@@ -1376,6 +1377,23 @@ impl Fleet<'_> {
         cell.held.retain(|(of, _)| *of != member);
         cell.device_holds.remove(&member);
         self.drop_queued(|cell, of| (cell, of) == (at, member));
+    }
+
+    /// [`Fleet::end_earlier`] for the incarnation that a volume fault starts under the rerun arm, which replaces the
+    /// process of an activation as well: the marker of that activation's pending retry ends with its hold. Returns
+    /// whether the entry it dropped carried a returned host's open return ([`Fleet::returning`]), which the entry of the
+    /// fault's incarnation then carries on.
+    fn replace_held(&mut self, at: usize, member: usize) -> bool {
+        let returns = self.returning.contains(&(at, member));
+        self.end_earlier(at, member);
+        self.end_retry(at, member);
+        returns
+    }
+
+    /// Ends the pending retry of `member`'s activation on cell `at`: its marker (`Cell::fresh_unread`) is cleared.
+    pub(super) fn end_retry(&mut self, at: usize, member: usize) {
+        let marker = &mut self.cells[at].fresh_unread;
+        marker.take_if(|(.., of)| *of == member);
     }
 
     /// Moves a live tenure of cell `at` that another member holds to the deposed slots, as `Fleet::take_over` does

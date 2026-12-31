@@ -6478,9 +6478,11 @@ impl<'c> Fleet<'c> {
     /// installed replacement active and the member's host owner, as every version committed since the hold's
     /// boundary did ([`Fleet::fresh_unbroken`]), and a restart otherwise. Under the rerun arm
     /// ([`Fleet::held_rerun_rounds`]) the restart's entry carries what the held incarnation did: whether it followed a
-    /// loss, and the round its recovery counts from. With the arm off a script's event queues it, as after a loss and
-    /// with no such round. The process and device holds belong to the incarnation that returned `Exit::Held` and
-    /// stand until the next one starts ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a retry).
+    /// loss, and the round its recovery counts from; and where the hold is an activation's, the restart ends the marker
+    /// of the activation's retry ([`Fleet::end_retry`]), so one incarnation is due and not two. With the arm off a
+    /// script's event queues it, as after a loss and with no such round. The process and device holds belong to the
+    /// incarnation that returned `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and
+    /// [`Fleet::activate_fresh`] for a retry).
     pub(super) fn queue_held(&mut self, at: usize, member: usize, ended: u64) {
         let mut held = self.cells[at].held.iter();
         let held = held.find(|(of, _)| *of == member).map(|(_, held)| *held);
@@ -6503,6 +6505,9 @@ impl<'c> Fleet<'c> {
         }
         // The rerun is a first refusal, whatever marks an earlier entry of the process left behind.
         let armed = held.filter(|_| self.held_rerun_rounds.is_some());
+        if armed.is_some() {
+            self.end_retry(at, member);
+        }
         let after_loss = armed.is_none_or(|held| held.after_loss);
         self.refuse_first((at, member), (ended, after_loss));
         if let Some(from) = armed.and_then(|held| held.rerun_from) {
@@ -6516,8 +6521,8 @@ impl<'c> Fleet<'c> {
 
     /// Under the rerun arm, queues the restart of each held activation whose shard left its host over the installed
     /// replacement: a version of the record committed since the hold names another owner, so the marker of the
-    /// activation's retry stands for none, now or under a later version ([`Fleet::fresh_stands`]). The marker is
-    /// cleared and the entry carries its round, so the process runs again in the round its retry was due in
+    /// activation's retry stands for none, now or under a later version ([`Fleet::fresh_stands`]). The entry carries the
+    /// marker's round in the marker's place, so the process runs again in the round its retry was due in
     /// ([`Fleet::queue_held`]), with the role it then reads. The entry is queued at the first pass of the host loop
     /// that reads such a version, so it holds the loop open to its turn. A record that names another active volume
     /// queues nothing here: that replacement's first activation ends the hold ([`Fleet::activate_fresh`]).
@@ -6533,7 +6538,6 @@ impl<'c> Fleet<'c> {
             let holds = (cell.held.iter()).any(|(of, held)| *of == member && held.activation);
             let record = self.record_now(at);
             if holds && record.active == volume && !self.fresh_stands(at, &record) {
-                self.cells[at].fresh_unread = None;
                 self.queue_held(at, member, ended);
             }
         }

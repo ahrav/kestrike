@@ -4571,10 +4571,12 @@ struct Fleet<'c> {
     /// Under the arm alone, five states of a held process are told apart. While its entry is queued the process
     /// runs no period of a wait, neither an idle one nor one that carries a witness ([`Fleet::awaits_rerun`]). A held
     /// activation whose shard leaves its host runs again as a restart, in the round its retry was due in
-    /// ([`Fleet::queue_disowned`]). A restart's entry carries whether the held incarnation followed a loss and the
-    /// round its recovery counts from ([`Fleet::queue_held`]). A second fault of the cell's volume ends the holder's
-    /// hold and drops its queued entry, which is counted ([`Fleet::fail_volume`]). And the restart behind a stall's
-    /// heal starts nothing over an activation that stands for a retry ([`Fleet::restart_named`]).
+    /// ([`Fleet::queue_disowned`]), or in the script's round where an event of the script reruns the hold ahead of it. A
+    /// restart's entry carries whether the held incarnation followed a loss and the round its recovery counts from
+    /// ([`Fleet::queue_held`]). A second fault of the cell's volume ends the holder's hold, drops its queued entry, which
+    /// is counted, and ends an activation's pending retry; a returned host's open return passes on to the entry of the
+    /// fault's incarnation ([`Fleet::fail_volume`]). And the restart behind a stall's heal starts nothing over an
+    /// activation that stands for a retry ([`Fleet::restart_named`]).
     ///
     /// A stated zero reads as one: an entry is due no earlier than the round behind the one its incarnation ended
     /// in. A count past the last round saturates there, and its entry never comes due. The queueing reads no state
