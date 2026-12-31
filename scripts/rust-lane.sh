@@ -220,9 +220,9 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
-# `status` and `launch` and of the exercise's four words. The workspace receipt binds the step's lab-test.txt,
-# and `listed_gap` of the tool `verify-receipts` reads this declaration from this file's text for the credit,
-# so each case stands unquoted on a line of its own behind two spaces.
+# `status` and `launch`, of the exercise's four words and of `page`. The workspace receipt binds the step's
+# lab-test.txt, and `listed_gap` of the tool `verify-receipts` reads this declaration from this file's text for
+# the credit, so each case stands unquoted on a line of its own behind two spaces.
 LAB_CASES=(
   lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -280,6 +280,8 @@ LAB_CASES=(
   run::tests::a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period
   run::tests::the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_the_stop_it_raised
   run::tests::no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle
+  run::tests::the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_service_once
+  run::tests::the_hook_leaves_the_helper_s_flag_set_until_a_turn_received_the_request
   run::tests::a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took
   run::tests::a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error
   run::tests::an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end
@@ -337,6 +339,7 @@ LAB_CASES=(
   supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
   supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
   supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
+  supervise_tests::page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes
 )
 readonly LAB_CASES
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
