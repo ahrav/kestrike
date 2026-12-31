@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use super::super::device::sim::{
-    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, media,
-    sim_attached,
+    Attempt, Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm,
+    media, sim_attached,
 };
 use super::super::device::{BlockWrite, BufferArena, DeviceStatus, Operation};
 use super::super::owner::Storage;
@@ -18,8 +18,9 @@ use super::bootstrap_tests::{
 };
 use super::gate_fixture::{ZeroClock, bounds_of, limits};
 use super::helpers::PARK;
+use super::metadata::Phase;
 use super::volume_tests::storage_changed;
-use crate::failover::records::{Layout, UNIT_ENTRIES};
+use crate::failover::records::{Layout, Suffix, UNIT_ENTRIES};
 use crate::failover::takeover::tests::{
     Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
@@ -29,14 +30,14 @@ use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Block};
-use crate::storage::store::sim::Shared;
 use crate::storage::recovery::{next_session, session_at};
+use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::client;
 use crate::storage::store_tests::format_fixture;
 use crate::storage::upcoming_session;
-use crate::storage::volume_fixture::{MEDIA, attach_under};
+use crate::storage::volume_fixture::{MEDIA, arena_with, attach_under, bootstrap};
 use crate::storage::warm_sim as warm;
-use crate::storage::{Readiness, ServingAuthority};
+use crate::storage::{Readiness, ServingAuthority, Session};
 
 const UNIT: u64 = 4096;
 
@@ -1118,23 +1119,20 @@ fn content(n: u8) -> Vec<u8> {
     [&warm::object_key(n)[..4], &[n; 40][..]].concat()
 }
 
-/// `Loaded` records the successor's recovery outcome for a checkpoint whose one-block suffix records the removal of [`REMOVED`].
+/// `Loaded` records a successor's recovery outcome for a tenure whose suffix holds one block. `found` holds the lookup of the key that the block's record names.
 #[derive(Debug, PartialEq, Eq)]
 struct Loaded {
     refused: bool,
     tails: u32,
     damage: u32,
-    removed: Option<Result<(), LookupError>>,
+    found: Option<Result<(), LookupError>>,
 }
 
 /// The device holds the first volume's clear command across the drop. The fixture copies the second tenure's suffix block to LSN 0, where the held clear writes zeros if `lands` is true. The store certifies `certified` suffix blocks.
 fn loaded_behind_a_held_clear(certified: u64, lands: bool) -> Loaded {
     let store = media(MEDIA);
     let first = warm::block_unit(0) as usize * UNIT as usize;
-    let (dropped_storage, dropped_buffers) = (
-        warm::storage(1),
-        crate::storage::volume_fixture::arena_with(4, 9),
-    );
+    let (dropped_storage, dropped_buffers) = (warm::storage(1), arena_with(4, 9));
     let authority = ServingAuthority::fixture_under(session_at(2, 1)).laid_out(warm::layout());
     let earlier = block(
         BlockWrite::Atomic,
@@ -1205,7 +1203,7 @@ fn loaded_by_a_successor(records: &Shared, store: &Media, sought: &[u8; 32]) -> 
         MetadataOutcome::Unloadable(_) => true,
         outcome => panic!("the warm load ended {outcome:?}: {}", volume.open_reason()),
     };
-    let removed = (!refused).then(|| {
+    let found = (!refused).then(|| {
         let live = match volume.begin_replay(storage.feed_contract(), 0) {
             Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
             began => began == Ok(Readiness::Live),
@@ -1218,7 +1216,7 @@ fn loaded_by_a_successor(records: &Shared, store: &Media, sought: &[u8; 32]) -> 
         refused,
         tails: report.suffix_tails,
         damage: report.suffix_damage,
-        removed,
+        found,
     }
 }
 
@@ -1229,7 +1227,7 @@ fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_l
         refused: false,
         tails: 0,
         damage: 0,
-        removed: Some(Err(LookupError::Missing)),
+        found: Some(Err(LookupError::Missing)),
     };
     assert_eq!(loaded_behind_a_held_clear(1, false), applied, "certified");
     assert_eq!(loaded_behind_a_held_clear(0, false), applied, "uncertified");
@@ -1237,16 +1235,192 @@ fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_l
         refused: true,
         tails: 0,
         damage: 1,
-        removed: None,
+        found: None,
     };
     assert_eq!(loaded_behind_a_held_clear(1, true), damaged);
     let dropped = Loaded {
         refused: false,
         tails: 1,
         damage: 0,
-        removed: Some(Ok(())),
+        found: Some(Ok(())),
     };
     assert_eq!(loaded_behind_a_held_clear(0, true), dropped);
+}
+
+const PUBLISHED: u8 = 5;
+
+/// The load of a tenure whose one suffix block stands serves the object that the block's record names.
+const WHOLE: Loaded = Loaded {
+    refused: false,
+    tails: 0,
+    damage: 0,
+    found: Some(Ok(())),
+};
+
+/// `Writer` names the start that writes a suffix block into the zeroed unit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    /// The start behind the one that zeroed. The failed attempt lands between the two.
+    Next,
+    /// The start that zeroed, sent on to its roots by a planted turn. The failed attempt lands behind the block if `lands` is true.
+    Zeroed { lands: bool },
+}
+
+type Parts = (Storage<TestPlatform>, BufferArena<TestPlatform>);
+
+fn unformatted<'p>(
+    (storage, buffers): &'p Parts,
+    store: &Media,
+    session: Session,
+) -> (TestVolume<'p, 'p>, SimControl) {
+    let authority = ServingAuthority::fixture_under(session).laid_out(warm::layout());
+    let (mut volume, control) =
+        attach_under(storage, buffers, store, authority).expect("the cold attach admits");
+    assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
+    (volume, control)
+}
+
+/// The device answers the start's first zero write with an error and moves none of its bytes. The helper drives the start to its end and returns that attempt.
+///
+/// The planted turn: if `turned` is true, the helper turns `checks` off in the survey behind the clear. The start then reads the region once more, which writes nothing, writes its roots and opens, so one start writes the zeros, the roots and the suffix.
+fn zeroed_behind_a_failed_attempt(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    turned: bool,
+) -> Attempt {
+    volume
+        .format_from(fixture_format)
+        .expect("two invalid roots");
+    let mut failed = None;
+    for _ in 0..128 {
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+        if failed.is_none()
+            && let Some(&(token, (Operation::Write, start, _))) = accepted(control).last()
+        {
+            let bytes = control.submitted(token).expect("pending");
+            failed = Some(Attempt { start, bytes });
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+        if turned && let Phase::Survey { checks, .. } = &mut volume.metadata.phase {
+            *checks = false;
+        }
+        control.tick(64);
+        let ended = volume.storage().is_closed();
+        if ended || volume.metadata_outcome() == MetadataOutcome::Open {
+            break;
+        }
+    }
+    failed.expect("a zero write")
+}
+
+/// A cold open zeroes the unit of LSN 0 behind one failed attempt. The tenure that `writer` names then publishes one object, whose suffix block takes that unit, and a successor loads the tenure's record. The store certifies `certified` blocks of the one.
+fn loaded_behind_a_failed_zero_write(certified: u64, writer: Writer) -> Loaded {
+    let store = media(MEDIA);
+    let unit = u64::from(warm::block_unit(0));
+    let reads_zero = || unit_of(&store, unit).iter().all(|&byte| byte == 0);
+    let turned = writer != Writer::Next;
+    let own = warm::predecessor_session();
+    let (shard, session) = (own.shard(), own.get());
+    let zeroing = session_at(3, if turned { 3 } else { 2 });
+    let taken = block(BlockWrite::Atomic, shard, zeroing.get());
+    put(&store, unit, &taken);
+    let parts: [Parts; 2] = std::array::from_fn(|_| (warm::storage(1), arena_with(4, 9)));
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified,
+        end: 1,
+    };
+
+    let (mut volume, mut control) = unformatted(&parts[0], &store, zeroing);
+    let mut storage = &parts[0].0;
+    let failed = zeroed_behind_a_failed_attempt(&mut volume, &control, turned);
+    let zeros = (unit * UNIT, 4_096);
+    assert_eq!((failed.start, failed.bytes.len()), (zeros.0, 4_096));
+    assert!(reads_zero(), "the retry of the failed zero write landed");
+    if turned {
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+        let order = [zeros, zeros, ROOTS[0], ROOTS[1]];
+        assert_eq!(written(&control), order, "premise: the planted turn");
+    } else {
+        assert!(volume.zeroed() && storage.is_closed(), "the start ended");
+        put(&store, unit, &[USED; 4_096]);
+        control.land_attempt(&failed);
+        assert!(reads_zero(), "the failed attempt's zeros landed");
+        let bootstrapping = MetadataOutcome::Bootstrapping;
+        ended_ahead_of_its_roots(&mut volume, &control, (&store, bootstrapping));
+        assert_eq!(written(&control), [zeros; 2], "no root and no suffix block");
+        drop(volume);
+        (volume, control) = unformatted(&parts[1], &store, own);
+        storage = &parts[1].0;
+        volume
+            .format_from(fixture_format)
+            .expect("two invalid roots");
+        assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
+        assert_eq!(written(&control), ROOTS, "the next start's roots alone");
+    }
+
+    bootstrap(&mut volume, &control);
+    let open = (warm::SUFFIX_LIMITS, &warm::layout());
+    let fresh = Suffix {
+        certified: 0,
+        ..suffix
+    };
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard), open, fresh, 0));
+    assert_eq!(opened, Ok(true), "the tenure's suffix opens");
+    let key = warm::object_key(PUBLISHED);
+    let object = (&key, &content(PUBLISHED)[..]);
+    let (_, filled) = warm::fill_beside(storage, &mut volume, &control, &key, object);
+    assert_eq!(filled, Ok(()), "the tenure publishes one object");
+    for _ in 0..64 {
+        tick(&mut volume, &control);
+    }
+    assert!(!reads_zero(), "the suffix block stands in the zeroed unit");
+    if writer == (Writer::Zeroed { lands: true }) {
+        control.land_attempt(&failed);
+        assert!(reads_zero(), "the failed attempt's zeros landed");
+    }
+    drop(volume);
+    let records = warm::shard_store_with(warm::named(), false, 4, (0, &[suffix]));
+    loaded_by_a_successor(&records, &store, &key)
+}
+
+#[test]
+fn a_failed_zero_write_that_lands_behind_its_start_s_end_meets_no_root_and_no_suffix_block_of_that_start_and_the_next_tenure_loads_whole()
+ {
+    let next = |certified| loaded_behind_a_failed_zero_write(certified, Writer::Next);
+    assert_eq!(next(1), WHOLE, "below the certified end");
+    assert_eq!(next(0), WHOLE, "above the certified end");
+}
+
+#[test]
+#[should_panic(
+    expected = "below the certified end the load of a start that zeroed and went on is whole\n  left: Loaded { refused: true, tails: 0, damage: 1, found: None }"
+)]
+fn negative_control_a_start_that_goes_on_to_its_roots_behind_its_zero_write_leaves_a_certified_block_to_the_failed_attempt()
+ {
+    let went_on = |lands| loaded_behind_a_failed_zero_write(1, Writer::Zeroed { lands });
+    assert_eq!(went_on(false), WHOLE, "premise: no attempt lands");
+    assert_eq!(
+        went_on(true),
+        WHOLE,
+        "below the certified end the load of a start that zeroed and went on is whole"
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "above the certified end the load of a start that zeroed and went on is whole\n  left: Loaded { refused: false, tails: 1, damage: 0, found: Some(Err(Missing)) }"
+)]
+fn negative_control_a_start_that_goes_on_to_its_roots_behind_its_zero_write_leaves_its_last_object_to_the_failed_attempt()
+ {
+    let went_on = |lands| loaded_behind_a_failed_zero_write(0, Writer::Zeroed { lands });
+    assert_eq!(went_on(false), WHOLE, "premise: no attempt lands");
+    assert_eq!(
+        went_on(true),
+        WHOLE,
+        "above the certified end the load of a start that zeroed and went on is whole"
+    );
 }
 
 mod clear_depth;
