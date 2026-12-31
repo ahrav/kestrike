@@ -259,7 +259,7 @@ impl Held {
     /// `admitted` opens the state directory the words of `var` name, once, as the cell's check admits its own
     /// ([`state_held`]: a directory that is no link, of mode 0700, that `owner` owns), holds the cycle in it
     /// to no record of a crash exercise ([`crashless`]), and reads through that
-    /// descriptor the last start, the digest of its record and the file at its check report's name. `None`
+    /// descriptor the last start and the digest of its record ([`sampled`]) and the file at its check report's name. `None`
     /// where the words that name the directory, the run and the cycle do not read, where the directory is not
     /// admitted, where its starts do not read, and where the lookup of the check report's name fails: a
     /// lookup that failed shows no absence.
@@ -275,23 +275,49 @@ impl Held {
         };
         let within = pinned(&dir);
         crashless(&within)?;
-        let sampled = || {
+        let held = || {
+            let (run, cycle) = (reader.run().ok()?, reader.number("CYCLE").ok()?);
+            let sampled = sampled(dir).ok()?;
+            let (dir, ordinal, launch) = (sampled.dir, sampled.start, sampled.launch);
+            let report = filed(&within, ordinal).ok()?;
             let by = Start {
-                run: reader.run().ok()?,
-                cycle: reader.number("CYCLE").ok()?,
-                ordinal: last_start(&within).ok()?,
+                run,
+                cycle,
+                ordinal,
             };
-            let launch = reading::launched(&within, by.ordinal);
-            let report = filed(&within, by.ordinal).ok()?;
-            Some((by, launch, report))
+            Some(Self {
+                dir,
+                by,
+                launch,
+                report,
+            })
         };
-        Ok(sampled().map(|(by, launch, report)| Self {
-            dir,
-            by,
-            launch,
-            report,
-        }))
+        Ok(held())
     }
+}
+
+/// What a check of a cycle holds of its state directory across the cell's check: the directory's descriptor
+/// with what stood last in that directory ahead of the cell's check, the last start's number and the digest
+/// of that start's record, or none where no record reads there.
+pub(crate) struct Sampled {
+    pub(crate) dir: File,
+    pub(crate) start: u64,
+    pub(crate) launch: Option<String>,
+}
+
+/// `sampled` takes the hold `dir` of a state directory and samples the last start through that descriptor.
+/// The gated check and the crash exercise's check both take their hold and their sample by it, ahead of the
+/// cell's check. Each then holds the start that the cell's check judged to the sample by its own rule: the
+/// gated check asks a digest that stands, and the crash exercise's check takes two absent digests as equal.
+///
+/// # Errors
+///
+/// The listing's error, where the starts of the directory do not read.
+pub(crate) fn sampled(dir: File) -> io::Result<Sampled> {
+    let within = pinned(&dir);
+    let start = last_start(&within)?;
+    let launch = reading::launched(&within, start);
+    Ok(Sampled { dir, start, launch })
 }
 
 /// `filed` is the device and the inode of the regular file at the name of the check report of the start

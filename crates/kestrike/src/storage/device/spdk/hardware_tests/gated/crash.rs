@@ -4652,7 +4652,8 @@ thread_local! {
 /// that hold pins and for the start that [`read_start`] names: the one the standing check judged. Ahead of the
 /// standing check it samples, in that directory, the last start and the digest of the record that names it, as
 /// [`super::reading::launched`] reads it, and where no later start began [`read_start`] holds the start it
-/// names to both.
+/// names to both. It takes that hold and that sample by [`super::check::sampled`], as the reading exercise's
+/// check does.
 ///
 /// Where the standing check exits 0 it takes the ledger's lock over from that check, through
 /// [`commands::Seam::keeping`], with the ledger as that check read it, and holds the lock with no release from
@@ -4757,15 +4758,15 @@ pub(crate) fn checking<C: Call>(
         Ok(held) => held,
         Err(why) => return usage(&why),
     };
-    exercise.base.state = commands::pinned(&held);
-    let start = match last_start(&exercise.base.state) {
-        Ok(start) => start,
+    let sampled = match super::check::sampled(held) {
+        Ok(sampled) => sampled,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
+    let (held, start, launch) = (sampled.dir, sampled.start, sampled.launch);
+    exercise.base.state = commands::pinned(&held);
     if let Err(why) = takeover::judges(&exercise.base, start, form) {
         return usage(&why);
     }
-    let launch = super::reading::launched(&exercise.base.state, start);
     let reads = RefCell::new(Reads::default());
     // Behind a refused open that no owner listens behind, the standing check makes no request.
     let heard = |dir: &Path| {
