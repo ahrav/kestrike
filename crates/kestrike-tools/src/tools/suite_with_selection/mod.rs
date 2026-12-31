@@ -40,11 +40,28 @@
 //!    The target `tools` holds the suite's longest test program, so three streams run one share each of
 //!    its tests. One call ahead of the streams, `cargo test -p kestrike-tools --test tools` with the
 //!    caller's words ahead of `--` and `-- --list`, lists the tests, and the selector's `share_of` places
-//!    each. The call of a share holds `--exact` and the share's tests behind the caller's words. Where
-//!    the listing call ends above 0, its text goes to standard error, no stream starts and its status is
-//!    the suite's. Under `--exact` libtest takes a filter or a `--skip` word of the caller's behind `--`
-//!    as a test's whole name, so a word that is no test's name leaves the shares whole, and the judge
-//!    refuses the run for one that is.
+//!    each. The call of a share names its tests behind `-- --exact` and ahead of the caller's words, with
+//!    no `--exact` of the tool's own where the caller's words hold that flag, which libtest takes once. A
+//!    share with no test starts no call, and the judge refuses the run for the summary it lacks.
+//!
+//!    The listing call has three ends that start no stream. Where it ends above 0, its text goes to
+//!    standard error and its status is the suite's, and step 3 follows. Where it ends 0 and the selector
+//!    cannot read its text, or the text does not hold the target, the tool ends 1 with one line that names
+//!    the cause, and prints no judge's report and no closing line. Cargo's `-q` and `-v` among the
+//!    caller's words end there: Cargo prints no `Running` line under the first, and one that holds the
+//!    command in the target's place under the second.
+//!
+//!    libtest runs the tests that any of its filters names and leaves out those that a `--skip` word
+//!    names, and under `--exact` a word names the test whose whole name it is. A filter of the caller's
+//!    behind `--` so narrows no share. Where it is a test's whole name, each share runs that test, and
+//!    where a `--skip` word is one, no share does: the judge refuses the run for either. A word that is
+//!    no test's name leaves the shares whole.
+//!
+//!    The names of a share are words of one command line, and the kernel bounds the words and the
+//!    environment of a start together: at a quarter of the stack limit, which is 2 MiB under a limit of
+//!    8 MiB. A share's names take under 0.2 MiB of it today. The tool does not measure them. Past the
+//!    bound its own start of Cargo is a fault, exit 1, and a start that Cargo or the runner's entry makes
+//!    ends that call above 0.
 //! 3. The two listings, `-- --list` and `-- --list --ignored`. Each is `cargo test SELECTION` with the
 //!    caller's words ahead of `--` and the listing's words behind it, once for each of the build step's
 //!    two selections, both calls into one file. Where the build step ended 0, a listing reads the builds
@@ -69,9 +86,10 @@
 //!    over the two listings, the streams' files joined in the table's order in one file with the carried
 //!    cancel and timeout markers behind them, and the suite's status, ARCH
 //!    being what `uname -m` prints, which the tool starts behind the listings with the null device as
-//!    its standard input. The judge computes the shares again from the first listing, holds each share's
-//!    call to its tests and joins the three into one summary of the target. Once the judgment returns,
-//!    the tool writes the judge's report to
+//!    its standard input. The judge computes the shares again from the first of these two listings, holds
+//!    each share's call to its tests and joins the three into one summary of the target. The report of a
+//!    run that this join refuses holds the listings' counts and none of the run's. Once the judgment
+//!    returns, the tool writes the judge's report to
 //!    standard output as one line, and the judge's diagnostic lines to standard error; where the
 //!    judge refuses its own words, as for an architecture that `uname -m` names and the judge does
 //!    not know, it writes no report, and the closing line names its status. A listing holds
@@ -191,8 +209,8 @@
 //! the judge's. `--exclude NAME`, which Cargo takes beside `--workspace` alone, and a `--features` word
 //! that names another member's feature end the build step's first call at Cargo's refusal. A `p`
 //! behind other short flags in one word, as in `-vp NAME`, is none of the five spellings: the word
-//! reaches every call and ends at Cargo's status or at the judge's, as where it adds NAME's package
-//! to the calls of `-p kestrike-tools` and two streams then run that package's tests.
+//! reaches every call and ends at Cargo's status, at the listing ahead of the streams, whose text the
+//! selector cannot read under a `-v`, or at the judge's.
 //!
 //! Standard output holds the build step's output; then, for each stream in the table's order, the
 //! stream's file whole and behind it the stream's standard-error file whole; then the judge's report,
@@ -436,8 +454,9 @@ mod linux {
         /// name the tools binary; the path of
         /// the tools binary, of the top level or of the work directory is no UTF-8 text; a work file's
         /// name held an entry; a line of a standard-error file held more bytes than the selector's
-        /// reader takes of an input; or a file of the work directory could not be made, opened, read,
-        /// written or shared with a command.
+        /// reader takes of an input; the listing ahead of the streams ended 0 and the selector could not
+        /// read it, or it did not hold [`SPLIT`]; or a file of the work directory could not be made,
+        /// opened, read, written or shared with a command.
         /// The text is the tool's line without its name.
         Fault(String),
     }

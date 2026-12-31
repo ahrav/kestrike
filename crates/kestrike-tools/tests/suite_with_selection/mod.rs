@@ -440,7 +440,7 @@ impl Plan {
     /// the wait in which it records a stop signal it gets.
     fn held(&mut self, dir: &Path) {
         let mut ahead = None;
-        for (stream, _) in STREAMS.into_iter().cycle().skip(1).take(STREAMS.len()) {
+        for (stream, _) in STREAMS[1..].iter().chain(&STREAMS[..1]) {
             let step = self.step(stream);
             step.sleep = Some(LONG);
             step.trap = true;
@@ -1131,6 +1131,19 @@ fn report(planned: &Plan, out: &str) -> Value {
     parse(rest.trim_end()).expect("the judge's report is JSON")
 }
 
+/// The judge's report of a run whose streams did not start, which stands on standard output as one line
+/// behind the build step's text.
+fn unstreamed(planned: &Plan, out: &str) -> Value {
+    let reported = out
+        .strip_prefix(planned.text(&BUILD).as_str())
+        .expect("the build step's text leads standard output");
+    assert_eq!(reported.matches('\n').count(), 1, "{reported}");
+    parse(reported.trim_end()).expect("the judge's report is JSON")
+}
+
+/// The judge's reason for a run whose streams did not start.
+const NO_SHARE: &str = "tools produced 0 summaries for 3 shares";
+
 fn field<'v>(value: &'v Value, path: &[&str]) -> &'v Value {
     path.iter().fold(value, |at, key| {
         member(at, key).unwrap_or_else(|| panic!("{key} stands in the report"))
@@ -1365,17 +1378,28 @@ fn steps(records: &[Record]) -> Vec<String> {
         .collect()
 }
 
-/// The steps of a run that a stop or a fault ended in its streams, as [`steps`] gives them with the
-/// records behind the build step's in ascending order: the build step's two calls, the listing of
-/// [`SPLIT`], the first call of each stream, and the signal `name` once for each of the streams.
+/// The build step's two calls and, behind them, the steps `behind` in ascending order, as
+/// [`sorted_steps`] gives a run's.
+fn built_then<'s>(behind: impl IntoIterator<Item = &'s str>) -> Vec<String> {
+    let mut steps: Vec<&str> = behind.into_iter().collect();
+    steps.sort_unstable();
+    BUILD.into_iter().chain(steps).map(str::to_owned).collect()
+}
+
+/// Every call of the streams.
+fn stream_steps() -> impl Iterator<Item = &'static str> {
+    STREAMS.iter().flat_map(|(_, calls)| calls.iter().copied())
+}
+
+/// The steps of a run that a stop or a fault ended in its streams, as [`sorted_steps`] gives them: the
+/// build step's two calls, the listing of [`SPLIT`], the first call of each stream, and the signal
+/// `name` once for each of the streams.
 fn ended_in_streams(name: &str) -> Vec<String> {
-    let mut behind = vec![AHEAD.to_owned()];
-    for (stream, _) in STREAMS {
-        behind.extend([stream.to_owned(), format!("signal {name}")]);
-    }
-    behind.sort_unstable();
-    let built = BUILD.iter().map(|step| (*step).to_owned());
-    built.chain(behind).collect()
+    let signal = format!("signal {name}");
+    let streams = STREAMS
+        .iter()
+        .flat_map(|(stream, _)| [*stream, signal.as_str()]);
+    built_then(streams.chain([AHEAD]))
 }
 
 /// The [`steps`] of `records` with those behind the build step's two calls in ascending order, since the
@@ -1401,15 +1425,7 @@ fn sorted_steps(records: &[Record]) -> Vec<String> {
 /// The steps of a whole run as [`sorted_steps`] gives them: the build step's two calls, then the listing
 /// of [`SPLIT`] and every call of the streams and of the listings in ascending order.
 fn whole() -> Vec<String> {
-    let mut steps: Vec<&str> = STREAMS
-        .iter()
-        .flat_map(|(_, calls)| calls.iter().copied())
-        .chain([AHEAD])
-        .chain(LIST)
-        .chain(IGNORED)
-        .collect();
-    steps.sort_unstable();
-    BUILD.into_iter().chain(steps).map(str::to_owned).collect()
+    built_then(stream_steps().chain([AHEAD]).chain(LIST).chain(IGNORED))
 }
 
 /// Reads from `reader` as many bytes as `lead` holds and returns the reader behind them. The case fails
@@ -1470,13 +1486,13 @@ impl Named {
 }
 
 /// Holds the stand-in Cargo's calls of one whole run to `expected`, which gives each call as its step
-/// and its words, with `@` for the runner word of the call's stream and with no word behind `--exact`:
+/// and its words, with `@` for the runner word of the call's stream and without the tests behind `--exact`:
 /// the build step's two calls in
 /// their order; then the listing of [`SPLIT`]; then the calls of the streams, compared as a set, since
 /// the streams record side
 /// by side, with the two calls of a row in their order; then the four calls of the listings in their
-/// order. The words behind `--exact` are the tests of the stream's share of [`SPLIT`] in the committed
-/// inventory's workspace, in the order that the listing gives them.
+/// order. The words that follow `--exact` are the tests of the stream's share of [`SPLIT`] in the
+/// committed inventory's workspace, in the order that the listing gives them.
 /// A runner word is the word behind `--config`, and it declares these words: the tools binary,
 /// the top level, the tool's name, the word of the runner's entry and the stream's standard-error file
 /// in the work directory, with the three paths as `named` gives them. Each call keeps the caller's
@@ -1495,15 +1511,17 @@ fn held_to(ended: &Ended, named: &Named, expected: &[(&str, &str); 14]) {
             let stream = step.strip_suffix("-doc").unwrap_or(step);
             let mut words = Vec::new();
             let exact = argv.iter().position(|word| *word == "--exact");
-            let (argv, tests) = argv.split_at(exact.map_or(argv.len(), |at| at + 1));
+            let (ahead, mut behind) = argv.split_at(exact.map_or(argv.len(), |at| at + 1));
             if exact.is_some() {
                 let share = STREAMS.iter().position(|(name, _)| *name == step);
                 let (part, _) = share_of(&targets, share.expect("a stream runs a share"));
                 let (_, runnable, ignored) = &part[0];
                 let named: Vec<&String> = runnable.iter().chain(ignored).collect();
+                let (tests, last) = behind.split_at(named.len().min(behind.len()));
                 assert_eq!(tests, named, "{step}");
+                behind = last;
             }
-            for word in argv.iter().copied() {
+            for word in ahead.iter().chain(behind).copied() {
                 if words.last().is_some_and(|last| last == "--config") {
                     let file = format!("{}/{stream}.err", named.work);
                     assert_eq!(
@@ -1561,6 +1579,7 @@ fn a_suite_that_ran_every_required_test_ends_0_behind_its_text_and_the_judge_s_r
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let share = "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --exact --test-threads=4";
     assert_eq!(ended.code, 0, "{}", ended.err);
     let judged = report(&planned, &ended.out);
     assert_eq!(field(&judged, &["credited"]), &Value::Bool(true));
@@ -1599,18 +1618,9 @@ fn a_suite_that_ran_every_required_test_ends_0_behind_its_text_and_the_judge_s_r
                 AHEAD,
                 "test -p kestrike-tools --test tools --locked -- --list",
             ),
-            (
-                FIRST,
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --test-threads=4 --exact",
-            ),
-            (
-                "tools-1",
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --test-threads=4 --exact",
-            ),
-            (
-                "tools-2",
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --test-threads=4 --exact",
-            ),
+            (FIRST, share),
+            ("tools-1", share),
+            ("tools-2", share),
             (
                 "library",
                 "test -p kestrike-tools --lib --no-fail-fast --config @ --locked -- --test-threads=4",
@@ -1804,9 +1814,10 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
                kept-threads --package=spdk-sys -q -p -v";
     let [package, others] = ["-p kestrike-tools", "--workspace --exclude kestrike-tools"];
     let doc = "--exclude no-python --exclude unit-test-attribute --doc";
-    let behind = "-- --test-threads=2";
+    let last = "--test-threads=2";
+    let behind = format!("-- {last}");
     let share =
-        format!("test {package} --test tools --no-fail-fast --config @ {some} {behind} --exact");
+        format!("test {package} --test tools --no-fail-fast --config @ {some} -- --exact {last}");
     let calls = [
         ("build-tools", format!("test {package} --no-run {some}")),
         ("build-others", format!("test {others} --no-run {all}")),
@@ -1896,7 +1907,8 @@ fn ran(mut command: Command, what: &str) -> (ExitStatus, String, String) {
 /// Where every stream passes, the report and the closing line are those of one `cargo test --workspace`
 /// over the same listings and outcomes. The case writes one listing of every target, one ignored listing
 /// and one run text, as one command over the stand-in workspace writes them, and has the selection judge
-/// of the tools binary judge them with the words the tool gives its own judge. The tool's report line is
+/// of the tools binary judge them with the words the tool gives its own judge less `--shares tools=3`,
+/// since one command runs the target whole. The tool's report line is
 /// that judge's, byte for byte, and its closing line names four statuses of 0.
 #[test]
 fn a_run_in_streams_leaves_the_report_and_the_closing_line_of_one_command_over_the_same_outcomes() {
@@ -1936,14 +1948,14 @@ fn a_run_in_streams_leaves_the_report_and_the_closing_line_of_one_command_over_t
 
 /// The listing ahead of the streams holds five tests here. `sha256sum` gives `a`, `abc`, `b`, `c` and `d`
 /// digests that end in the bytes 0xbb, 0xad, 0x9d, 0xc6 and 0xe4, which leave 1, 2, 1, 0 and 0 modulo
-/// three. Each share's call names its tests in the listing's order as its last words, behind the caller's
-/// words and `--exact`, and holds one `--` whether the caller gave one or not.
+/// three. Each share's call names its tests in the listing's order behind `-- --exact` and ahead of the
+/// caller's words, and holds one `--` whether the caller gave one or not.
 #[test]
 fn each_share_s_call_names_the_tests_that_the_listing_ahead_of_the_streams_places_in_it() {
     let listed = ["a", "abc", "b", "c", "d"].map(str::to_owned).to_vec();
-    for (arguments, behind) in [
-        (&[][..], "--"),
-        (&["--", "--test-threads=2"][..], "-- --test-threads=2"),
+    for (arguments, last) in [
+        (&[][..], ""),
+        (&["--", "--test-threads=2"][..], " --test-threads=2"),
     ] {
         let case = Case::new();
         let mut planned = passing();
@@ -1957,30 +1969,88 @@ fn each_share_s_call_names_the_tests_that_the_listing_ahead_of_the_streams_place
             let (_, words, _) = call.expect("the share's call ran");
             let cut = words.iter().position(|word| *word == "--");
             let words = words[cut.expect("the call holds a cut")..].join(" ");
-            assert_eq!(words, format!("{behind} --exact {tests}"), "{stream}");
+            assert_eq!(words, format!("-- --exact {tests}{last}"), "{stream}");
         }
     }
 }
 
-/// The share at place 1 fails a test and ends 101 ahead of every other stream's first line, by a mark that
-/// it makes at its end. The others run to their end all the same, and the judge refuses the run in the
-/// words of one whole run.
+/// libtest itself reads the words of the shares' calls here. The listing ahead of the streams is that of
+/// this test program, and the program lists, for the words behind `--` of each share's call, the tests
+/// that they select: each listed test stands in one share, once, whatever words the caller gives libtest.
+/// The caller's words are none; a flag; the flag `--exact`, which libtest refuses to take twice; a word
+/// `--exact` that is an option's value and one behind a further `--`, neither of which is that flag; and
+/// an option without its value, which libtest refuses, where words behind it would be its value.
+#[test]
+fn libtest_selects_each_listed_test_in_one_share_whatever_words_the_caller_gives_it() {
+    let program = std::env::current_exe().expect("the test program's path is read");
+    let list = |words: &[&str]| {
+        let mut command = Command::new(&program);
+        command.arg("--list").args(words);
+        ran(command, "the test program's listing did not end")
+    };
+    let named = |text: &str| -> Vec<String> {
+        let tests = text.lines().filter(|line| line.ends_with(": test"));
+        tests.map(str::to_owned).collect()
+    };
+    let (_, listed, _) = list(&[]);
+    let mut whole = named(&listed);
+    whole.sort_unstable();
+    for (arguments, taken) in [
+        (&[][..], true),
+        (&["--", "--test-threads=2"][..], true),
+        (&["--", "--exact"][..], true),
+        (&["--", "--skip", "--exact"][..], true),
+        (&["--", "--", "--exact"][..], true),
+        (&["--", "--skip"][..], false),
+    ] {
+        let case = Case::new();
+        let mut planned = passing();
+        planned.step(AHEAD).chunks = vec![err(header(SPLIT)), out(listed.clone())];
+        let ended = case.judged(&planned, arguments);
+        let calls = ended.calls();
+        let mut selected = Vec::new();
+        for (stream, _) in &STREAMS[..SHARES] {
+            let call = calls.iter().find(|(step, _, _)| step == stream);
+            let (_, words, _) = call.expect("the share's call ran");
+            let cut = words.iter().position(|word| *word == "--");
+            let (status, text, errors) = list(&words[cut.expect("the call holds a cut") + 1..]);
+            assert_eq!(status.success(), taken, "{arguments:?}: {errors}");
+            selected.extend(named(&text));
+        }
+        selected.sort_unstable();
+        assert!(selected == whole || !taken, "{arguments:?}");
+    }
+}
+
+/// The share at place 1 fails a test and ends 101, and the tool has read that end and gone on to start a
+/// later call ahead of every other stream's first line but one: the case lets the stream `library` print
+/// once the failed call's process is reaped, and the second call of that stream, which the tool starts
+/// behind the first, lets the others print. They run to their end all the same, and the judge refuses the
+/// run in the words of one whole run. A tool that stops the other streams at the failure loses their
+/// text.
 #[test]
 fn a_share_that_fails_a_test_leaves_the_others_to_their_end_and_ends_the_tool_101() {
     let case = Case::new();
     let mut planned = passing();
     let (part, others) = share_of(&workspace(committed()), 1);
     let failed = part[0].1[0].as_str();
-    let over = case.dir.join("share-over");
-    for (stream, _) in STREAMS {
-        planned.step(stream).after = Some(over.clone());
+    let [reaped, later] = ["share-reaped", "later-call"].map(|name| case.dir.join(name));
+    for stream in [FIRST, "tools-2", "others"] {
+        planned.step(stream).after = Some(later.clone());
     }
+    planned.step("library").after = Some(reaped.clone());
+    planned.step("library-doc").ends = Some(later);
     let share = planned.step("tools-1");
-    share.after = None;
     share.chunks = ran_of(&part, &[failed], others);
     share.exit = 101;
-    share.ends = Some(over);
-    let ended = case.judged(&planned, &[]);
+    let started = case.start(&planned, &[]);
+    let ([_, share, ..], _) = case.stream_calls();
+    until(
+        || (!signal(share, 0)).then_some(()),
+        "the failed share was not reaped",
+    );
+    File::create(&reaped).expect("the mark is made");
+    let ended = case.ended(started);
     assert_eq!(ended.code, 101, "{}", ended.err);
     let judged = report(&planned, &ended.out);
     assert_eq!(word(field(&judged, &["reason"])), "tools failed 1 tests");
@@ -2008,13 +2078,38 @@ fn a_share_that_drops_one_outcome_is_refused_by_the_test_s_name() {
     let reason = format!("tools: no share holds an outcome of '{lost}', a test of share 2 of 3");
     assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
     assert_eq!(word(field(&judged, &["reason"])), reason);
+    // The join refused ahead of the run judge, which writes a target's counts of the run.
+    let counts = field(&judged, &["targets", SPLIT]);
+    assert_eq!(member(counts, "executed"), None);
     let closed = closing(4, [0, 0, 0, 4]);
     assert!(ended.err.ends_with(&closed), "{}", ended.err);
 }
 
+/// The listing ahead of the streams names two tests here, `a` of the share 1 and `abc` of the share 2. The
+/// share 0 has none and starts no call, where a call with `--exact` and no name would run every test, and
+/// the judge refuses the run for the summary it lacks.
+#[test]
+fn a_share_with_no_test_starts_no_call_and_the_judge_refuses_the_run() {
+    let case = Case::new();
+    let mut planned = passing();
+    let listed = ["a", "abc"].map(str::to_owned).to_vec();
+    planned.step(AHEAD).chunks = listing(&[(SPLIT.to_owned(), listed, Vec::new())], false);
+    planned.step(FIRST).chunks.clear();
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    let judged = report(&planned, &ended.out);
+    let reason = "tools produced 2 summaries for 3 shares";
+    assert_eq!(word(field(&judged, &["reason"])), reason);
+    let mut started = whole();
+    started.retain(|step| step != FIRST);
+    assert_eq!(sorted_steps(&ended.records), started);
+}
+
 /// The listing ahead of the streams fails in the first run: its text goes to standard error and its
 /// status is the suite's, and the two judged listings and the judge run as behind a failed build step. In
-/// the second run it ends 0 and holds another target alone, which is a fault.
+/// the later runs it ends 0. It then holds another target alone; a count that its lines do not give; and,
+/// as under Cargo's `-v`, a `Running` line that names no target. Each is a fault that names its cause, and
+/// no stream, no judged listing and no judge runs.
 #[test]
 fn a_listing_ahead_of_the_streams_that_fails_or_lacks_the_target_starts_no_stream() {
     let case = Case::new();
@@ -2030,17 +2125,41 @@ fn a_listing_ahead_of_the_streams_that_fails_or_lacks_the_target_starts_no_strea
     assert!(ended.err.ends_with(&closed), "{}", ended.err);
     let ran = [&BUILD[..], &[AHEAD], &LIST, &IGNORED].concat();
     assert_eq!(steps(&ended.records), ran);
+    let judged = unstreamed(&planned, &ended.out);
+    assert_eq!(word(field(&judged, &["reason"])), NO_SHARE);
 
-    let case = Case::new();
-    let mut planned = passing();
     let other = run_by(&workspace(committed()), &["library"]);
-    planned.step(AHEAD).chunks = listing(&other, false);
-    let ended = case.judged(&planned, &[]);
-    assert_eq!(ended.code, 1, "{}", ended.err);
-    let fault = "cannot place the tests of the target tools: the listing ahead of the streams does not \
-                 hold it";
-    assert_eq!(ended.err, format!("suite-with-selection: {fault}\n"));
-    assert_eq!(steps(&ended.records), [&BUILD[..], &[AHEAD]].concat());
+    let verbose = "     Running `target/debug/deps/tools-0123abcd --list`\n";
+    for (chunks, cause) in [
+        (
+            listing(&other, false),
+            "the listing ahead of the streams does not hold it",
+        ),
+        (
+            vec![
+                err(header(SPLIT)),
+                out("a: test\n\n2 tests, 0 benchmarks\n".to_owned()),
+            ],
+            "the listing ahead of the streams counts 2 tests in tools but lists 1",
+        ),
+        (
+            vec![
+                err(verbose.to_owned()),
+                out("a: test\n\n1 test, 0 benchmarks\n".to_owned()),
+            ],
+            "the listing ahead of the streams lists ['a'] before any Running header",
+        ),
+    ] {
+        let case = Case::new();
+        let mut planned = passing();
+        planned.step(AHEAD).chunks = chunks;
+        let ended = case.judged(&planned, &[]);
+        assert_eq!(ended.code, 1, "{}", ended.err);
+        let fault = format!("cannot place the tests of the target tools: {cause}");
+        assert_eq!(ended.err, format!("suite-with-selection: {fault}\n"));
+        assert_eq!(ended.out, planned.text(&BUILD));
+        assert_eq!(steps(&ended.records), [&BUILD[..], &[AHEAD]].concat());
+    }
 }
 
 /// Where a stream fails a test, the others run to their end, the judge's report stands ahead of the
@@ -2124,13 +2243,9 @@ fn a_stream_that_fails_a_test_leaves_the_others_to_their_end_and_ends_the_tool_1
     ));
     let ended = case.judged(&planned, &[]);
     assert_eq!(ended.code, 101, "{}", ended.err);
-    let reported = ended
-        .out
-        .strip_prefix(planned.text(&BUILD).as_str())
-        .expect("the build step's text leads standard output");
-    assert_eq!(reported.matches('\n').count(), 1, "{reported}");
-    let judged = parse(reported.trim_end()).expect("the judge's report is JSON");
+    let judged = unstreamed(&planned, &ended.out);
     assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
+    assert_eq!(word(field(&judged, &["reason"])), NO_SHARE);
     assert_eq!(
         steps(&ended.records),
         [BUILD, LIST, IGNORED].concat(),
@@ -3746,7 +3861,8 @@ fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
 /// A test filter that the caller gives ahead of `--` goes to every call: the build step's, the streams'
 /// and both listings', so the listings lack the tests it leaves out as the run does. The judge refuses
 /// the run all the same: the summary of each target counts the tests the filter left out, and the
-/// ordinary judgment takes no count but 0. Here the filter leaves out one test of the last target of
+/// ordinary judgment takes no count but 0 of a target that runs whole. Here the filter leaves out one test
+/// of the last target of
 /// the last stream's `--tests` call, which no listing names and whose summary counts it.
 #[test]
 fn a_test_filter_ahead_of_the_separator_ends_with_the_judge_s_refusal() {
@@ -3764,6 +3880,7 @@ fn a_test_filter_ahead_of_the_separator_ends_with_the_judge_s_refusal() {
         .text
         .replace("; 0 filtered out;", "; 1 filtered out;");
     let ended = case.judged(&planned, &["a_filter"]);
+    let share = "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter -- --exact";
     assert_eq!(ended.code, 4, "{}", ended.err);
     let judged = report(&planned, &ended.out);
     let reason = format!("{target} filtered out 1 tests");
@@ -3788,18 +3905,9 @@ fn a_test_filter_ahead_of_the_separator_ends_with_the_judge_s_refusal() {
                 AHEAD,
                 "test -p kestrike-tools --test tools a_filter -- --list",
             ),
-            (
-                FIRST,
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter -- --exact",
-            ),
-            (
-                "tools-1",
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter -- --exact",
-            ),
-            (
-                "tools-2",
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter -- --exact",
-            ),
+            (FIRST, share),
+            ("tools-1", share),
+            ("tools-2", share),
             (
                 "library",
                 "test -p kestrike-tools --lib --no-fail-fast --config @ a_filter",
@@ -3940,13 +4048,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
     assert_eq!(code, 128 + libc::SIGTERM, "{err}");
     assert!(out == planned.printed(), "the run's text and no report");
     assert_eq!(err, stopped(libc::SIGTERM));
-    let mut behind: Vec<&str> = STREAMS
-        .iter()
-        .flat_map(|(_, calls)| calls.iter().copied())
-        .chain([AHEAD, "list-tools", "signal TERM"])
-        .collect();
-    behind.sort_unstable();
-    let expected: Vec<&str> = BUILD.into_iter().chain(behind).collect();
+    let expected = built_then(stream_steps().chain([AHEAD, "list-tools", "signal TERM"]));
     assert_eq!(sorted_steps(&case.checked()), expected);
 }
 
@@ -4263,10 +4365,7 @@ fn a_stand_in_suite_ends_itself_once_the_tool_is_gone() {
         || streams.into_iter().all(gone).then_some(()),
         "a stand-in call did not end behind the tool",
     );
-    let mut expected: Vec<&str> = STREAMS.iter().map(|(stream, _)| *stream).collect();
-    expected.push(AHEAD);
-    expected.sort_unstable();
-    let expected: Vec<&str> = BUILD.into_iter().chain(expected).collect();
+    let expected = built_then(STREAMS.iter().map(|(stream, _)| *stream).chain([AHEAD]));
     assert_eq!(sorted_steps(&case.records()), expected);
 }
 
@@ -4943,7 +5042,9 @@ fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
     let line = format!("{}\n", "x".repeat(999));
     let filled = |thousands: [usize; STREAMS.len()]| {
         let mut planned = plan(&[], &[], 0);
-        planned.step(AHEAD).chunks = listing(&[(SPLIT.to_owned(), vec![], vec![])], false);
+        // One test for each share, so each of the three starts its call.
+        let listed = ["c", "a", "abc"].map(str::to_owned).to_vec();
+        planned.step(AHEAD).chunks = listing(&[(SPLIT.to_owned(), listed, vec![])], false);
         for ((stream, _), times) in STREAMS.into_iter().zip(thousands) {
             planned.step(stream).chunks = vec![Chunk {
                 writer: Writer::Out,
@@ -6013,11 +6114,11 @@ fn the_entry_s_open_for_appending_starts_its_program_with_four_descriptors_left(
 /// a fault: the tool neither follows nor cuts it. Here the build step's first call leaves, beside its
 /// file, a link of a later work file's name to a file of the case's: the listing ahead of the streams,
 /// the standard-error file of the
-/// first stream, the file of the last stream, and the first listing. The tool ends 1 behind the line
+/// first stream, the file of the last stream, and the first judged listing. The tool ends 1 behind the line
 /// that names the file it could not make, with its directory removed, and the case's file holds its
 /// bytes. Where the name is the listing's ahead of the streams, that listing did not start; where it is a
-/// stream's, it ran and no call of a stream started; where it is the last listing's, the
-/// streams ran and no listing's call started.
+/// stream's, it ran and no call of a stream started; where it is the first judged listing's, the
+/// streams ran and neither judged listing started.
 #[test]
 fn an_entry_at_a_work_file_s_name_ends_the_tool_1_and_is_neither_followed_nor_cut() {
     for (name, listed, streams_ran) in [
@@ -6046,15 +6147,9 @@ fn an_entry_at_a_work_file_s_name_ends_the_tool_1_and_is_neither_followed_nor_cu
             bytes,
             "{name}"
         );
-        let mut calls: Vec<&str> = Vec::new();
-        if listed {
-            calls.push(AHEAD);
-        }
-        if streams_ran {
-            calls.extend(STREAMS.iter().flat_map(|(_, calls)| calls.iter().copied()));
-        }
-        calls.sort_unstable();
-        let expected = [&BUILD[..], &calls].concat();
+        let ahead = listed.then_some(AHEAD).into_iter();
+        let streams = stream_steps().filter(|_| streams_ran);
+        let expected = built_then(ahead.chain(streams));
         assert_eq!(sorted_steps(&ended.records), expected, "{name}");
     }
 }

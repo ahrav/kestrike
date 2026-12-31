@@ -170,25 +170,52 @@ impl<'a> Words<'a> {
             .collect()
     }
 
+    /// The call that lists the tests of `selection`: `-- --list` and then `last`.
+    fn list(&self, selection: &[&str], last: Option<&str>) -> Command {
+        let mut call = self.cargo(selection, &[]);
+        call.args(["--", "--list"]).args(last);
+        call
+    }
+
     /// The call that lists the tests of [`SPLIT`].
     pub(super) fn split_listing(&self) -> Command {
-        let mut call = self.cargo(SHARE[0], &[]);
-        call.args(["--", "--list"]);
-        call
+        self.list(SHARE[0], None)
+    }
+
+    /// Whether the words behind the cut hold libtest's flag `--exact`, which libtest refuses to take
+    /// twice: the word stands ahead of a further `--` and is not the value of the option ahead of it.
+    fn exact(&self) -> bool {
+        let mut words = self.behind.iter().skip(1);
+        while let Some(word) = words.next() {
+            match word.as_encoded_bytes() {
+                b"--exact" => return true,
+                b"--" => return false,
+                b"--skip" | b"--test-threads" | b"--logfile" | b"--color" | b"--format"
+                | b"--shuffle-seed" | b"-Z" => {
+                    words.next();
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The calls of a stream whose row holds the words `calls`: each with `--no-fail-fast` and the
     /// caller's words on both sides of the cut. A call that starts test programs through Cargo, which is
     /// each but a `--doc` call, carries the runner word `runner`. Where `share` is given, each call names
-    /// its tests behind the caller's words, each by its exact ID. A share with no test leaves `--exact`
-    /// alone there, under which the program runs every test that the caller's words select, and the judge
-    /// refuses the run for the tests of the other shares.
+    /// its tests by their exact IDs behind the cut, under one `--exact`. They stand ahead of the caller's
+    /// words, so an option there that lacks its value takes none of them, and a further `--` leaves
+    /// `--exact` a flag. A share with no test gives no call: under `--exact` and no name the program
+    /// would run every test. The judge then refuses the run for the summary it lacks.
     pub(super) fn stream(
         &self,
         calls: &[&[&str]],
         runner: &str,
         share: Option<&[String]>,
     ) -> Vec<Command> {
+        if share.is_some_and(<[String]>::is_empty) {
+            return Vec::new();
+        }
         calls
             .iter()
             .map(|words| {
@@ -197,27 +224,23 @@ impl<'a> Words<'a> {
                 } else {
                     self.cargo(words, &["--no-fail-fast", "--config", runner])
                 };
-                call.args(self.behind);
                 if let Some(tests) = share {
-                    if self.behind.is_empty() {
-                        call.arg("--");
-                    }
-                    call.arg("--exact").args(tests);
+                    let exact = (!self.exact()).then_some("--exact");
+                    call.arg("--").args(exact).args(tests);
+                    call.args(self.behind.iter().skip(1));
+                } else {
+                    call.args(self.behind);
                 }
                 call
             })
             .collect()
     }
 
-    /// The calls of one listing, one for each selection: `-- --list` and then `last`.
+    /// The calls of one listing, one for each selection.
     pub(super) fn listing(&self, last: Option<&str>) -> Vec<Command> {
         SELECTIONS
             .iter()
-            .map(|selection| {
-                let mut call = self.cargo(selection, &[]);
-                call.args(["--", "--list"]).args(last);
-                call
-            })
+            .map(|selection| self.list(selection, last))
             .collect()
     }
 }

@@ -1296,15 +1296,25 @@ caller's words:
 The target `tools` holds the suite's longest test program, so three streams
 run one share each of its tests. One further call ahead of the streams,
 `cargo test -p kestrike-tools --test tools -- --list` with the caller's words
-ahead of `--`, lists the tests. A test's share is the last byte of the SHA-256
-of its name, modulo three, and each share's call names its tests behind the
-caller's words and `--exact`. Where that listing ends above 0, no stream
-starts and its status is the suite's; where it does not hold the target, the
-tool ends 1. The judge computes the shares again from the judged listing and
-refuses by name a test that ran in no share, in two or in another than its
-own, so a credited run is still one in which every listed test ran once.
-Under `--exact` a filter or a `--skip` word behind the caller's `--` narrows
-no share unless it is a test's whole name.
+ahead of `--`, lists the tests and so plans the calls. A test's share is the
+last byte of the SHA-256 of its name, modulo three, and each share's call names
+its tests behind `-- --exact` and ahead of the caller's words. Where that
+listing ends above 0, no stream starts and its status is the suite's. Where it
+ends 0 and the selector cannot read its text, or the text does not hold the
+target, the tool ends 1 behind one line, with no judge's report and no closing
+line. Cargo's `-q` and `-v` end there: Cargo prints no `Running` line under the
+first, and one that holds the command in the target's place under the second.
+The judge computes the shares again from the first
+of the two judged listings and refuses by name a test with an outcome in no
+share, in two or in another than its own. A credited run so holds, for the
+tests of the judged listing, one passing outcome of each runnable test and one
+ignored outcome of each registered ignore, each in the test's own share. The
+report of a run that this join refuses holds the listings' counts and none of
+the run's. A filter behind the caller's `--` narrows no share, since libtest
+runs the tests that any of its filters names; where it is a test's whole name,
+each share runs that test and the judge refuses the run. A `--skip` word there
+leaves out only the test whose whole name it is, and the judge refuses that
+run too.
 
 A call that runs test programs finds them built by the build step where
 Cargo finds each unit of them fresh, which the tool does not check, and then
@@ -1459,7 +1469,8 @@ of it, goes to the calls that hold `--workspace` and to no other; beside
 `--exclude` Cargo neither narrows by such a word nor checks it, so the run is
 the whole suite whatever package the word names. A `p` behind other short
 flags in one word, as in `-vp NAME`, is none of the five: it reaches every
-call and ends at Cargo's status or at the judge's. The tool's module
+call and ends at Cargo's status, at the listing ahead of the streams or at the
+judge's. The tool's module
 documentation states each of these rules in full.
 
 The tool ends with the suite's exit status where that
