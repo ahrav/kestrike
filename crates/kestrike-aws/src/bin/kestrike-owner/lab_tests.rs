@@ -2705,6 +2705,15 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
 /// the owner lock ends on the held lock with another line, one that opened the table ahead of the
 /// assignment opens it on the unprovisioned host, and one whose refusal left a witness, or another entry,
 /// fails the look at the two directories.
+///
+/// ENROLLS-AS-SIGNED through the word, on a second host: a pair's second owner host, whose assignment
+/// signs incarnation 2, over a table that holds the seed of the pair's first owner host, host 3, for this
+/// host's volume, which no owner has served. The volume's record holds host 3's one attach entry, so
+/// this host's entry would be its second, under incarnation 2: the nomination passes its check of the
+/// incarnation and ends at its attach record, which the reconciler refuses `Conflict` over a volume
+/// that no owner serves. The word ends at status 1 with the three lines of a run and that refusal's
+/// line, and writes nothing to the table. A word that handed the nomination another incarnation than
+/// its assignment signs ends with the incarnation's line instead.
 #[test]
 fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination_s_refusal_by_name()
 {
@@ -2746,6 +2755,61 @@ fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination
     let new: Vec<&Path> = new.map(|(path, ..)| path.as_path()).collect();
     assert_eq!(new, [state.join("nominate-watermark")]);
     assert!(before.iter().all(|entry| stood(&after, entry)));
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+
+    // A pair's second owner host: its configuration lists host 3 below host 7, so `init` signs
+    // incarnation 2, and the table holds the seed of host 3 over this host's volume.
+    const FORMER: &str = "i-0aaaaaaaaaaaaaaa0";
+    let (files, state, path) = lab_host("nominate-signed", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let own = format!("host.7={INSTANCE}\n");
+    let listed = text.replacen(&own, &format!("host.3={FORMER}\n{own}"), 1);
+    assert_ne!(listed, text, "the configuration holds its own owner line");
+    std::fs::write(&path, listed).expect("the configuration with a second owner host");
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE), "init");
+    let signed = lab_unlocked_assignment(&state).expect("the assignment init signed");
+    assert_eq!(signed.fields().incarnation.get(), 2);
+    first_log(&state);
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let nvme = mapping(DeviceKind::Ebs, 0x8061);
+    let former = (
+        OwnerHost::new(3).expect("a host number"),
+        InstanceId::new(FORMER).expect("an instance ID"),
+    );
+    let layout = (seed_layout(), 1024);
+    let seeded = lab_seed(&mut lock, &nvme, Dynamo(table.clone()), former, layout);
+    assert!(seeded.is_ok(), "{seeded:?}");
+    drop(lock);
+    let recorded = |table: &Tabled| {
+        let read = Dynamo(table.clone()).read(&Key::Volume(volume(&nvme.volume)));
+        let item = read.expect("a read").expect("the volume's record");
+        VolumeRecord::decode(&item.value).expect("a volume record")
+    };
+    let hosts = |record: &VolumeRecord| -> Vec<u64> {
+        let hosts = record.events.iter().map(|event| event.host.get());
+        hosts.collect()
+    };
+    let before = recorded(&table);
+    assert_eq!(
+        (before.next, hosts(&before)),
+        (1, vec![3]),
+        "the seed's one attach"
+    );
+    let writes = table.calls().1;
+    let (status, out, said) = nominate(&["nominate", "--config", config]);
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{said}");
+    let unserved = "kestrike-owner: nominate: the standby's attach record: Conflict\n";
+    assert!(
+        said.ends_with(unserved) && said.lines().count() == 4,
+        "{said}"
+    );
+    assert_eq!(table.calls().1, writes, "no write");
+    assert_eq!(recorded(&table), before);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
