@@ -411,6 +411,9 @@ pub(crate) struct Replay {
         &'static [&'static str],
         &'static [&'static str],
     )],
+    /// The name of each trace that is another run of a witness, with that witness: the trace's case text gives the name the
+    /// witness's value.
+    again: &'static [(&'static str, &'static str)],
 }
 
 /// The seed of every replay trace. A recipe leaves each pick one member, so the seed selects nothing.
@@ -510,6 +513,7 @@ pub(crate) const CAPTURE_SUFFIX: Replay = Replay {
             &["start", "remove(0)", "seal", "remove(1)"],
         ),
     ],
+    again: &[],
 };
 
 /// The successor's page fences stand in the order of the code, which reads both pages ahead of its two writes.
@@ -616,10 +620,13 @@ pub(crate) const COVERAGE_PRESERVE: Replay = Replay {
             ],
         ),
     ],
+    again: &[],
 };
 
-/// The pass's units go in the code's order, each written and read back ahead of the next. The model takes no `unresolved` of
-/// a committed Publish, so a tenure that never learns the commit gives the reply up ahead of it.
+/// Each recipe but the last writes a unit of the pass and reads it back ahead of the next one's write. The last writes both
+/// units ahead of either read-back, as the owner's pass can send the write of its next run of units beside the read-back of
+/// the run before it. The model takes no `unresolved` of a committed Publish, so the two runs that never learn of the commit
+/// give the reply up ahead of it.
 pub(crate) const PASS_PUBLICATION: Replay = Replay {
     projection: "pass-publication",
     fixtures: "crates/kestrike/src/storage/join_pass_replay_fixtures",
@@ -730,7 +737,25 @@ pub(crate) const PASS_PUBLICATION: Replay = Replay {
                 "recover",
             ],
         ),
+        (
+            "witnessLostBeforeCommitPaired",
+            TWO_PUBLISHED,
+            &[
+                "start",
+                "scan",
+                "scan",
+                "scan",
+                "place",
+                "writeUnit(0)",
+                "writeUnit(1)",
+                "readBack(0)",
+                "readBack(1)",
+                "lose",
+                "recover",
+            ],
+        ),
     ],
+    again: &[("witnessLostBeforeCommitPaired", "witnessLostBeforeCommit")],
 };
 
 const REPLAYS: &[&Replay] = &[&CAPTURE_SUFFIX, &COVERAGE_PRESERVE, &PASS_PUBLICATION];
@@ -772,7 +797,10 @@ impl Replay {
         }
         let trace = |(witness, recipe): (&str, Vec<&str>)| {
             let bound = recipe.len().to_string();
-            let case = instance(&module, row, REPLAY_MODULE, &bound, &turned(Some(&recipe)));
+            let of = self.again.iter().find(|(name, _)| *name == witness);
+            let alias = of.map_or(String::new(), |(name, of)| format!("  val {name} = {of}\n"));
+            let extra = alias + &turned(Some(&recipe));
+            let case = instance(&module, row, REPLAY_MODULE, &bound, &extra);
             let case = case.ok_or("the projection's module holds no closing brace")?;
             let (name, recipe) = (witness.to_owned(), steps(&recipe));
             Ok(fixtures::Trace::directed(

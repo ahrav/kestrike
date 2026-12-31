@@ -53,6 +53,7 @@ const PASS_PUBLICATION: Projection = Projection {
         ("witnessUnknownPublishRecovered", 22),
         ("witnessLostAfterCommit", 25),
         ("witnessAppliedBehindLoss", 22),
+        ("witnessLostBeforeCommitPaired", 19),
     ],
     files: &["joins.qnt", "capture.qnt", "suffix.qnt", "prefix.qnt"],
 };
@@ -185,7 +186,10 @@ fn model(file: &str) -> Vec<u8> {
 #[test]
 fn each_committed_joint_trace_is_written_byte_for_byte_beside_its_models() {
     written(&COVERAGE_PRESERVE);
-    written(&PASS_PUBLICATION);
+    let scratch = written(&PASS_PUBLICATION);
+    let case = scratch.0.join("out/witnessLostBeforeCommitPaired/case.qnt");
+    let again = "\n  val witnessLostBeforeCommitPaired = witnessLostBeforeCommit\n";
+    assert!(fs::read_to_string(case).unwrap().contains(again));
     let scratch = written(&CAPTURE_SUFFIX);
     let output = scratch.0.join("out");
     // The case text is the projection's module of `joins.qnt` under another name and with its bound set, with the recipe

@@ -2,9 +2,14 @@
 //! start to the settlement of its Publish, the host's loss at one of three places of it, and the load behind that loss.
 //!
 //! Each trace under `join_pass_replay_fixtures` is one directed run, from the initial state to the first state at which its
-//! witness holds: four runs, 88 steps together. The world is the parent module's, with the checkpoint slots of the same
-//! layout: three of two units each, on the medium that holds the delta blocks. The tenure publishes through a client of its
-//! own over the prefix replay's parking store, beside the one that opened its log.
+//! witness holds: five runs, 107 steps together. `witnessLostBeforeCommitPaired` is a second run of
+//! `witnessLostBeforeCommit`. It writes both units ahead of either read-back, as the owner's pass can send the write of its
+//! next run of units beside the read-back of the run before it. Each other run reads a unit back ahead of the next one's
+//! write.
+//!
+//! The world is the parent module's, with the checkpoint slots of the same layout: three of two units each, on the medium
+//! that holds the delta blocks. The tenure publishes through a client of its own over the prefix replay's parking store,
+//! beside the one that opened its log.
 //!
 //! # The driver
 //!
@@ -29,7 +34,8 @@
 //! # What is compared
 //!
 //! - The capture and the suffix model's variables and `idOf` with `startCut`, as the parent module compares them. From
-//!   `place` to the end of the pass its cursor stands at the last slot, where the parent's pass is over at the `complete`.
+//!   `place` to the end of the pass its cursor stands one past the last slot, where the parent's pass is over at the
+//!   `complete`.
 //!   The set may hold a second slot, so the prefix comparison takes the parent's of the set.
 //! - The prefix model's variables as the prefix replay compares them, where an entry of the model is one entry of the
 //!   checkpoint. From the first `writeUnit` to the `submit` the model still has the earlier capture in the placed slot, so
@@ -54,12 +60,13 @@ use crate::storage::checkpoint::{Checkpoint, PLANT, Plant, StageRefusal, StagedC
 use crate::storage::prefix_replay_tests::{self as prefix, Apart, Fault, Parking, Staged};
 use crate::storage::store_tests::{client, shard};
 
-static RUNS: [Run; 4] = runs![
+static RUNS: [Run; 5] = runs![
     "join_pass_replay_fixtures";
     "witnessLostBeforeCommit": 19, "2b33ada6ba1020438243f3013321e543c2e7501b8b597137af472b10e959ce04";
     "witnessUnknownPublishRecovered": 22, "1cd9b9c86870a38cbe2a16bb998c51267313dcfafa863ba489519ac845572c6c";
     "witnessLostAfterCommit": 25, "e6e1136154ef549fed6642c6245f598b4a114e0a3408cd05a2b531c72d60f52a";
     "witnessAppliedBehindLoss": 22, "c044262c43c444ae2c31c458d56cae814c3b33f5b1a3f00f786664219d0d1ecb";
+    "witnessLostBeforeCommitPaired": 19, "108bae70f2583047caf0f60e5da41c3c3448d694ab3b4917f2773b55661759b8";
 ];
 /// The model files that a trace pins: those of the parent module, then the prefix model.
 const MODELS: [(&str, &[u8]); 4] = {
@@ -70,21 +77,21 @@ const MODELS: [(&str, &[u8]); 4] = {
 /// The steps of the traces by the action they take.
 const TAKEN: [(&str, usize); 16] = [
     ("apply", 3),
-    ("bind", 8),
-    ("blockDone", 9),
-    ("lose", 4),
-    ("place", 4),
-    ("publish", 8),
-    ("readBack", 8),
-    ("recover", 4),
+    ("bind", 10),
+    ("blockDone", 11),
+    ("lose", 5),
+    ("place", 5),
+    ("publish", 10),
+    ("readBack", 10),
+    ("recover", 5),
     ("remove", 1),
-    ("scan", 12),
-    ("seal", 9),
-    ("start", 4),
+    ("scan", 15),
+    ("seal", 11),
+    ("start", 5),
     ("submit", 3),
     ("succeed", 1),
     ("unresolved", 2),
-    ("writeUnit", 8),
+    ("writeUnit", 10),
 ];
 /// The variables of the prefix model in a joint state.
 const PREFIX: &str = "joinsCase::P::";
@@ -101,6 +108,8 @@ enum Driver {
     WriteDropped,
     /// `readBack(1)` makes no call.
     ReadBackDropped,
+    /// A `readBack` reads the unit that was written last, whichever it names.
+    LastReadBack,
     /// An `apply` makes no call, so the store keeps its record.
     ApplyDropped,
 }
@@ -247,6 +256,7 @@ impl Publishing {
         (before, after): (&State<'_>, &State<'_>),
     ) -> Result<(), String> {
         let storage = tenure.storage;
+        let last = self.written(host)?.last().copied();
         let through = (&mut self.store, &mut self.client);
         let waits = !self.prefix.returned();
         match step {
@@ -296,6 +306,10 @@ impl Publishing {
             }
             Step::ReadBack(1) if self.driver == Driver::ReadBackDropped => {}
             Step::ReadBack(unit) => {
+                let unit = match self.driver {
+                    Driver::LastReadBack => last.ok_or("readBack ahead of a write")?,
+                    _ => unit,
+                };
                 let stage = self.stage.as_mut().ok_or("readBack of no stage")?;
                 host.slots(through, |world| world.read_unit(stage, unit));
             }
@@ -515,7 +529,9 @@ fn holds(witness: &str, trace: &Value, i: usize) -> bool {
     let mut saved = saved.filter_map(|e| joint["idOf"][e["id"].to_string()].as_i64());
     loads
         && match witness {
-            "witnessLostBeforeCommit" => list("back").len() == 2 && submitted.is_none(),
+            "witnessLostBeforeCommit" | "witnessLostBeforeCommitPaired" => {
+                list("back").len() == 2 && submitted.is_none()
+            }
             "witnessUnknownPublishRecovered" => pass_named && !late && !waits && !learned,
             "witnessLostAfterCommit" => {
                 pass_named && learned && saved.any(|id| excluded.contains(&id.into()))
@@ -531,7 +547,8 @@ fn run(witness: &str) -> &'static Run {
 }
 
 /// Each committed trace agrees with the storage, its log, its pass, the checkpoint slots, the media and the store's record at
-/// its initial state and after each step, 88 together, and its witness holds at its last state and at no earlier one.
+/// its initial state and after each step, 107 together, and the witness of each run holds at the last state of its trace and
+/// at no earlier one.
 #[test]
 fn committed_pass_traces_replay() {
     let mut taken = BTreeMap::new();
@@ -554,7 +571,8 @@ fn committed_pass_traces_replay() {
 
 /// A driver that departs from the table at one step fails at the state of that step. So does the faithful driver over two
 /// planted defects of the code: a set that takes a write of unknown outcome for one that was never sent, and a fold of the
-/// suffix that applies no removal.
+/// suffix that applies no removal. A driver that reads back the unit it wrote last alone fails the one trace that writes
+/// both units ahead of a read-back, and passes the others.
 #[test]
 fn a_departure_of_the_driver_the_set_or_the_fold_fails_at_a_named_state() {
     for (witness, driver, error) in [
@@ -586,6 +604,14 @@ fn a_departure_of_the_driver_the_set_or_the_fold_fails_at_a_named_state() {
     ] {
         let failed = replay(run(witness).json, driver).unwrap_err();
         assert_eq!(failed, error, "{witness} under {driver:?}");
+    }
+    for run in &RUNS {
+        let last = replay(run.json, Driver::LastReadBack).err();
+        let error = match run.witness {
+            "witnessLostBeforeCommitPaired" => Some("state 16: pass: units read back"),
+            _ => None,
+        };
+        assert_eq!(last.as_deref(), error, "{}", run.witness);
     }
     PLANT.set(Some(Plant::AbandonUnknown));
     let abandoned = replay(run("witnessUnknownPublishRecovered").json, Driver::Faithful);

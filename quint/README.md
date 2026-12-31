@@ -7248,14 +7248,18 @@ model's resident set is read at a fill alone.
 
 ### The replay of a pass to its Publish's settlement
 
-`crates/kestrike/src/storage/join_pass_replay_fixtures/` holds four traces of
-the unchanged `passPublication`, 88 steps together, one for each of its
-witnesses: `witnessLostBeforeCommit` (19 steps),
+`crates/kestrike/src/storage/join_pass_replay_fixtures/` holds five traces of
+the unreduced `passPublication`, 107 steps together: one for each of its
+witnesses, `witnessLostBeforeCommit` (19 steps),
 `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25) and
-`witnessAppliedBehindLoss` (22). They pin `joins.qnt`, `capture.qnt`,
-`suffix.qnt` and `prefix.qnt`. `joins_fixtures --pass-publication` writes them,
-and the `join-replay-pass-publication` case makes them again and replays them,
-as above.
+`witnessAppliedBehindLoss` (22), and `witnessLostBeforeCommitPaired` (19), a
+second run of the first. It writes both units ahead of either read-back, as the
+owner's pass can send the write of its next run of units beside the read-back of
+the run before it; each other run reads a unit back ahead of the next one's
+write. They pin `joins.qnt`,
+`capture.qnt`, `suffix.qnt` and `prefix.qnt`. `joins_fixtures
+--pass-publication` writes them, and the `join-replay-pass-publication` case
+makes them again and replays them, as above.
 
 `crates/kestrike/src/storage/join_pass_replay_tests.rs` drives the storage, the
 volume and the log of the replay of capture with suffix through them, with the
@@ -7275,7 +7279,7 @@ The unknown reply comes ahead of the commit in both, since the model takes no
 `unresolved` of a committed Publish. So no trace shows a Publish that commits
 first and whose reply is lost behind the commit.
 
-The replay is a simulation result for these four schedules. The volume's own
+The replay is a simulation result for these five schedules. The volume's own
 unit commands, a unit that fails or lands late, a refused placement and the
 owner's order of the calls stand outside it.
 
@@ -7345,7 +7349,7 @@ it out at its test of the fenced coverage, which the module does not hold:
 NEW-EXCLUSION is a premise on the device, and `join-coverage-preserve-safety`
 checks apart from the journal that a recovery loads no entry which the
 successor's fenced coverage covers (`CoveredExcluded`). [One replay](#the-replay-of-a-pass-to-its-publishs-settlement)
-ties the module to the code, on four schedules.
+ties the module to the code, on five schedules.
 
 The coverage-preserve projection checks that the recovering tenure's fenced
 coverage covers every invalidation recovery excludes (`ExclusionCovered`), and

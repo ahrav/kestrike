@@ -975,6 +975,7 @@ const REPLAYED: [Replayed; 3] = [
             ("witnessUnknownPublishRecovered", 22),
             ("witnessLostAfterCommit", 25),
             ("witnessAppliedBehindLoss", 22),
+            ("witnessLostBeforeCommitPaired", 19),
         ],
     },
 ];
@@ -1041,7 +1042,8 @@ fn each_replay_declares_a_trace_for_each_witness_with_its_steps() {
         assert!(
             names
                 .iter()
-                .all(|name| of.unwrap().witnesses.contains(name))
+                .map(|name| name.strip_suffix("Paired").unwrap_or(name))
+                .all(|witness| of.unwrap().witnesses.contains(&witness))
         );
     }
 }
