@@ -112,9 +112,11 @@ impl CaseFields {
         }
     }
 
-    /// The temporal property the case checks. An empty name counts as unset.
+    /// The temporal property that TLC checks. An empty name counts as unset, and a case of another command
+    /// checks none.
     pub fn temporal(&self) -> Option<&str> {
-        self.temporal.as_deref().filter(|name| !name.is_empty())
+        let named = self.temporal.as_deref().filter(|name| !name.is_empty());
+        named.filter(|_| self.command == Command::Tlc)
     }
 }
 

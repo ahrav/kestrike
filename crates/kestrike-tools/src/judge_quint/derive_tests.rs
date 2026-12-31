@@ -300,9 +300,12 @@ pub(super) fn run_of(variables: Variables) -> Run {
 }
 
 /// A runner whose cases each check one model with no setting, and which refuses a log other than
-/// [`LOG`] with any lines of a TLC version. `fails` makes it fail at a case's constants.
+/// [`LOG`] with any lines of a TLC version. `fails` makes it fail at a case's constants, and `unread` at
+/// the read of the TLC registry.
+#[derive(Default)]
 pub(super) struct Made {
     pub(super) fails: bool,
+    unread: bool,
 }
 
 impl RunnerView for Made {
@@ -353,8 +356,11 @@ impl RunnerView for Made {
         })
     }
 
-    fn tools_registry(&self) -> Option<String> {
-        Some("the registry's digest".into())
+    fn tools_registry(&self) -> Result<String, Error> {
+        if self.unread {
+            return Err(tool_failure("the registry is unreadable".to_owned()));
+        }
+        Ok("the registry's digest".into())
     }
 
     fn constants(&self, _case: &Case) -> Result<Object, Error> {
@@ -420,7 +426,10 @@ impl Call {
         let (cases, constants) = (cases(), Value::Object(parsed(r#"{"BOUND": 3}"#)));
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         let (report, receipt) = derive(
-            &Made { fails: self.fails },
+            &Made {
+                fails: self.fails,
+                ..Made::default()
+            },
             &top,
             &top,
             &root.join("evidence"),
@@ -439,7 +448,10 @@ impl Call {
         let (cases, constants) = (cases(), Value::Null);
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         pins(
-            &Made { fails: self.fails },
+            &Made {
+                fails: self.fails,
+                ..Made::default()
+            },
             &top,
             &top,
             &root.join("evidence"),
@@ -878,7 +890,7 @@ fn under_jars(mut built: Built, results: &[Ran]) -> (Object, Object) {
     );
     let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
     let (report, receipt) = derive(
-        &Made { fails: false },
+        &Made::default(),
         &top,
         &top,
         &root.join("evidence"),
@@ -928,18 +940,15 @@ fn a_temporal_case_is_credited_under_the_declared_jar_alone_in_a_single_run_and_
                 let ran = format!(" ran under the TLA+ tools jar {said}, declared 'ee'");
                 refused(&|row| row.jar = jar, ran);
             }
+            let other = "'TLC2 Version 2026.12.31.075051'";
             let versions: [(&[&str], &str); 3] = [
-                (&[], "[]"),
-                (&[OTHER_BANNER], "['TLC2 Version 2026.12.31.075051']"),
-                (
-                    &[JAR_BANNER, OTHER_BANNER],
-                    "['TLC2 Version 9 (rev: 0a1)', 'TLC2 Version 2026.12.31.075051']",
-                ),
+                (&[], "no line of a TLC version"),
+                (&[OTHER_BANNER], other),
+                (&[JAR_BANNER, OTHER_BANNER], other),
             ];
             for (named, said) in versions {
-                let names = format!(
-                    ": quint.log names the TLC versions {said}, declared 'TLC2 Version 9 (rev: 0a1)'"
-                );
+                let names =
+                    format!(": quint.log holds {said}, declared 'TLC2 Version 9 (rev: 0a1)'");
                 refused(&|row| row.named = named, names);
             }
         }
@@ -1037,7 +1046,7 @@ fn a_runner_without_cases_ends_the_judgment_in_its_refusal() {
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         let revision = Text::from("f".repeat(40));
         let (report, receipt) = derive(
-            &Made { fails: false },
+            &Made::default(),
             &top,
             &top,
             &root.join("evidence"),
@@ -1106,7 +1115,7 @@ impl RunnerView for Leaving<'_> {
         self.made.judge(case, log, returncode)
     }
 
-    fn tools_registry(&self) -> Option<String> {
+    fn tools_registry(&self) -> Result<String, Error> {
         self.made.tools_registry()
     }
 
@@ -1217,7 +1226,7 @@ fn the_receipt_binds_the_bytes_the_first_turn_read_of_files_that_leave_before_th
         fs::create_dir_all(tlc.parent().expect("a directory")).expect("it is made");
         fs::write(tlc, "no pin\n").expect("the TLC registry is written");
         let view = Leaving {
-            made: Made { fails: false },
+            made: Made::default(),
             gone: &gone,
             with,
         };
@@ -1246,13 +1255,33 @@ fn the_receipt_binds_the_bytes_the_first_turn_read_of_files_that_leave_before_th
     }
 }
 
+/// A receipt that lacks the TLC registry's digest is credited nowhere, and an earlier refusal keeps its reason.
+#[test]
+fn a_tlc_registry_that_cannot_be_read_ends_a_passing_run_and_leaves_a_refused_one_its_reason() {
+    let built = single();
+    let root = built.scratch.0.as_path();
+    let view = Made {
+        unread: true,
+        ..Made::default()
+    };
+    let judged = || derived_under(&built, &root.join("top"), &root.join("evidence"), &view).0;
+    let report = judged();
+    assert_eq!(get(&report, "credited"), &Value::Bool(false));
+    assert_eq!(string(get(&report, "reason")), "the registry is unreadable");
+    fs::remove_file(root.join("evidence/results.json")).expect("the results leave");
+    let report = judged();
+    assert_eq!(get(&report, "credited"), &Value::Bool(false));
+    let reason = string(get(&report, "reason"));
+    assert!(reason.contains("results.json"), "{reason}");
+}
+
 #[test]
 fn a_registry_directory_spelled_past_path_max_is_judged_and_bound_as_its_plain_spelling() {
     let built = single();
     let root = built.scratch.0.as_path();
     let bytes = &built.written["top/verification/quint/expected.json"];
     let registry = declared(root, bytes);
-    let view = Made { fails: false };
+    let view = Made::default();
     let evidence = root.join("evidence");
     let plain = derived_under(&built, &registry, &evidence, &view);
     assert_eq!(get(&plain.0, "verdict"), &Value::String("credited".into()));
@@ -1277,7 +1306,7 @@ fn an_evidence_directory_spelled_past_path_max_below_its_files_is_judged_as_its_
     let built = single();
     let root = built.scratch.0.as_path();
     let (top, evidence) = (root.join("top"), root.join("evidence"));
-    let view = Made { fails: false };
+    let view = Made::default();
     let plain = derived_under(&built, &top, &evidence, &view);
     assert_eq!(get(&plain.0, "verdict"), &Value::String("credited".into()));
     let long = padded_to(&evidence, 4086);
@@ -1300,7 +1329,7 @@ fn a_listed_link_to_a_regular_file_refuses_the_receipt_and_a_dangling_one_is_lef
             fs::remove_file(&kept).expect("the link's target goes");
         }
         let (report, inputs) =
-            derived_under(&built, &top, &root.join("evidence"), &Made { fails: false });
+            derived_under(&built, &top, &root.join("evidence"), &Made::default());
         let reason = string(get(&report, "reason"));
         assert!(digest_at(&inputs, "quint/check.py").is_some(), "{inputs:?}");
         if dangling {

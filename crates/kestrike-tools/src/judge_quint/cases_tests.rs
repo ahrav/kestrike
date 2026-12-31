@@ -156,7 +156,7 @@ impl Set {
             let own: Vec<&Case> = set.names.iter().map(|name| named(name).unwrap()).collect();
             let digest = hexdigest(&set.built.written[REGISTRY]);
             judge_cases(
-                &Made { fails: false },
+                &Made::default(),
                 (&set.registry, &digest),
                 &set.at(""),
                 record,

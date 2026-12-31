@@ -37,7 +37,7 @@ pub use derive::{Credited, Judgment, derive, judgment};
 #[cfg(target_os = "linux")]
 pub use identity::{JAR_BOUND, JAVA_VERSION_SECONDS, identity};
 #[cfg(target_os = "linux")]
-pub use installed::{DeclaredJar, JarRegistry, held_jar, installed, jar_registry};
+pub use installed::{BANNER, DeclaredJar, JarRegistry, held_jar, installed, jar_registry};
 #[cfg(target_os = "linux")]
 pub use pins::pins;
 #[cfg(target_os = "linux")]

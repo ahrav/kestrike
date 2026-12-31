@@ -151,10 +151,9 @@ impl RunnerView for NativeView {
         declared.cloned().map_err(rebuilt)
     }
 
-    fn tools_registry(&self) -> Option<String> {
-        self.jar_registry()
-            .ok()
-            .map(|registry| registry.digest.clone())
+    fn tools_registry(&self) -> Result<String, Error> {
+        let registry = self.jar_registry().map_err(rebuilt)?;
+        Ok(registry.digest.clone())
     }
 
     fn replays(&self, case: &Case) -> Result<bool, Error> {

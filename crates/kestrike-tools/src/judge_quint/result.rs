@@ -17,7 +17,7 @@ use std::path::Path;
 use super::readers::{finite, read_below};
 use crate::genmc::refusal::{self, Code, Error, Refusal, listed, lookup, tool_failure, unordered};
 use crate::json::{Integer, Object, Value};
-use crate::judge_tlc::DeclaredJar;
+use crate::judge_tlc::{BANNER, DeclaredJar};
 use crate::python::{ascii_digits, equal, hexdigest, int, less, repr, sorted, str_of, truthy};
 use crate::quint_check::{Case, Command, Expected};
 use crate::text::{Text, newlines};
@@ -62,9 +62,9 @@ pub trait RunnerView {
         Err(tool_failure("the view declares no TLA+ tools jar".into()))
     }
 
-    /// Returns the SHA-256 of the bytes that the same read gave, or `None` where it gave none.
-    fn tools_registry(&self) -> Option<String> {
-        None
+    /// Returns the SHA-256 of the bytes that the same read gave, which can hold no valid declaration.
+    fn tools_registry(&self) -> Result<String, Error> {
+        Err(tool_failure("the view reads no TLC registry".into()))
     }
 
     /// Returns whether the case replays committed traces.
@@ -126,8 +126,8 @@ impl Credited {
 
 const ABSENT: &Value = &Value::Null;
 
-/// The words with which each TLC opens the line that names its version.
-const BANNER: &str = "TLC2 Version";
+/// The most characters of another version's line that a refusal states.
+const PIECE: usize = 100;
 
 fn words(expected: Expected) -> &'static str {
     match expected {
@@ -163,9 +163,9 @@ fn mismatch(reason: String) -> Error {
 /// `quint.log`; the tool failure `<name> retains no <file>: <words>` for a failed read of an input,
 /// and a tool failure for bytes other than its text; the mismatch `<name>: raw evidence refused:
 /// <words>` for a failed read of `quint.log`, and for the view's [`Error::Runtime`] or [`Error::Os`]
-/// at `judge`; for a case with a temporal property, the tool failure `<name>: quint.log names the TLC
-/// versions [<lines>], declared <banner>` where the log's lines that hold [`BANNER`] are other than
-/// the declared one; a mismatch for a fact unequal, by [`equal`], to the result's member of its name;
+/// at `judge`; for a case with a temporal property, the tool failure `<name>: quint.log holds <line>,
+/// declared <banner>` for the first line that holds [`BANNER`] and is another than the declared one,
+/// stated from [`BANNER`] on in at most [`PIECE`] characters, or for a log with no such line; a mismatch for a fact unequal, by [`equal`], to the result's member of its name;
 /// and the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
 /// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so do a path
 /// containing a NUL and a name of `inputs` that is no relative path of plain names. A failed
@@ -307,13 +307,17 @@ pub fn common_checks(
         Err(error) => return Err(error),
     };
     if let Some(jar) = &declared_jar {
-        let mut banners: Vec<&str> = log.lines().filter(|line| line.contains(BANNER)).collect();
-        banners.dedup();
-        if banners != [jar.banner.as_str()] {
-            let named = banners.into_iter().map(|line| Value::String(line.into()));
+        let mut lines = log.lines().filter(|line| line.contains(BANNER)).peekable();
+        let named = lines.peek().is_some();
+        let other = lines.find(|line| *line != jar.banner);
+        if !named || other.is_some() {
+            let found = other.map_or("no line of a TLC version".to_owned(), |line| {
+                let from = line.find(BANNER).unwrap_or_default();
+                let piece: String = line[from..].chars().take(PIECE).collect();
+                Text::from(piece).repr().to_string()
+            });
             return Err(tool_failure(format!(
-                "{name}: quint.log names the TLC versions {}, declared {}",
-                repr(&Value::Array(named.collect())),
+                "{name}: quint.log holds {found}, declared {}",
                 Text::from(jar.banner.as_str()).repr()
             )));
         }

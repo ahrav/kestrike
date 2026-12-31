@@ -449,18 +449,23 @@ fn a_temporal_case_s_log_names_the_declared_jar_s_tlc_and_no_other() {
     };
     let own = JAR_BANNER;
     let other = "TLC2 Version 2026.12.31.075051";
-    for (log, named) in [
-        ("a log\n".to_owned(), "[]".to_owned()),
-        (format!("{other}\n"), format!("['{other}']")),
-        (format!("{own}\n{other}\n"), format!("['{own}', '{other}']")),
-        (format!("{own} \n"), format!("['{own} ']")),
+    let long = "9".repeat(1 << 20);
+    for (log, held) in [
+        ("a log\n".to_owned(), "no line of a TLC version".to_owned()),
+        (format!("{other}\n"), format!("'{other}'")),
+        (format!("{own}\n{other}\n"), format!("'{other}'")),
+        (format!("{own}\nthen {other}\n"), format!("'{other}'")),
+        (format!("{own} \n"), format!("'{own} '")),
+        (
+            format!("TLC2 Version {long}\n"),
+            format!("'TLC2 Version {}'", "9".repeat(87)),
+        ),
     ] {
-        let refusal = format!(
-            "tool failure: loop: quint.log names the TLC versions {named}, declared '{own}'"
-        );
-        assert_eq!(logged("loop", &log), Err(refusal), "{log:?}");
+        let refusal = format!("tool failure: loop: quint.log holds {held}, declared '{own}'");
+        assert_eq!(logged("loop", &log), Err(refusal), "{held}");
     }
     assert!(logged("loop", &format!("{own}\r\na log\n")).is_ok());
+    assert!(logged("loop", &format!("{own}\na log\n{own}\n")).is_ok());
     assert!(logged("passing", &format!("{other}\n")).is_ok());
 }
 
