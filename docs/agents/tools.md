@@ -5212,7 +5212,8 @@ that child and the null device as its standard error, and read its standard outp
 process: `printed` of `crates/kestrike-tools/src/tools/cargo_config/merged.rs` gives Cargo 60 seconds to
 exit and to end that output, and takes at most 1 MiB of it. An output past either bound ends the tool
 with exit 1 and one line. A Cargo that still runs at the 60 seconds gets SIGKILL and 10 seconds to be
-reaped; where that reap does not come, the line ends with
+reaped; behind that reap the output has up to 10 seconds more to end; where that reap does not come, the
+line ends with
 `it stayed unreaped for 10 seconds after SIGKILL`. The tool `weaken-orderings` gives the Cargo it starts
 in its copy to the same `printed` and records the projection in its own evidence directory. The
 configuration holds every value Cargo merged from the files above `DIR` and under `CARGO_HOME`, a

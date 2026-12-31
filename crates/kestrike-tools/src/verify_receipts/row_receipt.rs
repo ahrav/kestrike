@@ -4,7 +4,16 @@
 //!
 //! Invariants: a `key` holds the judge's words, the tool with the verifier's source digest and
 //! the digests of the row's statement file and mutant target, and no time, host, evidence path
-//! or absolute path. A receipt's place lies outside the checkout, its Git directories and the
+//! or absolute path. A `run` names the judged commit, says whether the judged lane run was a
+//! stored one or the command's own from a clean tree, and holds the SHA-256 of the lane receipt
+//! that the judgment read: two receipts with one such digest rest on one saved lane receipt,
+//! or on two that are equal byte for byte. Two digests are no proof of two lane runs: a saved
+//! receipt that is written again in another form, which the judgment takes as the same receipt,
+//! has another digest. The word and the digest stand in `run` and not in the `key`, which
+//! stays equal across two runs of one row at one commit with one outcome and detail; the commit
+//! has no member of its own there and stands in the detail of a credited row and of a surviving
+//! mutant alone. Whoever takes two receipts as two runs compares the commits and the digests of
+//! `run`, and takes the lane runs themselves from their evidence. A receipt's place lies outside the checkout, its Git directories and the
 //! lane's evidence, which the run tells by what they are beside the names that lead to them:
 //! no closed directory's resolved name opens the place's, and neither the place, its directory
 //! nor a directory above it up to the root has the device and
@@ -54,6 +63,14 @@ use crate::{hit_gate, judges};
 /// `refusal` is the fault of a request the command refuses, which leaves no receipt.
 pub(super) fn refusal(reason: impl Into<Text>) -> Fault {
     Fault::new("Refusal", reason)
+}
+
+/// `failed_write` is the refusal of [`hit_gate::write_receipt`] for the file at `path`, with
+/// `subject` in the place of the words `--output <path>`, by which that writer names the file: no
+/// caller of this command gave it such an option.
+pub(super) fn failed_write(refused: &hit_gate::Refusal, path: &Path, subject: &str) -> Fault {
+    let output = format!("--output {}", Text::from_os(path.as_os_str()).repr());
+    refusal(refused.sentence().to_string().replacen(&output, subject, 1))
 }
 
 /// What a run says of its row. Each outcome has one exit code and one word of a receipt.
@@ -376,7 +393,10 @@ pub(super) fn keyed(row: &str, detail: &str) -> Result<(), Fault> {
 
 /// What a receipt holds beside the tool: the members of its `key` and of its `run`. The
 /// `command` is the judge's words, `inputs` the digest of each of the row's two files by its
-/// path below the top, `started` a UTC stamp and `commit` the judged commit. The caller holds
+/// path below the top, `started` a UTC stamp and `commit` the judged commit. `evidence` is
+/// `stored` or `clean-tree`, the report's word for the lane run that was judged, and
+/// `lane_receipt` the SHA-256 of the lane's saved receipt as the judgment read it, `None` where
+/// it read none. The caller holds
 /// `row` and `detail` to [`keyed`].
 pub(super) struct Receipt<'a> {
     pub row: &'a str,
@@ -388,12 +408,16 @@ pub(super) struct Receipt<'a> {
     pub started: &'a str,
     pub seconds: f64,
     pub commit: &'a str,
+    pub evidence: &'a str,
+    pub lane_receipt: Option<&'a str>,
 }
 
 /// `written` writes `receipt` at `place`: one JSON object of `key` and `run`, indented by two
 /// spaces, and a line feed. The `key` holds the row's id, the mode, the judge's words as
 /// `command`, the inputs, the tool with the verifier's source digest and the outcome with its
-/// detail line; the `run` holds the start, the seconds and the commit.
+/// detail line; the `run` holds the start, the seconds, the commit, the word of the judged
+/// lane run as `evidence` and the digest of its saved receipt as `lane_receipt_sha256`, `null`
+/// where the judgment read none.
 ///
 /// Every step is reached through the place's held directory. The shared writer of receipts
 /// writes the file in a directory of the run's own that `written` makes there, and `written`
@@ -438,6 +462,11 @@ pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault>
         ("started", string(receipt.started)),
         ("seconds", Value::Float(receipt.seconds)),
         ("commit", string(receipt.commit)),
+        ("evidence", string(receipt.evidence)),
+        (
+            "lane_receipt_sha256",
+            receipt.lane_receipt.map_or(Value::Null, string),
+        ),
     ];
     let text = json::indented_in_order(&object([("key", key), ("run", object(run))])) + "\n";
     let named = |path: &Path| Text::from_os(path.as_os_str()).repr();
@@ -455,9 +484,8 @@ pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault>
     let staged = stage.join(place.path.file_name().unwrap_or_default());
     let moved = hit_gate::write_receipt(&staged, &text)
         .map_err(|refused| {
-            let from = format!("--output {}", named(&staged));
-            let to = format!("--receipt {}", named(&place.path));
-            refusal(refused.sentence().to_string().replacen(&from, &to, 1))
+            let place = format!("--receipt {}", named(&place.path));
+            failed_write(&refused, &staged, &place)
         })
         .and_then(|()| {
             // The shared writer leaves the mode 0666 less the mask. A receipt keeps no write
