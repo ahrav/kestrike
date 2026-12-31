@@ -264,7 +264,10 @@ with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
-and its file may stand. The merge removes a record and a samples file only as the files it wrote, by device and
+and its file may stand. A removal renames the entry to its name with .PID.aside behind it, PID being the merge's
+process number, and unlinks it there: where that unlink fails, or the merge is killed ahead of it, the file
+stands at that name, which a later merge of the same process number clears and no other does.
+The merge removes a record and a samples file only as the files it wrote, by device and
 inode: an entry of another writer that it finds at either name stays there, whatever its bytes, and is named
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
 An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
@@ -2795,8 +2798,13 @@ fn noted(text: &str) -> bool {
 }
 
 fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
-    let names = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
-    for name in names.as_flattened() {
+    // An entry at a name aside of this process would refuse the merge's own removals.
+    let stands = |name: &String| std::fs::symlink_metadata(state.join(name)).is_ok();
+    let asides = [RECORD, SAMPLES].map(state::aside_name);
+    let staged = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
+    let names = asides.into_iter().filter(stands);
+    let names: Vec<String> = names.chain(staged.into_iter().flatten()).collect();
+    for name in &names {
         match std::fs::symlink_metadata(state.join(name)) {
             Ok(meta) if meta.is_file() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -2804,7 +2812,7 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
             Err(error) => return Err(format!("{name}: {:?}", error.kind())),
         }
     }
-    for name in names.as_flattened() {
+    for name in &names {
         remove(state, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
     }
     Ok(())

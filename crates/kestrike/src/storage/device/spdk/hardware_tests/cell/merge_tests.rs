@@ -6379,6 +6379,25 @@ fn a_merge_removes_its_own_record_and_samples_file_behind_two_failed_writes_of_t
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
 }
 
+/// A merge clears the names aside of its own process ahead of its first publication. A file that an earlier merge
+/// of this process number left there would refuse the removal of the samples file behind a failed print.
+#[test]
+fn a_merge_clears_the_names_aside_that_would_refuse_its_own_removals() {
+    let pair = Pair::golden();
+    let asides = [RECORD, CELL_SAMPLES].map(|name| pair.run.path().join(state::aside_name(name)));
+    for aside in &asides {
+        std::fs::write(aside, "an earlier merge's\n").unwrap();
+    }
+    let retire = &mut super::merge::retired;
+    let (exit, notes) = retiring_to(&pair, &mut Broken, &mut |_, _, _| None, retire);
+    assert_eq!((exit, notes), (1, vec![UNPRINTED.to_owned()]));
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    let record = stored(&pair).unwrap();
+    assert_eq!(record["exit"], json!(1), "{record}");
+    let left = asides.iter().filter(|aside| aside.exists()).count();
+    assert_eq!(left, 0, "the names aside");
+}
+
 /// A record or a samples file that stands at its name behind a write that handed no file back, as behind a failed
 /// unlock that follows the rename, is an entry whose writer the merge cannot tell. The merge leaves it and names it
 /// as a failed removal. Beside such a record, which can read exit 0, the samples file stays as well.
