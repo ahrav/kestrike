@@ -886,6 +886,102 @@ fn a_mark_whose_write_ends_unknown_ends_the_nomination_with_the_fence_s_error_an
     }
 }
 
+/// REFUSAL-ENDS for an answer that is lost at each write ahead of the mark, as the case above holds it
+/// for the mark: the attach record, the census slot, the designation and the end of the owner's entry.
+/// Each write ends unknown in two rows, taken by the store in the first and never in the second. The
+/// nomination ends with the error of the step whose write it was, which holds the store's unknown
+/// outcome; it sends no request behind that write, writes no witness behind it and looks for no service;
+/// and the store holds the write in the first row alone. A nomination that started again behind such an
+/// answer reaches its mark and its report in each of the eight rows.
+#[test]
+fn a_write_ahead_of_the_mark_that_ends_unknown_ends_the_nomination_with_its_step_s_error() {
+    type Step = fn(&Unnominated) -> Option<&ReconcileError>;
+    type Stored = fn(&Shared) -> bool;
+    // A write's name, its key and how many of the nomination's writes of that key precede it, its step,
+    // how many of a whole nomination's writes are sent, how many witnesses, and whether the store holds it.
+    type Row = (&'static str, Key, usize, Step, usize, usize, Stored);
+    let rows: [Row; 4] = [
+        (
+            "the attach record",
+            Key::Volume(volume_id()),
+            0,
+            |end| match end {
+                Unnominated::Attach(refused) => Some(refused),
+                _ => None,
+            },
+            1,
+            0,
+            |store| volume_now(store).attach_key(d_host()).is_some(),
+        ),
+        (
+            "the census slot",
+            Key::Standbys(ZONE),
+            0,
+            |end| match end {
+                Unnominated::Census(refused) => Some(refused),
+                _ => None,
+            },
+            5,
+            0,
+            |store| slot(store).is_some(),
+        ),
+        (
+            "the designation",
+            Key::Shard(shard()),
+            1,
+            |end| match end {
+                Unnominated::Designation(refused) => Some(refused),
+                _ => None,
+            },
+            6,
+            0,
+            |store| shard_now(store).standby == Some(d_host()),
+        ),
+        (
+            "the end of the owner's entry",
+            Key::Volume(volume_id()),
+            1,
+            |end| match end {
+                Unnominated::Fence(refused) => Some(refused),
+                _ => None,
+            },
+            8,
+            1,
+            |store| volume_now(store).ended(owner_host()),
+        ),
+    ];
+    let unknown = ReconcileError::Store(StoreError::Unknown);
+    let mut wrong = Vec::new();
+    for (row, key, ahead, step, sent, witnessed, stored) in rows {
+        for commit in [true, false] {
+            let store = served();
+            let traced = Recorder::new(&store);
+            let over = LosesAnswer {
+                inner: traced.clone(),
+                store: store.clone(),
+                key,
+                ahead: Some(ahead),
+                commit,
+            };
+            let (ended, beheld) = nominated(&store, over, Some(&traced), |_| {});
+            let wrote = writes(&traced);
+            let held = ended.as_ref().err().and_then(step) == Some(&unknown)
+                && wrote == ordered()[..sent]
+                && beheld.witnesses == [witness(ATTEMPTS)][..witnessed]
+                && beheld.looks == 0
+                && stored(&store) == commit;
+            if !held {
+                let end = format!("{ended:?}");
+                wrong.push((row, commit, end, wrote, stored(&store)));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, commit, end, writes, stored): {wrong:#?}"
+    );
+}
+
 /// A store over `inner` whose next read gives no value where `fails` is set, which that read clears.
 struct FailsRead<'f, S> {
     inner: S,
