@@ -1192,8 +1192,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "So a lone failed view costs little more than 1 ms of reads, a second one behind it a view period, 50 ms \
          at a `view_us` of 50,000, and an outage of the table costs its own length and up to a view period more.",
     );
-    let asked_beside = 28 * 5 * 301 + 430 * 301 / 30;
-    assert_eq!(asked_beside, 46_454_u64);
+    // The table has to hold the whole sum, so the part of a unit rounds up.
+    let asked_beside = (28 * 5 * 301 * 30 + 430 * 301_u64).div_ceil(30);
     page.states(&format!(
         "`W >= N x r x U + P x U / 30` write units a second for `N` owners at `r` INVALIDATEs a second each on \
          pages of their own, `U` write units a page write and `P` pages of the starting shard. For the 28 owners of 5 \
@@ -2822,10 +2822,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let written = [20, 50, 200].map(|write_ms| caps.put.puts as u64 * 1_000 / write_ms);
     page.states(&format!(
-        "in one write time an owner publishes at most its {} puts, and a client at most its {}: {} a second at 20 ms a \
-         write, {} at 50 ms and {} at 200 ms.",
-        caps.put.puts,
+        "in one write time a client publishes at most its {} puts, and an owner at most its {} over all its clients. The \
+         owner's ceiling is so {} a second at 20 ms a write, {} at 50 ms and {} at 200 ms.",
         caps.put.peer_puts,
+        caps.put.puts,
         grouped(written[0]),
         written[1],
         written[2]
@@ -4126,15 +4126,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let units = 1_000_000_u64.div_ceil(41);
     let carried = |share: u64, interval: u64| share * 1_000_000_000 / (units * interval);
-    assert_eq!(
-        [
-            carried(half, 20_480) * 10 / 4_800,
-            (carried(4_096, 61_036) + carried(4_096, 30_518)) * 10 / 3_300,
-            carried(half, 122_071) * 10 / 340,
-        ],
-        [136, 25, 323],
-        "tenths of a million objects a kind, by its pressed intervals"
-    );
+    // Tenths of a million objects a kind, by its pressed intervals.
+    let fitting = [
+        carried(half, 20_480) * 10 / 4_800,
+        (carried(4_096, 61_036) + carried(4_096, 30_518)) * 10 / 3_300,
+        carried(half, 122_071) * 10 / 5_818,
+    ];
     let longer = 262_144_u64 / 2;
     assert_eq!(
         [
@@ -4202,11 +4199,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          where the checkpoint that the record names has stood for more than 900 s, so an owner of that many objects \
          or more can fire it inside a sound pass",
     );
-    page.states(
+    let [on_nvme, on_ebs, on_hdd] =
+        fitting.map(|tenths| format!("{}.{}", tenths / 10, tenths % 10));
+    page.states(&format!(
         "| Kind | Region, blocks | Blocks a second | Objects | | --- | --- | --- | --- | | `nvme` | 65,536 | 4,800, \
-         what the plan counts for a drive | 13.6 million | | `ebs`, no rate stated | 16,384 | 3,300, the most that the \
-         plan counts | 2.5 million | | `hdd` | 65,536 | 5,818, what the plan counts for a large volume | 1.8 million |",
-    );
+         what the plan counts for a drive | {on_nvme} million | | `ebs`, no rate stated | 16,384 | 3,300, the most that the \
+         plan counts | {on_ebs} million | | `hdd` | 65,536 | 5,818, what the plan counts for a large volume | {on_hdd} million |"
+    ));
     page.states(
         "`kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
@@ -5617,7 +5616,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A large get that finds {0} other reads at the device leaves as one command. With gets and puts asked without a \
          limit, an owner on that volume then carried more bytes than with every large get in 8 parts. With 3 in the \
-         place of {0} the gets at nine tenths stayed in whole commands, and 90 of 100 took longer to end.",
+         place of {0} the gets at nine tenths stayed in whole commands, and their 90th percentile was higher.",
         AttachShape::whole_beside(DeviceKind::Hdd).unwrap()
     ));
     page.states(&format!(
@@ -5629,8 +5628,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
          more bytes with the longer parts first than with the shorter ones first.",
     );
     page.states(
-        "On one `st1` volume 90 of 100 raw reads of 241,011 bytes ended sooner in 8 pieces than in 4, at half of its \
-         rate and at nine tenths.",
+        "On one `st1` volume the 90th percentile of raw reads of 241,011 bytes was lower in 8 pieces than in 4, at half \
+         of its rate and at nine tenths.",
     );
     let shares = AttachShape::shares(DeviceKind::Hdd, 48).expect("a queue of 64 entries");
     page.states(&format!(
@@ -5670,12 +5669,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((46..=48).map(cut).collect::<Vec<_>>(), [false, true, true]);
     page.states("A queue pair of 46 entries or fewer cuts none.");
     page.states(
-        "On one `st1` volume behind 64 entries, at half of its rate, 99 of 100 fills ended sooner with their large \
-         writes in parts than with each write as one command, and later than raw writes in 4 parts.",
+        "On one `st1` volume behind 64 entries, at half of its rate, the 99th percentile of fills was lower with their \
+         large writes in parts than with each write as one command, and higher than that of raw writes in 4 parts.",
     );
     page.states(
-        "on such a volume, at nine tenths of its rate, 90 of 100 gets of four sizes ended later than raw reads in 4 \
-         parts.",
+        "on such a volume, at nine tenths of its rate, the 90th percentile of gets of four sizes was higher than that of \
+         raw reads in 4 parts.",
     );
     page.states("the first stretch stood short of the count when the record ended.");
     page.states(

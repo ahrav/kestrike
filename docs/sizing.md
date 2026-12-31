@@ -1784,10 +1784,10 @@ volume whose units do not hold the mark and one largest object beside it.
 **What a slow drive costs an owner's puts.** A put holds its place at the
 owner from its BEGIN until its object is published, and that waits for the
 write of its body. So a drive whose writes are slow and do not fail slows the
-puts and by itself refuses none: in one write time an owner publishes at most
-its 23 puts, and a client at most its 11: 1,150 a second at 20 ms a write, 460 at 50
-ms and 115 at 200 ms. In simulation none was refused so. With the journal full
-beside them a put took up to two write times. A client's further put waits at
+puts and by itself refuses none: in one write time a client publishes at most its
+11 puts, and an owner at most its 23 over all its clients. The owner's ceiling is so
+1,150 a second at 20 ms a write, 460 at 50 ms and 115 at 200 ms. In simulation none
+was refused so. With the journal full beside them a put took up to two write times. A client's further put waits at
 the client, and ends `NotStarted` where its deadline comes first. The same rule
 holds on `ebs` and on `hdd` at their own counts of puts, and on `hdd` a put past
 the client's count ends `Failed` with status 7. Act on the drive: a restart of
@@ -2299,15 +2299,14 @@ holds every write of the owner, so a put beside a write of the journal or of a
 checkpoint pass leaves in 4, and a write of either above 65,536 bytes and up to
 262,144 leaves in up to 8 where it is alone. The 4 further commands of the one
 write in 8 stand in the room of the reads, of which at most 5 leave in 8 parts
-at once. At half of the rate of an `st1` volume 99 of 100 raw writes of four sizes
-beside raw reads ended sooner in 8 pieces than in 4. Alone at nine tenths of it
-they ended later in 8, so a
-write beside another keeps its 4. Small puts join in runs of up to 262,144 bytes,
+at once. At half of the rate of an `st1` volume the 99th percentile of raw writes of
+four sizes beside raw reads was lower in 8 pieces than in 4. Alone at nine tenths of
+it they ended later in 8, so a write beside another keeps its 4. Small puts join in runs of up to 262,144 bytes,
 and each run is one of the 29 from its first put on. With 29 open, a put
 whose place adjoins a run that still waits at the owner joins it, and every
-other put waits for the end of a write. On one `st1` volume 90 of 100 raw reads
-of 241,011 bytes ended sooner in 8 pieces than in 4, at half of its rate and at
-nine tenths. The pieces of
+other put waits for the end of a write. On one `st1` volume the 90th percentile of
+raw reads of 241,011 bytes was lower in 8 pieces than in 4, at half of its rate and
+at nine tenths. The pieces of
 a read adjoin. That volume carried its rate in 8 pieces of some 30 KB. In
 16 of 15 KB it did not, since it counts each such piece as an operation
 of its own. A volume that joins no pieces counts up to 8 operations for a
@@ -2317,8 +2316,8 @@ than with the shorter ones first. A large get
 that finds 5 other reads at the device leaves as one command. With gets and
 puts asked without a limit, an owner on that volume then carried more bytes than
 with every large get in 8 parts. With
-3 in the place of 5 the gets at nine tenths stayed in whole commands, and 90
-of 100 took longer to end. A warm start reads
+3 in the place of 5 the gets at nine tenths stayed in whole commands, and
+their 90th percentile was higher. A warm start reads
 its checkpoint and its journal in up to 4 parts a command.
 
 A shorter queue pair cuts its reads and the writes of fills into the
@@ -2335,12 +2334,12 @@ and the next 4 as one command, and a further one waits until one of those
 commands ends.
 A queue pair of 46 entries or fewer cuts none. On
 one `st1` volume behind 64 entries, at half of its rate,
-99 of 100 fills ended sooner with their large writes in parts than with each
-write as one command, and later than raw writes in 4 parts. The gets of a mix
-beside them ended as before. That driver kept 8 commands in the place of 12. Uncut
+the 99th percentile of fills was lower with their large writes in parts than with
+each write as one command, and higher than that of raw writes in 4 parts. The gets of
+a mix beside them ended as before. That driver kept 8 commands in the place of 12. Uncut
 gets wait as long as one command of their length: on such a volume, at nine
-tenths of its rate, 90 of 100 gets of four sizes ended later than raw reads in 4
-parts. The
+tenths of its rate, the 90th percentile of gets of four sizes was higher than that of
+raw reads in 4 parts. The
 owner's start prints `read_part_bytes=` and `write_part_bytes=`.
 
 In simulation objects of one lifetime keep the rate of long-lived ones on a rotating
@@ -2778,8 +2777,9 @@ every reach:
   milliseconds, commands of one block would hold the journal to the disk's rate of
   commands, and longer ones do not. In simulation the bounds of 64 blocks failed
   more PUTs behind their bytes than those of 256, and refused more removals beside
-  GETs. Power cuts under either lost only objects whose block waited for its write,
-  and no key behind an acknowledged INVALIDATE returned bytes.
+  GETs. In the runs with a power cut under either, each run that lost objects had
+  a block that waited for its write, and no key behind an acknowledged INVALIDATE
+  returned bytes.
   Those cells ran on a build that also held a tenure's records to the room
   of 1,027 blocks.
 - **The records of a tenure.** Changes that arrive together share a block,
@@ -3436,7 +3436,7 @@ inside 30 s under either wait: `W >= N x r x U + P x U / 30` write units a
 second for `N` owners at `r` INVALIDATEs a second each on pages of their
 own, `U` write units a page write and `P` pages of the starting shard. For
 the 28 owners of 5 INVALIDATEs a second each, beside a start of 430 pages at 301
-write units a page write, that is 46,454 write units a second. No
+write units a page write, that is 46,455 write units a second. No
 provider's store was called for these figures.
 
 Two rules for a planner follow from the two bounds:
