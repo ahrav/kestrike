@@ -10,7 +10,8 @@
 //! hops last; `-details` prints the type, the table, the protocol and the
 //! scope whatever they hold, and `-N` each as its number in a string. A
 //! rule prints its priority, `not`, its source, its destination, the
-//! devices it selects by, its table and its protocol. A build of each of
+//! devices it selects by, each with the mark of a detached device behind
+//! its name where the kernel gives one, its table and its protocol. A build of each of
 //! the tags of 6.2.0, 6.3.0 and 6.10.0 printed, for a host with one
 //! device that holds a link-local address, the two listings of
 //! [`LISTED`], with the fixture's names and address in the place of the
@@ -264,6 +265,15 @@ pub(super) struct Rule {
     dst: Option<(String, Option<u32>)>,
     iif: Option<String>,
     oif: Option<String>,
+    /// Whether the kernel marks each device the rule selects by as
+    /// detached, which the tool prints as the member `iif_detached` or
+    /// `oif_detached` behind the device's name: no device holds the name.
+    /// The member's value as it prints: `null`, as the tool prints it, or
+    /// the value a case gives it.
+    detached: Option<&'static str>,
+    /// Whether the name the rule selects by left its device: the rule
+    /// stays attached to that device's index, and no link holds the name.
+    left: bool,
     table: u32,
     /// The protocol's number: 2 for a rule the kernel wrote. A rule the
     /// fixture adds carries 3, as one added under `protocol boot`; the
@@ -283,6 +293,8 @@ impl Rule {
             dst: None,
             iif: None,
             oif: None,
+            detached: None,
+            left: false,
             table,
             protocol: 3,
         }
@@ -316,6 +328,33 @@ impl Rule {
         self
     }
 
+    /// Marks each device the rule selects by as detached.
+    pub(super) fn detached(self) -> Self {
+        self.marked("null")
+    }
+
+    /// Gives each device the rule selects by the mark of a detached device
+    /// with `value`, a JSON value as it prints, in the mark's place.
+    pub(super) fn marked(mut self, value: &'static str) -> Self {
+        self.detached = Some(value);
+        self
+    }
+
+    /// Takes the name the rule selects by off its device: the rule prints
+    /// as attached, and [`devices`](Self::devices) gives no link for it.
+    pub(super) fn left(mut self) -> Self {
+        self.left = true;
+        self
+    }
+
+    /// The name of each device the rule selects by that a link of the host
+    /// holds: none for a rule that is detached or whose name left.
+    pub(super) fn devices(&self) -> impl Iterator<Item = &str> {
+        let held = !(self.detached.is_some() || self.left);
+        let names = [self.iif.as_deref(), self.oif.as_deref()];
+        names.into_iter().flatten().filter(move |_| held)
+    }
+
     pub(super) fn protocol(mut self, protocol: u32) -> Self {
         self.protocol = protocol;
         self
@@ -341,9 +380,15 @@ impl Rule {
         }
         if let Some(iif) = &self.iif {
             let _ = write!(rule, ",\"iif\":{}", quoted(iif));
+            if let Some(mark) = self.detached {
+                let _ = write!(rule, ",\"iif_detached\":{mark}");
+            }
         }
         if let Some(oif) = &self.oif {
             let _ = write!(rule, ",\"oif\":{}", quoted(oif));
+            if let Some(mark) = self.detached {
+                let _ = write!(rule, ",\"oif_detached\":{mark}");
+            }
         }
         let _ = write!(
             rule,

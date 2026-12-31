@@ -897,9 +897,15 @@ fn git(case: &Path, args: &[String]) -> u64 {
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        // The remote's head is `git.head`; only a fetch of `main` from
-        // `origin` moves `origin/main`, kept in `git.fetched`.
-        ["fetch", "--quiet", "origin", "main"] => {
+        // The remote's head is `git.head`; only a fetch of `verified` from
+        // `origin` moves `origin/verified`, kept in `git.fetched`.
+        [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "origin",
+            "refs/heads/verified:refs/remotes/origin/verified",
+        ] => {
             if case.join("git.fetch.fail").exists() {
                 log(
                     case,
@@ -911,18 +917,22 @@ fn git(case: &Path, args: &[String]) -> u64 {
             fs::write(case.join("git.fetched"), head(case)).expect("the fetched head");
         }
         ["fetch", ..] => {
-            eprintln!("fatal: the fake fetches only main from origin");
+            eprintln!("fatal: the fake fetches only verified from origin");
             return 128;
         }
-        ["rev-parse", "origin/main"] => match fs::read_to_string(case.join("git.fetched")) {
+        [
+            "rev-parse",
+            "--verify",
+            "refs/remotes/origin/verified^{commit}",
+        ] => match fs::read_to_string(case.join("git.fetched")) {
             Ok(fetched) => println!("{}", fetched.trim()),
             Err(_) => {
-                eprintln!("fatal: ambiguous argument 'origin/main': unknown revision");
+                eprintln!("fatal: ambiguous argument 'origin/verified': unknown revision");
                 return 128;
             }
         },
         ["rev-parse", ..] => {
-            eprintln!("fatal: the fake resolves only origin/main");
+            eprintln!("fatal: the fake resolves only origin/verified");
             return 128;
         }
         ["status", ..] => print!(

@@ -258,16 +258,22 @@ fn port_certificates<'f>(
 
 const UNHANDED: &str = "handed on no certificate";
 
-/// `Ahead` holds the result of [`marked_ahead`]. `Ok(true)` means the entry marks the boot supplied in `shown` as current.
+/// What a start knows of the mark from ahead of its lock.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Ahead(Result<bool, String>);
+pub enum Ahead {
+    /// The result of [`marked_ahead`]. `Ok(true)` means the entry marks the boot supplied in `shown` as current.
+    Read(Result<bool, String>),
+    /// The start takes no memory ahead of its lock, as one of several owners, so no lift can have removed the mark
+    /// behind such memory.
+    Untaken,
+}
 
 /// `marked_ahead` reads the mark in the state directory at `state` against the boot in `shown`. The caller runs it before it takes the start's memory and passes the result to [`quiet_boot`].
 pub fn marked_ahead(state: &Path, shown: Option<(&str, &str)>) -> Ahead {
     let read = shown.map_or(Ok(false), |(_, boot)| {
         OwnerLock::boot_mark_ahead(state, boot)
     });
-    Ahead(read.map_err(|error| error.to_string()))
+    Ahead::Read(read.map_err(|error| error.to_string()))
 }
 
 /// When the mark matches the boot in `shown`, `quiet_boot` proves the volume's controller quiet before removing the mark. `shown` contains the host instance and boot read at startup. The caller holds `lock` and calls `quiet_boot` before starting the environment.
@@ -309,14 +315,14 @@ pub(crate) fn under_mark(
         return Ok(());
     };
     let Some(standing) = lock.current_boot_mark(boot) else {
-        return match &ahead.0 {
-            Ok(false) => Ok(()),
-            Ok(true) => Err(format!(
+        return match ahead {
+            Ahead::Untaken | Ahead::Read(Ok(false)) => Ok(()),
+            Ahead::Read(Ok(true)) => Err(format!(
                 "{BOOT_MARK_NAME} held this boot's id before this start took its memory, and no mark of this \
                  boot was read under the owner lock: this start ends here; the next start reads the mark \
                  again"
             )),
-            Err(error) => Err(format!(
+            Ahead::Read(Err(error)) => Err(format!(
                 "{BOOT_MARK_NAME} did not read before this start took its memory ({error}), and no mark of \
                  this boot was read under the owner lock: this start ends here; the next start reads the \
                  mark again"
@@ -388,37 +394,43 @@ pub(crate) fn under_mark(
         })?;
         ports.extend(proved);
     }
-    let lifted = match ports.len() {
-        0 => {
-            "the proof of a quiet controller lifted it: this start took its memory ahead of the proof"
-        }
-        _ => {
-            "the proofs of a quiet controller and of each recorded network function lifted it: this start \
-             took its memory ahead of the proofs"
-        }
+    let (lifted, ahead_of) = match ports.len() {
+        0 => ("the proof of a quiet controller", "the proof"),
+        _ => (
+            "the proofs of a quiet controller and of each recorded network function",
+            "the proofs",
+        ),
+    };
+    let took = match ahead {
+        Ahead::Read(_) => format!("this start took its memory ahead of {ahead_of}"),
+        Ahead::Untaken => format!("this start took no memory ahead of {ahead_of}"),
     };
     let proven = Proven::for_record(&mappings, &cards.functions, proof, ports)
         .ok_or_else(|| refused(&UNCOVERED))?;
-    let (gone, cleared) = lock.clear_earlier(pool, &proven);
-    let gone = match (gone.is_empty(), &cleared) {
-        (false, _) => format!("; {gone} of this owner's earlier starts went back to the pool"),
-        (true, Ok(())) => format!(
+    let several = matches!(ahead, Ahead::Untaken);
+    let (gone, cleared) = lock.clear_earlier(pool, &proven, several);
+    let mut said: String = (lock.given_back(pool, gone, &cleared, several))
+        .map(|words| format!("; {words}"))
+        .collect();
+    if said.is_empty() {
+        said = format!(
             "; no file of an earlier start stood under {}, and what one left under another mount stays \
              until the host boots",
             pool.display()
-        ),
-        (true, Err(_)) => String::new(),
+        );
+    }
+    // The scan reads this pool alone, so files under another mount can hold pages behind a scan that found none.
+    let room = match several {
+        true => " where the pool has room for it",
+        false => "",
     };
-    let stayed = cleared.err().map_or(String::new(), |error| {
-        let pool = pool.display();
-        format!("; files of this owner's earlier starts under {pool} stay: {error}")
-    });
     #[cfg(test)]
     crate::bind::removal_step();
     lock.lift_proven_boot_mark(standing, boot, proven)
         .map_err(|error| refused(&format_args!("the mark's removal: {error}")))?;
     Err(format!(
-        "{BOOT_MARK_NAME} held this boot's id, and {lifted} and ends here{gone}{stayed}; the next start goes on"
+        "{BOOT_MARK_NAME} held this boot's id, and {lifted} lifted it: {took} and ends here{said}; the next \
+         start goes on{room}"
     ))
 }
 

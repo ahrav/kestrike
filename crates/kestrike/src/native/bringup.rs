@@ -1742,11 +1742,21 @@ pub fn short_pool<R, E>(
     held: Option<&HeldStart>,
     free: &NodePages,
 ) -> Option<String> {
+    let unported = matches!(&ended.release, Err(held) if held.cause.unported());
+    shortage(config, (ended.body.as_ref().err(), unported), held, free)
+}
+
+fn shortage<E>(
+    config: &DataplaneConfig<'_>,
+    (refused, unported): (Option<&StartError<E>>, bool),
+    held: Option<&HeldStart>,
+    free: &NodePages,
+) -> Option<String> {
     let unprobed = matches!(
-        &ended.body,
-        Err(StartError::Environment(EnvError::Unprobed { .. }))
+        refused,
+        Some(StartError::Environment(EnvError::Unprobed { .. }))
     );
-    if unprobed || matches!(&ended.release, Err(held) if held.cause.unported()) {
+    if unprobed || unported {
         let count = free
             .total()
             .map_or("an unread count of".to_owned(), |free| free.to_string());
@@ -1756,7 +1766,7 @@ pub fn short_pool<R, E>(
             config.hugepage_dir.display()
         ));
     }
-    let Err(StartError::Arena(failure)) = &ended.body else {
+    let Some(StartError::Arena(failure)) = refused else {
         return None;
     };
     let short = InitError::Os {
@@ -2218,6 +2228,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                     caller,
                     C::completed,
                     body,
+                    port::port_of,
                 );
                 let (made, laid) = rig.into_parts();
                 (*view, pools) = (Some(made), laid);

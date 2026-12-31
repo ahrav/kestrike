@@ -114,7 +114,7 @@ const SHARED_PAGE_HEADER: u32 = 4;
 const SHARED_PAGE_UNIT: u32 = 4;
 const SHARED_PAGE_RECORD: u32 = 5;
 const SHARED_PAGE_READ: bool = true;
-const SHARED_PAGE_WRITTEN: bool = false;
+const SHARED_PAGE_WRITTEN: bool = AttachShape::SHARES_TAILS;
 
 const MOVED_PAGE_RECORD: u32 = 6;
 const MOVED_PAGE_READ: bool = true;
@@ -335,6 +335,13 @@ impl FormatSet {
     /// directions, beside a build that reads and writes format 2 alone.
     ///
     /// The receipt's write range names the formats this build may introduce.
+    ///
+    /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
+    /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and
+    /// [`compatible`] refuses this build beside a build that reads format 1 alone, in both directions. The read
+    /// of format 1 is narrower than the row states: a tenure takes a format-1 page of a one-page shard and an
+    /// empty unsaturated one, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so
+    /// the row admits a writer of format 1 whose pages on a shard of two or more pages this build would refuse.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -358,7 +365,16 @@ impl FormatSet {
                     version(records::LIMITS_VERSION),
                 ),
             },
-            Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
+            Family::CoveragePage => Versions {
+                reads: (
+                    version(records::PREFIX_PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+                writes: (
+                    version(records::PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+            },
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions {
                 reads: (

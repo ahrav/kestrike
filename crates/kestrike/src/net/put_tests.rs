@@ -52,7 +52,7 @@ use super::serve::ServeConfig;
 use super::served::Requests;
 use super::session::{Caps, RekeyError};
 
-mod suffix_log;
+pub(super) mod suffix_log;
 
 pub(crate) struct Scene<'s, 'm> {
     pub(crate) owner: TestOwner<'s, 'm, 'm>,
@@ -315,6 +315,7 @@ pub(super) struct Drawn<'d> {
 /// geometry; client 1 holds none, except in a [`scene_relaunching`] scene
 /// that gives it a count.
 pub(crate) const SOURCES: u32 = 4;
+pub(super) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Source slots client 0 of a [`scenes_drawn`] scene and its spare hold,
 /// and driver 0 of a [`stands_drawn`] call at the endpoint of a cell:
@@ -1589,6 +1590,7 @@ impl<'s, 'm> Scene<'s, 'm> {
 
     /// The audit checks the owner's state after each turn.
     fn audited(&self) {
+        self.owner.assert_writes_counted();
         if let Some(audit) = &self.audit {
             audit(&self.owner);
         }
@@ -1773,12 +1775,9 @@ impl<'s, 'm> Scene<'s, 'm> {
             .unwrap();
         let mut bytes = Vec::new();
         let (mut outcome, mut left) = (None, 0);
-        for round in 0..4_000 {
+        for _ in 0..4_000 {
             self.read_round(reader);
-            // A checking thread of the owner may still wait for its processor.
-            if outcome.is_none() && round >= 500 {
-                std::thread::sleep(std::time::Duration::from_micros(50));
-            }
+            self.hits_answered();
             if outcome.is_some() {
                 left -= 1;
                 if left == 0 {
@@ -1799,6 +1798,20 @@ impl<'s, 'm> Scene<'s, 'm> {
             }
         }
         (outcome, bytes)
+    }
+
+    fn hits_answered(&self) {
+        let begun = std::time::Instant::now();
+        while self.owner.uploads_and_hits_owed()[1]
+            .iter()
+            .any(|owed| *owed > 0)
+        {
+            assert!(
+                begun.elapsed() < PATIENCE,
+                "a checking thread left a hit's bytes unanswered"
+            );
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
     }
 
     /// One round with `reader` as its one client: the links advance, the reader polls, the device ticks, the owner polls, and the scene's audit reads the owner.
@@ -5749,14 +5762,8 @@ fn an_ended_upload_returns_its_ring_for_the_next() {
     });
 }
 
-/// The peer observation reads only the lanes marked as counting a write
-/// command, and names each marked lane's upload by the lane's recorded
-/// holder. So after every turn each upload that counts a command is marked,
-/// and each marked lane's holder is a live upload of that peer on that lane:
-/// a cancelled upload that drains its writes, a published one, and the
-/// uploads that take their lanes next leave no mark behind.
 #[test]
-fn every_marked_lane_names_the_live_upload_that_counts_its_commands() {
+fn the_count_of_grants_stands_through_a_cancel_and_the_uploads_behind_it() {
     scene(&PRINCIPALS, |mut scene| {
         scene.audit = Some(Box::new(|owner| {
             assert_eq!(owner.check_put_holding(), Ok(()));
@@ -8531,8 +8538,13 @@ fn the_deadline_heap_pops_like_a_model() {
             1 if !model.is_empty() => {
                 let at = next(model.len() as u64) as usize;
                 let deadline_us = next(1_000);
-                heap.lower(model[at].1, deadline_us);
-                model[at].0 = model[at].0.min(deadline_us);
+                if next(2) == 0 {
+                    heap.lower(model[at].1, deadline_us);
+                    model[at].0 = model[at].0.min(deadline_us);
+                } else {
+                    heap.set(model[at].1, deadline_us);
+                    model[at].0 = deadline_us;
+                }
             }
             2 if !model.is_empty() => {
                 let (_, slot) = model.swap_remove(next(model.len() as u64) as usize);
@@ -12622,13 +12634,22 @@ fn a_withdrawn_or_closed_authority_refuses_invalidates() {
 
 #[test]
 fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
     crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     scene(&PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let mut budget = WorkBudget::new(1 << 12);
-        for n in 1..super::owner::INVALIDATIONS as u16 {
+        // The wire entry's page takes 2,047 local pairs and the other page 2,048.
+        let pages = record().pages;
+        let on = |at: u16| (1..=u16::MAX).filter(move |n| page_of(&wide_key(*n), pages) == at);
+        let wire_page = page_of(&key(100), pages);
+        let local = on(wire_page)
+            .take(2_047)
+            .chain(on(1 - wire_page).take(2_048));
+        for n in local {
             let mut budget = WorkBudget::new(1 << 12);
             (scene.owner)
                 .invalidate_interval(&wide_key(n), versions(1, 1), 4, &mut budget)
@@ -12645,7 +12666,11 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
             Ok(None),
             "the local INVALIDATE joins the held wire entry"
         );
-        assert_eq!(scene.owner.held_invalidations(), 4096);
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            super::owner::INVALIDATIONS,
+            "premise: the queue is full"
+        );
         let mut acknowledged = Vec::new();
         for _ in 0..32 {
             scene
@@ -12856,9 +12881,14 @@ fn a_page_write_acknowledges_each_carried_entry_once_in_held_order() {
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let pages = record().pages;
-        let on = |at: u16| (1..=u8::MAX).filter(move |&n| page_of(&key(n), pages) == at);
-        let fours = on(0).filter(|n| n % 4 == 0);
-        let (zero, one): (Vec<u8>, Vec<u8>) = (fours.take(58).collect(), on(1).take(2).collect());
+        // Key 1 is the object the fixture published; the held entries name other keys.
+        let on = |at: u16| (2..=u8::MAX).filter(move |&n| page_of(&key(n), pages) == at);
+        let (zero, one): (Vec<u8>, Vec<u8>) = (on(0).take(58).collect(), on(1).take(2).collect());
+        assert_eq!(
+            (zero.len(), one.len()),
+            (58, 2),
+            "premise: the keys of each page"
+        );
         for peer in [0, 1] {
             let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), zero[7], |header| {
                 header.allocation = 3;
@@ -13054,7 +13084,7 @@ pub(super) type Covered = (
     >,
 );
 
-/// In `scene`, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. One page write then acknowledges them with no poll behind it, so each INVALIDATED stands in peer 1's reply ring or, behind a full ring, with the owner. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
+/// In `scene`, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. The keys leave out key 1, the object the fixture published, so it stays resident. One page write then acknowledges them with no poll behind it, so each INVALIDATED stands in peer 1's reply ring or, behind a full ring, with the owner. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
 pub(super) fn acknowledged_answers(
     scene: &mut Scene<'_, '_>,
     count: u16,
@@ -13066,7 +13096,7 @@ pub(super) fn acknowledged_answers(
     let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
     scene.owner.install_coverage(fencing).unwrap();
     let pages = record().pages;
-    let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+    let names = (2..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
     let asked: Vec<(u8, Header)> = (1..=count)
         .zip(names)
         .map(|(slot, name)| (name, wire_invalidate(scene, slot, name)))

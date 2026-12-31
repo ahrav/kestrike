@@ -10,12 +10,12 @@ use crate::failover::attachments::Mismatch;
 use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::tests::known;
 use crate::failover::report::{
-    Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, Recovery, RecoveryKind,
-    RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
+    Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, PutRefusals, Recovery,
+    RecoveryKind, RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::{Cause, Event};
 use crate::sim::round::Actor;
-use crate::storage::page_coverage::{Cover, PageReply, PageRequest, Withdraw, page_of};
+use crate::storage::page_coverage::{Cover, PageReply, PageRequest, Withdraw, key_on, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key};
 use crate::storage::store_tests::{client, seeded};
@@ -47,6 +47,13 @@ pub(super) fn entry(scene: &Scene<'_, '_>, now: u64, observed: &Observed) -> Vol
         "the entry encodes and decodes to itself"
     );
     entry
+}
+
+pub(super) fn uploads(scene: &mut Scene<'_, '_>) -> (PutRefusals, Option<u32>) {
+    let exhid = token(scene).exhid;
+    observe(scene, None, None, exhid);
+    let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+    (entry.put_refusals, entry.fills_waiting)
 }
 
 fn tallied() -> Client<Shared, MemLog> {
@@ -84,11 +91,13 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
         let reader = tallied();
         let mut status = RecoveryStatus::NO_ATTEMPT;
         status.start(RecoveryKind::Restart, now - 50);
+        status.connected(118_000);
         status.complete();
         let observed = Observed {
             enumeration: Enumeration::from(&Err(Mismatch::Foreign("i-0f".into()))),
             alarm: Some(reader.alarm()),
             store: Some(reader.outcomes()),
+            store_silent: Some(7),
             recovery: Some(status),
             captures: Captures {
                 refused: Some(2),
@@ -102,6 +111,14 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             spent: true,
         };
         let full = entry(&scene, now, &observed);
+        assert_eq!(
+            (full.connect_us, full.store_silent),
+            (Some(118_000), Some(7))
+        );
+        assert_eq!(
+            (full.unanswered, full.get_refusals),
+            (None, crate::failover::report::GetRefusals::UNAVAILABLE)
+        );
         let parts = |entry: &VolumeEntry| {
             (
                 entry.enumeration,
@@ -137,6 +154,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             )
         );
         let empty = entry(&scene, now, &Observed::UNAVAILABLE);
+        assert_eq!((empty.connect_us, empty.store_silent), (None, None));
         let unavailable = Captures {
             refused: None,
             abandoned: None,
@@ -200,6 +218,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 },
                 VolumeEntry {
                     recovery: empty.recovery,
+                    connect_us: empty.connect_us,
                     ..full
                 },
             ),
@@ -331,11 +350,12 @@ fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
     });
 }
 
-/// Re-reads the coverage page of `key(1)` in one page job, under a tenure whose one store client fenced every page and
-/// stored an acknowledged interval of that key. The store then holds the page as `planted` gives it, above the client's
-/// mark, so the job's write is refused and the page re-read. With `latched` the job holds the other page ahead of it,
-/// planted with that interval, which is not the page's own: the fencing latches that re-read as malformed, and the
-/// authority takes no cause from it. The reply of `key(1)`'s page is left for the caller, with the client.
+/// Re-reads the coverage page of a key of page 1 in one page job, under a tenure whose one store client fenced every
+/// page and stored an acknowledged interval of that key. The store then holds the page as `planted` gives it, above
+/// the client's mark, so the job's write is refused and the page re-read. With `latched` the job holds page 0 ahead of
+/// it, under a key of that page and planted with that interval, which is not the page's own: the fencing latches that
+/// re-read as malformed, and the authority takes no cause from it. The reply of the first key's page is left for the
+/// caller, with the client. The two keys are drawn by their pages, since a job holds its pages in page order.
 fn reread(
     scene: &mut Scene<'_, '_>,
     now: u64,
@@ -344,21 +364,22 @@ fn reread(
 ) -> (Client<Shared, MemLog>, PageReply) {
     let store = store_tests::seeded_under(scene.owner.tenure());
     let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-    let [page, other] = [1, 2].map(|n| page_of(&key(n), fencing.pages()));
+    let keys = [1, 0].map(|page| key_on(page, fencing.pages(), 0));
+    let [page, other] = keys.map(|key| page_of(&key, fencing.pages()));
     scene.owner.install_coverage(fencing).unwrap();
-    acknowledged(scene, &mut tenure, key(1), versions(1, 1));
+    acknowledged(scene, &mut tenure, keys[0], versions(1, 1));
     let stored = store_tests::page(&store, page);
     assert_eq!(stored.fence, scene.owner.tenure().get(), "the own fence");
-    let mut pages = vec![(1, page, planted(&stored))];
+    let mut pages = vec![(keys[0], page, planted(&stored))];
     if latched {
         assert!(other < page, "a job holds its pages in page order");
-        pages.push((2, other, stored));
+        pages.push((keys[1], other, stored));
     }
     let mut budget = WorkBudget::new(1 << 12);
-    for (n, page, planted) in &pages {
+    for (key, page, planted) in &pages {
         store_tests::plant_page(&store, Key::Page(store_tests::shard(), *page), planted);
         (scene.owner)
-            .invalidate_interval(&key(*n), versions(5, 9), 4, &mut budget)
+            .invalidate_interval(key, versions(5, 9), 4, &mut budget)
             .unwrap();
     }
     let mut writes = Vec::new();
@@ -1197,5 +1218,41 @@ fn a_checkpoint_named_past_the_rows_number_gives_the_checkpoint_stale_row_and_at
         let bare = entry(&scene, read_at + 2 * number, &Observed::UNAVAILABLE);
         assert_eq!((bare.checkpoint, bare.checkpoint_age_us), (None, None));
         assert_eq!(fired_on_entries("checkpoint-stale", &[bare]), 0);
+    });
+}
+
+#[test]
+fn an_entry_counts_a_begin_refused_at_the_client_s_share_at_client_and_at_no_other_cause() {
+    let none = PutRefusals {
+        journal: Some(0),
+        class: Some(0),
+        slots: Some(0),
+        runs: Some(0),
+        retired: Some(0),
+        client: Some(0),
+        other: Some(0),
+    };
+    super::put_tests::scene_with(OWNER, &super::owner_tests::PRINCIPALS, |mut scene| {
+        assert_eq!(uploads(&mut scene), (none, Some(0)));
+        let mut begin = |at: u16, name: u8| {
+            let frame = scene.frame(
+                1,
+                Kind::PutBegin,
+                super::put_tests::request(at, 1),
+                name,
+                |_| {},
+            );
+            scene.one(1, &frame).kind
+        };
+        assert_eq!(
+            (begin(1, 5), begin(0, 6)),
+            (Kind::PutAuthority, Kind::PutError)
+        );
+        assert_eq!(scene.owner.put_report().refused_peer_share, 1);
+        let refused = PutRefusals {
+            client: Some(1),
+            ..none
+        };
+        assert_eq!(uploads(&mut scene), (refused, Some(0)));
     });
 }

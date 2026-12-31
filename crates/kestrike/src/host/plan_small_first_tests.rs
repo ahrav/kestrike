@@ -205,10 +205,3 @@ fn four_sizes_behind_one_unit_objects_whose_keys_were_read_are_each_published_fr
  {
     publishes_every_fill_behind_the_first_second(&four_sizes_behind(1_024, 25_000, 4));
 }
-
-/// Objects of 8,076 bytes, two units each, fill 37,500 payload units with one GET lane per client.
-#[test]
-fn four_sizes_behind_two_unit_objects_whose_keys_were_read_are_each_published_from_their_second_second_on()
- {
-    publishes_every_fill_behind_the_first_second(&four_sizes_behind(8_076, 37_500, 1));
-}

@@ -365,6 +365,7 @@ pub enum StartRefusal {
     /// The reader of the configuration file that the host's next start loads refused the file, or holds no judgment
     /// of it.
     File,
+    Replay,
 }
 
 impl StartRefusal {
@@ -388,6 +389,7 @@ impl StartRefusal {
             Self::SequenceArena => "capture",
             Self::Load(_) | Self::Clock { .. } => "load",
             Self::File => "configuration",
+            Self::Replay => "replay",
         }
     }
 }
