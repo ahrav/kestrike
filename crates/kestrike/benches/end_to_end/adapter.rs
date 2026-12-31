@@ -13,6 +13,11 @@
 //! and the form an answer is held to. With no children it answers none, as the interface's
 //! provided body does.
 //!
+//! The adapter answers the driver's ask of a stop, which stands ahead of each turn, with the
+//! name of the signal that asked the program to stop: the record of the library's guard of
+//! the stop signals, which the program holds around its client. The record is the process's
+//! and no call of a cache, so it stands outside the seam.
+//!
 //! Invariants owned by this module:
 //!
 //! - DECIDED ONCE: every request the adapter admitted is handed to the driver once. A slot's
@@ -615,5 +620,12 @@ impl<H: Hosted> Client for Adapter<H> {
             }
         };
         Some(lines)
+    }
+
+    /// Answers the driver's ask of a stop with the name of the signal that asked the program
+    /// to stop, as the library's guard of the stop signals recorded it, and `None` while none
+    /// did, as in a process that holds no such guard.
+    fn asked_to_stop(&self) -> Option<&'static str> {
+        kestrike::native::StopRequest::asked()
     }
 }

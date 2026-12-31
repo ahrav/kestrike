@@ -69,6 +69,11 @@
 //! decisions of the requests it had admitted, and the run stops with [`Stop::Budget`]. The file
 //! holds the opening line and a row for each of those requests, and neither the phase's closing
 //! line nor a last line.
+//!
+//! Ahead of each turn the driver asks its client whether something asks the run to stop. At a
+//! name it takes no further turn and the run stops with [`Stop::Asked`]: the file holds the
+//! open phase's opening line and a row for each of its requests that had ended, and neither
+//! that phase's closing line nor a last line. A request in flight at that stop gets no row.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -116,14 +121,18 @@ pub enum Stop {
     /// its row budget. The samples file holds a row for each of them and ends with neither
     /// last line.
     Budget(u64),
+    /// The client named what asks the run to stop, in its answer ahead of a turn, which the
+    /// driver then did not take. The samples file holds the open phase's opening line and a
+    /// row for each of its requests that had ended, and ends with neither last line.
+    Asked(&'static str),
     /// The samples file did not take every byte: a write of a line failed, a flush did, or the
     /// writer refused the header or a phase's opening or closing line, which hold the client's
     /// names, as longer than the reader of the file takes, ahead of any byte of that line. The
     /// writer flushes the lines ahead of a line it refuses, and where that flush fails its
     /// error stands here in the refusal's place. The flush behind the last line leaves a file
     /// that may hold that line and still be short on disk. The flush behind a stop on the
-    /// client's interface or at the saturation's budget leaves a file with neither last line,
-    /// and the run ends with this stop in that one's place.
+    /// client's interface, at the saturation's budget or at the client's word of a stop leaves
+    /// a file with neither last line, and the run ends with this stop in that one's place.
     Write(io::Error),
 }
 
@@ -155,6 +164,7 @@ impl fmt::Display for Stop {
                 "the run stopped in saturation: the phase admitted {rows} requests, its row \
                  budget, with its span still open"
             ),
+            Stop::Asked(what) => write!(f, "the run was asked to stop: {what}"),
             Stop::Write(error) => write!(f, "the samples file is not written whole: {error}"),
         }
     }
@@ -164,7 +174,7 @@ impl Error for Stop {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Stop::Write(error) => Some(error),
-            Stop::Failed { .. } | Stop::Client(_) | Stop::Budget(_) => None,
+            Stop::Failed { .. } | Stop::Client(_) | Stop::Budget(_) | Stop::Asked(_) => None,
         }
     }
 }
@@ -327,20 +337,25 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         })
     }
 
-    /// Runs one client turn of `phase`, reads the sample clock behind it as the end of every
+    /// Asks the client whether something asks the run to stop and, where nothing does, runs
+    /// one client turn of `phase`, reads the sample clock behind it as the end of every
     /// request the turn decided, and takes each decision in the turn's order. Returns the rows
     /// whose GETs missed in the steady phase, the one phase that answers a miss.
     ///
     /// # Errors
     ///
-    /// The first stop of [`Run::settle`] among the turn's decisions, behind the turn's other
-    /// decisions.
+    /// `Stop::Asked` with the client's name of what asks the run to stop, ahead of the turn,
+    /// which is not taken; and the first stop of [`Run::settle`] among the turn's decisions,
+    /// behind the turn's other decisions.
     pub(super) fn turn(
         &mut self,
         phase: Phase,
         flights: &mut Flights<'_>,
         rows: &mut Vec<Option<Row>>,
     ) -> Result<Vec<usize>, Stop> {
+        if let Some(what) = self.client.asked_to_stop() {
+            return Err(Stop::Asked(what));
+        }
         let mut decided = mem::take(&mut self.decided);
         self.client.poll(&mut decided);
         self.turns += 1;
@@ -695,7 +710,7 @@ pub(super) fn drive_within<C: Client, W: Write>(
     match &ended {
         Ok(read_back) => run.samples.closed(*read_back)?,
         Err(Stop::Failed { phase, key, cause }) => run.samples.failed(*phase, *key, *cause)?,
-        Err(Stop::Client(_) | Stop::Budget(_)) => run.samples.flush()?,
+        Err(Stop::Client(_) | Stop::Budget(_) | Stop::Asked(_)) => run.samples.flush()?,
         Err(Stop::Write(_)) => {}
     }
     ended.map(drop)

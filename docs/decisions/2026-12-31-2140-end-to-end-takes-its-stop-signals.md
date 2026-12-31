@@ -1,0 +1,99 @@
+# 2026-12-31. `kestrike-end-to-end` takes its stop signals, and a taken signal ends the run at a turn, behind its client's stop
+
+**The rule.** From ahead of its page children to the return of its client's
+stop, `kestrike-end-to-end` holds the library's guard of the stop signals.
+Under the guard `SIGTERM`, and each of `SIGINT` and `SIGHUP` that the program
+was not started with ignored, sets a record and ends nothing. The program
+reads the record at three places, and each read that finds a signal ends the
+run at status 1, under `load` as well, with the signal's name behind its
+sentence:
+
+- once ahead of its children, `the run was asked to stop ahead of the client's
+  start: `, with no child and no client started;
+- at each pass of its wait for a session, `the run was asked to stop ahead of
+  its first request: `, with no samples file created;
+- ahead of each turn of the measuring driver, `the run was asked to stop: `.
+  The driver takes no further turn and flushes the samples file, which ends
+  with neither last line, and the program prints no digest.
+
+Behind each the program stops the client it started, in ordinary code, so the
+release runs and the stop lifts the mark of the boot. A guard that is refused
+ends the run at status 2 with `the stop signals: ` and the system's word, and
+starts nothing. A signal behind the driver's return is not read and changes
+no status.
+
+**Three parts.**
+
+- The library gains one public guard, `kestrike::native::StopRequest`
+  (`crates/kestrike/src/net/serving.rs`), over the crate's own serving guard
+  and outside the lab cfg: `install` takes the signals, and `asked` reads
+  the name of the first signal the handler recorded. The lab's guard stays as
+  it is, under its cfg.
+- The measuring driver's client interface gains a ninth operation,
+  `asked_to_stop` of `crates/kestrike-tools/src/tools/measure_drive/client.rs`,
+  with a provided answer of none. The driver asks it ahead of each turn
+  (`Run::turn` of `driver.rs`) and stops at a name with a stop of its own
+  kind, `Stop::Asked`, which it flushes behind as behind a stop on the
+  client's interface. A request in flight at that stop gets no row, and the
+  caller ends that client. The stand-in keeps the provided answer.
+- The program (`crates/kestrike/benches/end_to_end/program.rs`) takes the
+  guard in `run`, behind its entry and ahead of its starts, reads the record
+  there and at each pass of the wait in `ran`, and its adapter answers the
+  driver's ask with the record (`adapter.rs`).
+
+**Reason.** By the hosted client's contract
+(`docs/agents/hosted-client.md`) nothing stops the runtime for a service: a
+signal whose action ends the process ends it with no stop, the release does
+not run, and the mark of the boot stays, which refuses the next start over
+that mappings' directory until the host is rebooted. The program installed no
+handler, so a manager's stop of a measuring run cost its host a reboot. The
+contract's own answer is a handler, a loop that is left and a stop from the
+frame that owns the runtime, which is what the program now does. Two smaller
+forms do not hold. Failing the requests in flight at the signal ends no run:
+the steady phase runs on through its schedule, and under `load` a read-back
+that ends as an error is the exercise's own end, at status 0. Setting the
+signals ignored, as a program that ends by itself behind one request may,
+leaves a run that a plan can state at 86,400 seconds a phase with no stop but
+a kill.
+
+**What a signal does behind a park.** The guard is given back as the
+program's body returns. So behind a start that was contained, and behind a
+stop whose report holds no release, the guard is gone ahead of the park: a
+parked program takes `SIGTERM` by the action it was started with, as before
+this entry, and `SIGINT`, `SIGHUP` and `SIGQUIT` stay ignored as the
+runtime's park set them. One park keeps the guard. Where the program's own
+thread unwinds between its client's start and its stop, the runtime's drop
+takes the stop's path under the guard, so a `SIGTERM` during that stop ends
+nothing; and where that drop parks the thread on a containment's notice, the
+guard stands for the life of the process. `SIGTERM` then sets the record,
+which nothing reads, and `SIGKILL` ends the process. A signal that the
+handler takes while the client's stop runs changes nothing: the stop goes on
+and the status stays the run's. The park's own line already names what ends
+such a custody: `SIGKILL`, another fatal signal or a unit's stop timeout.
+
+**Operator texts.** No runbook names the program. The client case of the
+hardware profile `end-to-end`
+(`crates/kestrike/src/net/host_pair_tests/end_to_end.rs`) still sends the
+program no signal and leaves one past its share standing; its text now says
+that a signal that ends the program runs no stop of its port, where it said
+that the program is ended by a signal with no stop. The profile's
+restoration text in `scripts/hardware-profiles.json` says that a program
+that outlived its share stays until its host or its device is confirmed
+contained from outside, which stands.
+
+**Limits.** The hosted client's start is not interrupted: a signal inside it
+is read at the wait's first pass, behind a start that ran whole. No read
+stands inside an ask of `page_command`, which can hold the driver for its
+wait of 20 seconds, or inside a phase's bound, which can hold it for
+`port_wait_us`. A signal ahead of the guard, or behind the return of the
+program's body and ahead of the process's end, meets the action the program
+was started with. The cases start the test executable again as a child that
+sends itself the signal, over the cases' double: `SIGTERM`, `SIGINT` and
+`SIGHUP` in the wait, `SIGTERM` in a turn of the load under `measure` and of
+the read-back under `load`, ahead of the starts and inside the client's
+stop, and a `SIGINT` in a child that was started with it ignored. No run on
+a device stands behind this entry, and no run under a service manager.
+
+This adds to the entry of 2026-12-29 in [Decisions](../DECISIONS.md) that
+opens "The measuring driver asks its client for the volume's statistics page":
+the interface it left at eight operations has nine. It replaces no decision.

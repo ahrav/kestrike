@@ -81,7 +81,7 @@
 //!   of digest lines, the rows that the pair program printed no line for with the
 //!   comparison's end, and for the comparison that it printed no closing line.
 //! - NO SIGNAL TO THE PROGRAM: the program holds a device, parks for good behind a contained
-//!   start or stop, and is ended by a signal with no stop of its port. Where it outlives its
+//!   start or stop, and a signal that ends it runs no stop of its port. Where it outlives its
 //!   share or its transcript is not whole, the case sends it no signal and makes one look at
 //!   its status, which does not wait. A program that the look finds ended fails the case with
 //!   its process number, the cause and that status: the look reaped it, the failure says

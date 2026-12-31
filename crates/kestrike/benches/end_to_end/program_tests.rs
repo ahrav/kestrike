@@ -7,19 +7,24 @@
 //! steady section holds 40 GETs, 35 of them of the eight keys of the load and one of each of
 //! five new keys.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
+use std::os::unix::process::ExitStatusExt as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::Duration;
 
 use kestrike::failover::rollout::{Family, Versions};
 use kestrike::native::hosted::{
     ConfigError, Failure, Outcome, Stage, StageRefusal, StartError, StopReport,
 };
-use kestrike::native::{Cause, Held, ReleaseReport, ReleaseStage};
+use kestrike::native::{Cause, Held, ReleaseReport, ReleaseStage, StopRequest};
 use kestrike::version::{self, Access, Format};
 use sha2::{Digest as _, Sha256};
 
@@ -33,7 +38,7 @@ use super::page_tests::{
 };
 use super::plan::Plan;
 use super::program::{
-    Behind, Order, Unstarted, behind, closed, entered, order, ran, run, sentence, started,
+    Behind, Order, Running, Unstarted, behind, closed, entered, order, ran, run, sentence, started,
 };
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
@@ -1323,13 +1328,14 @@ fn the_reason_of_an_open_with_no_answer_stands_for_the_driver_s_stop_on_it_alone
 
 /// The program's own dispatch of a run: [`run`] is the body of `main` behind its words. With
 /// the words of a run, a settings file that names `page_command` and the cases' double as
-/// the client that the start returns, it calls the core's bound once and the start once,
+/// the client that the start returns, it calls the core's bound once, takes the guard of the
+/// stop signals once, with no child standing yet, and calls the start once,
 /// runs the order over the double with the two children, stops the client and ends at the
 /// run's status, 0. The samples file holds the open's three lines directly ahead of the
 /// span's opening line and the close's line directly behind its closing line, each command
 /// ran once, the open's first, and the lines the run printed end with the file's digest. A
-/// body that handed the run no children, that started its client ahead of them or that left
-/// the client unstopped fails.
+/// body that handed the run no children, that started its client ahead of them, that made
+/// a child ahead of the guard or that left the client unstopped fails.
 #[test]
 fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client_s_stop() {
     let dir = scratch("dispatch");
@@ -1350,7 +1356,7 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
     let words = ["measure", &settings].map(OsString::from);
     let double = serving(&[Some(true)]);
     held(&double, &command);
-    let (mut bounds, mut starts) = (0, 0);
+    let (mut bounds, mut guards, mut starts) = (0, 0, 0);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let ended = run(
         &words,
@@ -1358,6 +1364,12 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
         || {
             bounds += 1;
             Ok(true)
+        },
+        || {
+            guards += 1;
+            // The guard of the stop signals stands ahead of the children.
+            assert!(living(&dir.0).is_empty());
+            Ok(())
         },
         |_| {
             starts += 1;
@@ -1368,7 +1380,7 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
         &mut out,
         &mut err,
     );
-    assert_eq!((ended, bounds, starts), (Behind::Ends(0), 1, 1));
+    assert_eq!((ended, bounds, guards, starts), (Behind::Ends(0), 1, 1, 1));
     assert!(double.0.borrow().stopped && err.is_empty(), "{err:?}");
     let file = fs::read_to_string(&samples).expect("the run created its samples file");
     let lines: Vec<&str> = file.lines().collect();
@@ -1388,11 +1400,11 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
 /// words of a run whose settings file does not stand, are answered through the answer the
 /// body was given, once, with the program's name, its build's revision and its three
 /// formats, which is the text `version::answer` prints for them, and the body ends at that
-/// answer's status. The core's bound and the start are called zero times, and nothing is
-/// written. The same words of a run without the version word take no answer: the bound runs
-/// once and the run ends at status 2 on the settings file that does not stand, with no
-/// start. A body that read its settings ahead of the version word, or read the word as a
-/// usage fault, ends such words at status 2.
+/// answer's status. The core's bound, the guard of the stop signals and the start are called
+/// zero times, and nothing is written. The same words of a run without the version word take
+/// no answer: the bound runs once and the run ends at status 2 on the settings file that
+/// does not stand, with no guard taken and no start. A body that read its settings ahead of
+/// the version word, or read the word as a usage fault, ends such words at status 2.
 #[test]
 fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
     let revision = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -1403,6 +1415,7 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
     ];
     let printed = version::text("kestrike-end-to-end", revision, &formats);
     let unstarted = |_| -> Result<Double, StartError> { panic!("no client is started") };
+    let unheld = || -> io::Result<()> { panic!("no guard of the stop signals is taken") };
     let measure = ["measure", "/absent/settings"].map(OsString::from);
     for word in ["--version", "-V"].map(OsString::from) {
         let among = [&measure[..], std::slice::from_ref(&word)].concat();
@@ -1419,6 +1432,7 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
                     bounds += 1;
                     Ok(true)
                 },
+                unheld,
                 unstarted,
                 &mut out,
                 &mut err,
@@ -1437,6 +1451,7 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
             bounds += 1;
             Ok(true)
         },
+        unheld,
         unstarted,
         &mut out,
         &mut err,
@@ -1447,4 +1462,352 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
         said.starts_with("kestrike-end-to-end: /absent/settings: "),
         "{said}"
     );
+}
+
+/// The variable that names the row a child of a case plays, and the variable that names the
+/// directory its case made for it. A case that finds both set is the child.
+const ROW: &str = "KESTRIKE_END_TO_END_ROW";
+const ROOM: &str = "KESTRIKE_END_TO_END_ROOM";
+
+/// The looks a case takes at a child it started, and a child at its own signal's record, a
+/// millisecond apart, before it gives up: two minutes and more, where a child of these cases
+/// ends inside a second.
+const LOOKS: u32 = 120_000;
+
+/// Starts this test executable again on the case `name` of this module alone, through
+/// `/usr/bin/env` with `options`, which set the signals the child is started with, and with
+/// `row` and `room` in the two variables. The child's two streams go to the files `stdout`
+/// and `stderr` of `room`. Returns the child's exit status and the signal that ended it,
+/// each `None` where it has none, and `None` twice for a child that had not ended behind
+/// [`LOOKS`] looks, which is killed.
+fn again(name: &str, options: &[&str], row: &str, room: &Path) -> (Option<i32>, Option<i32>) {
+    // The test executable names a case by its module's path behind the crate's name.
+    let module = module_path!().split_once("::");
+    let (_, module) = module.expect("a module of the program");
+    let executable = std::env::current_exe().expect("premise: the test executable's path");
+    let stream = |name: &str| fs::File::create(room.join(name)).expect("a stream's file");
+    let mut child = Command::new("/usr/bin/env");
+    child.args(options).arg(executable);
+    child.args(["--exact", &format!("{module}::{name}")]);
+    child.env(ROW, row).env(ROOM, room).stdin(Stdio::null());
+    let child = child.stdout(stream("stdout")).stderr(stream("stderr"));
+    let mut child = child.spawn().expect("premise: the child starts");
+    for _ in 0..LOOKS {
+        let ended = child.try_wait().expect("premise: the child's status reads");
+        if let Some(ended) = ended {
+            return (ended.code(), ended.signal());
+        }
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    (None, None)
+}
+
+/// Sends this process the signal `name` through a shell's `kill` and returns behind the
+/// shell's end: the signal was sent then, which does not say that its handler has run.
+fn signalled(name: &str) {
+    let process = std::process::id().to_string();
+    let kill = r#"kill -s "$1" "$2""#;
+    let sent = Command::new("/bin/sh")
+        .args(["-c", kill, "sh", name, &process])
+        .status();
+    assert!(sent.is_ok_and(|sent| sent.success()), "premise: the signal");
+}
+
+/// Returns once the guard of the stop signals has recorded a signal: one that [`signalled`]
+/// sent has then reached the handler, which the kernel may run on another thread a moment
+/// behind the shell's end.
+fn recorded() {
+    for _ in 0..LOOKS {
+        if StopRequest::asked().is_some() {
+            return;
+        }
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+    panic!("premise: the handler takes the signal");
+}
+
+/// A client that started, for the cases of a stop signal: the double, whose stop appends
+/// one line to the file `marker`, so a case reads from outside the process how often the
+/// client was stopped. Where `late` names a signal, the stop first sends the process that
+/// signal and returns from the send behind the handler's record of it.
+struct Marked {
+    double: Double,
+    marker: PathBuf,
+    late: Option<String>,
+}
+
+impl Running for Marked {
+    type Handle = Double;
+
+    fn handle(&self) -> Double {
+        self.double.clone()
+    }
+
+    fn stop(self) -> StopReport {
+        if let Some(signal) = &self.late {
+            signalled(signal);
+            recorded();
+        }
+        let mut marker = OpenOptions::new();
+        let marked = marker.append(true).create(true).open(&self.marker);
+        let marked = marked.and_then(|mut marker| marker.write_all(b"stopped\n"));
+        marked.expect("premise: the marker takes its line");
+        self.double.stop()
+    }
+}
+
+/// The child of the stop signal's case: the program's body over the double in `room`, under
+/// the library's guard of the stop signals, as the three words of `row` say: the place the
+/// signal is sent from, the signal and the run's word. The child sends itself the signal
+/// once. For `ahead` it is sent behind the guard's install, ahead of the body's read of the
+/// record, and for `late` inside the client's stop. For the other places it is sent inside
+/// an answer of the double: a read of the peer rows that shows no session for `wait` and
+/// `ignored`, the first take of the load's first fill for `load`, and the first take of the
+/// read-back of key 8, the tape's first new key, for `read_back`. At `wait`, `load` and
+/// `read_back` that answer then stays as it is and the clock stands: no wait passes, no
+/// deadline comes and the request stays pending, so the run ends at the signal or not at
+/// all. The child writes the body's lines and its sentence to the files `out` and `err` and
+/// ends at the body's status, as `main` does, and at status 3 where the body stays.
+fn stopped(row: &str, room: &Path) -> ! {
+    let [place, signal, word] = row.split(' ').collect::<Vec<&str>>()[..] else {
+        panic!("a row of three words: {row}");
+    };
+    let path = |name: &str| room.join(name).display().to_string();
+    let (plan, taped) = (path("plan"), path("tape"));
+    let (settings, samples) = (path("settings"), path("samples"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&taped, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &taped[..]),
+        "samples" => (name, &samples[..]),
+        _ => (name, value),
+    });
+    fs::write(&settings, text(&lines)).expect("the settings file");
+    let double = match place {
+        "wait" => serving(&[Some(false)]),
+        "ignored" => serving(&[Some(false), Some(true)]),
+        _ => serving(&[Some(true)]),
+    };
+    let sent = Rc::new(Cell::new(false));
+    {
+        let mut table = double.0.borrow_mut();
+        match place {
+            "load" => {
+                let pends = [Step::Pend(Outcome::Unknown)];
+                table.script.insert(tape().load()[0].key, pends.into());
+            }
+            "read_back" => {
+                let pends = [Step::Store, Step::Store, Step::Pend(Outcome::Missing)];
+                table.script.insert(8, pends.into());
+            }
+            _ => {}
+        }
+        let (once, name) = (Rc::clone(&sent), signal.to_owned());
+        table.waits = Some(Box::new(move || {
+            if !once.replace(true) {
+                signalled(&name);
+            }
+        }));
+        if place != "ignored" {
+            table.held = Some(Box::new(move |_| sent.get()));
+        }
+    }
+    let client = Marked {
+        double,
+        marker: room.join("marker"),
+        late: (place == "late").then(|| signal.to_owned()),
+    };
+    let words = [word, &settings].map(OsString::from);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || Ok(true),
+        || {
+            let held = StopRequest::install()?;
+            if place == "ahead" {
+                signalled(signal);
+                recorded();
+            }
+            Ok(held)
+        },
+        |_| Ok(client),
+        &mut out,
+        &mut err,
+    );
+    fs::write(room.join("out"), out).expect("the lines' file");
+    fs::write(room.join("err"), err).expect("the sentence's file");
+    match ended {
+        Behind::Ends(status) => std::process::exit(i32::from(status)),
+        Behind::Stays(_) => std::process::exit(3),
+    }
+}
+
+/// A STOP SIGNAL REACHES THE CLIENT'S STOP: a signal that asks the program to stop ends the
+/// run at status 1, behind one stop of its client where one was started, with the signal's
+/// name in its sentence. Each row is a child, this executable started again on this case
+/// alone, which runs the program's body over the double and sends itself the row's signal,
+/// as [`stopped`] states. `SIGTERM`, `SIGINT` and `SIGHUP` come in the wait for a session: no
+/// samples file is created and no line is printed. `SIGTERM` comes in a turn of the load
+/// under `measure` and in a turn of the read-back under `load`: the samples file ends with
+/// neither last line, the load's holding its opening line alone and the read-back's ending
+/// with its own, and the program prints the `statuses` lines of the phases it began and no
+/// digest. `SIGTERM` ahead of the starts starts no client, so nothing is stopped. `SIGTERM`
+/// inside the client's stop, behind the driver's return, changes nothing: the run ends at
+/// status 0 with its file closed and its digest printed. The last row is a control: a child
+/// that was started with `SIGINT` ignored runs on past a `SIGINT` to status 0 the same way.
+///
+/// A program that takes no signal ends at the signal's own action, with no stop of its
+/// client. One that failed the requests in flight at the signal ends the read-back's row at
+/// status 0 under `load`, where a read-back that is no hit is the exercise's own end. One
+/// that gave its guard back ahead of its client's stop ends the late row at the signal, and
+/// one that took a `SIGINT` it was started to ignore stops the last row at status 1.
+#[test]
+fn a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client() {
+    const CASE: &str = "a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client";
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        stopped(row.to_str().expect("a row is text"), Path::new(&room));
+    }
+    // A child takes each of the three signals by its default action, whatever this process
+    // was started with, but for the control's `SIGINT`.
+    const TAKEN: &str = "--default-signal=TERM,INT,HUP";
+    const START: &str =
+        "kestrike-end-to-end: the run was asked to stop ahead of the client's start: SIGTERM\n";
+    const WAIT: &str = "kestrike-end-to-end: the run was asked to stop ahead of its first request";
+    const TURN: &str = "kestrike-end-to-end: the run was asked to stop: SIGTERM\n";
+    let once = "stopped\n";
+    let rows = [
+        (
+            "wait TERM measure",
+            TAKEN,
+            1,
+            once,
+            format!("{WAIT}: SIGTERM\n"),
+        ),
+        (
+            "wait INT measure",
+            TAKEN,
+            1,
+            once,
+            format!("{WAIT}: SIGINT\n"),
+        ),
+        (
+            "wait HUP measure",
+            TAKEN,
+            1,
+            once,
+            format!("{WAIT}: SIGHUP\n"),
+        ),
+        ("load TERM measure", TAKEN, 1, once, TURN.to_owned()),
+        ("read_back TERM load", TAKEN, 1, once, TURN.to_owned()),
+        ("ahead TERM measure", TAKEN, 1, "", START.to_owned()),
+        ("late TERM measure", TAKEN, 0, once, String::new()),
+        (
+            "ignored INT measure",
+            "--ignore-signal=INT",
+            0,
+            once,
+            String::new(),
+        ),
+    ];
+    let rooms = rows.each_ref().map(|_| scratch("signal"));
+    let read = |room: &CaseDirectory, name: &str| {
+        fs::read_to_string(room.0.join(name)).unwrap_or_default()
+    };
+    // How each child ended and what it left: its exit status, the signal that ended it, the
+    // lines of its marker and its sentence.
+    let mut left = Vec::new();
+    for ((row, options, ..), room) in rows.iter().zip(&rooms) {
+        let (status, signal) = again(CASE, &[options], row, &room.0);
+        left.push((
+            *row,
+            status,
+            signal,
+            read(room, "marker"),
+            read(room, "err"),
+        ));
+    }
+    let stated = rows.each_ref().map(|(row, _, status, marker, said)| {
+        (
+            *row,
+            Some(*status),
+            None,
+            (*marker).to_owned(),
+            said.clone(),
+        )
+    });
+    assert_eq!(left, stated);
+
+    for ((row, ..), room) in rows.iter().zip(&rooms) {
+        let (out, file) = (read(room, "out"), read(room, "samples"));
+        let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
+        let last = file.lines().last().unwrap_or_default();
+        let ends = |opening: &str| last.starts_with(opening);
+        match row.split(' ').next() {
+            Some("wait" | "ahead") => {
+                assert!(out.is_empty() && !room.0.join("samples").exists(), "{row}");
+            }
+            Some("load") => {
+                assert_eq!(out, "statuses load {}\n", "{row}");
+                let unclosed = !ends("{\"closed\":") && !ends("{\"failed\":");
+                assert!(bounds.count() == 1 && unclosed, "{row}: {file}");
+            }
+            Some("read_back") => {
+                assert_eq!(out, "statuses load {}\nstatuses steady {}\n", "{row}");
+                assert!(
+                    ends("{\"phase\":\"read_back\",\"begin_us\":"),
+                    "{row}: {last}"
+                );
+            }
+            _ => {
+                let digest = Sha256::digest(&file);
+                let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+                let printed = format!("\nsamples_sha256 {digest}\n");
+                assert!(
+                    out.ends_with(&printed) && ends("{\"closed\":"),
+                    "{row}: {out}"
+                );
+            }
+        }
+    }
+}
+
+/// A STOP SIGNAL REACHES THE CLIENT'S STOP, the guard: a run whose guard of the stop signals
+/// is refused ends at status 2 with the system's word behind `the stop signals: `, ahead of
+/// every start: with `page_command` set no child was made and the command never ran, and
+/// the client's start is not called. A body that went on with no guard, to end at a signal
+/// with its client unstopped, or that made its children first, fails.
+#[test]
+fn a_run_whose_guard_of_the_stop_signals_is_refused_starts_nothing_and_ends_at_status_2() {
+    let dir = scratch("unguarded");
+    let command = command(&dir.0, &answers(&OPEN), &answers(&CLOSE));
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, tape, settings) = (path("plan"), path("tape"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        _ => (name, value),
+    });
+    let named = format!("{}page_command {}\n", text(&lines), command.display());
+    fs::write(&settings, named).expect("the settings file");
+    let words = ["measure", &settings].map(OsString::from);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || Ok(true),
+        || -> io::Result<()> { Err(io::Error::other("refused")) },
+        |_| -> Result<Double, StartError> { panic!("no client is started") },
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(ended, Behind::Ends(2));
+    let said = "kestrike-end-to-end: the stop signals: refused\n";
+    assert_eq!(String::from_utf8(err).as_deref(), Ok(said));
+    assert!(out.is_empty() && living(&dir.0).is_empty() && runs(&command).is_empty());
 }

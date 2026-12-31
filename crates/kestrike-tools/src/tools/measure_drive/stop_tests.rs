@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::span_tests::tape;
+use super::support_tests::{Case, Rig};
 use super::{Admission, Client, Decided, Decision, Phase, StandIn, Stop, drive};
 
 /// The stand-in with a count of the driver's calls and the tokens it holds admitted. While
@@ -158,4 +159,36 @@ fn control_a_clock_read_past_the_client_s_bound_with_no_offer_and_no_turn_fails_
     for _ in 0..=CALLS {
         client.now_us();
     }
+}
+
+/// A client's name of what asks the run to stop ends the run ahead of the next turn. The rig
+/// names itself from its third turn on, and the run stops with that name, in the driver's
+/// sentence for it, behind three turns of the rig and no fourth. The file holds the load's
+/// opening line as its one phase line and neither last line. A driver that asked behind a
+/// phase alone, that took the turn it had asked ahead of or that wrote a last line fails.
+#[test]
+fn a_client_s_name_of_what_asks_the_run_to_stop_ends_the_run_ahead_of_the_next_turn() {
+    let case = Case::new();
+    let mut rig = Rig::default();
+    rig.asks = Some(3);
+    let mut file = Vec::new();
+    let ended = drive(&mut rig, &case.tape, false, None, &mut file);
+    let said = ended.as_ref().map_err(ToString::to_string);
+    assert_eq!(said, Err("the run was asked to stop: the rig".to_owned()));
+    assert!(matches!(ended, Err(Stop::Asked("the rig"))), "{ended:?}");
+    assert_eq!(rig.turns().len(), 3);
+    let file = String::from_utf8(file).expect("the samples file is UTF-8");
+    let opens = |line: &&str, opening: &str| line.starts_with(opening);
+    let phases: Vec<&str> = (file.lines())
+        .filter(|line| opens(line, "{\"phase\":"))
+        .collect();
+    assert!(
+        matches!(phases[..], [load] if load.starts_with("{\"phase\":\"load\",\"begin_us\":")),
+        "{phases:?}"
+    );
+    let last = file.lines().last().expect("the file holds a line");
+    assert!(
+        !opens(&last, "{\"closed\":") && !opens(&last, "{\"failed\":"),
+        "{last}"
+    );
 }

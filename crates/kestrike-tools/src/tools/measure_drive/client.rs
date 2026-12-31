@@ -1,4 +1,4 @@
-//! The client interface of the measuring driver: the eight operations through which the driver
+//! The client interface of the measuring driver: the nine operations through which the driver
 //! reaches a cache. The driver reads time through [`Client::now_us`] and [`Client::unix_us`] alone,
 //! and the interface names no type of a client runtime.
 
@@ -286,6 +286,22 @@ pub trait Client {
     /// The provided body answers `None`, and the file of a client that keeps it holds no line
     /// of a page.
     fn page(&mut self, _bound: Bound) -> Option<Vec<String>> {
+        None
+    }
+
+    /// What asks the run to stop, by the name the client gives it, and `None` while nothing
+    /// does. The driver asks ahead of each turn, with requests in flight or with none, and at
+    /// a name it stops: it takes no further turn and offers no further request, and the run
+    /// ends with neither last line, as [`Stop::Asked`](super::driver::Stop::Asked) states.
+    /// The call is no turn: the client decides no request in it and answers none, so the
+    /// requests it holds admitted stay undecided behind the stop, and the caller ends that
+    /// client. The driver asks nowhere else: a call of [`Client::bound`] or of
+    /// [`Client::page`] and the writes of a phase's lines run to their end ahead of the next
+    /// ask.
+    ///
+    /// The provided body answers `None`, and a run on a client that keeps it ends by its tape
+    /// or by another stop.
+    fn asked_to_stop(&self) -> Option<&'static str> {
         None
     }
 }

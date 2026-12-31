@@ -425,6 +425,9 @@ pub(super) struct Rig {
     held: Vec<(u64, Decided)>,
     /// The count of the driver's offers and turns. A read of the rig's counters is neither.
     pub(super) calls: usize,
+    /// The count of its turns from which the rig names itself as what asks the run to stop,
+    /// and `None` for a rig that asks for no stop.
+    pub(super) asks: Option<usize>,
     /// The count of the driver's reads of the rig's clock.
     reads: Cell<usize>,
 }
@@ -770,6 +773,12 @@ impl Client for Rig {
         };
         self.bounds.push((phase, bound, at_us, counters.clone()));
         counters
+    }
+
+    /// Names the rig as what asks the run to stop once it has taken the turns of [`Rig::asks`].
+    fn asked_to_stop(&self) -> Option<&'static str> {
+        let asks = self.asks.is_some_and(|turns| self.turns.len() >= turns);
+        asks.then_some("the rig")
     }
 }
 
