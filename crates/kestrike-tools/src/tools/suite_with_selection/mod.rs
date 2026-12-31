@@ -60,7 +60,7 @@
 //!    being what `uname -m` prints, which the tool starts behind the listings with the null device as
 //!    its standard input. Once the judgment returns, the tool writes the judge's report to
 //!    standard output as one line, on one line with the last stream's text where that text leaves its
-//!    last line open, and the judge's diagnostic lines to standard error; where the
+//!    last line open and no standard-error section follows it, and the judge's diagnostic lines to standard error; where the
 //!    judge refuses its own words, as for an architecture that `uname -m` names and the judge does
 //!    not know, it writes no report, and the closing line names its status. A listing holds
 //!    the targets of `kestrike-tools` ahead of every other package's, which is not the order of one

@@ -37,7 +37,7 @@ use super::runner::{
 };
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
-use crate::process_support::{POLL, Pinned, answering, call_answered, raw, value};
+use crate::process_support::{Pinned, answering, call_answered, raw, room_reported, value};
 use crate::restart::not_run;
 use crate::selector;
 use crate::verify_receipts::{on_procfs, open_at};
@@ -716,7 +716,7 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
     let absent = Scratch::new("suite-no-reader").0.join("absent");
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || {
-        let polls = answering(POLL, |_| value(1));
+        let polls = room_reported(|_| {});
         let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
         let _ = done.send((status, polls.recv().is_ok()));
     });

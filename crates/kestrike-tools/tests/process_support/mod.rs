@@ -1683,6 +1683,38 @@ pub(crate) fn answering(
     call: libc::c_long,
     mut answer: impl FnMut(usize) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
+    answering_notice(call, move |index, _| answer(index))
+}
+
+/// Has each `poll` of the calling thread report room at once, whatever its descriptors hold: `POLLOUT`
+/// stands in the `revents` of each entry that asks for it, and the call returns the count of those.
+/// `ahead` runs ahead of each report and gets the call's index. The returned receiver gets one unit for
+/// each call, as [`answering`]'s does.
+pub(crate) fn room_reported(
+    mut ahead: impl FnMut(usize) + Send + 'static,
+) -> std::sync::mpsc::Receiver<()> {
+    answering_notice(POLL, move |index, notice| {
+        ahead(index);
+        let place = usize::try_from(notice.data.args[0]).expect("an address");
+        let count = usize::try_from(notice.data.args[1]).expect("a count of entries");
+        let entries = std::ptr::with_exposed_provenance_mut::<libc::pollfd>(place);
+        let mut room = 0;
+        for at in 0..count {
+            // SAFETY: the thread that called `poll` is one of this process and waits for this answer, so
+            // the `count` entries that it named stand, and nothing else reads or writes them meanwhile.
+            let entry = unsafe { &mut *entries.add(at) };
+            entry.revents = entry.events & libc::POLLOUT;
+            room += i64::from(entry.revents != 0);
+        }
+        value(room)
+    })
+}
+
+/// [`answering`] with an `answer` that gets the kernel's notice of the call as well.
+fn answering_notice(
+    call: libc::c_long,
+    mut answer: impl FnMut(usize, &libc::seccomp_notif) -> libc::seccomp_notif_resp + Send + 'static,
+) -> std::sync::mpsc::Receiver<()> {
     let (hand, taken) = std::sync::mpsc::channel::<OwnedFd>();
     let (told, answers) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1712,7 +1744,7 @@ pub(crate) fn answering(
             if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
                 return;
             }
-            let mut response = answer(index);
+            let mut response = answer(index, &notice);
             response.id = notice.id;
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
             if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
@@ -1814,6 +1846,33 @@ fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
         // SAFETY: `getpgid` takes a process id by value.
         assert!(unsafe { libc::getpgid(0) } > 0, "{errno}");
     }
+}
+
+/// A `poll` that is reported to have room returns the count of the entries that ask for room and names
+/// `POLLOUT` in each of them and in no other. The entries name the read end of an empty pipe, for which
+/// the kernel reports neither room nor data.
+#[test]
+fn a_poll_that_is_reported_to_have_room_names_it_in_each_entry_that_asks() {
+    let (output, _input) = io::pipe().expect("a pipe is made");
+    let polled = || {
+        let mut entries = [libc::POLLOUT, libc::POLLIN].map(|events| libc::pollfd {
+            fd: output.as_raw_fd(),
+            events,
+            revents: 0,
+        });
+        // SAFETY: `entries` holds two initialized `pollfd`s that outlive the call, and the count is 2.
+        let count = unsafe { libc::poll(entries.as_mut_ptr(), 2, 0) };
+        (count, entries.map(|entry| entry.revents))
+    };
+    assert_eq!(polled(), (0, [0, 0]), "premise: the kernel's own report");
+    let reported = std::thread::scope(|scope| {
+        let answered = scope.spawn(|| {
+            let _told = room_reported(|_| {});
+            polled()
+        });
+        answered.join().expect("the polling thread ends")
+    });
+    assert_eq!(reported, (1, [libc::POLLOUT, 0]));
 }
 
 /// A listener answers the open of `/proc`, or of a record, with the number of a pipe the case

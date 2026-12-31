@@ -5729,72 +5729,70 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
     assert_eq!(sorted_steps(&case.checked()), whole());
 }
 
+/// Has the kernel send the process `pid` the signal `number` at the next open of `path` by another
+/// process, ahead of that open's return: a write lease of this process on the file, whose break raises that
+/// signal at `pid`. An open that does not block fails with `EAGAIN` then. The lease stands until the
+/// returned file is dropped.
+///
+/// # Panics
+///
+/// The file system of `path` gives no lease in [`LIMIT`]. The kernel refuses one while another open of the
+/// file stands, as in a child that another thread of this process is about to start.
+fn signals_at_its_open(path: &Path, pid: u32, number: libc::c_int) -> File {
+    /// The value of `F_SETSIG` in Linux's `fcntl.h`, which the libc crate does not name.
+    const F_SETSIG: libc::c_int = 10;
+    let file = File::open(path).expect("the leased file opens");
+    let set = |command: libc::c_int, value: libc::c_int| {
+        // SAFETY: `file` is open for the call, and each command that this is called with takes an integer.
+        let taken = unsafe { libc::fcntl(file.as_raw_fd(), command, libc::c_long::from(value)) };
+        (taken == 0).then_some(())
+    };
+    let pid = libc::pid_t::try_from(pid).expect("a process id");
+    set(libc::F_SETOWN, pid).expect("the signal's process is set");
+    set(F_SETSIG, number).expect("the signal is set");
+    until(
+        || set(libc::F_SETLEASE, libc::F_WRLCK),
+        "not reached: the file system gives no lease",
+    );
+    file
+}
+
 /// A stop signal that arrives behind the last command, while the tool judges the run, ends the tool ahead
 /// of the report. The output is a regular file, which always has room, so a tool that reads the stop
-/// record only while it waits for room prints the report and ends 0. The case stops the tool by SIGSTOP
-/// once it has closed `uname`'s file, sends SIGTERM and lets it go on. Where the report stands by then,
-/// the case starts over, up to [`LIMIT`]. The tool can have stopped between a look at the record and the
-/// write behind it, and then writes that one piece, of at most `PIPE_BUF` bytes, ahead of its next look: the
-/// output may hold one piece behind the run's text and no more.
+/// record only while it waits for room prints the judge's report and does not end by the signal. The tool
+/// runs over a top of its own, and the kernel sends it SIGTERM at the judge's open of the inventory there:
+/// each command has ended by then and no byte of the report is written, whatever the host's load. That open
+/// fails, so the report would be the judge's refusal. The build step's first call waits until the signal
+/// is set.
 #[test]
 fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
-    let limit = Instant::now() + LIMIT;
-    loop {
-        let case = Case::new();
-        let [named, printed] = ["uname-file", "printed"].map(|name| case.dir.join(name));
-        case.stand_in(
-            "uname",
-            &format!("#!/bin/sh\nreadlink \"/proc/$$/fd/1\" > \"$UNAME_FILE\"\necho {ARCH}\n"),
-        );
-        let planned = passing();
-        let mut command = case.command(&tree(), &planned, &[]);
-        command
-            .env("UNAME_FILE", &named)
-            .stdout(File::create(&printed).expect("the output file is made"))
-            .stderr(Stdio::piped());
-        let mut started = Tool::start(&mut command);
-        let file = until(
-            || {
-                let text = fs::read_to_string(&named).ok()?;
-                text.strip_suffix('\n').map(str::to_owned)
-            },
-            "uname did not run",
-        );
-        while position(started.id(), &file).is_some() {
-            assert!(
-                Instant::now() < limit,
-                "the tool did not close uname's file"
-            );
-            std::thread::yield_now();
-        }
-        assert!(signal(started.id(), libc::SIGSTOP));
-        let id = libc::pid_t::try_from(started.id()).expect("a process id");
-        let state = || Some(crate::process_support::Stat::read(id).ok()??.state);
-        until(
-            || matches!(state(), Some(b'T' | b'Z')).then_some(()),
-            "the tool did not stop",
-        );
-        let text = planned.printed();
-        if fs::read_to_string(&printed).expect("the output is read") != text {
-            assert!(
-                Instant::now() < limit,
-                "not reached: the judge outran the case"
-            );
-            continue;
-        }
-        assert!(signal(started.id(), libc::SIGTERM));
-        assert!(signal(started.id(), libc::SIGCONT));
-        let code = ends(&mut started, "TERM behind its last command");
-        let err = rest(started.stderr.take().expect("standard error is a pipe"));
-        assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
-        let printed = fs::read_to_string(&printed).expect("the output is read");
-        let behind = printed
-            .strip_prefix(&text)
-            .expect("the run's text leads the output");
-        assert!(behind.len() <= libc::PIPE_BUF, "{} bytes", behind.len());
-        assert_eq!(sorted_steps(&case.checked()), whole());
-        return;
-    }
+    let case = Case::new();
+    let top = case.dir.join("tree");
+    let inventory = "scripts/test-inventory.json";
+    copied(
+        &top,
+        &[
+            inventory,
+            "scripts/test-registry.json",
+            "verification/obligations.json",
+        ],
+    );
+    let [printed, set] = ["printed", "set"].map(|name| case.dir.join(name));
+    let mut planned = passing();
+    planned.step(BUILD[0]).release = Some(set.clone());
+    let mut command = case.command(&top, &planned, &[]);
+    command
+        .stdout(File::create(&printed).expect("the output file is made"))
+        .stderr(Stdio::piped());
+    let mut started = Tool::start(&mut command);
+    let _lease = signals_at_its_open(&top.join(inventory), started.id(), libc::SIGTERM);
+    File::create(&set).expect("the build step's release is made");
+    let code = ends(&mut started, "TERM behind its last command");
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
+    let printed = fs::read_to_string(&printed).expect("the output is read");
+    assert!(printed == planned.printed(), "the run's text and no report");
+    assert_eq!(sorted_steps(&case.checked()), whole());
 }
 
 /// The runner's entry returns its status where its one line cannot be written. Given a program that
