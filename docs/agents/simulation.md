@@ -1256,8 +1256,11 @@ requires.
   same pull request; the protocol contract case fails while a row's pin
   declares no violation. Delete a row when its issue closes for any reason.
 - **Observations and design questions.** Report the finding under its class
-  and state the current contract. A pull request may pin the current behavior
-  with tests and correct documentation.
+  and state the current contract. If a ticket's run gave the finding, its
+  lead decides; otherwise, if a ticket's change gave it, that ticket's lead
+  decides. Where no ticket did, preview and open one for the finding as for a
+  bug, and its lead decides. A pull request may pin the current behavior with
+  tests and correct documentation.
 - **Improvements.** A pull request that improves availability or performance
   proceeds when it preserves every agreed property. Title and describe it as
   an improvement. State each model or obligation-catalog edit it makes, and
