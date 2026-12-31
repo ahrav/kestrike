@@ -210,12 +210,23 @@ fn the_warm_sweeps_cut_behind_each_state_of_a_pass_with_a_change_acknowledged_si
     assert!(reached, "premise: {counts}");
 }
 
-/// The cuts of `swept` in a pass that `wanted` takes, by its state from `Walking` to `Finishing`. A cut counts where
-/// durable blocks hold a FILL and an INVALIDATE acknowledged since the pass began. The answers behind each cut of the
-/// sweep hold every change that durable blocks hold, where the sweep's own floor asks for the last idle log alone.
+/// The pass in flight at the cut of `row` where `wanted` takes it and durable blocks hold a FILL and an INVALIDATE
+/// acknowledged since it began.
+fn counted(row: &Row, wanted: impl Fn(&AtCut) -> bool) -> Option<AtCut> {
+    let over_both = |pass: &AtCut| {
+        pass.both
+            .zip(row.held)
+            .is_some_and(|(both, held)| both <= held)
+    };
+    row.pass.filter(|pass| wanted(pass) && over_both(pass))
+}
+
+/// The cuts of `swept` that are [`counted`], by the state of the pass from `Walking` to `Finishing`. The answers behind
+/// each cut of the sweep hold every change that durable blocks hold. The sweep's own floor asks for the last idle log
+/// alone, and at one cut over both kinds of change or more those blocks hold a change above it.
 fn durable_cuts(name: &str, swept: &Swept, wanted: impl Fn(&AtCut) -> bool) -> [usize; 7] {
     unmarked(name, swept);
-    let mut states = [0; 7];
+    let (mut states, mut raised) = ([0; 7], 0);
     for row in &swept.rows {
         let cut = format!("{name}: round {} draw {}", row.round, row.draw);
         let held = held_at(&cut, row.held);
@@ -224,11 +235,18 @@ fn durable_cuts(name: &str, swept: &Swept, wanted: impl Fn(&AtCut) -> bool) -> [
             "{cut}: the answers are the prefix {:?} of a ledger with {held} changes in durable blocks",
             row.prefix
         );
-        let over_both = |pass: &AtCut| pass.both.is_some_and(|both| both <= held);
-        if let Some(pass) = row.pass.filter(|pass| wanted(pass) && over_both(pass)) {
+        if counted(row, |_| true).is_some() {
+            raised += usize::from(held > row.durable);
+        }
+        if let Some(pass) = counted(row, &wanted) {
             states[pass.state] += 1;
         }
     }
+    println!("{name}: {raised} cuts over a floor above the idle one");
+    assert!(
+        raised > 0,
+        "premise: {name}: durable blocks hold a change above the last idle log at a cut over both kinds of change"
+    );
     states
 }
 
@@ -315,6 +333,12 @@ fn the_standby_takes_over_behind_a_publish_that_timed_out_with_its_write_committ
     }
 }
 
+/// Whether the judgment gave the mark `of` with each GET answered.
+fn marked_with_answers(marks: &[String], of: &str) -> bool {
+    let marked = |of: &str| marks.iter().any(|mark| mark.starts_with(of));
+    marked(of) && !marked("GET: ")
+}
+
 /// The objects that `planted` answers with the bytes that they held ahead of their last INVALIDATE and that `clean`
 /// misses, over the ledger of `left`.
 fn resurrected(left: &Left, clean: &BTreeMap<u8, Got>, planted: &BTreeMap<u8, Got>) -> Vec<u8> {
@@ -327,8 +351,8 @@ fn resurrected(left: &Left, clean: &BTreeMap<u8, Got>, planted: &BTreeMap<u8, Go
     KEYS.filter(returned).collect()
 }
 
-/// The plant fails the judgment at a cut of each kind that the two cases count: in a pass that took an INVALIDATE, and
-/// behind a Publish that timed out with each outcome. The takeover of a copy of the same cut with no plant is clean.
+/// The plant fails the judgment at a cut that each of the two cases counts, behind a timeout with each outcome too. The
+/// takeover of a copy of the same cut with no plant is clean.
 #[test]
 fn control_a_replay_that_excludes_nothing_fails_the_takeover_sweep() {
     let _never = crate::storage::warm_sim::caller_never_maintains(
@@ -350,13 +374,12 @@ fn control_a_replay_that_excludes_nothing_fails_the_takeover_sweep() {
             let (clean, unmarked) = judged();
             assert_eq!(unmarked, Vec::<String>::new(), "control: {name}: no plant");
             let (served, marks) = planted(Planted::Replay(ReplayPlant::NoExclusion), judged);
-            let prefix =
-                |mark: &String| mark.starts_with("PREFIX: the served set equals no prefix");
-            marks.iter().any(prefix) && !resurrected(&left, &clean, &served).is_empty()
+            marked_with_answers(&marks, "PREFIX: the served set equals no prefix")
+                && !resurrected(&left, &clean, &served).is_empty()
         };
         let cuts = crate::host::serve::tests::inline(|| {
             let first = tenure_of(1, shape, None).first;
-            let rows = (swept.rows.iter()).filter(|row| row.pass.as_ref().is_some_and(wanted));
+            let rows = (swept.rows.iter()).filter(|row| counted(row, wanted).is_some());
             rows.filter(|row| returns(row, first)).count()
         });
         println!("control: {name}: {cuts} cuts");
@@ -365,7 +388,7 @@ fn control_a_replay_that_excludes_nothing_fails_the_takeover_sweep() {
             "control: {name}: the plant serves a removed object at no cut"
         );
     };
-    fails("takeover", TAKEN, &|pass| pass.changes[1] > 0);
+    fails("takeover", TAKEN, &|_| true);
     for commit in [true, false] {
         let name = format!("takeover behind a timeout, committed: {commit}");
         fails(&name, timed_out(commit), &|pass| unanswered(pass, commit));
@@ -747,7 +770,7 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&str, &Left, bool)) {
             for draw in 0..4 {
                 let left = tenure_of(seed, shape, Some((turn - whole.first, draw)));
                 let behind_no_step = at == Instant::BehindStep && left.within.steps == 0;
-                let Some(pass) = pass_at(&left).filter(|_| left.cut && !behind_no_step) else {
+                let Some(pass) = pass_at(&left).filter(|_| !behind_no_step) else {
                     break;
                 };
                 let drawn = (left.image.clone(), left.released);
@@ -883,11 +906,10 @@ fn control_a_replay_that_excludes_nothing_serves_no_prefix_behind_a_cut_at_each_
             assert_eq!(unmarked, Vec::<String>::new(), "control: {name}: no plant");
             let plant = Planted::Replay(ReplayPlant::NoExclusion);
             let (loaded, marks) = planted(plant, || replaying(|| restarted(name, left)));
-            let prefix =
-                |mark: &String| mark.starts_with("PREFIX: the served set equals no prefix");
+            let prefix = marked_with_answers(&marks, "PREFIX: the served set equals no prefix");
             let returned = resurrected(left, &clean.served, &loaded.served);
             assert!(
-                marks.iter().any(prefix) && !returned.is_empty(),
+                prefix && !returned.is_empty(),
                 "control: {name}: a replay that excludes nothing serves the bytes of a removed object and no prefix of \
                  the ledger: {returned:?}, {marks:?}"
             );
