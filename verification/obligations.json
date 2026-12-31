@@ -261,6 +261,7 @@
         "native::containment_tests::a_request_that_fails_at_the_flush_keeps_the_caller_parked"
       ],
       "controls": [],
+      "no_control": "One source patch on aarch64 removed the park loop after the channel lock is released. All three cases received Ok(()) instead of Err(Timeout) at the assertion that the caller returned without an acknowledgement: at the first write, after three bytes and at the flush. The patch is not kept: the cases exercise the supervisor itself; a twin would need a second containment path to omit its wait.",
       "reference": "the caller thread's return channel, the flag the channel fixture raises when it returns its error, and, for the flush break, the fixture's record of the bytes it took"
     },
     {
@@ -433,6 +434,7 @@
         "native::burst_tests::a_watchdog_expired_by_the_return_of_a_failed_reset_or_reinitialization_records_no_error"
       ],
       "controls": [],
+      "no_control": "One source patch on aarch64 ignored the reset and re-initialization errors and kept the post-stage watchdog check. The failed-reset case observed [Stop, Reset, Reinitialize, Restart], Up, no error and one start instead of [Stop, Reset, Stop], Down, ENODEV and no start. The failed-reinitialization case failed the same stage-and-result assertion, expecting [Stop, Reset, Reinitialize, Stop], Down, ENOMEM and no start. The unproven-second-stop case also failed its link, error and start assertion. No patch is kept: each case drives the whole restart; a twin of the staged restart would duplicate its ordering and watchdog decisions.",
       "reference": "the failing stage and error number each case scripts into the port, and the port's own record of the stages it ran, in order"
     },
     {
@@ -3992,6 +3994,7 @@
         "native::wire_tests::same_address_ranges_are_an_overlap_only_when_they_share_a_port_in_either_order"
       ],
       "controls": [],
+      "no_control": "Two source patches on aarch64 changed the overlap decision. Including the exclusive upper endpoint in both comparisons failed the row (100, 10) then (110, 10) with true instead of false. Skipping the overlap predicate failed (100, 11) then (110, 10) with false instead of true. Both failed at the assertion on the constructor's refusal. A third patch cut the exclusive end of a range at 65535, so ranges that share port 65535 alone passed as apart: the row (65520, 16) then (65535, 1) failed with false instead of true, and no other row of the table did. No patch is kept: the table drives Wire::new, which builds the source table with its own overlap comparison and takes no replacement predicate.",
       "reference": "the case table's own statement, for each of twenty-two range pairs, of whether the two ranges share a port"
     },
     {
@@ -7515,7 +7518,12 @@
         "native::burst_tests::a_pending_reset_recovers_in_place",
         "native::burst_tests::an_unproven_stop_loses_the_link_and_keeps_memory_held"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "native::burst_tests::replay::negative_control_a_wrong_driver_fails_the_replay_at_that_step",
+          "violation": "held at 3: 2, model 0"
+        }
+      ],
       "reference": "the mock port's held chains against the header pool's census, the owner's blockers and the extent ledger, read outside the owner; the lost link's Closed sends and receives are the burst test's, and the close blocker the composed schedule observes is the GET whose chains the lost device holds"
     },
     {
@@ -7531,7 +7539,16 @@
         "net::composed_tests::an_unproven_stop_beside_a_held_upload_retains_custody_and_blocks_the_close",
         "net::ena_hardware_tests::the_outstanding_stop_schedule_holds_sources_over_the_mock_port"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "native::burst_tests::replay::negative_control_a_wrong_driver_fails_the_replay_at_that_step",
+          "violation": "send at 1: Sent, recorded Uncertain"
+        },
+        {
+          "test": "native::burst_tests::replay::negative_control_a_wrong_driver_fails_the_replay_at_that_step",
+          "violation": "reclaim at 3: Recovered, recorded Lost"
+        }
+      ],
       "reference": "the mock port's held-chain count; the arena's header and receive pool census and the source slots' device holds and writable views; the schedule rehearses the hardware ID the_port_stops_with_source_backed_put_data_and_active_rx_outstanding, whose approved-device receipt records the native stop certificate and is evidence only once run"
     },
     {
@@ -11873,7 +11890,20 @@
         "native::chain_tests::real::the_native_judge_refuses_aggregate_completion_missing_boundaries_and_duplicates",
         "native::chain_tests::the_invalid_contract_judge_requires_a_fatal_asan_report_and_the_free_shim_frame"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "native::chain_tests::real::the_native_judge_accepts_exact_boundaries_and_rejects_changed_custody",
+          "violation": "observed 100 2 0 0 0 0 0"
+        },
+        {
+          "test": "native::chain_tests::real::the_native_judge_refuses_aggregate_completion_missing_boundaries_and_duplicates",
+          "violation": "missing or repeated boundary"
+        },
+        {
+          "test": "native::chain_tests::the_invalid_contract_judge_requires_a_fatal_asan_report_and_the_free_shim_frame",
+          "violation": "invalid-contract free escaped sanitizer"
+        }
+      ],
       "reference": "REQUIRED and the parent judges in native/chain_tests/real.rs and native/chain_tests.rs; the twelve real cases are hardware-privileged asan registry ignores that no lane runs, so dpdk driver-fault-situations-reached waits for a qualified native runner executing them"
     },
     {
@@ -12080,7 +12110,12 @@
       "tests": [
         "native::watchdog::rearm_tests::a_rearm_while_a_deadline_runs_panics_and_a_rearm_after_a_disarm_does_not"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "native::watchdog::rearm_tests::a_rearm_while_a_deadline_runs_panics_and_a_rearm_after_a_disarm_does_not",
+          "violation": "each rearm follows a disarm"
+        }
+      ],
       "reference": "the documentation's words for the panic; the deadline start read from the worker's state, equal to the standing clock's reading after the first and the third rearm and empty before the first rearm and after the disarm; and the supervisor's count of containments"
     },
     {
@@ -12093,7 +12128,12 @@
         "native::burst_tests::custody::ena_case_inventory_is_frozen",
         "native::burst_tests::custody::every_required_ena_case_is_witnessed"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "native::burst_tests::custody::a_zero_acceptance_witness_does_not_cover_a_short_post",
+          "violation": "the custody witness names the declared case"
+        }
+      ],
       "reference": "the frozen REQUIRED and CASES declarations and the deadline-bounded case witnesses in native/burst_tests/custody.rs"
     },
     {
@@ -12111,6 +12151,7 @@
         "native::ena_tests::an_unproven_stop_returns_with_its_lease_and_containment_asked"
       ],
       "controls": [],
+      "no_control": "One source patch on aarch64 skipped the second stop after a restart error and returned Lost. All four failed-restart custody cases failed their port stop-and-start count assertion: (1, 1) instead of (2, 1), for both the empty and three-slot acquired sets under each second-stop result. The success and native unproven-stop lease cases passed. No patch is kept: a twin would need a second failed-restart path and its port and watchdog stages; the existing cases inspect the real path's calls and acquired set.",
       "reference": "the first-stop boundary observer, acquisition-time receive index and incarnation snapshot, immutable acquisition log, per-identity enqueue attempts, posting states and free-stack census; old receive postings return at the first proof and their reused indices carry a changed incarnation; the EnaPort regression separately witnesses lease retention on its unproven stop, and only stop_proof transfers the lease from EnaPort"
     },
     {
@@ -12126,6 +12167,7 @@
         "native::burst_tests::custody::proven_stop_returns_zero_unretained_epoch_once"
       ],
       "controls": [],
+      "no_control": "One source patch on aarch64 omitted the segment returns in reconciliation while still taking the quarantine and counting its release. The short-unretained and zero-unretained cases failed 'epoch 1 exact descriptor free-stack census' at the restart boundary: descriptor 6 and descriptor 7 respectively stayed absent. Both retained cases passed because the port's proven stop had returned those chains. No patch is kept: a twin would need a second reconciliation path inside Burst and the same native segment bookkeeping; the boundary observer already reads the production path.",
       "reference": "the immutable prepare-time epoch ledger and the restart-boundary observer over pool enqueue attempts, tokens, device reference counts and free-stack census; the finite bound is the recovery turn observing the proven stop"
     },
     {
@@ -12142,6 +12184,7 @@
         "native::burst_tests::cleanup_counts_are_inert_and_its_returns_release_their_chains"
       ],
       "controls": [],
+      "no_control": "Three source patches on aarch64 broke the recovery behind an unproven first stop. One left the link Down: all four uncertainty cases failed at the link assertion, with Down instead of Lost. One released the quarantined chain: all four failed at the assertion behind it, that the transport is still poisoned. One ran the transmit cleanup in a poisoned reclaim: all four failed at the count of cleanups, with one instead of zero. The cleanup-count regression passed under each. No patch is kept: the cases drive Burst's own recovery, and a twin would need a second one.",
       "reference": "the prepare-time segment and source-token ledger, acceptance and actual-hold logs, per-object enqueue attempts and independent pool snapshots, device reference counts and free-stack identities; exact payload descriptor-stack indices equal the carving minus live epoch descriptors, with unique entries, before stop, after the unproven stop and after closed calls"
     },
     {
@@ -16810,6 +16853,7 @@
         "native::mempool_tests::a_header_pool_refused_for_a_live_view_leaves_the_view_its_kind"
       ],
       "controls": [],
+      "no_control": "One source patch on aarch64 ended the kind's view when the header pool's claim_view failed, before returning Kind. The first refused attempt still left its budget and census unchanged, but a_header_pool_refused_for_a_live_view_leaves_the_view_its_kind failed 'the view still holds acquire': the arena could acquire the other view's kind. No patch is kept: the case calls the real constructor and inspects the surviving view, and a twin of its refusal would duplicate the kind's ownership operations.",
       "reference": "the budget's initial value, the census and the report read before the attempts, and the refusals of the arena and of a second view read after each"
     },
     {
@@ -20492,7 +20536,12 @@
         "storage::evict_tests::a_pending_mark_applies_first_and_a_reused_slot_counts_it_stale",
         "storage::volume::volume_tests::attach_refuses_each_invalid_input_distinctly_and_attaches_once"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "classify_atomics::judge_tests::each_shape_rule_refuses_with_its_own_code",
+          "violation": "(\"omitted-surface\", CLOSING)"
+        }
+      ],
       "reference": "verification/atomics/census.json, which `bash scripts/tool.sh classify-atomics check` checks at every catalog admission; the cases of crates/kestrike-tools/src/classify_atomics/judge_tests.rs plant an omitted surface, a thread count taken from a counter's purpose, a witness-less covered site, a dangling check, a borrowed or misplaced lock, an omitted writer or caller, and ungated writes and accessor uses in planted source"
     },
     {
@@ -21645,6 +21694,7 @@
         "native::burst::expiry_tests::restore_under_an_already_expired_watchdog_loses_the_link_without_a_port_call"
       ],
       "controls": [],
+      "no_control": "One source patch on aarch64 removed the pre-step due check in staged while retaining the post-step check. The direct staged case failed 'the step stays unrun' with one run instead of zero under an already expired watchdog. The restore case also failed its episode assertion: reached and expired_at were Some(Stop) instead of None. No patch is kept: a twin would duplicate the private stage runner, while the two existing cases call that runner and restore directly under an expired watch.",
       "reference": "the step closure's run count, the episode value set before each call, the mock port's call count and stage record, and the supervisor's containment count"
     },
     {
@@ -23479,7 +23529,12 @@
       "tests": [
         "native::mempool_tests::a_payload_token_tagged_as_another_kind_is_disarmed_and_returns_no_reference"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "native::mempool_tests::a_payload_token_tagged_as_another_kind_is_disarmed_and_returns_no_reference",
+          "violation": "the read-response buffer keeps its device reference"
+        }
+      ],
       "reference": "the read-response and header reports read before the enqueue, the descriptor stack read before the first dequeue, the token read back from the descriptor's private area, and the pool's available count"
     },
     {
@@ -24461,6 +24516,7 @@
         "native::ena_tests::start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_recheck"
       ],
       "controls": [],
+      "no_control": "One source patch on aarch64 removed the registration readiness check from start, leaving the lcore and data room checks in place. The no-PCI child failed at 'no start before the registration verified': the detached port returned Err(Native(\"info\", -19)) instead of Err(NotReady). No patch is kept: the case exercises the native start on a detached port, and a twin would need a second way into its queue setup.",
       "reference": "the registration's state as the test drives it over the registration tests' DmaPort fake (registered, verified, failed at a recheck of a mistranslated page, verified again), read through is_ready before the first three starts; the lcore read after the EAL initialized and the data room the test wrote into the pool's private header rule out the other causes of NotReady"
     },
     {
@@ -26477,6 +26533,7 @@
         "native::watchdog_tests::a_containment_that_unwinds_still_lets_the_disarm_report_the_expiry"
       ],
       "controls": [],
+      "no_control": "Two source patches on aarch64 changed the arm. One ran the recovery although its watchdog could not arm, and a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call failed at its episode assertion: the episode had reached Restart and was not refused, where the case expects no stage and a refusal. The other armed it only behind the first stop, and a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer failed at its wait for the containment, since the stalled stop ran under no deadline. No patch is kept: the cases drive Burst's own recovery, and a twin would need a second one. The replay of the watchdog worker keeps a driver that drops a disarm, but it runs no recovery.",
       "reference": "the stall's own census and the supervisor's containment count, against a scripted watchdog clock the stall moves past the deadline"
     },
     {
