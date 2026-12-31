@@ -5659,7 +5659,8 @@ struct Exclusive<'x> {
     group: &'x str,
     /// The host's processes, the case's own ID, and the file name of the owner program.
     processes: (&'x [Process], u32, &'x std::ffi::OsStr),
-    /// The hugepage directory, its entries, and the name of the state directory's own directory in it.
+    /// The hugepage directory as it resolves, its entries, and the name of the state directory's own
+    /// directory in it. The check holds each process's descriptors to the directory by their paths.
     pool: (&'x std::path::Path, &'x [String], &'x str),
 }
 
@@ -6756,7 +6757,12 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
             "the control group of {unit} does not read: systemctl ended at {status:?}: {control}"
         ));
     }
-    let pools = listed(&loaded.hugepages);
+    // A holder of the pool is found by its descriptor's path, which the kernel gives resolved: the
+    // hugepage directory is resolved once, so that one configured through a link matches its holders.
+    let pool = std::fs::canonicalize(&loaded.hugepages).map_err(|error| {
+        format!("the hugepage directory does not read: it does not resolve: {error}")
+    })?;
+    let pools = listed(&pool);
     let pools = pools.map_err(|error| format!("the hugepage directory: {error}"))?;
     let held = {
         use std::os::unix::fs::MetadataExt;
@@ -6779,7 +6785,7 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
         units: (&units, &unit),
         group: control.trim_end(),
         processes: (&table, pid, program),
-        pool: (&loaded.hugepages, &pools, &held),
+        pool: (&pool, &pools, &held),
     };
     let (shown, custody) = (check.shown(), check.custody());
     let taken = match reserved {
