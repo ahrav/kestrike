@@ -1530,6 +1530,7 @@ struct CutOff {
 fn cut_off_from_its_store(flight: Flight, cut: u64) -> CutOff {
     staged(|mut stage| {
         ROUND_CAP.set(cut + 20_000);
+        stage.registry.borrow_mut().leaves_reports = true;
         let store = stage.store.clone();
         let (registry, media) = (stage.registry.clone(), stage.media.clone());
         let start = stage.rounds.turn.get();
