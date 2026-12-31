@@ -1054,8 +1054,11 @@ process reads. What a process may have open is set by its own `--slots`, with a
 beside its `--reserve`: 64 a slot for an owner and its standby
 ([the client's pools](client-host.md#hugepages)), and by the slots that the
 owner's plan gives a session. No figure stands here for what one thread carries.
-A service whose process falls behind the rate that it is asked, with slots free,
-runs a second client process, with a network function of its own.
+A process that has fallen behind on large bodies can stay behind for as long as
+that rate is asked: fragments then arrive twice, and the thread reads each. At
+a lower rate it catches up by itself. A service whose process falls behind the
+rate that it is asked, with slots free, runs a second client process, with a
+network function of its own.
 
 **What a client may have open.** Of two or more clients each has gets of its
 own: half of an even share of the owner's gets, rounded up. No other client
