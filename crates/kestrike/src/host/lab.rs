@@ -19,7 +19,8 @@
 //!   opens over the watermark log the reset recorded and creates the volume's record and the shard's, with
 //!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock. `lab_mapped` asks
-//!   the seed's three mapping refusals alone, under the lock and with no log and no store read, for the
+//!   the seed's three mapping refusals alone, under the lock and with no log and no store read, and holds
+//!   the mappings record they read to the host's instance and boot, for the
 //!   seed word, which asks them ahead of its reset's first removal. `lab_paged` asks whether the seed's
 //!   keys have coverage pages that the shard record's create admits, with no request and no lock, for the
 //!   seed word ahead of the lock.

@@ -2341,6 +2341,31 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(invoked_over(&words, INSTANCE, &rebound), failed(another));
     let bound = "a mapping bound again while the table opened: nothing is removed";
     assert_eq!(Some(snapshot([&files, &state])), stood.take(), "{bound}");
+    // Mappings that another boot's binder, and then another instance's, wrote while the table opened,
+    // each with the entry the plan read. A seed word that compared the entry alone under the lock would
+    // run its reset over them and print the entries it removed.
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
+    for (instance, boot, other) in [(INSTANCE, later, "Boot"), (OTHER, BOOT, "Instance")] {
+        record(&state, Some(&shared));
+        let replaced = |config: &Config| {
+            let read = Mappings::ruled_at(&config.state).expect("the mappings");
+            let (instance, boot) = (instance.into(), boot.into());
+            let other = Mappings {
+                instance,
+                boot,
+                ..read
+            };
+            let written = other.write(&kestrike::bind::mappings_path(&config.state));
+            written.expect("the replaced mappings");
+            *stood.borrow_mut() = Some(snapshot([&files, &state]));
+            opened(config)
+        };
+        let unheld = format!("the mappings are not this host's from this boot: {other}");
+        let ended = invoked_over(&words, INSTANCE, &replaced);
+        assert_eq!(ended, failed(&unheld), "{other}");
+        let kept = "mappings replaced while the table opened: nothing is removed";
+        assert_eq!(Some(snapshot([&files, &state])), stood.take(), "{kept}");
+    }
     record(&state, Some(&mapping(DeviceKind::Nvme, 0xcd01)));
     let before = snapshot([&files, &state]);
     assert_eq!(fresh(), failed(&single("nvme", Reach::Instance)));

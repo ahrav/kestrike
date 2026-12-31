@@ -33,7 +33,7 @@ use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsFd;
 
-use crate::bind::{KEPT_ACT, KeptStaging, NvmeBinding, OwnerLock, staged_record};
+use crate::bind::{KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock, staged_record};
 use crate::failover::attachments::InstanceId;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::{
@@ -78,8 +78,9 @@ fn shard() -> Shard {
     Shard::new(SHARD).expect("nonzero shard")
 }
 
-/// The volume of `nvme`, behind the three refusals of MAPPING-BEFORE-STORE, each as the text its caller prints.
-fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<VolumeId, String> {
+/// The volume of `nvme` and the mappings record of the locked directory, behind the three refusals of
+/// MAPPING-BEFORE-STORE, each as the text its caller prints.
+fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(VolumeId, Mappings), String> {
     let single = reach(nvme);
     if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
         let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
@@ -98,7 +99,7 @@ fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<VolumeId, String> {
                 .to_owned(),
         );
     }
-    Ok(volume)
+    Ok((volume, recorded))
 }
 
 /// The watermark log of the locked state directory, behind the sweep of its staging entries, with the lines
@@ -273,7 +274,7 @@ pub(crate) fn seeded<S: Store>(
     store: S,
     seed: &Seed,
 ) -> Result<String, String> {
-    let volume = mapped(lock, nvme)?;
+    let (volume, _) = mapped(lock, nvme)?;
     let (log, _) = log(lock)?;
     let shard = shard();
     let (host, instance) = seed.owner;
@@ -465,15 +466,21 @@ pub fn lab_seed<S: Store>(
 
 /// The three refusals of MAPPING-BEFORE-STORE for `nvme` under `lock`, for a lab build's
 /// `reset --config FILE fresh`, which asks them under the lock ahead of its reset: a mapping that the seed
-/// refuses then loses no local record to a seed that cannot run. The call reads the locked directory's
+/// refuses then loses no local record to a seed that cannot run. Behind them the one mappings record they
+/// read is held to `host`, the instance and the boot the word read ahead of the lock
+/// (`Mappings::check_current`): a record that another instance or another boot wrote since, with the same
+/// entry, is refused in the words a start refuses such mappings by. The call reads the locked directory's
 /// mappings record and nothing else: no log and no store.
 ///
 /// # Errors
 ///
-/// The three refusals, each as the text its caller prints to its operator.
+/// The three refusals, then the record of another instance or boot, each as the text its caller prints to
+/// its operator.
 #[cfg(kestrike_lab)]
-pub fn lab_mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
-    mapped(lock, nvme).map(drop)
+pub fn lab_mapped(lock: &OwnerLock, nvme: &NvmeBinding, host: (&str, &str)) -> Result<(), String> {
+    let (_, recorded) = mapped(lock, nvme)?;
+    let current = recorded.check_current(host.0, host.1);
+    current.map_err(|other| format!("the mappings are not this host's from this boot: {other:?}"))
 }
 
 /// Whether a seed of `keys` keys over `store` has pages that the create of its shard's record admits, for a

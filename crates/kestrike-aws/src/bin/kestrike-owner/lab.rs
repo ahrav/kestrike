@@ -50,8 +50,9 @@
 //!   the configuration's table, and asks whether the configuration's keys have coverage pages that the
 //!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
 //!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
-//!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, and one the locked
-//!   directory records otherwise than the plan read it), each with nothing removed. It then runs the reset above and, behind
+//!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, one the locked
+//!   directory records otherwise than the plan read it, and a record of another instance or boot than the
+//!   pair read ahead of the lock), each with nothing removed. It then runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
@@ -314,8 +315,8 @@ impl<S: Store + Send> Lab<'_, S> {
     /// held to that pair, and the instance of the configuration's own host to that instance: the seed binds
     /// the shard's first attach to the configuration's instance, and a file that names another host's, a
     /// copy of that host's file among them, would seed a record that this host's start refuses and that a
-    /// second seed leaves as it stands.
-    fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
+    /// second seed leaves as it stands. The pair is returned beside the seed, for the check under the lock.
+    fn seed(&mut self, config: &Config) -> Result<(Seed<S>, (String, String)), u8> {
         let Some((shown, boot)) = (self.identity)() else {
             let unread = "reset: the host's instance or its boot cannot be read";
             return Err(self.ended(FAILED, unread));
@@ -344,7 +345,8 @@ impl<S: Store + Send> Lab<'_, S> {
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
         lab_paged(&store, config.keys_max)
             .map_err(|refused| self.ended(REFUSED, format!("reset: {refused}")))?;
-        Ok((nvme, (config.host, instance), plan.layout(), store))
+        let seed = (nvme, (config.host, instance), plan.layout(), store);
+        Ok((seed, (shown, boot)))
     }
 
     /// `reset`, and behind a reset that ran to its end the seed of `reset --config FILE fresh`
@@ -367,9 +369,10 @@ impl<S: Store + Send> Lab<'_, S> {
             Err(status) => return status,
         };
         // The seed's mapping refusals stand ahead of the reset's first removal, so a mapping that the seed
-        // refuses loses no local record to a seed that cannot run.
-        if let Some((nvme, ..)) = &seed
-            && let Err(refused) = lab_mapped(&lock, nvme)
+        // refuses loses no local record to a seed that cannot run. The locked record they read is held to
+        // the pair the seed read ahead of the lock.
+        if let Some(((nvme, ..), (instance, boot))) = &seed
+            && let Err(refused) = lab_mapped(&lock, nvme, (instance, boot))
         {
             drop(lock);
             self.swept("reset", &swept, &config.state);
@@ -378,7 +381,7 @@ impl<S: Store + Send> Lab<'_, S> {
         let (ended, removed) = provision.reset(&mut lock);
         let seeded = seed
             .filter(|_| ended.is_ok())
-            .map(|(nvme, owner, layout, store)| {
+            .map(|((nvme, owner, layout, store), _)| {
                 lab_seed(&mut lock, &nvme, store, owner, (layout, config.keys_max))
             });
         drop(lock);
