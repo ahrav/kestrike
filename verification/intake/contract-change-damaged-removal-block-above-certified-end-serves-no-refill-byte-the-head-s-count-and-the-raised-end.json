@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-damaged-removal-block-above-certified-end-serves-no-refill-byte-the-head-s-count-and-the-raised-end",
+  "kind": "contract-change",
+  "changed": "In the invariant of damaged-removal-block-above-certified-end-serves-no-refill-byte, two clauses narrow: the premise on the log's head to the equality of two totals that it asserts, and the reading of a damaged run's load to the certified end that the load raises. The premise on the log's head read: \"is the count of the objects published ahead of it, one block each\". It now reads: \"equals the number of objects published before the removal\". The reading of the load read: \"has read the tenure's suffix whole to block r, its first hole, so\". It now reads: \"raises the certified end of the tenure's suffix to r, its first hole, when the drawn end is below r, and raises no end when the drawn end equals r;\". The clause on the builds that construct the HostGate changes too. It read: \"test builds alone construct the HostGate that every entry point\". It now reads: \"only test builds and a build under the lab cfg construct the HostGate that every entry point\". The reference of the record changes beside them, by the same reading of the raised ends. The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The edits bring the record's words to what its premises and its judgment compare, and add no property."
+  }
+}
