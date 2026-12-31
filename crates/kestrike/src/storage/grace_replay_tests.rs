@@ -670,25 +670,36 @@ fn listed(seeds: &[u64]) -> String {
     seeds.join(",")
 }
 
+/// The model's state under [`STATE`] at each state of `trace`, with its numbers as [`replay`] reads them. It leaves out what the checker writes beside that state: the name of the action or of its wrapper, the draws and the step's index. The state holds the event, so equal lists drive the replay alike.
+///
+/// # Errors
+///
+/// A trace with no array of states.
+fn model_states(mut trace: Value) -> Result<Vec<Value>, String> {
+    plain(&mut trace);
+    let states = trace["states"].as_array().ok_or("fixture states")?;
+    Ok(states.iter().map(|state| state[STATE].clone()).collect())
+}
+
 /// Replays `traces`, each a name and its text, as the traces that `seeds` asked for, and then the trace of [`CONTROL_SEED`] under [`Driver::UnpinDropped`]. The lines name the seeds with the traces and steps replayed, the pairs of action and outcome reached, and the control's refusal.
 ///
 /// # Errors
 ///
-/// A committed trace that records no seed `0xHEX`, or one of `seeds`; other traces than one `seed_<hex>` for each seed; a trace that records another seed than its name's, a recipe, or other than [`SEEDED_STEPS`] steps; a trace whose states are those of a committed one or of an earlier seed's; a trace that [`replay`] refuses under the faithful driver; and a control trace that unpins no pinned reader, or that the wrong driver fails with another refusal than [`dropped_unpin`]'s.
+/// A committed trace that records no seed `0xHEX`, or one of `seeds`; other traces than one `seed_<hex>` for each seed; a trace that records another seed than its name's, a recipe, or other than [`SEEDED_STEPS`] steps; a trace with no array of states, or whose [`model_states`] are those of a committed one or of an earlier seed's; a trace that [`replay`] refuses under the faithful driver; and a control trace that unpins no pinned reader, or that the wrong driver fails with another refusal than [`dropped_unpin`]'s.
 fn judged(seeds: &[u64], traces: &[(String, String)]) -> Result<[String; 3], String> {
     let parsed = |json: &str| -> Result<Value, String> {
         serde_json::from_str(json).map_err(|error| error.to_string())
     };
     let mut held = Vec::new();
     for (name, json) in FIXTURES {
-        let mut trace = parsed(json)?;
+        let trace = parsed(json)?;
         let found = &trace["#meta"]["grace"]["seed"];
         let seed = numbered(found)
             .ok_or_else(|| format!("the committed trace {name} records seed {found}"))?;
         if seeds.contains(&seed) {
             return Err(format!("the committed trace {name} records seed {seed:#x}"));
         }
-        held.push((name.to_owned(), trace["states"].take()));
+        held.push((name.to_owned(), model_states(trace)?));
     }
     if traces.len() != seeds.len() {
         return Err(format!("{} traces for {} seeds", traces.len(), seeds.len()));
@@ -701,7 +712,7 @@ fn judged(seeds: &[u64], traces: &[(String, String)]) -> Result<[String; 3], Str
     let (mut steps, mut reached) = (0, BTreeSet::new());
     for &seed in seeds {
         let json = text(seed)?;
-        let mut trace = parsed(json)?;
+        let trace = parsed(json)?;
         let record = &trace["#meta"]["grace"];
         if record["seed"] != format!("{seed:#x}") {
             let found = &record["seed"];
@@ -714,7 +725,7 @@ fn judged(seeds: &[u64], traces: &[(String, String)]) -> Result<[String; 3], Str
             let found = &record["steps"];
             return Err(format!("seed {seed:#x}: the trace records {found} steps"));
         }
-        let states = trace["states"].take();
+        let states = model_states(trace)?;
         if let Some((other, _)) = held.iter().find(|(_, held)| *held == states) {
             return Err(format!(
                 "seed {seed:#x}: the trace holds the states of {other}"
@@ -777,7 +788,7 @@ fn dropped_unpin(json: &str) -> Result<String, String> {
     Ok(format!("words at {}: {left:?}", ahead + 1))
 }
 
-/// The judge of the traces of other seeds passes a sound trace of no committed schedule: `step_b` under a seed and a name of its own, its last refused pin asked for the other reader. It refuses a seed that a committed trace records, a recorded seed other than the one asked, a trace of a recipe, fewer traces than seeds, a committed trace's states, one trace's states under two seeds, and a second seed's trace whose last state alone is wrong. The committed seeds it reads are those of every file of the fixtures' directory.
+/// The judge of the traces of other seeds passes a sound trace of no committed schedule: `step_b` under a seed and a name of its own, its last refused pin asked for the other reader. It refuses a seed that a committed trace records, a recorded seed other than the one asked, a trace of a recipe, fewer traces than seeds, a committed trace's states, the same states with one action under another name, one trace's states under two seeds, and a second seed's trace whose last state alone is wrong. The committed seeds it reads are those of every file of the fixtures' directory.
 #[test]
 fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
     let recorded = |name: &str, seed: &str| {
@@ -847,6 +858,16 @@ fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
     let copied = vec![("seed_36a00".to_owned(), trace("step_b", "0x36a00"))];
     assert_eq!(
         judged(&[0x36a00], &copied),
+        Err("seed 0x36a00: the trace holds the states of step_b".into())
+    );
+    // The replay takes a pin under the action's own name as it does under its wrapper's.
+    let mut relabelled = recorded("step_b", "0x36a00");
+    let label = &mut relabelled["states"][1]["mbt::actionTaken"];
+    assert_eq!(*label, "somePin", "premise: the wrapper's name");
+    *label = "pin".into();
+    let relabelled = vec![("seed_36a00".to_owned(), relabelled.to_string())];
+    assert_eq!(
+        judged(&[0x36a00], &relabelled),
         Err("seed 0x36a00: the trace holds the states of step_b".into())
     );
     let mut twice = renamed("0x36a00");
