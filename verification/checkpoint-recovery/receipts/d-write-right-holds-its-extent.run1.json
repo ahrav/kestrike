@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-write-right-holds-its-extent",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-write-right-holds-its-extent",
+      "--job",
+      "workspace",
+      "--record",
+      "abandoned-fill-held-until-terminal-native"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/writable_tests.rs": "d4604be3bc8e3f41ecd6ad52d34443299f92dc4dbcae4dd222fff306570e4459",
+      "crates/kestrike/src/storage/volume/write.rs": "36668c298fb7100eee51c3d8f8255a1c870ef6575a691038ab4dccd506e58d33"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "abandoned-fill-held-until-terminal-native: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::writable_tests::an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal ... ok; storage::writable_tests::an_abandoned_fill_keeps_its_right_and_set_past_a_terminal_that_is_not_its_last ... ok; control storage::writable_tests::negative_control_a_header_released_ahead_of_the_count_reads_no_held_right ... ok; control storage::writable_tests::negative_control_both_held_writes_released_ahead_of_the_count_read_no_held_right ... ok; assumes miri-abandoned-fill-held-until-terminal"
+  },
+  "run": {
+    "started": "2026-12-31T16:20:10Z",
+    "seconds": 20.241,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}
