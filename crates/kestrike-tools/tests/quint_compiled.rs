@@ -189,6 +189,44 @@ fn a_difference_is_named_ahead_of_a_later_failure() {
     );
 }
 
+/// The byte comparison holds no configuration: each searches the whole machine for its one invariant.
+#[test]
+fn each_configuration_searches_the_whole_machine_for_its_one_invariant() {
+    for (file, invariant) in [
+        ("suffixClosed/suffixClosed", "ClosedReleaseUnclaimed"),
+        ("suffixClosed/Witness", "neverClosedReleaseRecovered"),
+        (
+            "suffixAttempt/suffixCase",
+            "suffixCase_attempt_StaleAttemptServesNoHit",
+        ),
+        (
+            "suffixAttempt/Witness",
+            "suffixCase_attempt_neverRecoveredOldBytesRefused",
+        ),
+    ] {
+        let held = fs::read_to_string(top().join(format!("tla/{file}.cfg")));
+        let whole =
+            format!("INIT q_init\nNEXT q_step\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n");
+        assert_eq!(held.expect("the configuration is read"), whole, "{file}");
+    }
+}
+
+/// Quint and `jar` start in a directory of the tool's, where a relative `QUINT_HOME` names another place.
+#[test]
+fn a_relative_quint_home_is_refused_ahead_of_each_start() {
+    let scratch = Scratch::new("quint-compiled-home");
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+        .arg(top())
+        .args(["quint-check", "compiled", "--quint", "/absent", "--output"])
+        .arg(scratch.0.join("made"))
+        .env("QUINT_HOME", "home")
+        .output()
+        .expect("the tool starts");
+    let said = String::from_utf8_lossy(&output.stderr);
+    let refusal = format!("{TOOL}: QUINT_HOME is no absolute path\n");
+    assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
+}
+
 /// The committed copy differs from the jar's module in one line that the tool expects. A module with no such
 /// line, with two, or with no number behind the link is another module than the one the copy was made from.
 #[test]

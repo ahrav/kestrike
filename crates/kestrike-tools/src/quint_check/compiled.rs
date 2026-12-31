@@ -84,7 +84,13 @@ fn compare(top: &Path, options: &Options, mut differs: impl FnMut(String)) -> Re
     let output = Path::new(&options.output);
     mkdir(output)?;
     let output = fs::canonicalize(output).map_err(|error| at(output, error))?;
-    let jar = Path::new(&std::env::var_os("QUINT_HOME").ok_or("QUINT_HOME is unset")?)
+    let home = std::env::var_os("QUINT_HOME").ok_or("QUINT_HOME is unset")?;
+    let home = Path::new(&home);
+    // `quint` and `jar` start in each text's directory, and Quint reads the variable itself.
+    if home.is_relative() {
+        return Err("QUINT_HOME is no absolute path".into());
+    }
+    let jar = home
         .join(format!("apalache-dist-{}", declared_apalache(top)?))
         .join("apalache/lib/apalache.jar");
     let source = top.join("quint");

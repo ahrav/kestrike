@@ -6203,7 +6203,8 @@ as Quint wrote them, and nobody edits them. A change of `suffix.qnt` or
 bash scripts/tool.sh quint-check compiled --quint "$(command -v quint)" --output DIR
 ```
 
-The command needs the programs that [the cases](#cases) need, and `QUINT_HOME`.
+The command needs the programs that [the cases](#cases) need, and `QUINT_HOME` as an
+absolute path.
 It compiles each text into the new directory `DIR` from the input texts of the
 case `suffix-closed-typecheck` and of `suffix-attempt-safety`, whose module
 `suffixCase` binds `BOUND` to 18, takes the two modules that the texts extend out
