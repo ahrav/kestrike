@@ -5202,11 +5202,21 @@ struct Process {
     cgroup: String,
     /// Its descriptors, each as its number and the file its link names.
     fds: Vec<(String, std::path::PathBuf)>,
+    /// What of the process did not read for another cause than its end, `None` where each read: its
+    /// executable's link, the listing of its descriptors, or the link of one of them, behind which the
+    /// list is not whole.
+    unread: Option<&'static str>,
 }
 
 /// The processes of the table at `proc`, in the order of their IDs, by one listing: a process that ended
-/// inside the walk reads with what its entry still gave.
+/// inside the walk reads with what its entry still gave. An executable's link, a listing of descriptors
+/// and a descriptor's link that fail as those of a process that ended fail, with `ENOENT` or `ESRCH`,
+/// read as no executable and no descriptor; one that fails for another cause marks the process as not
+/// read.
 fn processes(proc: &std::path::Path) -> std::io::Result<Vec<Process>> {
+    let gone = |error: &std::io::Error| {
+        error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+    };
     let mut found = Vec::new();
     for entry in std::fs::read_dir(proc)? {
         let at = entry?.path();
@@ -5214,30 +5224,53 @@ fn processes(proc: &std::path::Path) -> std::io::Result<Vec<Process>> {
         let Some(pid) = name.and_then(|name| name.parse().ok()) else {
             continue;
         };
+        let mut unread = None;
+        let exe = std::fs::read_link(at.join("exe"));
+        if exe.as_ref().is_err_and(|error| !gone(error)) {
+            unread = Some("its executable's link");
+        }
         let linked = |fd: std::io::Result<std::fs::DirEntry>| {
-            let fd = fd.ok()?;
+            let fd = fd?;
             let number = fd.file_name().to_string_lossy().into_owned();
-            Some((number, std::fs::read_link(fd.path()).ok()?))
+            Ok((number, std::fs::read_link(fd.path())?))
         };
-        let fds = std::fs::read_dir(at.join("fd"));
+        let mut fds = Vec::new();
+        match std::fs::read_dir(at.join("fd")) {
+            Ok(listing) => {
+                for fd in listing.map(linked) {
+                    match fd {
+                        Ok(fd) => fds.push(fd),
+                        Err(error) if gone(&error) => {}
+                        Err(_) => unread = Some("the link of one of its descriptors"),
+                    }
+                }
+            }
+            Err(error) if gone(&error) => {}
+            Err(_) => unread = Some("the listing of its descriptors"),
+        }
         found.push(Process {
             pid,
-            exe: std::fs::read_link(at.join("exe")).ok(),
+            exe: exe.ok(),
             cgroup: std::fs::read_to_string(at.join("cgroup")).unwrap_or_default(),
-            fds: fds.map_or_else(|_| Vec::new(), |fds| fds.filter_map(linked).collect()),
+            fds,
+            unread,
         });
     }
     found.sort_by_key(|process| process.pid);
     Ok(found)
 }
 
-/// Whether `cgroup`, the text of a process's `cgroup` file, places the process in the control group of
-/// `unit` or below it: the path of one of its lines holds the unit's name as a part.
-fn in_unit(cgroup: &str, unit: &str) -> bool {
+/// Whether `cgroup`, the text of a process's `cgroup` file, places the process in the control group
+/// `group` or beneath it: the path of one of its lines is `group`, or opens with `group` and a `/`.
+/// `group` is the unit's `ControlGroup` as the service manager states it. An empty one, as of a unit
+/// that has no control group, holds no process.
+fn in_unit(cgroup: &str, group: &str) -> bool {
     let paths = cgroup.lines().filter_map(|line| line.splitn(3, ':').nth(2));
-    paths
-        .flat_map(|path| path.split('/'))
-        .any(|part| part == unit)
+    let beneath = |path: &str| {
+        let rest = path.strip_prefix(group);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    !group.is_empty() && paths.into_iter().any(beneath)
 }
 
 /// The process group of the process whose `stat` record is `stat`: the record's fifth field, behind the
@@ -5338,6 +5371,9 @@ struct Exclusive<'x> {
     /// The service manager's listing of the instances of the owner's unit, as
     /// `systemctl list-units --all --plain --no-legend` prints it, and the case's own unit.
     units: (&'x str, &'x str),
+    /// The control group of the case's own unit, as the service manager states it (`ControlGroup`),
+    /// empty where the unit has none.
+    group: &'x str,
     /// The host's processes, the case's own ID, and the file name of the owner program.
     processes: (&'x [Process], u32, &'x std::ffi::OsStr),
     /// The hugepage directory, its entries, and the name of the state directory's own directory in it.
@@ -5400,6 +5436,12 @@ impl Exclusive<'_> {
         }
         let (processes, pid, program) = self.processes;
         let (pool, pools, held) = self.pool;
+        // A process that did not read is one that no read below can hold to be unrelated.
+        let unread = |process: &&Process| process.unread.is_some();
+        if let Some(process) = processes.iter().find(unread) {
+            let what = process.unread.unwrap_or_default();
+            return Err(format!("process {} does not read: {what}", process.pid));
+        }
         let this = processes.iter().find(|process| process.pid == pid);
         let this = this.and_then(|process| process.exe.as_deref());
         let this = this.ok_or("this process's executable does not read")?;
@@ -5410,7 +5452,7 @@ impl Exclusive<'_> {
                     "process {other} executes this case's test executable"
                 ));
             }
-            if in_unit(&process.cgroup, unit) {
+            if in_unit(&process.cgroup, self.group) {
                 continue;
             }
             if exe.and_then(std::path::Path::file_name) == Some(program) {
@@ -5618,15 +5660,15 @@ impl Retained<'_> {
 /// Whether the process `child` holds the exclusive lock of the file `lock` through one of its
 /// descriptors: a descriptor of it names that file, and the descriptor's `fdinfo` text, which `fdinfo`
 /// gives by the descriptor's number, shows the lock ([`flocked`]). `None` where no descriptor shows
-/// the lock and the `fdinfo` of one that names the file did not read: the process is then not shown to
-/// hold no lock.
+/// the lock and the process is not shown to hold none: the `fdinfo` of a descriptor that names the
+/// file did not read, or the process itself did not read whole.
 fn holds_lock(
     child: &Process,
     lock: &std::path::Path,
     fdinfo: &dyn Fn(&str) -> Option<String>,
 ) -> Option<bool> {
     let named = |(_, file): &&(String, std::path::PathBuf)| file == lock;
-    let mut unread = false;
+    let mut unread = child.unread.is_some();
     for (number, _) in child.fds.iter().filter(named) {
         match fdinfo(number) {
             Some(text) if flocked(&text) => return Some(true),
@@ -6351,6 +6393,13 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
             "the listing of the owner's units ended at {status:?}: {units}"
         ));
     }
+    let show = ["show", "--property=ControlGroup", "--value", unit.as_str()];
+    let (status, control) = ran("systemctl", &show);
+    if status != Some(0) {
+        return Err(format!(
+            "the control group of {unit} does not read: systemctl ended at {status:?}: {control}"
+        ));
+    }
     let pools = listed(&loaded.hugepages);
     let pools = pools.map_err(|error| format!("the hugepage directory: {error}"))?;
     let held = {
@@ -6365,6 +6414,7 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
         reserved: reserved.as_ref().map_err(String::as_str),
         markers: (&markers, group.as_deref().and_then(group_of)),
         units: (&units, &unit),
+        group: control.trim_end(),
         processes: (&table, pid, program),
         pool: (&loaded.hugepages, &pools, &held),
     };
@@ -7027,6 +7077,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
             .map(|fd| ("7".to_owned(), PathBuf::from(fd)))
             .into_iter()
             .collect(),
+        unread: None,
     };
     let case = process(4_300, "/target/debug/deps/kestrike-0a", outside, None);
     let owner = process(
@@ -7059,6 +7110,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         reserved: Ok(&inherited),
         markers: (&markers, Some(4_242)),
         units: (listing, unit),
+        group: "/system.slice/system-kestrike\\x2downer.slice/kestrike-owner@lab.service",
         processes: (&alone, 4_300, program),
         pool: (Path::new("/dev/hugepages"), &pools, "kestrike-held-fd01-2a"),
     };
@@ -7077,6 +7129,9 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         None,
     ));
     let stray = beside(process(60, "/root/kestrike-owner", outside, None));
+    // A unit of the same name under a user's manager is no part of the case's own unit.
+    let named = "0::/user.slice/user-0.slice/user@0.service/app.slice/kestrike-owner@lab.service\n";
+    let namesake = beside(process(64, "/root/kestrike-owner", named, None));
     let holder = beside(process(
         61,
         "/usr/bin/cat",
@@ -7090,6 +7145,11 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         Some("/dev/hugepages/map_0"),
     ));
     let unread = [shell, supervisor, owner];
+    // A process whose executable or whose descriptors did not read, for another cause than its end.
+    let dark = beside(Process {
+        unread: Some("the listing of its descriptors"),
+        ..process(63, "/usr/bin/cat", outside, None)
+    });
     let kept = names(&["4242.json", "kill-kestrike-owner@lab.service.json"]);
     let sentinel = names(&["4242.json", "starting-17.json"]);
     let others = names(&["kestrike-held-fd01-2a", "kestrike-held-fd01-99"]);
@@ -7163,6 +7223,17 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         ),
         (
             Exclusive {
+                processes: (&namesake, 4_300, program),
+                ..shown
+            },
+            "process 64 executes the owner program outside kestrike-owner@lab.service",
+        ),
+        (
+            Exclusive { group: "", ..shown },
+            "process 50 executes the owner program outside kestrike-owner@lab.service",
+        ),
+        (
+            Exclusive {
                 processes: (&holder, 4_300, program),
                 ..shown
             },
@@ -7181,6 +7252,13 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
                 ..shown
             },
             "this process's executable does not read",
+        ),
+        (
+            Exclusive {
+                processes: (&dark, 4_300, program),
+                ..shown
+            },
+            "process 63 does not read: the listing of its descriptors",
         ),
         (
             Exclusive {
@@ -7212,15 +7290,11 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         skipped("the running boot's id does not read"),
         "kill skipped: exclusive use of this host is not shown: the running boot's id does not read"
     );
-    assert!(in_unit(inside, unit) && !in_unit(outside, unit));
-    assert!(in_unit(
-        &format!("3:pids:/system.slice/{unit}/owner\n"),
-        unit
-    ));
-    assert!(!in_unit(
-        "0::/system.slice/kestrike-owner@lab.service.d\n",
-        unit
-    ));
+    let group = shown.group;
+    assert!(in_unit(inside, group) && !in_unit(outside, group));
+    assert!(in_unit(&format!("3:pids:{group}/owner\n"), group));
+    assert!(!in_unit(&format!("0::{group}.d\n"), group));
+    assert!(!in_unit(named, group) && !in_unit(inside, ""));
     assert_eq!(
         group_of("4300 (kestrike (0a) x) S 4299 4242 4242 0 -1 4194560"),
         Some(4_242)
@@ -7358,20 +7432,27 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     assert_eq!(other, reason);
     drop(lock);
 
-    // The walk of a process table.
+    // The walk of a process table. The entries of a process that ended read as no executable and no
+    // descriptor. An executable that is no link, a descriptor that is no link and a listing that is
+    // no directory fail for another cause than a process's end, and each marks its process.
     let table = dir.join("proc");
-    for entry in ["41/fd", "77", "self", "sys"] {
+    for entry in ["41/fd", "77", "self", "sys", "81", "82", "83/fd"] {
         std::fs::create_dir_all(table.join(entry)).unwrap();
     }
     std::os::unix::fs::symlink("/usr/local/bin/kestrike-owner", table.join("41/exe")).unwrap();
     std::os::unix::fs::symlink("/dev/vfio/noiommu-0", table.join("41/fd/7")).unwrap();
     std::fs::write(table.join("41/cgroup"), inside).unwrap();
+    std::fs::write(table.join("81/exe"), b"").unwrap();
+    std::fs::write(table.join("82/fd"), b"").unwrap();
+    std::fs::write(table.join("83/fd/3"), b"").unwrap();
+    std::os::unix::fs::symlink("/dev/null", table.join("83/fd/4")).unwrap();
     let walked = processes(&table).expect("the walk");
-    let ended = Process {
-        pid: 77,
+    let ended = |pid, unread, fds| Process {
+        pid,
         exe: None,
         cgroup: String::new(),
-        fds: Vec::new(),
+        fds,
+        unread,
     };
     let listed = process(
         41,
@@ -7379,7 +7460,17 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         inside,
         Some("/dev/vfio/noiommu-0"),
     );
-    assert_eq!(walked, [listed, ended]);
+    let null = vec![("4".to_owned(), PathBuf::from("/dev/null"))];
+    let marked = [
+        ended(81, Some("its executable's link"), Vec::new()),
+        ended(82, Some("the listing of its descriptors"), Vec::new()),
+        ended(83, Some("the link of one of its descriptors"), null),
+    ];
+    let [first, second, third] = marked;
+    assert_eq!(
+        walked,
+        [listed, ended(77, None, Vec::new()), first, second, third]
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -7662,6 +7753,13 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     assert_eq!(holds(&lock), Some(false), "behind the unlock");
     assert_eq!(lock_held(&table, &lock, &theirs), Some(false));
     assert_eq!(lock_held(&[], &lock, &theirs), Some(false));
+    // A process that did not read whole is not shown to hold no lock either, with each `fdinfo` read.
+    let dark = Process {
+        unread: Some("the link of one of its descriptors"),
+        ..own()
+    };
+    assert_eq!(holds_lock(&dark, &lock, &fdinfo), None);
+    assert_eq!(lock_held(&[dark], &lock, &theirs), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
