@@ -74,8 +74,15 @@ the cache's own owner.
   without waiting, and lists the active units of the run and cycle. It prints `wipe removed nothing: ` and
   its reason on the error stream, removes no entry and exits 1 where a command holds either lock, where a
   unit is active or the units do not list, where a mappings record stands or its name does not read, where
+  an entry stands at `cell-discard` or that name does not read, where
   the host's boot id does not read, and where a custody mark of this boot, or one that holds no boot's id,
-  stands. It looks for the mark at its own name, `cell-unstopped`, and then asks the judgment of an owner's
+  stands. An entry at `cell-discard` that the taking of the owner lock did not return to `mappings`, a
+  record that does not decode, a link and a directory among them,
+  stays where it stands and refuses the wipe by `wipe removed nothing: the mappings file: ` and the cell's
+  own sentence for that entry, which opens `cell-discard holds an entry: ` and says what to do with it; the
+  cell does as that sentence says. Where the name does not read, the reason is
+  `the mappings file: cell-discard is unread: ` and the kind of the system's error.
+  It looks for the mark at its own name, `cell-unstopped`, and then asks the judgment of an owner's
   admission (`OwnerLock::unmarked_boot` of `crates/kestrike/src/bind/boot_mark.rs`), which lists the
   directory for each name that a removal of the mark sets its entry aside to, `cell-unstopped.<pid>.aside`
   in any ASCII case, and judges each entry there and then the mark's own name. A removal that ended between
@@ -154,7 +161,8 @@ the cache's own owner.
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
   and the cell answers it with a reboot or with a `start` whose owner makes the proof of a quiet controller.
   That is the whole condition of the step `wipe`, which states its
-  grounds. An exit of 1 for an owner lock the case cannot take, which prints
+  grounds and the cell's answer to a mark that a removal left at an aside name. An exit of 1 for an owner
+  lock the case cannot take, which prints
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
 

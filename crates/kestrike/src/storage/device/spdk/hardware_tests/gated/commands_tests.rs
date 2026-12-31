@@ -3855,8 +3855,8 @@ struct Wipe {
 
 impl Wipe {
     /// Wipes a state directory that holds `planted` beside a host-local record and the two lock files a wipe
-    /// takes. No command holds either lock, no unit is active and no mappings record stands, so the wipe's
-    /// answer is the one of its look at the custody mark.
+    /// takes. No command holds either lock and no unit is active, so the wipe's answer is the one of its looks
+    /// at the directory's entries. The cycle's mappings record is removed ahead of `planted`.
     fn beside(planted: &[(&str, Standing)]) -> Self {
         use super::super::cell::binding::OwnerLock;
         use super::super::cell::commands::lifecycle;
@@ -3897,15 +3897,19 @@ impl Wipe {
         (self.behind.iter().map(|(name, _)| name.as_str())).collect()
     }
 
+    /// The wipe ended at 1 by a reason that opens with `reason`, printed no line and left `left`.
+    fn kept(&self, reason: &str, left: &[(String, Standing)]) {
+        let why = self.why.as_deref().unwrap_or("no check refused");
+        assert_eq!(self.exit, 1, "{why}: the wipe left {:?}", self.left());
+        assert!(why.starts_with(reason), "{why}: {reason}");
+        assert_eq!(self.out, "", "{why}: no line");
+        assert_eq!(self.behind, left, "{why}: the entries left");
+    }
+
     /// The wipe ended at 1 over a custody mark, by a reason that opens with `entry`, printed no line and left
     /// every entry as it stood.
     fn refused(&self, entry: &str) {
-        let why = self.why.as_deref().unwrap_or("no check refused");
-        assert_eq!(self.exit, 1, "{why}: the wipe left {:?}", self.left());
-        let named = format!("a custody mark stands: {entry}");
-        assert!(why.starts_with(&named), "{why}: {named}");
-        assert_eq!(self.out, "", "{why}: no line");
-        assert_eq!(self.behind, self.before, "{why}: every entry left");
+        self.kept(&format!("a custody mark stands: {entry}"), &self.before);
     }
 
     /// The wipe ended at 0, left the two lock files alone and printed the count of every other entry.
@@ -4031,6 +4035,37 @@ fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_e
             "{reason}: the judgment spent the scripted failure"
         );
     }
+}
+
+/// A discard parks the mappings record at `cell-discard`, and the owner lock's acquisition returns it to the
+/// mappings name only where it decodes. An entry that stays there can be the record of a device the host still
+/// holds bound, so the wipe refuses beside any entry at that name: a file that decodes as no record, a link,
+/// which is judged as it stands at the name, and a directory. A parked record that decodes stands at the
+/// mappings name behind the taking of the lock that made the lock file, and the wipe refuses beside it there.
+#[test]
+fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
+    use super::super::cell::binding::DISCARD;
+    let rows = [
+        Standing::File(b"no mappings record".to_vec()),
+        Standing::Link("absent".into()),
+        Standing::Directory,
+    ];
+    for stands in rows {
+        let wipe = Wipe::beside(&[(DISCARD, stands)]);
+        wipe.kept(
+            "the mappings file: cell-discard holds an entry: ",
+            &wipe.before,
+        );
+    }
+    let record = std::fs::read(custody::Cycle::new().state.join("mappings")).unwrap();
+    let wipe = Wipe::beside(&[(DISCARD, Standing::File(record.clone()))]);
+    let returned = ("mappings".to_owned(), Standing::File(record));
+    assert!(
+        wipe.before.contains(&returned) && !wipe.before.iter().any(|(name, _)| name == DISCARD),
+        "the taking of the lock returned the parked record: {:?}",
+        wipe.before
+    );
+    wipe.kept("a mappings record stands, ", &wipe.before);
 }
 
 #[test]

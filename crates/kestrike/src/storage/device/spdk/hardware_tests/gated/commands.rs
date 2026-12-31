@@ -2176,6 +2176,11 @@ pub(crate) fn unused(
         }
         Err(error) => return Err(format!("the mappings record is unread: {:?}", error.kind())),
     }
+    // The lock's acquisition returns a record parked at `cell-discard` to the mappings name only where the
+    // record decodes, so an entry that still stands there can be the record of a device the host holds bound:
+    // the handback is confirmed by both names.
+    super::super::cell::binding::discard_vacant(&lock)
+        .map_err(|refused| format!("the mappings file: {refused}"))?;
     let boot = boot.ok_or("the host's boot id is unreadable")?;
     super::super::cell::measure::marked(&dir, boot)
         .map_err(|why| format!("a custody mark stands: {why}"))?;
