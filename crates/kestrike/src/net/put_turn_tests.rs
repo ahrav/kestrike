@@ -3804,7 +3804,7 @@ fn a_batch_of_two_fragments_sent_twice_leaves_a_turn_s_work_only_where_the_body_
                 scene.turns(1);
                 checked(&scene);
             }
-            scene.turns(12);
+            answered_turns(&mut scene, 12);
             scene.reopen(OTHER);
             assert_eq!(scene.fetch(5), object, "{fragments} fragments");
         });
