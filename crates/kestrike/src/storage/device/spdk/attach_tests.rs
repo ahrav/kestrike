@@ -58,13 +58,13 @@ static TAKERS: Mutex<BTreeMap<String, Thread>> = Mutex::new(BTreeMap::new());
 /// Takes `bdf` for the calling case, ahead of anything that puts it into the process's set of attached addresses,
 /// and panics where another case of the process took it before.
 ///
-/// The set is one for the process, and the cases of a test target run on threads of one process. Two cases on one
-/// address would fail where their spans meet and pass where they do not; this refuses the second of them in either
-/// event, by both names. One case may take its own address again. A case whose body runs in a child process has that
-/// process's set and its takers to itself.
+/// The set is one for the process, and the cases of a test target run on threads of one process. Two cases that attach
+/// one address would fail where their attaches meet and pass where they do not; this refuses the second case on an
+/// address in either event, also where it only sets the address up, by both names. One case may take its own address
+/// again. A case whose body runs in a child process has that process's set and its takers to itself.
 ///
 /// [`bind_driver`], which writes the link that an attach over a host reads, and [`hold_address`], which puts the address
-/// into the set, call it. A case that reads the set ahead of either calls it first.
+/// into the set, call it. A case of the shared process that reads the set ahead of either calls it first.
 ///
 /// A case is the thread that takes the address: libtest runs each case on a thread of its own that carries the case's
 /// name, also with one test thread. Cases that libtest runs on its own thread, where the host refuses it a new one, are
@@ -94,7 +94,7 @@ pub(super) fn hold_address(bdf: &str) {
 }
 
 /// Each thread here stands for one case. The second one carries the first one's name, the address stands in the set
-/// while each fixture tries it, and the last case takes it behind its release.
+/// while each fixture tries it, and the last case tries it behind its release.
 #[test]
 fn a_second_case_on_an_address_is_refused_by_both_names_behind_the_first_one_s_end() {
     type Takes = fn(&str);
@@ -1212,7 +1212,7 @@ pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests
 /// The setup and the scripted controller of `RECORDED[row]` at `bdf`, as `live` alters it.
 ///
 /// While it scripts, the fixture holds `bdf` in the process's set of attached addresses: `script_recorded` puts it
-/// there and this function takes it out before it returns. An attach that reaches `mark` puts the address into the set
+/// there and this function takes it out before it returns. An attach that `mark` accepts puts the address into the set
 /// before the native connect, for as long as the case's driver holds the controller. `bdf` is the case's own, as
 /// [`take_address`] states, and one case may attach it more than once.
 pub(crate) fn recorded_attach(

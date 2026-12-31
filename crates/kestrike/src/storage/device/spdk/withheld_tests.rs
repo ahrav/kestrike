@@ -65,7 +65,7 @@ pub(super) struct Rig {
 }
 
 /// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses. An attach that
-/// reaches `mark` puts the address into the set before the native connect. `bdf` is the case's own, as `take_address`
+/// `mark` accepts puts the address into the set before the native connect. `bdf` is the case's own, as `take_address`
 /// of `attach_tests.rs` states.
 pub(super) fn rig(bdf: &str) -> Rig {
     let rig = unmarked(bdf);

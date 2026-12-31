@@ -29,7 +29,9 @@ opts out. Give each exception a reason naming the seam or explaining why the use
 lies outside simulation. For a listed use in simulated code with no confirmed
 seam, [classify the finding](#classify-every-result) and obtain the approval
 of a reviewer of another model family than the author's before recording the
-open point in an exception. Fresh-process replay checks
+open point in an exception. A new or changed exception also changes its line in
+`chaos/project.yaml`, a frozen path, by the route that [the chaos guide](chaos.md)
+names. Fresh-process replay checks
 determinism on the paths the worker runs with recovery helpers inline, and
 with a store lane inline when a path starts one under the worker's flag.
 Thread timing needs separate evidence.
