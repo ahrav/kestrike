@@ -59,6 +59,19 @@ impl Drop for Temporary {
     }
 }
 
+/// A case whose copies stand under a [`Temporary::private`] ends ahead of its body where it gets
+/// no directory, and passes. It gets one wherever the command takes the build's own directory,
+/// by the reader that the command asks, and none elsewhere.
+#[test]
+fn a_case_gets_its_temporary_directory_wherever_a_copy_can_stand() {
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let shared = foreign_toolchain_paths(beside).expect("the directory's owners read");
+    let given = std::panic::catch_unwind(|| Temporary::private("row-private-"));
+    let given = given.is_ok_and(|given| given.is_some_and(|given| given.0.is_dir()));
+    assert_eq!(given, shared.is_empty(), "{shared:?}");
+}
+
 /// The receipt is the one write: the receipt's place is held outside the Git directory that Git names, so the name is
 /// read as Git prints it, less its one line feed: a Git directory whose name ends with a
 /// space keeps the space, where a reading that cut white space would name a sibling.
