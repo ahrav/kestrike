@@ -8830,6 +8830,68 @@ fn a_reset_goes_on_over_a_copy_of_the_watermark_at_its_displaced_name_which_the_
     );
 }
 
+/// A reset reads the watermark twice beside an entry at its displaced name: once for its plan, and again
+/// where it holds that entry to the watermark's marks. A read that fails shows nothing of the watermark, so
+/// the reset removes nothing and gives no step for the entry: it ends with the line of a watermark whose read
+/// failed, with that read's own error, behind its look at the displaced name, and every entry stands, each of
+/// the store directory with its bytes. The entry is a separate file of mode 0600 with one name that holds
+/// the watermark's bytes, which a reset whose two reads pass removes with the watermark. A reset that went
+/// by the second read alone would remove both files where the first read failed, and one that dropped the
+/// second read's error would tell the operator to move the entry.
+#[test]
+fn a_reset_whose_read_of_the_watermark_fails_beside_a_copy_at_its_displaced_name_removes_and_advises_nothing()
+ {
+    use crate::storage::store::READ_ERRNO;
+
+    let line = "soak store: the watermark's read failed and told no format version: Input/output error (os \
+                error 5); with no shard record the entry that the displaced name \"watermark.displaced\" of \
+                the watermark resolves to may be for another build to judge, so nothing is removed: keep \
+                both files in place, start no owner over the store, and run the reset again once the \
+                watermark reads";
+    // The reset's looks in order: the shard record's name, the watermark's, the watermark's staging name and
+    // its displaced name. The first read of the watermark stands ahead of the third look and the second read
+    // behind the fourth, so `None` sets the fault ahead of the reset, for the first read, and `Some(4)` at
+    // the look at the displaced name, for the second.
+    let rows = [
+        ("reset-plan-copy-first-read", None),
+        ("reset-plan-copy-second-read", Some(4)),
+    ];
+    let ended = rows.map(|(case, at)| {
+        let (state, mut lock) = shardless(case);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let own = fs::read(store.join("watermark")).unwrap();
+        staged(&store.join("watermark.displaced"), &own);
+        let stood = ([names(&store), names(&state)], contents(&store));
+        let mut looks = 0;
+        let fault = move |step: RecordStep| {
+            looks += usize::from(step == RecordStep::Probe);
+            if step == RecordStep::Probe && Some(looks) == at {
+                READ_ERRNO.set(Some(libc::EIO));
+            }
+        };
+        if at.is_none() {
+            READ_ERRNO.set(Some(libc::EIO));
+        }
+        let (ended, reached) = scripted_run(&[], fault, || emptied(&mut lock, &[]));
+        let untaken = READ_ERRNO.take();
+        let count = |of: RecordStep| reached.iter().filter(|(step, _)| *step == of).count();
+        let (looked, unlinks) = (count(RecordStep::Probe), count(RecordStep::Unlink));
+        let stands = ([names(&store), names(&state)], contents(&store)) == stood;
+        drop(lock);
+        remove(&state);
+        (ended, unlinks, stands, (untaken, looked))
+    });
+    let refused = (Err(line.to_owned()), 0, true, (None, 4));
+    assert_eq!(
+        ended,
+        [refused.clone(), refused],
+        "(the fault at the reset's first read of the watermark, at its second): the reset's line; the \
+         unlinks it reached; whether every entry stands, each of the store directory with its bytes; the \
+         fault a read left untaken, and the reset's looks, the last of them at the displaced name"
+    );
+}
+
 /// When `watermark` is absent, the reset refuses the plan before removing any entry if `watermark.displaced`
 /// contains a mark. If `watermark.displaced` encodes `Watermark::default()`, the reset removes it along with
 /// the local record.

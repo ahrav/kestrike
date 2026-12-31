@@ -2755,6 +2755,12 @@ fn reset_order(
 /// cannot tell to last: a failed lookup does not, and an open refused for the file's mode does. Either way it
 /// keeps no plan, and the look goes on to the checks below as over a watermark that keeps no refusal of its
 /// own, so where such an error lasts the look errs toward refusing a plan.
+///
+/// Beside an entry at the watermark's displaced name the look reads the watermark a second time, to hold
+/// the entry to the watermark's marks ([`FileLog::clears`]). A read that fails shows nothing to hold the
+/// entry to: where the first read or the second failed, the look refuses the plan with the line of a
+/// watermark whose read failed, which holds that read's own error and gives no step for the entry, whatever
+/// the other read returned.
 /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 /// The look preserves all entries and refuses the plan when the watermark's pin, its load, or a staged watermark's judgment returns a placement failure.
 ///
@@ -3000,13 +3006,21 @@ fn unguarded(
                 }
             }
     });
-    let held_back = |entry: &str| match reading {
-        Some((LogReading::Unread(cause), _)) => Some(format!(
+    // The line where a read of the watermark told nothing this build holds `entry` to: `cause` where the
+    // file states a version this build does not read, and the read's own `error` otherwise.
+    let unjudged = |cause: Option<crate::storage::store::UnreadFormat>,
+                    error: &io::Error,
+                    entry: &str| match cause {
+        Some(cause) => format!(
             "soak store: watermark: {cause}; with no shard record {entry} is for a build that reads that version to judge; {stopped}: keep both files in place, start no owner over the store, and run the reset of a lab build that reads that version"
-        )),
-        Some((LogReading::Failed, error)) => Some(format!(
+        ),
+        None => format!(
             "soak store: the watermark's read failed and told no format version: {error}; with no shard record {entry} may be for another build to judge, so nothing is removed: keep both files in place, start no owner over the store, and run the reset again once the watermark reads"
-        )),
+        ),
+    };
+    let held_back = |entry: &str| match reading {
+        Some((LogReading::Unread(cause), error)) => Some(unjudged(Some(cause), error, entry)),
+        Some((LogReading::Failed, error)) => Some(unjudged(None, error, entry)),
         _ => None,
     };
     let staging_entry =
@@ -3064,6 +3078,15 @@ fn unguarded(
     }) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Ok(_) => {
+            let named = format!(
+                "the entry that the displaced name {displaced:?} of the watermark resolves to"
+            );
+            // The entry is held to the watermark's marks, which the reset reads a second time below. Where
+            // the look's first read failed, or the second does, no read shows what the entry is held to:
+            // the reset removes nothing and tells no move of the entry, whatever the other read returned.
+            if let Some(line) = held_back(&named) {
+                return Err(line);
+            }
             let copied = || -> io::Result<Option<(u64, u64)>> {
                 let owner = FileLog::user()?;
                 match &entry {
@@ -3078,14 +3101,21 @@ fn unguarded(
                     )),
                 }
             };
-            let copy = copied().ok().flatten();
+            let copy = match copied() {
+                Ok(copy) => copy,
+                Err(error) if Misplaced::of(&error).is_some() => return Err(unplaced(&error)),
+                Err(error) => {
+                    let cause = match LogReading::of(&error) {
+                        LogReading::Unread(cause) => Some(cause),
+                        _ => None,
+                    };
+                    return Err(unjudged(cause, &error, &named));
+                }
+            };
             if copy.is_none() {
-                let named = format!(
-                    "the entry that the displaced name {displaced:?} of the watermark resolves to"
-                );
-                return Err(held_back(&named).unwrap_or_else(|| format!(
+                return Err(format!(
                     "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, and only where the watermark is the file the store's owner last wrote and holds every mark that owner raised, rename that entry to an unused name on the store's file system, outside the store directory and in a place this reset does not empty, sync the store directory and the directory of the new name, and run the reset again; where that is not shown, keep both files"
-                )));
+                ));
             }
             let (names, listed) = stored;
             let exact = |(name, entry): (&std::ffi::OsString, &(u64, u64))| {
