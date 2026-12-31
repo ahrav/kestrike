@@ -2362,7 +2362,7 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     );
 }
 
-/// An entered owner alone writes these records of its start, behind that start's tenure record: a gated owner ten
+/// An entered owner alone writes these records of its start, behind that start's tenure record: a gated owner thirteen
 /// of them, and the fixture owner its hold record. So an entry at such a name above the last start is of a tenure
 /// this history cannot place, empty or ending in a cut line. `none_above` refuses it by name, and stop returns that
 /// refusal whether it ended a unit now or not, in the place of the 0 that the last start's clean end gives where no
@@ -2445,9 +2445,11 @@ fn stop_refuses_an_owner_s_record_above_the_last_start_ahead_of_that_start_s_cle
 /// below it, is what a lost open left: stop refuses it by name, where the history reads otherwise as one that never
 /// opened. Beside its open record it changes no answer. A loop over the ready records alone answers 0 for each of the
 /// other six. The gated owner's other
-/// seven are held to no open record: it writes its gated, loaded and successor records ahead of the open record, can write its
+/// eight are held to no open record: it writes its gated, loaded and successor records ahead of the open record, can write its
 /// instant and status records there, and leaves its tenure record and its status record with no open record where it is
-/// killed ahead of that one. A loop that took one of the seven would refuse the stop of such a start.
+/// killed ahead of that one. Its loss record stands behind an accepted open, as its endings record does, and stop holds
+/// neither to an open record. A loop that took one of the records it can leave ahead of its open would refuse the stop
+/// of such a start.
 #[test]
 fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
     for kind in [
@@ -2477,6 +2479,7 @@ fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
             for free in [
                 "endings",
                 "instant",
+                "loss",
                 "loaded",
                 "successor",
                 "returned",

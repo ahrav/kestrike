@@ -6366,12 +6366,14 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     assert_eq!(published(Some((0, &|| Ok(())))), none);
 }
 
-/// A gated owner writes twelve of these records of its start behind that start's tenure record, the fixture owner
-/// writes its hold record there, and no other command writes one of the thirteen. Where one of them is the one owner
+/// A gated owner writes thirteen of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the fourteen. Where one of them is the one owner
 /// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
 /// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
 /// entry, and beside its staging name alone, the owner enters. Beside a tenure record the entry changes no answer, as
-/// an owner that was killed ahead of its open record leaves the two.
+/// an owner that was killed ahead of its open record leaves the two. The last row holds the loss record by its
+/// written name: the admission refuses a second owner of a start whose one owner's record is its loss entry, and the
+/// search for the tenure ahead of a later start names that start by the kind.
 #[test]
 fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
     let _quiet = super::binding::spawn_quiet();
@@ -6420,6 +6422,20 @@ fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
             "{kind}: beside a tenure record"
         );
     }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    started(&scratch.anchored(), 1);
+    std::fs::write(dir.join("cell-loss.1"), b"").unwrap();
+    assert_eq!(
+        super::commands::unentered(dir, 1),
+        Err("an owner of start 1 has run".to_owned()),
+        "a start whose one owner's record is its loss entry admits no second owner"
+    );
+    assert_eq!(
+        super::exercise::named_below(dir, 2),
+        Ok(std::collections::BTreeMap::from([(1, Some("loss"))])),
+        "the listing names that start by its loss entry"
+    );
 }
 
 /// `asked_again` is the entry of an owner of start `ordinal` in a directory that `lay` fills: the entry's

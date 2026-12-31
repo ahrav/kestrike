@@ -154,6 +154,15 @@ impl Doubled {
             ..Self::new()
         }
     }
+
+    /// From this call on the adapter reads the rig's driver stop as unproven once the rig stopped a driver, where
+    /// `unproven` is set, and as proven at every time where it is not.
+    pub(super) fn stop_unproven(&mut self, unproven: bool) {
+        self.unstopped = match unproven {
+            true => Unstopped::AtStop,
+            false => Unstopped::Never,
+        };
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {

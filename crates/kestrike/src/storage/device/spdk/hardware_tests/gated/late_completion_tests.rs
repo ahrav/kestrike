@@ -1722,7 +1722,7 @@ fn asked_record(ask: Option<u64>, outstanding: u64, late: Option<Late>) -> Recor
                 "open": 0,
             },
         },
-        "acked": 4, "owed": 4, "in_flight": null, "ranges": [], "unlisted_rise": 0,
+        "taken": 4, "acked": 4, "owed": 4, "in_flight": null, "ranges": [], "unlisted_rise": 0,
         "reuse": null, "late": late,
     });
     serde_json::from_value(record).unwrap()
@@ -2707,6 +2707,7 @@ fn interrupted(record: Option<Record>, settled: Option<(Form, u64)>) -> Interrup
         ordinal: 1,
         session: Some(SESSION),
         armed: Some(serde_json::from_value(armed).unwrap()),
+        loss: None,
         record,
         settled,
     }
@@ -5460,9 +5461,11 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
             held_invalidations: 0,
             ending: false,
             stopped: &|| false,
+            faulted: false,
             dir,
             publish: &publish,
             refused: &refused,
+            lost: &|| false,
         });
     };
     let park = || Box::new(|| -> () { panic!("no case holds the owner") }) as Box<dyn FnMut()>;

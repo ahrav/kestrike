@@ -40,7 +40,7 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_ten_words_an_empty_word_is_none_and_another_word_is_refused() {
     let pass = Instant::Pass;
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
@@ -52,14 +52,22 @@ fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_ref
         ("publish-submitted", pass(PassStage::PublishSubmitted)),
         ("publish-committed", pass(PassStage::PublishCommitted)),
         ("late", Instant::Late),
+        ("loss", Instant::Loss),
     ];
     let text = |stage: PassStage| serde_json::to_string(&stage).unwrap();
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
         let stated = instant.pass().map(text);
         assert!(stated.is_none_or(|stated| stated == format!("{word:?}")));
-        let held = ![Instant::Streaming, Instant::Late].contains(&instant);
-        assert_eq!(instant.held(), held);
+        let held = ![Instant::Streaming, Instant::Late, Instant::Loss].contains(&instant);
+        assert_eq!(instant.held(), held, "{word}");
+        let relayed = [
+            Instant::PayloadWrite,
+            Instant::SuffixWrite,
+            Instant::Streaming,
+        ]
+        .contains(&instant);
+        assert_eq!(instant.relayed(), relayed, "{word}");
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
             (read.instant, read.rounds, read.pace_ms),
@@ -73,7 +81,14 @@ fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_ref
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    let others = ["Streaming", "payload", "suffix-write-outstanding ", "Late"];
+    let others = [
+        "Streaming",
+        "payload",
+        "suffix-write-outstanding ",
+        "Late",
+        "Loss",
+        "lost",
+    ];
     for word in others.into_iter().chain(["idle", ASKED]) {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
         let words = words.map(|(word, _)| word).join(", ");
@@ -100,15 +115,228 @@ fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
     assert!(leaving.leaves && leaving.passed().is_empty());
     let refused = left(Some("mutations")).unwrap_err();
     assert_eq!(refused, "KESTRIKE_CELL_LEAVE: it admits mutation");
-    let streaming = given(&[("INSTANT", "streaming")]).unwrap();
-    let refused = streaming.leaving(&|_| Some("mutation".into()));
-    let text = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming";
-    assert_eq!(refused, Err(text.to_owned()));
+    // A fill that stops short of the pattern's end stands beside no stream and behind neither `late` nor `loss`:
+    // each of the three words refuses `mutation` with the one line that names the three.
+    let text = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming, late or loss";
+    for word in ["streaming", "late", "loss"] {
+        let beside = given(&[("INSTANT", word)]).unwrap();
+        let refused = beside.leaving(&|_| Some("mutation".into()));
+        assert_eq!(refused, Err(text.to_owned()), "{word}");
+    }
+    // A held instant, an instant of the pass, a point and no instant each leave the pattern's end.
+    let admitted = [
+        given(&[("INSTANT", "payload-write-outstanding")]),
+        given(&[("INSTANT", "walk-done")]),
+        given(&[("POINT", "segment-write")]),
+        given(&[]),
+    ];
+    for beside in admitted.map(Result::unwrap) {
+        let left = beside.leaving(&|_| Some("mutation".into()));
+        let leaving = Given {
+            leaves: true,
+            ..beside
+        };
+        assert_eq!(left, Ok(leaving), "{beside:?}");
+    }
     // The command reads the host, so its source holds that it takes the word.
     let source = include_str!("crash.rs");
     let from = source.find("\npub(crate) fn fill_command(").unwrap();
     let body = &source[from..source.find("\nfn stopping_short(").unwrap()];
     assert_eq!(body.matches(".leaving(var)").count(), 1);
+}
+
+/// `fill` ends with 2 at `mutation` beside `streaming`, `late` and `loss`, with the reader's one line, ahead of
+/// its first read of the state directory. The seam is `fill_in`, which each command `fill` hands the exercise it
+/// read and which reads the crash's words ahead of everything else. The case's state path names no directory, so
+/// a fill that went on is refused there with another line, as the control row is: `mutation` beside a held
+/// instant passes the reader.
+#[test]
+fn a_fill_ends_with_2_at_mutation_beside_streaming_late_or_loss_ahead_of_its_read_of_the_state_directory()
+ {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::a_fill_ends_with_2_at_mutation_beside_streaming_late_or_loss_ahead_of_its_read_of_the_state_directory",
+        Duration::from_secs(120),
+        || {
+            let cycle = super::crash_tests::Cycle::new();
+            let filled = |word: &'static str| {
+                let mut exercise = cycle.exercise.clone();
+                exercise.base.state = cycle.dir().join("absent");
+                let var = move |name: &str| match name {
+                    "KESTRIKE_CELL_INSTANT" => Some(std::ffi::OsString::from(word)),
+                    "KESTRIKE_CELL_LEAVE" => Some("mutation".into()),
+                    _ => None,
+                };
+                let state = super::crash::StateDir::Of(super::super::cell::commands::own_euid());
+                super::instant_tests::heard(|| super::crash::fill_in(&var, exercise, state))
+            };
+            let line = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming, late or loss";
+            for word in ["streaming", "late", "loss"] {
+                let (exit, told) = filled(word);
+                let last = told.lines().last().unwrap_or_default();
+                assert_eq!(exit, Some(2), "{word}: {told}");
+                assert!(
+                    told.starts_with(&format!("cell: {line}\n"))
+                        && last == format!("cell: refused with 2: {line}"),
+                    "{word}: the refusal is the reader's line: {told}"
+                );
+            }
+            let (exit, told) = filled("payload-write-outstanding");
+            assert!(
+                exit == Some(2) && !told.contains("KESTRIKE_CELL_LEAVE"),
+                "control: beside a held instant the fill goes on to the state directory, which the path does \
+                 not name: {told}"
+            );
+        },
+    );
+}
+
+/// A start that was given `loss` takes no form of a takeover: no rule of `check` covers a loss on a takeover's
+/// recording disk. `taking` refuses each of the three forms beside `loss` with one line, which names the
+/// takeover's variable and the form, and takes an unset and an empty word as no form. Beside a held instant,
+/// `streaming`, an instant of the pass and no instant it takes each form. The seam is the gated start, which reads
+/// the takeover's word ahead of its bind: over a cycle that can launch it ends with 2 on that line, reads no
+/// variable behind the takeover's, the state directory's path among them, makes no units and no launch, and
+/// leaves the state directory as it stood. A refusal that stood behind the bind, or in the owner alone, would let
+/// this start read on.
+#[test]
+fn a_start_given_loss_takes_no_form_of_a_takeover_and_ends_with_2_ahead_of_its_bind() {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::a_start_given_loss_takes_no_form_of_a_takeover_and_ends_with_2_ahead_of_its_bind",
+        Duration::from_secs(120),
+        || {
+            use super::takeover::Form;
+            let taking = |beside: Given, word: Option<&'static str>| {
+                beside.taking(&|name| {
+                    assert_eq!(name, "KESTRIKE_CELL_TAKEOVER");
+                    word.map(std::ffi::OsString::from)
+                })
+            };
+            let lost = given(&[("INSTANT", "loss")]).unwrap();
+            let lines = [
+                (
+                    "self",
+                    "KESTRIKE_CELL_TAKEOVER: self: a start given loss takes no form of a takeover",
+                ),
+                (
+                    "foreign",
+                    "KESTRIKE_CELL_TAKEOVER: foreign: a start given loss takes no form of a takeover",
+                ),
+                (
+                    "refused",
+                    "KESTRIKE_CELL_TAKEOVER: refused: a start given loss takes no form of a takeover",
+                ),
+            ];
+            for (word, line) in lines {
+                assert_eq!(taking(lost, Some(word)), Err(line.to_owned()), "{word}");
+            }
+            for unset in [None, Some("")] {
+                let taken = taking(lost, unset).unwrap();
+                assert_eq!(
+                    (taken.instant, taken.takeover),
+                    (Some(Instant::Loss), None),
+                    "{unset:?}"
+                );
+            }
+            let admitted = [
+                given(&[("INSTANT", "payload-write-outstanding")]),
+                given(&[("INSTANT", "streaming")]),
+                given(&[("INSTANT", "walk-done")]),
+                given(&[]),
+            ];
+            let forms = [
+                ("self", Form::Own),
+                ("foreign", Form::Foreign),
+                ("refused", Form::Refused),
+            ];
+            for beside in admitted.map(Result::unwrap) {
+                for (word, form) in forms {
+                    let taken = taking(beside, Some(word)).map(|taken| taken.takeover);
+                    assert_eq!(taken, Ok(Some(form)), "{beside:?} {word}");
+                }
+            }
+            // The seam: one start over a cycle that can launch, given `loss` and a form.
+            let mut cycle = super::commands_tests::custody::Cycle::new();
+            cycle.manifested();
+            for (name, word) in [
+                ("KESTRIKE_CELL_INSTANT", "loss"),
+                ("KESTRIKE_CELL_TAKEOVER", "self"),
+            ] {
+                cycle.vars.insert(name.to_owned(), word.to_owned());
+            }
+            let entries = |dir: &Path| {
+                let listed = std::fs::read_dir(dir).unwrap();
+                let mut entries: Vec<_> = listed
+                    .map(|entry| {
+                        let path = entry.unwrap().path();
+                        let bytes = std::fs::read(&path).ok();
+                        (path, bytes)
+                    })
+                    .collect();
+                entries.sort();
+                entries
+            };
+            let stood = entries(&cycle.state);
+            let (made, launched) = (Cell::new(0), Cell::new(0));
+            let (read, var) = (RefCell::new(Vec::new()), cycle.var());
+            let looked = |name: &str| {
+                read.borrow_mut().push(name.to_owned());
+                var(name)
+            };
+            let host = super::super::cell::binding::Host::system();
+            let caller = (super::super::cell::commands::own_euid(), (0, &host));
+            let start = || {
+                super::commands::start_under(
+                    &looked,
+                    caller,
+                    |_| {
+                        made.set(made.get() + 1);
+                        super::commands_tests::Lingering {
+                            ran: Vec::new(),
+                            stopped: Vec::new(),
+                            unit: String::new(),
+                        }
+                    },
+                    |_, _, _, _, _, _| {
+                        launched.set(launched.get() + 1);
+                        7
+                    },
+                )
+            };
+            let (exit, told) = super::instant_tests::heard(start);
+            assert_eq!(
+                (exit, made.get(), launched.get()),
+                (Some(2), 0, 0),
+                "{told}"
+            );
+            let line =
+                "KESTRIKE_CELL_TAKEOVER: self: a start given loss takes no form of a takeover";
+            let last = told.lines().last().unwrap_or_default();
+            assert!(
+                told.starts_with(&format!("cell: {line}\n"))
+                    && last == format!("cell: refused with 2: {line}"),
+                "the refusal is the one line: {told}"
+            );
+            assert_eq!(
+                read.into_inner(),
+                [
+                    "KESTRIKE_CELL_INSTANT",
+                    "KESTRIKE_CELL_POINT",
+                    "KESTRIKE_FIS_TIMEOUT_US",
+                    "KESTRIKE_CELL_ENDINGS",
+                    "KESTRIKE_CELL_CEILING",
+                    "KESTRIKE_CELL_TAKEOVER",
+                ],
+                "the start reads no variable behind the takeover's: neither the state directory's path nor \
+                 the device's"
+            );
+            assert!(
+                entries(&cycle.state) == stood,
+                "the state directory stands as it stood"
+            );
+        },
+    );
 }
 
 /// The session of [`named_first`] and of a [`still`] turn.
@@ -137,9 +365,11 @@ fn still(storage: &Storage<TestPlatform>, acts: Counts, held_invalidations: usiz
         held_invalidations,
         ending: false,
         stopped: &|| false,
+        faulted: false,
         dir: Path::new("/"),
         publish: &|_, _| unreachable!("a turn that publishes nothing"),
         refused: &|| false,
+        lost: &|| false,
     }
 }
 
@@ -299,6 +529,75 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
 }
 
 #[test]
+fn a_start_given_loss_hands_its_unit_the_word_alone_and_loss_watches_60_s_where_its_limit_is_unset()
+{
+    let lost = given(&[
+        ("INSTANT", "loss"),
+        ("STREAM_ROUNDS", "3"),
+        ("STREAM_PACE_MS", "a pace"),
+    ]);
+    let lost = lost.expect("beside loss the stream's variables are not read");
+    assert_eq!((lost.rounds, lost.pace_ms), (20, 5), "{lost:?}");
+    let word = ("KESTRIKE_CELL_INSTANT".to_owned(), "loss".to_owned());
+    assert_eq!(lost.passed(), [word], "the unit is handed the word alone");
+    assert_eq!(
+        (lost.streamed(), lost.refills(&acts()), lost.streams()),
+        (0, Some(0), Ok(())),
+        "a loss sizes no stream"
+    );
+    let setup = owner_setup();
+    let armed = Armed::of((&based(&setup.state), 1), &lost).expect("an armed record");
+    assert_eq!(
+        (
+            armed.instant,
+            armed.rounds,
+            armed.pace_ms,
+            armed.holds(&lost)
+        ),
+        (Instant::Loss, None, None, true),
+        "the armed record of a start given loss holds the word alone"
+    );
+    let outstanding = super::instants::Outstanding {
+        payload_writes: 1,
+        metadata_commands: 1,
+        table_commands: 2,
+    };
+    assert_eq!(
+        outstanding.of_kind(Instant::Loss),
+        None,
+        "a loss holds at no operation"
+    );
+    let limit = |value: Option<&str>| {
+        super::instants::loss_limit_s(&|name| {
+            let own = name == "KESTRIKE_CELL_LOSS_LIMIT_S";
+            value.filter(|_| own).map(std::ffi::OsString::from)
+        })
+    };
+    assert_eq!((limit(None), limit(Some(""))), (Ok(60), Ok(60)));
+    assert_eq!(
+        (limit(Some("1")), limit(Some("5")), limit(Some("604800"))),
+        (Ok(1), Ok(5), Ok(604_800))
+    );
+    for refused in ["0", "a minute", "-1", "604801", "18446744073710"] {
+        let admitted = "KESTRIKE_CELL_LOSS_LIMIT_S: it admits a whole number from 1 to 604800";
+        assert_eq!(limit(Some(refused)), Err(admitted.to_owned()), "{refused}");
+    }
+    // The limit's variable is read once: a value that reads as no number from its second read on is taken as
+    // its first read gave it.
+    let reads = Cell::new(0);
+    let changing = |name: &str| {
+        assert_eq!(name, "KESTRIKE_CELL_LOSS_LIMIT_S");
+        reads.set(reads.get() + 1);
+        let value = if reads.get() == 1 { "7" } else { "seven" };
+        Some(std::ffi::OsString::from(value))
+    };
+    assert_eq!(
+        (super::instants::loss_limit_s(&changing), reads.get()),
+        (Ok(7), 1)
+    );
+}
+
+#[test]
 fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_are_refused() {
     let stream = [
         ("INSTANT", "streaming"),
@@ -384,6 +683,8 @@ struct Parked {
     lengths: RefCell<Vec<u64>>,
     published: Cell<u32>,
     decided: Cell<u32>,
+    /// The polls of the wire that reached the link behind the turn of [`Live::Cut`].
+    polls: Cell<u32>,
 }
 
 impl Parked {
@@ -414,7 +715,8 @@ enum Failing {
 /// The bytes of the other writer's file that [`Failing::Once`] leaves at the staging name.
 const OTHER: &[u8] = b"another writer's record\n";
 
-/// What the tenure's live stop reads from the turn the wire takes the fixture's act, behind that turn's tick.
+/// What the tenure's live stop reads from the turn the wire takes the fixture's act, behind that turn's tick, or
+/// how the tenure loses its device from that turn.
 #[derive(Clone, Copy, PartialEq)]
 enum Live {
     /// The unit's stop is asked.
@@ -425,6 +727,12 @@ enum Live {
     /// The unit's stop is not asked, and the read lowers the requested flag behind the latched drain, so the
     /// turn's own word alone states the stop.
     Drained,
+    /// The unit's stop is not asked. On that turn the fixture sets the tenure's driver gone, with every write it
+    /// holds still held, and a get releases none of them.
+    Gone,
+    /// As [`Live::Gone`], but the driver is set gone at the device's next service, and the wire's poll fails
+    /// from the next turn on: the serving turn fails on the turn the owner first reads its device as lost.
+    Cut,
 }
 
 /// What `first` plants in its tenure: the instant, the act that stalls the journal's writes, how the record's
@@ -442,7 +750,8 @@ type Planted = (
 /// From the turn the wire takes `stalled` until it takes a get, no write of a journal block executes. With
 /// `failing`, the publications of the owner's record fail as it says. From the turn the wire takes `stopping`,
 /// a stop of the tenure is requested. From the turn the wire takes the act of `live`, the tenure's live stop
-/// reads as `live` says; the rig's flags stay as they are. Each trigger applies whatever the others name. Where
+/// reads as `live` says, or the tenure loses its device as `live` says; the rig's flags stay as they are. Each
+/// trigger applies whatever the others name. Where
 /// an ask stands ahead of the tenure, the client fills once the owner tried a publication of its record.
 fn first<T: Send>(
     setup: &Setup,
@@ -468,10 +777,18 @@ fn first_armed<T: Send>(
     let stop = Arc::new(AtomicBool::new(false));
     let requested = Arc::new(AtomicBool::new(false));
     let late = Rc::new(Cell::new(false));
+    let parked = Rc::new(Parked::default());
     if stalled.is_some() || stopping.is_some() || live.is_some() {
         let (writes, asked) = (Rc::clone(&held.removals), Arc::clone(&requested));
         let reached = Rc::clone(&late);
+        let (gone, polled) = (Rc::clone(&held.gone), Rc::clone(&parked));
+        let (lost, device) = (Rc::new(Cell::new(false)), Rc::clone(&held.control));
+        let broken = Rc::new(Cell::new(false));
+        let breaks = Rc::clone(&broken);
         let link: Link = Box::new(move |(request, ended), _| {
+            if gone.get() {
+                polled.polls.set(polled.polls.get() + 1);
+            }
             let Some(request) = request else {
                 return;
             };
@@ -484,20 +801,34 @@ fn first_armed<T: Send>(
             }
             if taken(live.map(|(at, _)| at)) {
                 reached.set(true);
+                match live {
+                    Some((_, Live::Gone)) => {
+                        if let Some(control) = device.borrow().as_ref() {
+                            control.set_gone();
+                        }
+                        lost.set(true);
+                    }
+                    Some((_, Live::Cut)) => {
+                        gone.set(true);
+                        breaks.set(true);
+                        lost.set(true);
+                    }
+                    _ => {}
+                }
             }
-            if request.op == Op::Get {
+            if request.op == Op::Get && !lost.get() {
                 writes.set(false);
             }
         });
         PLANT.with(|planted| {
             *planted.borrow_mut() = Plant {
                 link: Some(link),
+                broken,
                 ..Plant::default()
             }
         });
     }
     let losing = Rc::clone(&held.control);
-    let parked = Rc::new(Parked::default());
     let (deciding, lowered) = (Rc::clone(&parked), Arc::clone(&requested));
     let live_stop = move || {
         deciding.decided.set(deciding.decided.get() + 1);
@@ -586,7 +917,7 @@ fn first_armed<T: Send>(
             publish: &refusing,
             asked: Some(&live_stop),
             patience_us: match instant {
-                Some(instant) if instant.held() => 200_000,
+                Some(instant) if instant.held() || instant == Instant::Loss => 200_000,
                 _ => 10_000_000,
             },
             serving_clock: &Paced::open,
@@ -1196,6 +1527,9 @@ fn a_stop_behind_the_turn_s_tick_that_the_hold_s_own_read_sees_parks_no_owner() 
             ),
             // The requested flag is lowered at the hold's read, so the latched drain alone held the hold.
             Live::Drained => {}
+            Live::Gone | Live::Cut => {
+                unreachable!("no row of this case loses the device at the wire")
+            }
         }
     }
 }
@@ -1243,6 +1577,10 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "every acknowledged act is owed once its journal block is written: {answers:?}"
     );
     assert_eq!(
+        last.taken, acts,
+        "the wire carried a frame of each act of the pattern and of no other: {last:?}"
+    );
+    assert_eq!(
         (&last.in_flight, last.ranges.len(), last.reuse),
         (&None, 0, None)
     );
@@ -1275,6 +1613,17 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
     assert_eq!(armed(1, Instant::Streaming), [false; 3]);
     let point = Instant::Point(super::instant::Instant::SegmentWrite);
     assert_eq!(armed(1, point), [false; 3], "a point arms no watch");
+    assert_eq!(armed(1, Instant::Loss), [false; 3], "a loss arms no hold");
+    let asks = |ordinal: u64| {
+        let lost = Some(Instant::Loss);
+        let watch = Watch::of(&dir, &base, (ordinal, KEYS), lost, Box::new(|| ())).unwrap();
+        watch.asks()
+    };
+    assert_eq!(
+        (asks(1), asks(2)),
+        (true, true),
+        "a start behind an earlier accepted open asks for a loss of its own tenure too"
+    );
     // The owner's record pairs its word with its ask: the word of an answer beside a number above 0, and a held
     // instant's word beside none.
     let read = |record: &Record| {
@@ -1376,6 +1725,35 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
             "{counted:?}"
         );
     }
+    // A record states `taken`, the count of the acts of which its wire carried a frame: the reader takes an
+    // answer and a hold's record with the member, and refuses each whose line lacks it.
+    for record in [last, &hold] {
+        assert_eq!(read(record), Ok(true), "{record:?}");
+        let whole = super::instants::line(record);
+        let member = format!("\"taken\":{},", record.taken);
+        assert_eq!(whole.matches(&member).count(), 1, "{whole}");
+        let lacking = whole.replace(&member, "");
+        super::super::cell::state::publish(&dir, "cell-instant.1", lacking.as_bytes()).unwrap();
+        assert_eq!(
+            Record::read(&dir, &base, 1),
+            Err("cell-instant.1 holds other members than its kind's".to_owned()),
+            "{lacking}"
+        );
+    }
+    // Every acknowledged act is a carried one, so no wire counts fewer acts as taken than as acknowledged: the
+    // reader takes an answer and a hold's record with one act more taken than acknowledged, and refuses each
+    // with one fewer.
+    for record in [last, &hold] {
+        let mut counted = record.clone();
+        counted.taken = counted.acked + 1;
+        assert_eq!(read(&counted), Ok(true), "{counted:?}");
+        counted.taken = counted.acked.checked_sub(1).expect("an acknowledged act");
+        assert_eq!(
+            read(&counted),
+            Err("cell-instant.1 counts fewer taken acts than acknowledged ones".to_owned()),
+            "{counted:?}"
+        );
+    }
     // The record of start 1 as a hold wrote it, in turn with another session, with a reversed range and with an
     // empty one: the watch of the start behind it takes the first and refuses each other.
     let held = |session: u64, range: [u64; 2]| {
@@ -1411,6 +1789,153 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
     assert!(
         refused.starts_with("cell-instant.1 ") && refused.contains("empty or reversed"),
         "{refused}"
+    );
+}
+
+/// The pattern's first invalidation ends at its wait with no acknowledgment, in three tenures. In the first the
+/// wire carries its frames: each INVALIDATE names a wider interval, so the owner removes the key and answers no
+/// interval the wire waits for. In the second the wire takes the invalidation at its start and sends no frame of
+/// it: the transport refuses every send toward the owner from the end of the last first fill to the end of the
+/// invalidation. The third is the second with a fill behind the invalidation's end that the client admits and
+/// that ends with no acknowledgment: the transport refuses every send while that fill is in flight. Each
+/// tenure's record is the owner's answer to an ask behind those ends, read as the hold's record of that turn: a
+/// held word with no ask's number.
+#[test]
+fn a_record_counts_an_act_as_taken_where_the_wire_carried_a_frame_of_it_and_not_where_it_sent_none()
+{
+    use super::super::cell::channel::{Call, Replied};
+    use super::crash::{Interrupted, in_flight, misses};
+    use super::ops::Seen;
+    use crate::net::link::Faults;
+    const WAIT_US: u64 = 500_000;
+    let acts = acts();
+    let fills = acts.steps().take_while(|act| act.op == Op::Fill).count();
+    let gone = acts.steps().nth(fills).expect("an act behind the fills");
+    assert_eq!(
+        gone.op,
+        Op::Invalidate,
+        "premise: the first act behind them"
+    );
+    let last_fill = asked(&acts, acts.steps().nth(fills - 1).expect("a first fill"));
+    let invalidation = asked(&acts, gone);
+    let unacknowledged = Request {
+        version: last_fill.version + 1,
+        ..last_fill
+    };
+    let widened = Plant {
+        wait_us: Some(WAIT_US),
+        high_past: 1,
+        ..Plant::default()
+    };
+    // The transport refuses every send toward the owner from the end of the last first fill to the end of the
+    // invalidation, and while `held` is in flight.
+    let refusing = |held: Option<Request>| {
+        let mut refused = false;
+        let link: Link = Box::new(move |(request, ended), net| {
+            let at = |at: Request| request == Some(at);
+            let begun =
+                (at(last_fill) && ended.is_some()) || (held.is_some_and(at) && ended.is_none());
+            let over = ended.is_some() && (at(invalidation) || held.is_some_and(at));
+            refused = (refused || begun) && !over;
+            let faults = Faults {
+                would_block: if refused { 100 } else { 0 },
+                ..Faults::default()
+            };
+            net.set_faults(1, faults);
+        });
+        Plant {
+            wait_us: Some(WAIT_US),
+            link: Some(link),
+            ..Plant::default()
+        }
+    };
+    let run = |plant: Plant, behind: Option<Request>| {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        PLANT.with(|planted| *planted.borrow_mut() = plant);
+        let unarmed = (None, None, None, None, None);
+        let (tenured, asked, _) =
+            first(&setup, &mut rig, &mut doubled, unarmed, |remote, filled| {
+                let replied = match behind {
+                    Some(request) => Some(remote.call(request)?.replied),
+                    None => None,
+                };
+                let answer = answered(&dir, 1, ask(&dir, &base, 1)?)?;
+                Ok::<_, String>((filled, replied, answer))
+            });
+        let (filled, replied, answer) = asked.unwrap().unwrap();
+        let cut = filled.expect_err("the fill ends at the invalidation");
+        assert!(cut.contains("answered Error"), "{cut}: {tenured:?}");
+        assert!(
+            (replied.as_ref()).is_none_or(|replied| *replied != Replied::Acked),
+            "the fill behind the invalidation is not acknowledged: {replied:?}"
+        );
+        assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+        let ledger = ledger(&setup.state);
+        assert_eq!(ledger.lines.len(), fills, "a row for each first fill");
+        assert_eq!(
+            (answer.acked, &answer.in_flight),
+            (fills as u64, &None),
+            "the answer stands behind the end of each act: {answer:?}"
+        );
+        let mut hold = answer.clone();
+        (hold.instant, hold.ask) = (Instant::SuffixWrite.word().to_owned(), None);
+        let interrupted = Interrupted {
+            ordinal: 1,
+            session: Some(answer.session),
+            armed: None,
+            loss: None,
+            record: Some(hold),
+            settled: None,
+        };
+        let flight =
+            in_flight(&acts, &ledger, &[interrupted]).expect("a hold with no act in flight");
+        let missed = std::collections::BTreeSet::from([gone.key]);
+        let sessions = [(answer.session, answer.acked)];
+        (
+            answer.taken,
+            flight,
+            misses(&ledger, &sessions, &missed, flight),
+        )
+    };
+    let (acked, flown) = (fills as u64, Some((fills, gone.key)));
+    assert_eq!(
+        run(widened, None),
+        (acked + 1, flown, (0, 1)),
+        "the wire carried a frame of the invalidation, which ended with no acknowledgment: the record counts \
+         it as taken, and the miss of its key is not judged a missed fill"
+    );
+    assert_eq!(
+        run(refusing(None), None),
+        (acked, None, (1, 0)),
+        "the wire took the invalidation at its start and sent no frame of it: the record counts as many \
+         taken as acknowledged acts, and the miss of its key is judged a missed fill"
+    );
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let logged = Plant {
+        seen: Some(Rc::clone(&log)),
+        ..refusing(Some(unacknowledged))
+    };
+    assert_eq!(
+        run(logged, Some(unacknowledged)),
+        (acked, None, (1, 0)),
+        "a fill that the client admitted and that ended with no acknowledgment counts as no taken act: the \
+         miss of the invalidation's key is judged a missed fill"
+    );
+    let seen = log.borrow();
+    let admitted = |seen: &Seen| match seen {
+        Seen::Uploaded(outcome) => *outcome != crate::net::UploadOutcome::Published,
+        Seen::Cancelled(op) => *op == Op::Fill,
+        _ => false,
+    };
+    let unadmitted = [Seen::Late(Op::Fill), Seen::Refused(Op::Fill)];
+    assert!(
+        seen.iter().any(admitted) && !seen.iter().any(|seen| unadmitted.contains(seen)),
+        "premise: the client admitted the put of the fill behind the invalidation, which ended with the \
+         client's own end or at the wire's backstop: {seen:?}"
     );
 }
 
@@ -1814,9 +2339,813 @@ fn an_act_acknowledged_ahead_of_its_journal_block_s_write_is_owed_once_the_block
 }
 
 #[test]
+fn a_loss_with_a_journal_block_s_write_outstanding_records_that_write_and_owes_no_act_behind_it() {
+    use super::instants::Lost;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let acts = acts();
+    let last = acts.steps().last().unwrap();
+    let read = Request {
+        op: Op::Get,
+        ..asked(&acts, last)
+    };
+    let lost = (
+        Some(Instant::Loss),
+        Some(asked(&acts, last)),
+        None,
+        None,
+        Some((read, Live::Gone)),
+    );
+    let (tenured, unwritten, parked) =
+        first(&setup, &mut rig, &mut doubled, lost, |remote, filled| {
+            use super::super::cell::channel::Call;
+            filled?;
+            let unwritten = answered(&dir, 1, ask(&dir, &base, 1)?)?;
+            // The owner loses its device on the turn of this get, so the call ends with the tenure.
+            drop(remote.call(read));
+            Ok::<_, String>(unwritten)
+        });
+    let unwritten = unwritten.unwrap().unwrap();
+    let sent = acts.steps().count() as u64;
+    assert!(
+        unwritten.acked == sent && unwritten.owed < sent,
+        "premise: the last act is acknowledged and its journal block is unwritten: {unwritten:?}"
+    );
+    assert_eq!(
+        parked.times.get(),
+        0,
+        "a loss holds at nothing: {tenured:?}"
+    );
+    let record = Lost::read(&dir, &base, 1).unwrap();
+    let record = record.unwrap_or_else(|| panic!("no loss record: {tenured:?}"));
+    assert_eq!(record.exit, "Exit::Rerun(ControllerEvent)", "{record:?}");
+    assert!(
+        record.outstanding.metadata_commands >= 1 && record.outstanding.table_commands >= 1,
+        "the held write of the journal block is outstanding at the loss: {record:?}"
+    );
+    assert_eq!(record.outstanding.payload_writes, 0, "{record:?}");
+    let journal = record
+        .journal
+        .expect("the turn of the loss read the journal");
+    assert!(journal.persisted < journal.head, "{record:?}");
+    assert_eq!(
+        (journal.certified <= journal.persisted, journal.persisted),
+        (true, unwritten.journal.persisted),
+        "with the block's write held, the persisted prefix stands as at the last answer: {record:?}"
+    );
+    assert_eq!(
+        (record.taken, record.acked, record.owed),
+        (sent, sent, Some(unwritten.owed)),
+        "an act whose journal block is unwritten at the loss is not owed: {record:?}"
+    );
+    assert_eq!(
+        (record.stop.unproven, record.stop.cut.as_deref()),
+        (true, Some("shutdown")),
+        "an owner that keeps a command it cannot end parts with an unproven stop, whose cut is the owner's \
+         own refusal to shut down over the command it keeps: {record:?}"
+    );
+    assert!(
+        matches!(&tenured.stopped, Stopped::Unproven(cut) if cut.ends_with("; stop shutdown")),
+        "the tenure's own outcome joins the serving loop's cut ahead of that word, and the record leaves \
+         that cut out: {:?}",
+        tenured.stopped
+    );
+}
+
+#[test]
+fn a_loss_first_read_on_a_turn_whose_serving_turn_fails_is_sampled_ahead_of_the_fault() {
+    use super::instants::Lost;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let acts = acts();
+    let last = acts.steps().last().unwrap();
+    let read = Request {
+        op: Op::Get,
+        ..asked(&acts, last)
+    };
+    let cut = (
+        Some(Instant::Loss),
+        Some(asked(&acts, last)),
+        None,
+        None,
+        Some((read, Live::Cut)),
+    );
+    let (tenured, filled, parked) = first(&setup, &mut rig, &mut doubled, cut, |remote, filled| {
+        use super::super::cell::channel::Call;
+        // The wire fails and the device is lost at this get, so the call ends with the tenure.
+        drop(remote.call(read));
+        filled
+    });
+    filled.unwrap().unwrap();
+    assert_eq!(parked.times.get(), 0, "{tenured:?}");
+    assert_eq!(
+        parked.polls.get(),
+        0,
+        "the wire's poll fails on every turn behind the get's, the turn that first reads the loss among them"
+    );
+    let record = Lost::read(&dir, &base, 1).unwrap();
+    let record = record.unwrap_or_else(|| panic!("no loss record: {tenured:?}"));
+    let sent = acts.steps().count() as u64;
+    assert_eq!(
+        (record.exit.as_str(), record.taken, record.acked),
+        ("Exit::Rerun(ControllerEvent)", sent, sent),
+        "the loop ends on the controller event of the turn whose serving turn failed: {record:?}"
+    );
+}
+
+/// One turn of a tenure at which the owner answers `lost` where it is asked for its device's loss. Its report
+/// reads 2 payload writes and 3 metadata commands outstanding, and its table 6 commands; its wire took two acts,
+/// carried one of them and holds no acknowledgment.
+fn turn<'t>(
+    storage: &'t Storage<TestPlatform>,
+    dir: &'t Path,
+    publish: &'t dyn Fn(&str, &[u8]) -> std::io::Result<()>,
+    lost: &'t dyn Fn() -> bool,
+) -> Turn<'t> {
+    static UNSTOPPED: fn() -> bool = || false;
+    Turn {
+        now_us: 0,
+        acts: Counts {
+            taken: 2,
+            carried: 1,
+            acked: 0,
+            flight: None,
+        },
+        report: VolumeReport {
+            writes_submitted: 5,
+            writes_done: 2,
+            writes_failed: 1,
+            metadata_submitted: 4,
+            metadata_done: 1,
+            ..VolumeReport::default()
+        },
+        table_commands: 6,
+        capture_lost: (LostTries::default(), 0),
+        storage,
+        session: 7,
+        held_invalidations: 0,
+        ending: false,
+        stopped: &UNSTOPPED,
+        faulted: false,
+        dir,
+        publish,
+        refused: &|| false,
+        lost,
+    }
+}
+
+#[test]
+fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_records_it_once() {
+    use super::instants::{Journal, Lost, Stop, exited, stopped};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let journal = storage.with_suffix(|log| {
+        let opened = opened(log);
+        for block in 0..3 {
+            let record = Change::Insert(wide(block, 8 * block as u64, 1));
+            log.append(1 + block as u64, &record).unwrap();
+            log.seal_cut();
+            if block < 2 {
+                let (lsn, _) = take(log).expect("a sealed block");
+                log.written(lsn);
+            }
+        }
+        log.certified(1);
+        (opened, log.recorded().certified, log.durable(), log.head())
+    });
+    assert_eq!(
+        journal.ok(),
+        Some((true, 1, 2, 3)),
+        "premise: one block is certified, two are written and a third is sealed"
+    );
+    let (asked, answer) = (Cell::new(0), Cell::new(true));
+    let lost = || {
+        asked.set(asked.get() + 1);
+        answer.get()
+    };
+    let published = RefCell::new(Vec::new());
+    let publish = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        published.borrow_mut().push(record);
+        Ok(())
+    };
+    let watch = |instant: Option<Instant>| {
+        Watch::of(&dir, &base, (1, KEYS), instant, Box::new(|| ())).unwrap()
+    };
+    let others = [
+        Instant::PayloadWrite,
+        Instant::SuffixWrite,
+        Instant::Streaming,
+    ];
+    for instant in others.map(Some).into_iter().chain([None]) {
+        assert!(!watch(instant).asks(), "{instant:?}");
+        let guard = watching(watch(instant));
+        turned(|| turn(&storage, &dir, &publish, &lost));
+        exited(|| unreachable!("a watch with no sample takes no exit"));
+        stopped(&Stopped::Clean, &publish);
+        drop(guard);
+    }
+    assert_eq!(
+        (asked.get(), published.borrow().len()),
+        (0, 0),
+        "a watch that was given another word, or none, never asks and records nothing"
+    );
+    assert!(watch(Some(Instant::Loss)).asks());
+
+    let beside = || {
+        let mut shown = turn(&storage, &dir, &publish, &lost);
+        shown.report.writes_submitted += 5;
+        shown.report.metadata_submitted += 5;
+        shown.table_commands += 5;
+        shown.acts.carried += 5;
+        shown
+    };
+    let guard = watching(watch(Some(Instant::Loss)));
+    answer.set(false);
+    turned(beside);
+    exited(|| unreachable!("a turn that read no loss left no sample"));
+    answer.set(true);
+    // The turn of the loss finds the capture mutex held, as a lane's thread can hold it on a cell.
+    (storage.with_suffix(|_| turned(|| turn(&storage, &dir, &publish, &lost)))).unwrap();
+    turned(beside);
+    assert_eq!(
+        asked.get(),
+        2,
+        "one reading a turn until the first that reads a loss, and none behind it"
+    );
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Unproven("halt".to_owned()), &publish);
+    stopped(&Stopped::Clean, &publish);
+    drop(guard);
+
+    let guard = watching(watch(Some(Instant::Loss)));
+    turned(|| turn(&storage, &dir, &publish, &lost));
+    stopped(&Stopped::Clean, &publish);
+    drop(guard);
+    assert_eq!(
+        published.borrow().len(),
+        1,
+        "one record for one loss, and none for a sample whose serving loop gave no exit"
+    );
+
+    let guard = watching(watch(Some(Instant::Loss)));
+    answer.set(false);
+    turned(beside);
+    answer.set(true);
+    turned(|| turn(&storage, &dir, &publish, &lost));
+    turned(beside);
+    exited(|| "Exit::Stopped".to_owned());
+    stopped(&Stopped::Clean, &publish);
+    drop(guard);
+    let records = published.borrow();
+    let read = |at: usize| {
+        let (name, line) = &records[at];
+        assert_eq!(name, "cell-loss.1");
+        serde_json::from_str::<Lost>(line.trim_end()).unwrap()
+    };
+    let (unread, clean) = (read(0), read(1));
+    assert_eq!(records.len(), 2);
+    let counted = super::instants::Outstanding {
+        payload_writes: 2,
+        metadata_commands: 3,
+        table_commands: 6,
+    };
+    assert_eq!(
+        (unread.outstanding, clean.outstanding),
+        (counted, counted),
+        "each count is of the first turn that read the loss, and of no turn beside it: the report's submitted \
+         less done and failed, and the table's commands"
+    );
+    assert_eq!(
+        ((unread.taken, unread.acked), (clean.taken, clean.acked)),
+        ((1, 0), (1, 0)),
+        "the acts of which the wire carried a frame, which are not the two it took, and the acknowledged ones"
+    );
+    let words = Journal {
+        certified: 1,
+        persisted: 2,
+        head: 3,
+        end: Some(3),
+    };
+    assert_eq!(
+        clean.journal,
+        Some(words),
+        "the journal's certified end, persisted prefix and head are the log's, each in its own word, and its \
+         end is the head, since the open block holds no record"
+    );
+    assert_eq!(
+        (unread.instant, unread.session, unread.exit.as_str()),
+        (Instant::Loss, 7, "Exit::Rerun(ControllerEvent)")
+    );
+    assert_eq!(
+        (unread.journal, unread.owed, &unread.stop),
+        (
+            None,
+            None,
+            &Stop {
+                cut: Some("halt".to_owned()),
+                unproven: true
+            }
+        ),
+        "a turn whose one try of the capture mutex fails states no journal and no owed acts"
+    );
+    assert_eq!(
+        (clean.journal.is_some(), clean.owed, clean.exit.as_str()),
+        (true, Some(0), "Exit::Stopped"),
+        "a turn whose try succeeds reads the journal: {clean:?}"
+    );
+    assert_eq!(
+        clean.stop,
+        Stop {
+            cut: None,
+            unproven: false
+        },
+        "a clean stop has no cut"
+    );
+}
+
+/// The holder acquires the capture mutex before the turn and holds it until `lost` signals release: the turn's
+/// acknowledgment encounters contention, and `lost` acquires the capture mutex after the holder releases it.
+fn contended(
+    storage: &Storage<TestPlatform>,
+    dir: &Path,
+    publish: &dyn Fn(&str, &[u8]) -> std::io::Result<()>,
+    acked: u64,
+) {
+    use std::sync::mpsc;
+    std::thread::scope(|threads| {
+        let (held, holding) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let (freed, free) = mpsc::channel::<()>();
+        threads.spawn(move || {
+            let asked = storage.with_suffix(|_| {
+                let _ = held.send(());
+                released.recv_timeout(SPAN)
+            });
+            // The holder releases the capture mutex before `expect` can panic on a receive error.
+            let _ = freed.send(());
+            asked
+                .expect("the holder takes the capture mutex")
+                .expect("the watch asks for the loss while the capture mutex is held");
+        });
+        holding
+            .recv_timeout(SPAN)
+            .expect("the holder took the capture mutex ahead of the turn");
+        let lost = || {
+            release
+                .send(())
+                .expect("the holder waits for the loss's reading");
+            free.recv_timeout(SPAN)
+                .expect("the holder released the capture mutex");
+            true
+        };
+        turned(|| {
+            let mut shown = turn(storage, dir, publish, &lost);
+            (shown.acts.carried, shown.acts.acked) = (acked, acked);
+            shown
+        });
+    });
+}
+
+#[test]
+fn a_loss_s_sample_gives_an_acknowledgment_with_no_end_yet_the_journal_s_end_of_its_own_try() {
+    use super::instants::{Journal, Lost, exited, stopped};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let published = RefCell::new(Vec::new());
+    let publish = |_: &str, bytes: &[u8]| {
+        (published.borrow_mut()).push(String::from_utf8(bytes.to_vec()).unwrap());
+        Ok(())
+    };
+    let sampled = |ahead: &dyn Fn(), acked: u64| {
+        let watch = Watch::of(&dir, &base, (1, KEYS), Some(Instant::Loss), Box::new(|| ()));
+        let guard = watching(watch.unwrap());
+        ahead();
+        contended(&storage, &dir, &publish, acked);
+        exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+        stopped(&Stopped::Clean, &publish);
+        drop(guard);
+        let line = published.borrow_mut().pop().expect("the loss's record");
+        assert!(published.borrow().is_empty(), "one record for one loss");
+        let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
+        (record.acked, record.owed, record.journal)
+    };
+    let words = |certified: u64, persisted: u64, head: u64, end: u64| {
+        Some(Journal {
+            certified,
+            persisted,
+            head,
+            end: Some(end),
+        })
+    };
+    let open = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        (opened, log.head(), log.durable())
+    });
+    assert_eq!(
+        open.ok(),
+        Some((true, 0, 0)),
+        "the first act's record lies in the open block"
+    );
+    assert_eq!(
+        sampled(&|| (), 1),
+        (1, Some(0), words(0, 0, 0, 1)),
+        "an act whose record lies in the open block ends above the persisted prefix and is not owed"
+    );
+    let written = storage.with_suffix(|log| {
+        log.seal_cut();
+        let taken = take(log).map(|(lsn, _)| lsn);
+        log.written(0);
+        (taken, log.head(), log.durable())
+    });
+    assert_eq!(
+        written.ok(),
+        Some((Some(0), 1, 1)),
+        "the block of the first act's record is written"
+    );
+    assert_eq!(
+        sampled(&|| (), 1),
+        (1, Some(1), words(0, 1, 1, 1)),
+        "an act whose block is written ends at the persisted prefix and is owed"
+    );
+    let unlost = || false;
+    let later = || {
+        turned(|| {
+            let mut shown = turn(&storage, &dir, &publish, &unlost);
+            (shown.acts.carried, shown.acts.acked) = (1, 1);
+            shown
+        });
+        let appended = storage.with_suffix(|log| log.append(2, &Change::Insert(wide(1, 8, 1))));
+        appended.unwrap().unwrap();
+    };
+    assert_eq!(
+        sampled(&later, 2),
+        (2, Some(1), words(0, 1, 1, 2)),
+        "the first act keeps the journal end 1 of its own turn and is owed; the second takes the end 2 of \
+         the loss's try, with its record in the open block, and is not"
+    );
+}
+
+#[test]
+fn a_turn_whose_serving_turn_failed_parks_no_owner_and_answers_no_ask_and_still_samples_a_loss() {
+    use super::instants::{Lost, exited, stopped};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let published = RefCell::new(Vec::new());
+    let publish = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        published.borrow_mut().push(record);
+        Ok(())
+    };
+    let lost = || true;
+    let shown = |faulted: bool| {
+        let mut shown = turn(&storage, &dir, &publish, &lost);
+        (shown.now_us, shown.faulted) = (ASK_PERIOD_US, faulted);
+        (shown.acts.carried, shown.acts.acked) = (KEYS / 2, KEYS / 2);
+        shown
+    };
+    let parks = Rc::new(Cell::new(0));
+    let watch = |instant: Option<Instant>| {
+        let counted = Rc::clone(&parks);
+        let park = Box::new(move || counted.set(counted.get() + 1));
+        watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap())
+    };
+    let seen = || (parks.get(), published.borrow().len());
+
+    let held = watch(Some(Instant::PayloadWrite));
+    turned(|| shown(true));
+    assert_eq!(
+        seen(),
+        (0, 0),
+        "a turn whose serving turn failed parks no owner and records no hold"
+    );
+    turned(|| shown(false));
+    assert_eq!(
+        seen(),
+        (1, 1),
+        "control: the same turn parks the owner behind its record where its serving turn served"
+    );
+    drop(held);
+    published.borrow_mut().clear();
+
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    let asked = watch(None);
+    turned(|| shown(true));
+    assert_eq!(
+        seen(),
+        (1, 0),
+        "a turn whose serving turn failed answers no ask"
+    );
+    // Behind the failed turn the journal takes a record in its open block, so its end stands above the
+    // persisted prefix. A watch that took the failed turn's counts gave its acknowledgments the end of that
+    // turn, 0, and counts each as owed.
+    let appended = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        (opened, log.head(), log.durable())
+    });
+    assert_eq!(
+        appended.ok(),
+        Some((true, 0, 0)),
+        "premise: the record lies in the open block, above the persisted prefix"
+    );
+    turned(|| shown(false));
+    drop(asked);
+    let answers: Vec<_> = published.borrow_mut().drain(..).collect();
+    let [(name, line)] = answers.as_slice() else {
+        panic!("control: the ask that stood is answered once: {answers:?}");
+    };
+    let answer: Record = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(
+        (name.as_str(), answer.ask, answer.instant.as_str()),
+        ("cell-instant.1", Some(1), ASKED),
+        "control: the next turn that served answers the ask that stood over the failed one"
+    );
+    assert_eq!(
+        (answer.acked, answer.owed),
+        (KEYS / 2, 0),
+        "a watch that was given no word takes nothing of the failed turn: its acknowledgments are first \
+         counted on the turn that served, at that turn's journal end, and none is owed"
+    );
+
+    let losing = watch(Some(Instant::Loss));
+    turned(|| shown(true));
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Clean, &publish);
+    drop(losing);
+    let records = published.borrow();
+    let [(name, line)] = records.as_slice() else {
+        panic!("one record for the loss: {records:?}");
+    };
+    let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(
+        (name.as_str(), record.acked, record.session, parks.get()),
+        ("cell-loss.1", KEYS / 2, 7, 1),
+        "a loss first read on a turn whose serving turn failed is sampled with that turn's counts"
+    );
+}
+
+#[test]
+fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_time() {
+    use super::instants::{Lost, exited, stopped};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let handed = RefCell::new(Vec::new());
+    let refusing = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        handed.borrow_mut().push(record);
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    };
+    let lost = || true;
+    let watch = || Watch::of(&dir, &base, (1, KEYS), Some(Instant::Loss), Box::new(|| ())).unwrap();
+    let guard = watching(watch());
+    turned(|| turn(&storage, &dir, &refusing, &lost));
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Clean, &refusing);
+    assert_eq!(handed.borrow().len(), 1, "the record is handed over");
+    stopped(&Stopped::Clean, &refusing);
+    drop(guard);
+    {
+        let handed = handed.borrow();
+        let [(name, line)] = handed.as_slice() else {
+            panic!("a refused record is handed over no second time: {handed:?}");
+        };
+        let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(
+            (name.as_str(), record.exit.as_str(), record.stop.unproven),
+            ("cell-loss.1", "Exit::Rerun(ControllerEvent)", false),
+            "the one handover carries the loss's record: {record:?}"
+        );
+    }
+    // Behind a publication of the watch that failed, the watch tries no further publication of that record in
+    // its tenure, and still tries the loss record's first publication, which has a name and a staging name of
+    // its own: the answer to an ask is refused on a turn that reads no loss, and the loss of a later turn is
+    // handed over once, to a publisher that takes it, with no answer tried again. The turn of the loss stands one
+    // ask period behind the refused answer, so the watch looks for the standing ask again on it.
+    handed.borrow_mut().clear();
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    let unlost = || false;
+    let guard = watching(watch());
+    turned(|| {
+        let mut shown = turn(&storage, &dir, &refusing, &unlost);
+        shown.now_us = ASK_PERIOD_US;
+        shown
+    });
+    let answers: Vec<String> = (handed.borrow_mut().drain(..))
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        answers,
+        ["cell-instant.1"],
+        "premise: the answer's publication was tried"
+    );
+    let taking = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        handed.borrow_mut().push(record);
+        Ok(())
+    };
+    turned(|| {
+        let mut shown = turn(&storage, &dir, &refusing, &lost);
+        shown.now_us = 2 * ASK_PERIOD_US;
+        shown
+    });
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Clean, &taking);
+    stopped(&Stopped::Clean, &taking);
+    drop(guard);
+    let handed_once = handed.borrow().clone();
+    let [(name, line)] = handed_once.as_slice() else {
+        panic!(
+            "the loss record is handed over once behind a failed publication of an answer, and no answer is \
+             tried again: {handed_once:?}"
+        );
+    };
+    let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(
+        (name.as_str(), record.exit.as_str()),
+        ("cell-loss.1", "Exit::Rerun(ControllerEvent)"),
+        "the handover carries the loss's record: {record:?}"
+    );
+    // The same latch set on the turn of the loss itself: the watch samples the loss and then answers the
+    // standing ask on that turn, and the answer's publication is refused. A further turn one ask period later
+    // reads no loss and looks for the standing ask again: the watch holds the sample of the turn of the loss
+    // and tries no second answer.
+    handed.borrow_mut().clear();
+    let names = || -> Vec<String> {
+        (handed.borrow().iter())
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    let guard = watching(watch());
+    turned(|| {
+        let mut shown = turn(&storage, &dir, &refusing, &lost);
+        shown.now_us = ASK_PERIOD_US;
+        shown
+    });
+    assert_eq!(
+        names(),
+        ["cell-instant.1"],
+        "the watch answers the standing ask on the turn of the loss itself, once, and hands over nothing else"
+    );
+    turned(|| {
+        let mut shown = turn(&storage, &dir, &refusing, &unlost);
+        shown.now_us = 2 * ASK_PERIOD_US;
+        shown
+    });
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Clean, &taking);
+    drop(guard);
+    assert_eq!(
+        names(),
+        ["cell-instant.1", "cell-loss.1"],
+        "an answer refused on the turn of the loss, behind the loss's sample, bars no loss record"
+    );
+}
+
+/// A loss record reads back as its watch wrote it, and its reader refuses a line that lacks the member `taken`
+/// and each record that no watch writes.
+#[test]
+fn a_loss_record_is_read_as_its_watch_wrote_it_and_refused_where_it_lacks_taken_or_states_what_no_watch_writes()
+ {
+    use super::instants::{Lost, exited, line, stopped};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    assert_eq!(storage.with_suffix(opened).ok(), Some(true));
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let lost = || true;
+    let watch = Watch::of(&dir, &base, (1, KEYS), Some(Instant::Loss), Box::new(|| ()));
+    let guard = watching(watch.unwrap());
+    turned(|| turn(&storage, &dir, &publish, &lost));
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Unproven("halt".to_owned()), &publish);
+    drop(guard);
+    let record = Lost::read(&dir, &base, 1).unwrap();
+    let record = record.expect("the loss record that the watch wrote");
+    assert_eq!(
+        (record.instant, record.taken, record.acked, record.owed),
+        (Instant::Loss, 1, 0, Some(0)),
+        "one act carried beyond the acknowledged ones: {record:?}"
+    );
+    let whole = line(&record);
+    let read = |text: &str| {
+        super::super::cell::state::publish(&dir, "cell-loss.1", text.as_bytes()).unwrap();
+        Lost::read(&dir, &base, 1).map(|record| record.is_some())
+    };
+    assert_eq!(read(&whole), Ok(true), "{whole}");
+    for (member, other, why) in [
+        ("\"taken\":1,", "", "holds other members than its kind's"),
+        (
+            "\"instant\":\"loss\"",
+            "\"instant\":\"streaming\"",
+            "names streaming and no loss",
+        ),
+        (
+            "\"owed\":0",
+            "\"owed\":null",
+            "states one of its journal and its owed acts alone",
+        ),
+        (
+            "\"owed\":0",
+            "\"owed\":1",
+            "states more owed acts than acknowledged ones",
+        ),
+        (
+            "\"acked\":0",
+            "\"acked\":2",
+            "states fewer taken acts than acknowledged ones",
+        ),
+        (
+            "\"cut\":\"halt\"",
+            "\"cut\":null",
+            "states an unproven stop with no cut",
+        ),
+    ] {
+        assert_eq!(whole.matches(member).count(), 1, "{member}: {whole}");
+        assert_eq!(
+            read(&whole.replace(member, other)),
+            Err(format!("cell-loss.1 {why}")),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once() {
     super::instants::turned(|| unreachable!("no watch is installed on this thread"));
+    super::instants::exited(|| unreachable!("no watch takes the serving loop's exit"));
+    super::instants::stopped(&Stopped::Clean, &|_, _| {
+        unreachable!("no watch publishes a loss record")
+    });
     let source = include_str!("owner.rs");
+    let (exited, stopped) = ("super::instants::exited(", "super::instants::stopped(");
+    for call in [exited, stopped] {
+        assert_eq!(source.matches(call).count(), 1, "{call}: one call");
+    }
+    let served = source.find("let incarnated = incarnate(").unwrap();
+    let returned = source.find("drop((submit, state));").unwrap();
+    let handed = source.find(exited).unwrap();
+    let in_hand = concat!(
+        "        return Err(clocked(Ending::clean(WAITS)));\n",
+        "    }\n",
+        "    super::instants::exited(|| detail(&exit));\n",
+        "    let last = link.status.take();\n",
+    );
+    assert!(
+        served < returned && returned < handed && source.matches(in_hand).count() == 1,
+        "the exit is handed over behind the serving loop's return, on no turn, in the statement behind the \
+         return of a tenure that only waited, ahead of every later read of that exit"
+    );
+    assert_eq!(
+        source
+            .matches("exit => format!(\"Exit::{exit:?}\"),")
+            .count(),
+        1,
+        "one wording of an exit serves the tenure's end and the loss record"
+    );
+    let tenured = source.find("let mut tenured = match opened {").unwrap();
+    let stopped = source.find(stopped).unwrap();
+    let proven = tenured
+        + source[tenured..]
+            .find("let unstopped = inside.unproven(rig);")
+            .unwrap();
+    let next = source.find("pub(super) fn turned(").unwrap();
+    assert!(
+        proven < stopped && stopped < next && !source[proven..stopped].contains("\n}"),
+        "the stop's outcome is handed over in the function that matches on the open, behind its adjustment for \
+         a rig that is not stopped and ahead of the next item, `turned`"
+    );
+    // The wire reads once, where it is built, whether its tenure was given `late`, which borrows no watch.
+    let wire = include_str!("ops.rs");
+    let late = "            late: super::instants::given_late(),\n";
+    assert_eq!(
+        (wire.matches("instants").count(), wire.matches(late).count()),
+        (1, 1),
+        "no watch stands on the path of a hit or of a fill"
+    );
+    assert!(
+        !include_str!("relay.rs").contains("instants"),
+        "no watch stands on the path of a hit or of a fill"
+    );
     let call = "super::instants::turned(";
     assert_eq!(source.matches(call).count(), 1);
     let (ahead, behind) = source.split_once(call).unwrap();
@@ -1826,6 +3155,34 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
         "the watch is read directly behind the serving turn"
     );
     assert!(behind.contains("report: owner.volume_report(),"));
+    assert!(behind.contains("lost: &lost,"));
+    assert_eq!(
+        (
+            source.matches("owner.lost()").count(),
+            ahead[turn..].matches("let lost = || owner.lost();").count()
+        ),
+        (1, 1),
+        "the tenure reads its device's loss for the watch at one place, between the serving turn and the \
+         watch's turn"
+    );
+    // The turn stands in the incarnation's hook `ran`: a serving turn that fails hands the watch its turn and
+    // returns its fault behind it, ahead of the turn's next statement.
+    let ran = ahead.rfind("let mut ran = || {").unwrap();
+    let hooked = behind.find("let hooked = ran();").unwrap();
+    let fault = "if let Err(why) = served {";
+    let written = behind.find("match *write {").unwrap();
+    assert!(ran < turn && written < hooked);
+    assert_eq!(
+        (
+            ahead[turn..].matches("return").count(),
+            behind[..written].matches(fault).count(),
+            source.matches(fault).count(),
+            behind.matches("faulted: served.is_err(),").count()
+        ),
+        (0, 1, 1, 1),
+        "a serving turn that fails returns its fault behind the watch's turn, ahead of the turn's next \
+         statement"
+    );
     // The unit wires the tenure's live stop to the serving's own stop request.
     let unit = include_str!("commands.rs");
     let (_, gated) = unit.split_once("    let gated = Gated {\n").unwrap();
@@ -2104,9 +3461,11 @@ impl Handed<'_> {
             held_invalidations: 0,
             ending: false,
             stopped: &|| false,
+            faulted: false,
             dir: self.dir,
             publish: &publish,
             refused: &|| false,
+            lost: &|| false,
         });
     }
 
@@ -2170,6 +3529,7 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
     };
     let taken = Counts {
         taken: 4,
+        carried: 4,
         acked: 3,
         flight: Some(refill),
     };
@@ -2263,6 +3623,7 @@ fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_i
     };
     let taken = Counts {
         taken: 4,
+        carried: 4,
         acked: 3,
         flight: Some(refill),
     };
@@ -2364,6 +3725,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
     let turn = |now_us: u64, acked: u64, report: VolumeReport| {
         let acts = Counts {
             taken: acked,
+            carried: acked,
             acked,
             flight: None,
         };
@@ -2378,9 +3740,11 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             held_invalidations: 0,
             ending: false,
             stopped: &stopped,
+            faulted: false,
             dir: &dir,
             publish: &publish,
             refused: &|| false,
+            lost: &|| false,
         });
         (reads.get(), parks.get(), published.get())
     };
@@ -2572,6 +3936,7 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
             });
             let acts = Counts {
                 taken: 1,
+                carried: acked,
                 acked,
                 flight,
             };
@@ -2619,6 +3984,7 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
     };
     let armed = Counts {
         taken: 1,
+        carried: 1,
         acked: 1,
         flight: None,
     };
@@ -2675,6 +4041,7 @@ fn a_failed_payload_write_is_none_outstanding_and_a_suffix_hold_waits_for_a_bloc
     use crate::storage::recovery::suffix_tests::take;
     let armed = Counts {
         taken: 1,
+        carried: 1,
         acked: 1,
         flight: None,
     };
@@ -2837,6 +4204,7 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
     };
     let refilling = Counts {
         taken: KEYS + 1,
+        carried: KEYS + 1,
         acked: KEYS,
         flight: None,
     };
@@ -2989,6 +4357,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             now_us: ASK_PERIOD_US,
             acts: Counts {
                 taken: 2,
+                carried: 2,
                 acked: 2,
                 flight: None,
             },
@@ -3003,9 +4372,11 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             held_invalidations: 0,
             ending: false,
             stopped: &|| false,
+            faulted: false,
             dir: &dir,
             publish: &publish,
             refused: &|| false,
+            lost: &|| false,
         };
         // The acknowledgment's own try runs while the capture mutex is held, so neither act takes an end.
         let contended = storage.with_suffix(|_| watch.acknowledged(&turn));
@@ -3108,6 +4479,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         now_us: ASK_PERIOD_US,
         acts: Counts {
             taken: 0,
+            carried: 0,
             acked: 0,
             flight: None,
         },
@@ -3119,9 +4491,11 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         held_invalidations: 0,
         ending: false,
         stopped: &|| false,
+        faulted: false,
         refused: &|| false,
         dir: &dir,
         publish: &publish,
+        lost: &|| false,
     };
     assert_eq!(ask(&dir, &base, 1), Ok(1));
     // The answer is written while the case holds the pool gate: a read of the gate's count that waited on the
