@@ -152,8 +152,7 @@ pub struct Summary {
 
 /// `Start` is what [`Summary`] keeps of one `Running` line of the target: the executable's path, and how
 /// many of the target's summary lines, and of the names in each of the three lists, stand ahead of the
-/// line. For a line that opens as one and that [`target_of`] reads no target from, `program` is the
-/// line's text.
+/// line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Start {
     program: String,
@@ -384,11 +383,28 @@ pub fn target_of(stripped: &str) -> Option<String> {
     None
 }
 
-/// `executable_of` returns the path between the parentheses of a header that [`target_of`] reads as a
-/// `Running` line, and `None` for any other line. The source ahead of the path can hold a parenthesis.
 pub fn executable_of(stripped: &str) -> Option<&str> {
+    stripped
+        .rsplit_once(" (")
+        .and_then(|(_, path)| path.strip_suffix(')'))
+}
+
+/// `started` returns the path of a line that [`target_of`] reads as a `Running` line, whole: a directory
+/// of the path can hold ` (`, where [`executable_of`] cuts it.
+fn started(stripped: &str) -> Option<&str> {
     let running = RUNNING.captures(stripped)?;
     running.get(2).map(|path| path.as_str())
+}
+
+/// `unnamed_start` returns the first line of `run` that opens as a `Running` line and that [`target_of`]
+/// reads no target from, as one whose source holds a blank. [`parse_summaries`] leaves the cases behind
+/// such a line to the target above it.
+pub(super) fn unnamed_start(run: &Text) -> Option<Text> {
+    let mut lines = run.splitlines().into_iter().map(|line| line.strip());
+    lines.find(|line| {
+        let line = line.to_str().unwrap_or_default();
+        line.starts_with("Running ") && target_of(line).is_none()
+    })
 }
 
 /// `parse_summaries` returns each target that holds a summary line or a recorded case, in the order of
@@ -523,7 +539,7 @@ impl Parser {
             Line::Header(header) => {
                 self.commit();
                 self.current = header;
-                if let Some(program) = executable_of(line) {
+                if let Some(program) = started(line) {
                     self.start(program);
                 }
             }
@@ -546,9 +562,6 @@ impl Parser {
                 self.commit();
                 return self.summary_line(stripped, line);
             }
-            // A line that opens as a `Running` line and that no target is read from leaves its cases to
-            // the target above it, so it counts among that target's starts, by its text.
-            Line::Passed if line.starts_with("Running ") => self.start(line),
             Line::Passed => {}
         }
         Ok(())

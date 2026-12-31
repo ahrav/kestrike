@@ -94,6 +94,18 @@ fn a_source_named_with_a_parenthesis_leaves_its_program_s_record_to_be_found() {
     assert!(judged.is_ok(), "{judged:?}");
 }
 
+/// A header with a name in parentheses asks for a record of that name whatever word it opens with, so a
+/// line that no program prints leaves no program out of the judgment.
+#[test]
+fn a_doc_tests_line_with_a_parenthesized_name_is_refused_for_the_record_it_lacks() {
+    let run = format!("{RUN}   Doc-tests (extra)\n");
+    let reason = "doc:(extra): the program extra has no record in DIR";
+    assert_eq!(
+        judged_run(&run, &record(WHOLE), true, false),
+        Err((4, reason.to_owned()))
+    );
+}
+
 /// The text alone loses the outcome of `b`, so the run judge refuses the count. The judge counts `b`
 /// from the record and reports one unread line.
 #[test]

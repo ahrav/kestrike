@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use super::{EXECUTION_MISMATCH, Error, Summary, executable_of, parse_summaries, target_of};
+use super::{EXECUTION_MISMATCH, Error, Summary, parse_summaries, started, target_of};
 use crate::json::{self, Integer, Object, Value};
 use crate::text::Text;
 
@@ -631,7 +631,7 @@ fn a_running_line_gives_the_path_behind_its_source_and_no_other_line_gives_one()
         ("Running tests/other suite.rs (deps/a)", None),
         ("Doc-tests a", None),
     ] {
-        assert_eq!(executable_of(line), path, "{line:?}");
+        assert_eq!(started(line), path, "{line:?}");
     }
 }
 

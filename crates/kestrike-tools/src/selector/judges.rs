@@ -36,7 +36,7 @@ use super::lane::{selection_of, unbuilt};
 use super::report::{Identities, Identity, Listing, Reported, ZERO_SELECTION, count, identity_of};
 use super::summaries::{
     DEFAULT_TARGET, DOC_PREFIX, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Section,
-    Summary, TOOL_FAILURE, new_summary, parse_summaries,
+    Summary, TOOL_FAILURE, new_summary, parse_summaries, unnamed_start,
 };
 use crate::classes::compiled;
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Value};
@@ -1181,7 +1181,7 @@ pub(crate) fn share_of(id: &str, count: usize) -> usize {
 
 /// `join_shares` joins the calls that ran `target` in `count` shares, 2 or more, into the summary that one
 /// call of the whole target prints, so [`judge_run`] judges the run as one whole run. `summaries` are
-/// [`parse_summaries`]' for the one text of all calls. The target's summary line at
+/// [`parse_summaries`]' for `run`, the one text of all calls. The target's summary line at
 /// place `share`, counted from 0 in the text's order, is of the call that named the listed tests, runnable
 /// and ignored, that [`share_of`] places in `share`. A failed test and an outcome behind the last
 /// summary line pass the join and are `judge_run`'s to refuse. The other targets' summaries stay as they
@@ -1195,15 +1195,17 @@ pub(crate) fn share_of(id: &str, count: usize) -> usize {
 ///
 /// [`Error::Refused`] with `report`: with [`TOOL_FAILURE`] where `identities` lack the target; then with
 /// [`EXECUTION_MISMATCH`], in this order, for another count of summary lines than `count`, none among
-/// them; for two programs of the target, a line that opens as a `Running` line and names no target
-/// counted as one by its text; for a share whose text does not open at one `Running` line of its own, and
-/// for such a line behind the last share; for a runnable test with an outcome in no share; for a test with
-/// two outcomes; for an outcome outside its share's tests; for an ignored test with no outcome; for a
-/// summary line whose passed, failed or ignored count differs from its share's outcomes, or whose filtered
-/// count differs from the listed tests outside the share; and for a share with no test.
+/// them; for a line anywhere in `run` that opens as a `Running` line and names no target, since the
+/// program it starts can be one of the target; for two programs of the target; for a share whose text
+/// does not open at one `Running` line of its own, and for such a line behind the last share; for a
+/// runnable test with an outcome in no share; for a test with two outcomes; for an outcome outside its
+/// share's tests; for an ignored test with no outcome; for a summary line whose passed, failed or ignored
+/// count differs from its share's outcomes, or whose filtered count differs from the listed tests outside
+/// the share; and for a share with no test.
 pub(super) fn join_shares(
     report: &Object,
     identities: &Identities,
+    run: &Text,
     mut summaries: Vec<(String, Summary)>,
     (target, count): (&str, usize),
 ) -> Result<Vec<(String, Summary)>, Reported> {
@@ -1227,6 +1229,13 @@ pub(super) fn join_shares(
         let words = text!(" produced ", lines, " summaries for ", count, " shares");
         return Err(mismatch(words));
     };
+    if let Some(line) = unnamed_start(run) {
+        return Err(mismatch(text!(
+            ": the line ",
+            line.repr(),
+            " names no target"
+        )));
+    }
     let programs = summaries[at].1.programs();
     if let Some(other) = programs.iter().find(|program| **program != programs[0]) {
         let both = text!(": the programs ", quote(programs[0]), " and ", quote(other));

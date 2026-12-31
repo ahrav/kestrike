@@ -610,7 +610,7 @@ fn judge_output(
     let summaries = if cfg == "loom" {
         loom_summaries(&parsed, &module, &report)?
     } else if let Some((target, count)) = &args.shares {
-        join_shares(&report, identities, parsed, (target, *count))?
+        join_shares(&report, identities, text, parsed, (target, *count))?
     } else {
         parsed
     };

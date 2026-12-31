@@ -702,7 +702,11 @@ fn a_run_of_tools_in_two_shares_writes_the_report_of_one_whole_run() {
     let document = json::parse(document.trim_end()).expect("the document is JSON");
     let judged_report = json::line_sorted(at(&document, &["report"]));
     assert_eq!(judged_report, report.trim_end());
-    let count = |member: &str| at(&document, &["summaries", "tools", member]);
+    let (code, summaries, err) = served(&["summaries", "--output", &halves]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let summaries = json::parse(summaries.trim_end()).expect("the summaries are JSON");
+    assert_eq!(at(&document, &["summaries"]), &summaries);
+    let count = |member: &str| at(&summaries, &["tools", member]);
     assert_eq!(count("lines"), &crate::selector::count(2));
     assert_eq!(count("filtered"), &crate::selector::count(listed.len()));
     let (_, untouched, _) = judged("listing", &whole, &[]);

@@ -54,3 +54,11 @@ words and the environment of a start together. The names take under
 a tenth of that bound under a stack limit of 8 MiB. Past it a start
 is refused: exit 1 where it is the tool's own start of Cargo, and a
 status of Cargo's above 0 where it is a later one.
+
+The same change corrects two readings of the selection judge. Under
+`--shares` the join refuses a line anywhere in the run's text that
+opens as a `Running` line and names no target, as one whose source
+holds a blank. It counted such a line among the programs of the target
+above it, so one ahead of the first share passed. The reader of outcome
+records takes a program's name from a header as it did before
+`--shares`, so a run without the word is judged as before.

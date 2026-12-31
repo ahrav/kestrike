@@ -867,9 +867,10 @@ fn judged_in_shares(
         ("tools".to_owned(), identity(listed)),
         ("other".to_owned(), identity([&["a"], &[]])),
     ];
-    let parsed = parse_summaries(&Text::from(run)).expect("the run's text parses");
+    let run = Text::from(run);
+    let parsed = parse_summaries(&run).expect("the run's text parses");
     let joined = match count {
-        Some(count) => join_shares(object(&report), &identities, parsed, ("tools", count)),
+        Some(count) => join_shares(object(&report), &identities, &run, parsed, ("tools", count)),
         None => Ok(parsed),
     };
     let exit = Integer::from(u64::from(exit));
@@ -906,6 +907,8 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
     let paths =
         format!(": the programs '{spaced}' and '{other_spaced}' are both started for one target");
     let headed = |header: &str, body: &str| format!("     Running {header}\n\n{body}");
+    let stray = headed("tests/other suite.rs (alt/tools-bb)", "");
+    let unnamed = ": the line 'Running tests/other suite.rs (alt/tools-bb)' names no target";
     let opened = |share: &str| format!(": {share} does not open at one `Running` line of its own");
     let [none, one, of_three] = ["share 0 of 2", "share 1 of 2", "share 0 of 3"].map(opened);
     let rows = [
@@ -936,9 +939,11 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
         (
             head.clone() + &headed("tests/other suite.rs (alt/tools-bb)", &half) + &second,
             2,
-            ": the programs 'target/debug/deps/tools-0123456789abcdef' and 'Running tests/other \
-             suite.rs (alt/tools-bb)' are both started for one target",
+            unnamed,
         ),
+        // The line stands under no target here, and under another target in the next row.
+        (stray.clone() + &first + &second, 2, unnamed),
+        (other() + &stray + &first + &second, 2, unnamed),
         (format!("{first}{rest}"), 2, one.as_str()),
         (format!("{head}{first}{second}"), 2, none.as_str()),
         (format!("{head}{head}{half}{rest}"), 2, none.as_str()),
