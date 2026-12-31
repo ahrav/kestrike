@@ -1292,13 +1292,18 @@ and every command required at that commit, including the base each
 command uses. The parents of each merge must be the preceding merge
 (the reserved base for the first) and the listed head, in that order.
 
-The worker records those same fields and the exit status of every
-command at each merge. The worker reports the path and SHA-256 digest
-of the completed record with the reservation. Before updating `main`,
-the driver reads the original record, checks its digest and verifies
-the parent chain and final tree in Git. Match every required command
-to a passing exit at its reserved commit with its reserved base. A
-missing field, mismatch, omitted check or failed check holds the batch.
+Each worker record names the merge commit it checked, its tree, the
+base, the gate profile and each command with its exit status. Keep a
+record for each intermediate merge. The worker reports the path and
+SHA-256 digest of each completed record with the reservation.
+
+Before updating `main`, the driver reads each original record from the
+assigned worker. Check the source, path and digest against the
+reservation. Verify each commit's tree and both parents in Git. The
+second parents must give the reserved heads in order. For every
+required command, check the profile, commit, base and passing exit
+against the reservation. Hold the batch on any missing field, mismatch,
+omitted check or failed check.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
