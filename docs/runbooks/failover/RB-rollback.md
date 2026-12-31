@@ -542,7 +542,7 @@ A fourth form follows the three: a journal record of kind 6, a MOVE, which gives
 
 ### The short removals
 
-Two journal records, of kinds 7 and 8, name the stored object that went by its allocation and its session in place of its whole identity. They are version 7 of `family=SuffixRun`. A build of this revision is their reader: its read range holds version 7, and it declares no write of it. A build whose `family=SuffixRun` row reads up to 6 takes a block with such a record for damage, its start refuses the saved objects with the cause `StaleWrite`, and its cold fallback may then drop the checkpoint. The gate refuses the writer of these records beside such a build, as target and as present, and admits their reader beside both.
+Two journal records, of kinds 7 and 8, name the stored object that went by its allocation and its session in place of its whole identity. They are version 7 of `family=SuffixRun`. In a build of this revision an owner of a local NVMe drive writes them, and an owner on `ebs` or `hdd` writes the long records alone. The declared set names no kind, so the build's read range and its write range both hold version 7. A build whose `family=SuffixRun` row reads up to 6 takes a block with such a record for damage, its start refuses the saved objects with the cause `StaleWrite`, and its cold fallback may then drop the checkpoint. The gate refuses the writer of these records beside such a build, as target and as present, and admits their reader beside both.
 
 ### The read of a slot's version
 

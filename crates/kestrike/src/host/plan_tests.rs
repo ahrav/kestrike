@@ -5424,6 +5424,9 @@ mod pressed;
 #[path = "plan_offers_tests.rs"]
 mod offers;
 
+#[path = "plan_journal_forms_tests.rs"]
+mod journal_forms;
+
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
     key[..4].copy_from_slice(&index.to_le_bytes());
@@ -13186,6 +13189,24 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
         "from 887,168 payload units on the removals of two blocks stand"
     );
     assert_eq!(allowance(1 << 40).0, by_blocks + 1_638, "1 TiB");
+    let kinds = [
+        (DeviceKind::Ebs, 55, 976_563),
+        (DeviceKind::Hdd, 256 * 55, 131_836),
+        (DeviceKind::Nvme, 159, 1_464_844),
+    ];
+    for (kind, removals, rate) in kinds {
+        let config = Config {
+            volume_bytes: 1 << 40,
+            ..configured()
+        };
+        let plan = planned_on(&config, kind).expect("the configuration plans");
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        assert_eq!(
+            marks.retired_units,
+            2 * removals * LARGEST_UNITS + 1 + rate * 172 / 1_000,
+            "{kind}: the removals of two journal commands in the form that the kind writes, and those of 172 ms"
+        );
+    }
 }
 
 #[test]
