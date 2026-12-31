@@ -287,8 +287,9 @@ use crate::sim::chaos_guard_tests::{
     closing, enclosing, excludes_non_test, functions, implemented, item_end,
 };
 
-/// The lab cfg's name.
-const LAB: &str = "kestrike_lab";
+/// The lab cfg's name. The closed-clients guard takes it from here for a planted `cfg`, so that guard's source
+/// holds no copy of the name for clause 3 to list.
+pub(crate) const LAB: &str = "kestrike_lab";
 const GATE: &str = "crates/kestrike/src/host/gate.rs";
 const RECONCILE: &str = "crates/kestrike/src/failover/reconcile.rs";
 const ASSIGNMENT: &str = "crates/kestrike/src/failover/assignment.rs";

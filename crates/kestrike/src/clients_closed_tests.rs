@@ -71,6 +71,21 @@
 //! of a crate whose `benches` the closed-gates rule does not read. The
 //! paragraphs on that rule below give the reason for each.
 //!
+//! One more finding stands for a file that the walk reads: a source under a
+//! test's name that a binary compiles in a build without `test`. The
+//! guards that judge the production sources by a name tell a test source
+//! by its path alone, a `tests.rs`, a name that ends in `_tests.rs` or a
+//! file under a directory whose name ends in `_tests`
+//! (`oracle::guard_tests::test_source`), and pass it unread. A binary
+//! compiles its root in every build, and each file that declarations reach
+//! from the root none of which stands under a `cfg` that is false in every
+//! build without `test`. Such a `cfg`, on a declaration or on an inline
+//! module around it, holds for every file below the declaration. The walk
+//! reads a `cfg` through the attempt guard's reader (`left_out` with
+//! `excludes_without_test` of `sim::chaos_guard_tests`): `cfg(test)` and a
+//! `cfg` of `test` together with the lab cfg are such gates, and
+//! `cfg(any(test, feature = "measure"))` is none.
+//!
 //! A followed attribute can name a file outside the `src` trees.
 //! [`workspace`] reads the manifests and the `src` trees alone, and the
 //! closed-gates rule (`gates_closed_tests`) adds the files it reads beside
@@ -187,10 +202,12 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use crate::gates_closed_tests::LAB;
 use crate::oracle::guard_tests::{
-    UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, tokens,
-    workspace_within,
+    UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, test_source,
+    tokens, workspace_within,
 };
+use crate::sim::chaos_guard_tests::{excludes_without_test, left_out};
 
 /// The keys of the normal and build dependencies that Kestrike and
 /// each workspace crate among its dependencies declare, one row per crate.
@@ -833,9 +850,10 @@ fn form_findings(files: &Files, optional: &[(&str, &str)]) -> Vec<String> {
     findings
 }
 
-/// One `mod NAME;` of a source: the names of the inline modules that enclose it, NAME, and
-/// the FILE of its followed `path` attribute where it has one.
-type Declared<'s> = (Vec<&'s str>, &'s str, Option<&'s str>);
+/// One `mod NAME;` of a source: the names of the inline modules that enclose it, NAME, the
+/// FILE of its followed `path` attribute where it has one, and whether a `cfg` that is false
+/// in every build without `test` leaves it out.
+type Declared<'s> = (Vec<&'s str>, &'s str, Option<&'s str>, bool);
 
 /// The opening words of each finding for a `path` attribute that the walk
 /// does not follow; the finding's close says which form or place it is.
@@ -852,6 +870,10 @@ const RAW_MOD: &str = "`mod r#mod;`, whose file's children the guard does not re
 /// tree, that a followed attribute names or that the declarations of such a
 /// source reach.
 const MACRO: &str = "a macro's definition or a macro's call at module scope, which can declare a module the guard does not read";
+
+/// The finding for a source that [`test_source`] names and that a binary
+/// compiles in a build without `test`.
+const TEST_NAMED: &str = "a source under a test's name that a binary compiles without `test`, which the guards that tell a test source by its name pass unread";
 
 /// Whether `source` opens with a line that the compiler drops and the
 /// guard's tokens keep: `#!` at the file's start, behind a byte order mark
@@ -957,13 +979,24 @@ fn followed<'s>(
 /// call, an import that renames `include` or an unterminated string
 /// literal declares none.
 pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
-    declared_modules(source, false)
-        .is_ok_and(|declared| declared.contains(&(Vec::new(), name, Some(file))))
+    let named = |(inline, declared, path, _): &Declared<'_>| {
+        inline.is_empty() && *declared == name && *path == Some(file)
+    };
+    declared_modules(source, false).is_ok_and(|declared| declared.iter().any(named))
 }
 
 /// Each `mod NAME;` that `source` declares, as the names of the inline
-/// modules enclosing the declaration, NAME and the FILE of its `path`
-/// attribute where it has one in the form the walk follows, in file order.
+/// modules enclosing the declaration, NAME, the FILE of its `path`
+/// attribute where it has one in the form the walk follows, and whether a
+/// build without `test` leaves the declaration out, in file order. A
+/// declaration is left out where it stands in a range that the attempt
+/// guard's reader gives for the predicates that are false in every build
+/// without `test` (`left_out` with `excludes_without_test`): under such a
+/// `cfg` of its own, or inside an inline module or another item that
+/// stands under one. The count of the ranges that reader flags is not
+/// read: such a range runs past its item's end only through the commas of
+/// a list of fields, arguments or arms, and no declaration that the
+/// compiler takes stands among those.
 /// The source is read without a leading byte order mark, as the compiler
 /// and [`dropped_line`] read it.
 /// `outside` says that `source` is read by the rule for a source under no
@@ -988,6 +1021,7 @@ fn declared_modules(source: &str, outside: bool) -> Result<Vec<Declared<'_>>, St
     // against the same text.
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let tokens = tokens(source);
+    let (gated, _) = left_out(source, &tokens, excludes_without_test);
     let mut found = Vec::new();
     let mut inline: Vec<(&str, usize)> = Vec::new();
     let mut depth = 0;
@@ -1042,7 +1076,8 @@ fn declared_modules(source: &str, outside: bool) -> Result<Vec<Declared<'_>>, St
                 }
                 let enclosing = inline.iter().map(|&(name, _)| name).collect();
                 let file = file.take_if(|(at, _)| *at == i).map(|(_, file)| file);
-                found.push((enclosing, next, file));
+                let left = gated.iter().any(|range| range.contains(&i));
+                found.push((enclosing, next, file, left));
             }
             "mod" if after == "{" => inline.push((next, depth)),
             "{" => depth += 1,
@@ -1095,7 +1130,13 @@ fn attributed(declaring: &str, file: &str) -> Option<String> {
 /// file under a member's `src/bin` is a finding, and the file is walked:
 /// the closed-gates rule tells one binary's own sources by that place. A
 /// file is walked once for each directory
-/// it owns and each rule it is read by. Every file under a member's
+/// it owns, each rule it is read by and each way it is reached, under a
+/// gate or under none. A root is compiled in every build of its binary,
+/// and so is each file that declarations reach from it none of which a
+/// `cfg` that is false in every build without `test` leaves out
+/// ([`declared_modules`]); such a `cfg` holds for every file below its
+/// declaration. A source so compiled whose path [`test_source`] names is a
+/// finding ([`TEST_NAMED`]). Every file under a member's
 /// `src/bin/` is a binary source, reached or not.
 pub(crate) fn binary_sources(
     files: &Files,
@@ -1107,7 +1148,7 @@ pub(crate) fn binary_sources(
     for dir in members.values() {
         let main = format!("{dir}/src/main.rs");
         if files.contains_key(&main) {
-            pending.push((main, true, false));
+            pending.push((main, true, false, false));
         }
         let bin = format!("{dir}/src/bin/");
         for path in files.keys().filter(|path| path.starts_with(&bin)) {
@@ -1118,14 +1159,14 @@ pub(crate) fn binary_sources(
                     .split_once('/')
                     .is_some_and(|(_, file)| file == "main.rs")
             {
-                pending.push((path.clone(), true, false));
+                pending.push((path.clone(), true, false, false));
             }
         }
         let manifest = format!("{dir}/Cargo.toml");
         for path in string_fields(&files[&manifest], "[[bin]]", "path") {
             let path = format!("{dir}/{}", path.trim_start_matches("./"));
             if files.contains_key(&path) {
-                pending.push((path, true, false));
+                pending.push((path, true, false, false));
             } else {
                 findings.push(format!(
                     "{manifest}: binary source {path}, which the guard does not read"
@@ -1134,7 +1175,9 @@ pub(crate) fn binary_sources(
         }
     }
     let mut walked = BTreeSet::new();
-    while let Some((path, owns, stricter)) = pending.pop() {
+    // `gated` says that a declaration on the way to the file stands under a `cfg` that is false
+    // in every build without `test`.
+    while let Some((path, owns, stricter, gated)) = pending.pop() {
         reached.insert(path.clone());
         let base = if owns || path.ends_with("/mod.rs") {
             path.rsplit_once('/').map_or("", |(dir, _)| dir)
@@ -1144,9 +1187,11 @@ pub(crate) fn binary_sources(
         // A file that a followed attribute names, and each file below it, is
         // read as a source under no `src` tree is. The visited state holds the
         // rule a file is read by, so a file walked first below a plain
-        // declaration is walked again where a followed attribute reaches it.
+        // declaration is walked again where a followed attribute reaches it,
+        // and the gate it was reached under, so a file walked first below a
+        // gate is walked again where a declaration under none reaches it.
         let outside = stricter || path.split('/').nth(2) != Some("src");
-        if !walked.insert((path.clone(), base.to_owned(), outside)) {
+        if !walked.insert((path.clone(), base.to_owned(), outside, gated)) {
             continue;
         }
         let mut finding = |finding: String| {
@@ -1155,6 +1200,9 @@ pub(crate) fn binary_sources(
                 findings.push(finding);
             }
         };
+        if !gated && test_source(&path) {
+            finding(TEST_NAMED.to_owned());
+        }
         let modules = match declared_modules(&files[&path], outside) {
             Ok(modules) => modules,
             Err(found) => {
@@ -1162,7 +1210,8 @@ pub(crate) fn binary_sources(
                 continue;
             }
         };
-        for (inline, name, file) in modules {
+        for (inline, name, file, left) in modules {
+            let gated = gated || left;
             if let Some(file) = file {
                 match attributed(&path, file) {
                     Some(target) if files.contains_key(&target) => {
@@ -1172,7 +1221,7 @@ pub(crate) fn binary_sources(
                                 "mod {name}: its `path` names {target}, a binary's own source under `src/bin`"
                             ));
                         }
-                        pending.push((target, true, true));
+                        pending.push((target, true, true, gated));
                     }
                     Some(target) => finding(format!(
                         "mod {name}: its `path` names {target}, which the guard does not read"
@@ -1195,7 +1244,11 @@ pub(crate) fn binary_sources(
                 1 => {}
                 _ => finding(format!("mod {name} resolves to two files")),
             }
-            pending.extend(named.into_iter().map(|found| (found, false, outside)));
+            pending.extend(
+                named
+                    .into_iter()
+                    .map(|found| (found, false, outside, gated)),
+            );
         }
     }
     (reached, findings)
@@ -1435,7 +1488,9 @@ fn kestrike_declares_only_its_pinned_dependencies() {
 
 /// No binary source of the workspace names a listed mutating adapter. The
 /// walk reaches each member's `src/main.rs` and at least one module file
-/// that a binary declares, so the rule reads more than the roots.
+/// that a binary declares, so the rule reads more than the roots. It
+/// reaches sources under a test's name as well, so the rule on such a
+/// source judged some of the checkout's and found each under a gate.
 #[test]
 fn no_binary_names_a_mutating_adapter() {
     let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1443,6 +1498,10 @@ fn no_binary_names_a_mutating_adapter() {
     let findings = adapter_findings(&files, MUTATING_ADAPTERS);
     assert!(findings.is_empty(), "{findings:#?}");
     let (reached, _) = binary_sources(&files, &members(&files).unwrap());
+    assert!(
+        reached.iter().any(|path| test_source(path)),
+        "the walk reaches no source under a test's name: {reached:#?}"
+    );
     let mains: Vec<&String> = files
         .keys()
         .filter(|path| path.ends_with("/src/main.rs"))
@@ -1976,6 +2035,73 @@ fn the_files_reached_past_the_package_s_own_src_are_those_its_binaries_take_from
             (REACHED.to_owned(), entry)
         ]
     );
+}
+
+/// A source under a test's name that a binary compiles in a build without
+/// `test` fails the adapter rule by its path: the guards that judge the
+/// production sources by a name pass a file of such a name unread. The
+/// plants are [`reaching`]'s tree with `entry_tests.rs` in the place of
+/// `entry.rs`. The file fails the rule where no `cfg` stands on its
+/// declaration, where the `cfg` there holds in some build without `test`,
+/// and where it is itself a binary's root. It passes under `cfg(test)` and
+/// under a `cfg` of `test` together with the lab cfg, whose name the case
+/// takes from the closed-gates rule, the one source of this guard's that
+/// may hold it, and so does a file of such a name
+/// below a gated file, where its own declaration bears no `cfg`: a gate
+/// holds for every file below it. A file that one declaration reaches
+/// under a gate and another under none fails, whichever the walk takes
+/// first.
+///
+/// Each of these wrong rules passes a plant, or fails a tree that the
+/// build compiles under `test` alone: one that passed each source of such
+/// a name, one that failed each, one that took every `cfg` that names
+/// `test` for a gate, one that asked for the gate on a file's own
+/// declaration, and one whose visited state held a file without the gate
+/// it was reached under.
+#[test]
+fn a_test_named_source_that_a_binary_compiles_without_test_fails_the_adapter_rule() {
+    const ROOT: &str = "crates/kestrike/src/bin/planted.rs";
+    const NAMED: &str = "crates/kestrike/benches/planted/entry_tests.rs";
+    const LEAF: &str = "crates/kestrike/benches/planted/leaf_tests.rs";
+    let takes = "#[path = \"../../benches/planted/entry_tests.rs\"]\nmod entry_tests;\n";
+    let judged = |root: String| {
+        let mut tree = planted(reaching(""), &[(ROOT, &root), (NAMED, "")]);
+        tree.remove(REACHED);
+        adapter_findings(&tree, &[])
+    };
+    let finding = |path: &str| vec![format!("{path}: {TEST_NAMED}")];
+    assert_eq!(judged(format!("{takes}fn main() {{}}")), finding(NAMED));
+    for gate in ["test".to_owned(), format!("all(test, {LAB})")] {
+        let root = format!("#[cfg({gate})]\n{takes}fn main() {{}}");
+        assert_eq!(judged(root), [""; 0], "{gate}");
+    }
+    for open in ["not(test)", "any(test, feature = \"measure\")", "unix"] {
+        let root = format!("#[cfg({open})]\n{takes}fn main() {{}}");
+        assert_eq!(judged(root), finding(NAMED), "{open}");
+    }
+    // One declaration reaches the file under a gate and a second under none, in either order: the
+    // walk takes its pending files last first, so one of the two trees has it meet the gated
+    // declaration first.
+    let live = "#[path = \"../../benches/planted/entry_tests.rs\"]\nmod live;\n";
+    for both in [
+        format!("#[cfg(test)]\n{takes}{live}"),
+        format!("{live}#[cfg(test)]\n{takes}"),
+    ] {
+        let root = format!("{both}fn main() {{}}");
+        assert_eq!(judged(root), finding(NAMED), "{both}");
+    }
+    // The gate of the file that declares it: `entry.rs` declares `leaf_tests` with no `cfg`.
+    let entry = "#[path = \"../../benches/planted/entry.rs\"]\nmod entry;\n";
+    let below = |gate: &str| {
+        let root = format!("{gate}{entry}fn main() {{}}");
+        let tree = planted(reaching("mod leaf_tests;"), &[(ROOT, &root), (LEAF, "")]);
+        adapter_findings(&tree, &[])
+    };
+    assert_eq!(below("#[cfg(test)]\n"), [""; 0]);
+    assert_eq!(below(""), finding(LEAF));
+    let rooted = "crates/kestrike/src/bin/planted_tests.rs";
+    let tree = planted(reaching(""), &[(rooted, "fn main() {}")]);
+    assert_eq!(adapter_findings(&tree, &[]), finding(rooted));
 }
 
 #[test]
