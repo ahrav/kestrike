@@ -1690,7 +1690,10 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
     }
 }
 
-fn overflow_id(text: &str) -> Option<u32> {
+/// The user id that `text`, the kernel's `/proc/sys/kernel/overflowuid`, holds: the id as which a process
+/// reads every user that its user namespace does not map. `None` where `text` is not one id in decimal
+/// digits and a line feed.
+pub(crate) fn overflow_id(text: &str) -> Option<u32> {
     text.strip_suffix('\n')
         .and_then(number)
         .filter(|id| *id <= LARGEST)

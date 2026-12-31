@@ -33,8 +33,10 @@
 //! at the directory's name, with such a file under FILE's last name, the entry appends to that file.
 //! The entry takes an owner's id as the kernel reports it in the entry's own user namespace, and it
 //! does not read how a file system is mounted: an owner that a user namespace or an ID-mapped mount
-//! shows as the entry's effective user passes as that user, as an owner with no mapping in that
-//! namespace does where the entry's user is the kernel's overflow id.
+//! shows as the entry's effective user passes as that user. Every owner with no mapping in that
+//! namespace reads as the one overflow id of the kernel. An entry whose own effective user is that id
+//! cannot tell its files from another such user's, so it refuses itself by name, as
+//! [`caller_refusal`] states, ahead of its look at FILE's directory.
 //!
 //! FILE takes the standard error of every test program of its stream, one program's behind another's.
 //! Where FILE holds a byte and its last bytes end no line, being none of the line breaks at which
@@ -92,13 +94,51 @@ use super::NAME;
 use crate::ownership::SHARED;
 use crate::process::{Environment, exec_last};
 use crate::stream::catch_file_size_signal;
+use crate::tools::pre_push_checks::overflow_id;
 use crate::verify_receipts::{DESCRIPTORS, on_procfs, open_at, open_followed, reopened};
 
 /// The tool's first word that marks the runner's entry. `cargo test` takes no such word, so no word
 /// that a caller gives the tool for Cargo reads as it.
 pub(super) const ENTRY: &str = "--test-program-runner";
 
-/// Opens `file` for appending, as the module states. It opens the directory of `file` with
+/// The kernel's file of the overflow id: the user id as which a process reads every user that its user
+/// namespace does not map.
+const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
+
+/// Why the tool and its entry run for no caller whose effective user is `user`, or `None` where they do.
+/// `read` gives the text of a file, and is asked for [`OVERFLOW`]. A caller that is the overflow id is
+/// refused: each owner check of the tool and of the entry compares an owner with the caller's user, and
+/// passes there the file or the directory of every user with no mapping. Where the text cannot be read,
+/// or is not one user id and a line feed, nothing tells whether the caller is that id, and it is refused
+/// as well.
+pub(super) fn caller_refusal(
+    user: u32,
+    read: impl FnOnce(&Path) -> io::Result<String>,
+) -> Option<String> {
+    let unread = |what: String| {
+        Some(format!(
+            "cannot tell whether the user {user} that runs the tool is the kernel's overflow id: \
+             {OVERFLOW} {what}"
+        ))
+    };
+    match read(Path::new(OVERFLOW)) {
+        Err(error) => unread(format!("cannot be read: {error}")),
+        Ok(text) => match overflow_id(&text) {
+            None => unread(format!(
+                "holds {text:?}, which is no user id and a line feed"
+            )),
+            Some(id) if id == user => Some(format!(
+                "the user {user} that runs the tool is the kernel's overflow id, as which every user \
+                 with no mapping in its user namespace reads: the tool cannot tell another such \
+                 user's files from its own"
+            )),
+            Some(_) => None,
+        },
+    }
+}
+
+/// Opens `file` for appending, as the module states. It refuses an entry that [`caller_refusal`]
+/// refuses, ahead of every open of `file`'s path. It opens the directory of `file` with
 /// `O_DIRECTORY` and `O_NOFOLLOW`, so a link at the directory's name is refused as no directory, and
 /// takes that directory only where it is the entry's effective user's and neither its group nor
 /// other users can write it. Under the directory's descriptor it looks at what stands at the file's
@@ -133,6 +173,9 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
     };
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     let user = unsafe { libc::geteuid() };
+    if let Some(why) = caller_refusal(user, |path| std::fs::read_to_string(path)) {
+        return Err(io::Error::other(why));
+    }
     let directory = open_at(None, &named(home)?, libc::O_PATH | libc::O_DIRECTORY)?;
     let held = directory.metadata()?;
     if held.uid() != user {

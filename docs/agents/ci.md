@@ -1383,8 +1383,9 @@ binding holds against no writer of the same user or of root, which can put
 another file at that name and can write the streams' files themselves. The
 entry takes an owner's id as the kernel reports it in its own user namespace:
 an owner that a user namespace or an ID-mapped mount shows as the entry's
-user passes as that user, as an owner with no mapping there does where that
-user is the kernel's overflow id. The runner word names the tools binary by its path,
+user passes as that user. Every owner with no mapping there reads as the
+kernel's overflow id, so the entry refuses itself, as the tool does, where its
+own effective user is that id. The runner word names the tools binary by its path,
 so the binary stands there until the last test program of a run has started;
 a start that finds none fails, and its call ends above 0. The judged text of
 such a call so holds Cargo's lines and the
@@ -1471,7 +1472,10 @@ removal that fails ends the tool 1 behind one more line, which names the
 directory and the error and stands behind the line of the four statuses: a
 run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
 line. The tool
-ends 1 with one line, having started no command, where the path of that
+ends 1 with one line, having started no command, where its effective user is
+the kernel's overflow id, as which every user with no mapping in the tool's
+user namespace reads, or where `/proc/sys/kernel/overflowuid` cannot be read or
+holds no user id, where the path of that
 parent does not resolve or resolves to another directory, by device and
 inode, than a lookup of its spelling finds, where a user other than its
 own and root owns that parent, where the parent's group or other users can

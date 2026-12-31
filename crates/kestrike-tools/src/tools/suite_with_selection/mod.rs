@@ -252,7 +252,11 @@
 //! started no command. It trusts the directories above the parent, and a link at the parent's own name
 //! is judged by the directory it names. It takes the owner's id as the kernel reports it in the tool's
 //! own user namespace, and it does not read how the parent's file system is mounted: an owner that a
-//! user namespace or an ID-mapped mount shows as the tool's user or as root passes as that user. The
+//! user namespace or an ID-mapped mount shows as the tool's user or as root passes as that user. An
+//! owner with no mapping in that namespace reads as the kernel's overflow id. A tool whose own
+//! effective user is that id cannot tell another such user's files from its own, so ahead of its look at
+//! the parent it refuses to run for that caller, and for one of whom it cannot tell that, since
+//! `/proc/sys/kernel/overflowuid` cannot be read or holds no user id: one line and exit 1. The
 //! runner word holds the paths of the tools binary, of the top level and of the work directory as text:
 //! where one of them is no UTF-8 text, the tool ends 1 with one line ahead of the build step, having
 //! started no command, and removes the directory.
@@ -312,7 +316,8 @@
 //! root, which can put another file at that name and can write the streams' files themselves. The
 //! entry takes an owner's id as the kernel reports it in its own user namespace, as the tool does for
 //! the parent: an owner that a user namespace or an ID-mapped mount shows as the entry's user passes
-//! as that user, as an owner with no mapping there does where that user is the kernel's overflow id.
+//! as that user. An entry that runs as the kernel's overflow id refuses itself ahead of those checks, as
+//! the tool does.
 //!
 //! A caller that has stopped reading does not hold a stop back where the stream is a pipe that the tool
 //! opens a second time. The tool writes to its two streams in
@@ -1534,8 +1539,9 @@ mod linux {
     }
 
     /// The refusal of the work directory's parent `parent`, or `None` where the tool may make its
-    /// directory there: the parent is a directory that [`refused`] passes for the tool's effective user.
-    fn parent_refusal(parent: &Path) -> Option<String> {
+    /// directory there: the parent is a directory that [`refused`] passes for the tool's effective user
+    /// `user`.
+    fn parent_refusal(parent: &Path, user: u32) -> Option<String> {
         let shown = parent.display();
         let found = match fs::metadata(parent) {
             Ok(found) => found,
@@ -1550,8 +1556,6 @@ mod linux {
                 "the work directory's parent {shown} is no directory"
             ));
         }
-        // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
-        let user = unsafe { libc::geteuid() };
         refused(found.uid(), found.mode(), user).map(|why| {
             format!("the work directory's parent {shown} {why}; name another directory in TMPDIR")
         })
@@ -1659,6 +1663,12 @@ mod linux {
             say(&format!("{NAME}: {reason}\n"));
             return 1;
         }
+        // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        if let Some(refusal) = runner::caller_refusal(user, |path| fs::read_to_string(path)) {
+            say(&format!("{NAME}: {refusal}\n"));
+            return 1;
+        }
         let parent = match parent(tmpdir) {
             Ok(parent) => parent,
             Err(refusal) => {
@@ -1666,7 +1676,7 @@ mod linux {
                 return 1;
             }
         };
-        if let Some(refusal) = parent_refusal(&parent) {
+        if let Some(refusal) = parent_refusal(&parent, user) {
             say(&format!("{NAME}: {refusal}\n"));
             return 1;
         }

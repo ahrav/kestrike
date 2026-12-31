@@ -10,7 +10,8 @@
 //! of its try of the replacement and behind it, and that neither the tool nor the entry writes its
 //! line where the setting of a signal that such a write can raise failed; what the wait does with a
 //! signal that the kernel
-//! refuses and with a command that stops under a trace; which parent of the work directory the tool
+//! refuses and with a command that stops under a trace; which caller the tool and its entry run for, and
+//! which parent of the work directory the tool
 //! takes; a copy of a work file that lost bytes; and the reader of the markers: its bound on a
 //! line, as the line's bytes stand and as they read once decoded, where it cuts a line, and that a
 //! marker the tool carries is one the judge's reader leaves as it stands.
@@ -20,7 +21,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -30,7 +31,7 @@ use std::time::{Duration, Instant};
 use super::linux::{
     End, Markers, end_of, ended, ended_by, parent_by, pieces, read_of, run_tool, section, send,
 };
-use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
+use super::runner::{appended, appended_within, caller_refusal, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
 use crate::process_support::{POLL, answering, call_answered, value};
@@ -290,6 +291,144 @@ fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
         Some("it has more than one name")
     );
     assert_eq!(leaf_refusal(true, 7, 0, 7), Some("it has no name"));
+}
+
+/// The refusal of a caller of the user `user`, who is the kernel's overflow id.
+fn overflowed(user: u32) -> String {
+    format!(
+        "the user {user} that runs the tool is the kernel's overflow id, as which every user with no \
+         mapping in its user namespace reads: the tool cannot tell another such user's files from its \
+         own"
+    )
+}
+
+/// A caller is refused where its user is the one id of the kernel's overflow file, and passes where it is
+/// another. A text that is not one id and a line feed, and a file that cannot be read, tell nothing of
+/// the caller, and are a refusal as well. The rule asks for the kernel's file alone.
+#[test]
+fn a_caller_passes_only_where_it_reads_as_another_user_than_the_overflow_id() {
+    let refusal = |user, text: &str| {
+        caller_refusal(user, |path| {
+            assert_eq!(path, Path::new("/proc/sys/kernel/overflowuid"));
+            Ok(text.to_owned())
+        })
+    };
+    assert_eq!(refusal(1000, "65534\n"), None);
+    assert_eq!(refusal(0, "65534\n"), None);
+    assert_eq!(refusal(65534, "65534\n"), Some(overflowed(65534)));
+    assert_eq!(refusal(7, "7\n"), Some(overflowed(7)));
+    let unread = "cannot tell whether the user 1000 that runs the tool is the kernel's overflow id: \
+                  /proc/sys/kernel/overflowuid";
+    for text in ["", "\n", "65534", "65534\n7\n", "+65534\n", "-1\n", " 7\n"] {
+        let said = format!("{unread} holds {text:?}, which is no user id and a line feed");
+        assert_eq!(refusal(1000, text), Some(said));
+    }
+    let absent = caller_refusal(1000, |_| Err(io::Error::from_raw_os_error(libc::ENOENT)));
+    let said = format!("{unread} cannot be read: No such file or directory (os error 2)");
+    assert_eq!(absent, Some(said));
+}
+
+/// Ends a case's steps for a caller that is the kernel's overflow id, whose id is `user`: the entry's
+/// open of `stream`, a file that the case's user owns in a directory that this user alone can write,
+/// is refused for the caller, and so is a run of the tool whose `TMPDIR` is that directory, behind one
+/// line, with no work directory made. The line is read from `said`, to which descriptor 2 is turned.
+fn overflow_caller_refused(user: u32, stream: &Path, said: &Path) {
+    // The file is made ahead of the count of the directory's entries.
+    let sink = File::create(said).expect("the case's file is made");
+    let refused = appended(stream).map(drop).map_err(|why| why.to_string());
+    assert_eq!(refused, Err(overflowed(user)));
+    // SAFETY: `dup2` takes two descriptor numbers. The process runs one case, whose panics libtest
+    // captures, so nothing else of it writes to descriptor 2.
+    let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
+    assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    let home = stream.parent().expect("the file has a directory");
+    let entries = || fs::read_dir(home).expect("the directory is listed").count();
+    let ahead = entries();
+    let status = run_tool(Path::new("."), &[], Some(home.as_os_str()));
+    let said = fs::read_to_string(said).expect("the case's file is read");
+    let line = format!("suite-with-selection: {}\n", overflowed(user));
+    assert_eq!((status, said), (1, line));
+    assert_eq!(entries(), ahead, "the refused run left an entry");
+}
+
+/// The tool and its entry refuse a caller that is the kernel's overflow id ahead of their owner checks.
+/// A filter answers the case's thread with that id for its effective user, while its files keep the
+/// owner they have: a tool that asks an owner check first names a directory of another user.
+#[test]
+fn a_caller_that_reads_as_the_overflow_id_is_refused_ahead_of_each_owner_check() {
+    if !alone("a_caller_that_reads_as_the_overflow_id_is_refused_ahead_of_each_owner_check") {
+        return;
+    }
+    let scratch = Scratch::new("suite-overflow-id");
+    let [stream, said] = ["stream.err", "said.txt"].map(|name| scratch.0.join(name));
+    fs::write(&stream, "").expect("the stream's file is made");
+    let text = fs::read_to_string("/proc/sys/kernel/overflowuid").expect("the kernel's file");
+    let user = text.trim_end().parse().expect("a user id");
+    let asked = answering(libc::SYS_geteuid, move |_| value(i64::from(user)));
+    overflow_caller_refused(user, &stream, &said);
+    assert_eq!(
+        asked.try_iter().count(),
+        2,
+        "each of the two asks for its user"
+    );
+}
+
+/// In a user namespace that maps no user the caller reads as the kernel's overflow id, and so does the
+/// owner of its files and of every other user's: an owner check passes them all. The tool and its entry
+/// refuse to run there. The case makes a stream's file in a directory of mode 0700, which the entry
+/// opens for the case's own user, and then restarts the test executable in such a namespace, where the
+/// caller and the file's owner read as that one id: an entry that leaves such a caller to its owner
+/// checks opens the file. A host that grants the case's user no such namespace ends the case with a line.
+#[test]
+fn a_caller_with_no_mapping_in_its_user_namespace_is_refused_by_the_tool_and_by_its_entry() {
+    const NAME: &str =
+        "a_caller_with_no_mapping_in_its_user_namespace_is_refused_by_the_tool_and_by_its_entry";
+    const ROLE: &str = "KESTRIKE_SUITE_UNMAPPED_CALLER";
+    const HOME: &str = "KESTRIKE_SUITE_UNMAPPED_HOME";
+    let files = |home: &Path| ["stream.err", "said.txt"].map(|name| home.join(name));
+    if crate::restart::started_again(ROLE).is_some() {
+        let home = std::env::var_os(HOME).expect("the case names its directory");
+        let [stream, said] = files(Path::new(&home));
+        // SAFETY: `geteuid` takes no argument and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").expect("the file");
+        assert_eq!(format!("{user}\n"), overflow, "premise: the caller");
+        let owner = fs::metadata(&stream).expect("the file's status").uid();
+        assert_eq!(owner, user, "premise: the owner of the caller's file");
+        overflow_caller_refused(user, &stream, &said);
+        return;
+    }
+    let unmapped = |mut command: Command, taken: bool| {
+        // SAFETY: between `fork` and `execve` the child calls `unshare` alone, which takes one flag
+        // word and is async-signal-safe, and builds its error from an error number.
+        unsafe {
+            command.pre_exec(move || match libc::unshare(libc::CLONE_NEWUSER) {
+                0 if taken => Ok(()),
+                0 => Err(io::Error::from_raw_os_error(libc::ECANCELED)),
+                _ => Err(io::Error::last_os_error()),
+            })
+        };
+        command
+    };
+    let probe = unmapped(Command::new("/bin/sh"), false)
+        .spawn()
+        .expect_err("the probe's hook fails its start");
+    match probe.raw_os_error() {
+        Some(libc::ECANCELED) => {}
+        Some(libc::EPERM | libc::EACCES | libc::ENOSPC | libc::EUSERS | libc::ENOSYS) => {
+            println!("skipped: this host grants the case's user no user namespace ({probe})");
+            return;
+        }
+        _ => panic!("the probe of a user namespace: {probe}"),
+    }
+    let scratch = Scratch::new("suite-unmapped");
+    let [stream, _] = files(&scratch.0);
+    fs::write(&stream, "").expect("the stream's file is made");
+    appended(&stream).expect("the entry opens the file for the case's own user");
+    let executable = std::env::current_exe().expect("the test executable");
+    let mut role = unmapped(Command::new(executable), true);
+    role.env(HOME, &scratch.0);
+    crate::restart::rerun(role, module_path!(), NAME, ROLE);
 }
 
 /// An entry that has no copy of its standard error keeps the line of a start that is refused ahead
