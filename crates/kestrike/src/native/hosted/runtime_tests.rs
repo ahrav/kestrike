@@ -23,7 +23,7 @@ use super::super::bringup_tests::{
 };
 use super::super::dataplane::DataplaneError;
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
-use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
+use super::super::ena::holds_frame;
 use super::super::env::{EnvError, Reservation};
 use super::super::hosted_tests::{
     LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
@@ -4261,7 +4261,14 @@ fn settled(idle_sleep_us: u64, gate: &Arc<Gate>) -> Runtime {
     runtime
 }
 
-/// An idle runtime services its device at a period of its own: with the session up and no request, each turn returns a time for the thread to wait to that is at most the turn's own time plus `idle_sleep_us`. The case reads the runtime's clock in the hook behind each turn, so at or behind the turn's own reading: a returned time more than the period above that read is more than the period above the turn's time. The port's check runs on a turn's first service and on every 64th behind it, so of 129 idle services the first, the 65th and the last check the device, and two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. At a period of zero no turn asks for a wait. The bound is on what the thread asks of its timed wait: a wake ahead of that time is no fault, and no gap between two turns is held from below. A turn that returns its time plus twice its period fails the case at its first idle service.
+/// The contract's count of services from one check of the client's port to the next, as the guide states it; the case holds it apart from the port's own constant.
+const CHECK_SERVICES: u32 = 64;
+
+/// An idle runtime services its device at a period of its own: with the session up and no request, each turn returns a time for the thread to wait to that is at most the turn's own time plus `idle_sleep_us`. The case reads the runtime's clock in the hook behind each turn, so at or behind the turn's own reading: a returned time more than the period above that read is more than the period above the turn's time. At a period of zero no turn asks for a wait. The bound is on what the thread asks of its timed wait: a wake ahead of that time is no fault, and no gap between two turns is held from below. A turn that returns its time plus twice its period fails the case at its first idle service.
+///
+/// The port's check runs on a turn's first service and on every 64th behind it, so two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The case reads the checks from a port of its own: a start on the public start's path, whose scripted port has a mock port behind it and whose frame lends that port to the driver. Each turn services the port once, and the port's service reaches the mock port only where the port's cadence checks. Behind each turn, from the first, the case counts those checks, the mock port's calls that are no receive, no cleanup and no send, and holds the count behind each of 129 services: one from the first service on, two from the 65th and three at the last.
+///
+/// The case rejects a port that checks its device at each service, or at none behind its first: the count the case stepped by its own cadence held whatever the port did.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4272,21 +4279,58 @@ fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods(
         let gate: Arc<Gate> = Arc::default();
         let runtime = settled(period_us, &gate);
         let _shut = gate.stall();
-        let mut cadence = Cadence::START;
-        let mut checks = 0;
-        for service in 0..=2 * CAUSE_TURNS {
+        for service in 0..=2 * CHECK_SERVICES {
             gate.step();
             let (now_us, until_us) = gate.asked();
             assert!(
                 until_us <= now_us + period_us,
                 "idle service {service} at a period of {period_us} microseconds asks at {now_us} to wait to {until_us}"
             );
-            checks += u32::from(cadence.check_due());
         }
-        assert_eq!(checks, 3, "the first, the 65th and the last service");
         gate.open();
         assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     }
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("port-checks");
+    let checked: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let runtime = wired_public_start(&bound, {
+        let checked = Arc::clone(&checked);
+        move |port| {
+            // The mock port's far side runs inside each receive and each cleanup of the port, and nowhere else: it counts them and returns the buffers of each frame the device took.
+            let met = Rc::new(std::cell::Cell::new(0));
+            let far = {
+                let met = Rc::clone(&met);
+                move |port: &mut MockPort| {
+                    met.set(met.get() + 1);
+                    port.take_accepted();
+                    port.complete();
+                }
+            };
+            port.borrow_mut().far = Some(Box::new(far));
+            let port = Rc::clone(port);
+            Box::new(move |_| {
+                let port = port.borrow();
+                let checks = port.calls - met.get() - port.prepares - port.bursts;
+                checked.lock().unwrap().push(checks);
+            })
+        }
+    });
+    let services = 2 * CHECK_SERVICES as usize + 1;
+    let began = Instant::now();
+    while checked.lock().unwrap().len() < services {
+        assert!(began.elapsed() < PROMPT, "the polling thread turns");
+        thread::sleep(Duration::from_micros(200));
+    }
+    let checked = checked.lock().unwrap()[..services].to_vec();
+    let expected: Vec<u32> = (0..=2 * CHECK_SERVICES)
+        .map(|service| 1 + service / CHECK_SERVICES)
+        .collect();
+    assert_eq!(
+        checked, expected,
+        "the checks of the port behind each of its first {services} services"
+    );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// A polling thread that holds a request turns again within a period of its own, whatever later time the driver names: each turn returns a time to wait to that is at most the turn's own time plus the smaller of 100 microseconds and `idle_sleep_us`. A get the silent owner never answers stays with the thread through sixteen turns, and the hook behind each reads the clock and the returned time as the idle case does. At an idle sleep of zero no turn asks for a wait, at 50 microseconds the idle sleep is the smaller, and at five milliseconds the 100 microseconds are. A turn that keeps its idle period while it holds a request fails the case at five milliseconds, where the driver's own time, the get's first retry, stands three milliseconds behind the send.
