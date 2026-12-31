@@ -1051,12 +1051,7 @@ pub(super) fn filling_with<C: Call>(
         .and_then(|workload| commands::patterned(exercise, &workload));
     match begun {
         Ok((_, stands)) if !stands || second => {}
-        Ok(_) => {
-            return usage(
-                "the cycle's pattern record stands: an earlier fill connected, and the owner may count one \
-                 acknowledgment more than the ledger holds rows",
-            );
-        }
+        Ok(_) => return usage(commands::PATTERN_STANDS),
         Err(why) => return usage(&why),
     }
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {

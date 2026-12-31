@@ -2032,6 +2032,16 @@ A crash exercise has four cases of its own, in `storage::device::spdk::hardware_
 started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
 to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands. Beside
 an instant of the capture pass it relays none, as "The instants of a capture pass" states.
+A `fill` is not retried. A fill writes the cycle's pattern record behind its connection and ahead of its
+first act, and a ledger row only behind an acknowledgment, so where that record stands an earlier fill
+connected, and the owner may count one acknowledgment more than the ledger holds rows. A `fill` of such a
+cycle exits 2 and sends nothing, whichever fill wrote the record and whatever the kind of the cycle: the
+cell's standing `fill` and this exercise's `fill` refuse it with the same words. A fill that finds the
+pattern record of an earlier fill and no act in the ledger is refused also behind a generation change. The
+standing `fill` reads the
+record ahead of its connection and once more under the ledger's lock behind it, where it finds a record that
+another fill wrote meanwhile. The second `fill` of a returned host alone is sent over a standing record, as
+"The zone loop's cases" states it.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
 On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and

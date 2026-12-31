@@ -10147,6 +10147,12 @@ impl Cell {
         pattern
     }
 
+    /// Takes away the pattern record that the case published by hand. A fill behind a standing record sends
+    /// nothing, so a case that goes on to a first fill of its cycle takes its own record away ahead of it.
+    fn pattern_withdrawn(&self) {
+        std::fs::remove_file(self.held().join("cell-pattern")).unwrap();
+    }
+
     fn fill(&self, mem: &mut Mem) -> i32 {
         filled(&self.exercise, |_: &Exercise, _: &Pattern, _: &Opening| {
             self.connects.set(self.connects.get() + 1);
@@ -10244,7 +10250,6 @@ fn fill_then_check_run_over_a_record_of_kind_nvme_that_names_the_identity_record
         return;
     };
     let cell = Cell::new(Opened::Warm);
-    cell.pattern_published();
     other.write(&cell.held());
     let before = tree(cell.dir());
     let mut mem = Mem::new();
@@ -10662,7 +10667,10 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
     let seen = seen("b1", true);
     for (command, reserve) in [("fill", FILL_RESERVE), ("check", CHECK_RESERVE)] {
         let cell = Cell::beside(Opened::Warm);
-        cell.pattern_published();
+        // The check judges behind a pattern record, and a fill behind one sends nothing.
+        if command == "check" {
+            cell.pattern_published();
+        }
         let fill = |dial: bool| match dial {
             true => filled(&cell.exercise, unanswered),
             false => filled(&cell.exercise, refused),
@@ -11202,6 +11210,8 @@ fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
         assert!(!cell.dir().join(LEDGER).exists());
     }
     cell.exercise.workload = outside;
+    cell.pattern_withdrawn();
+    std::fs::remove_file(&staged).unwrap();
     assert_eq!(
         cell.fill(&mut Mem::new()),
         0,
@@ -11238,6 +11248,7 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
         std::fs::remove_file(&staged).unwrap();
     }
     cell.exercise.peer = Some((open, ledger));
+    cell.pattern_withdrawn();
     let mut mem = Mem::new();
     assert_eq!(
         cell.fill(&mut mem),
@@ -11299,6 +11310,96 @@ fn a_second_fill_leaves_the_pattern_record_of_the_fill_that_holds_the_ledger() {
         let standing = patterned(&first.exercise, &snapshot).map(|(_, standing)| standing);
         assert_eq!(standing, Ok(true), "granted {granted}");
     }
+}
+
+/// A connection whose owner takes each act and whose caller reads no reply, as a call that passed its limit
+/// ends: the owner holds the act, and the fill writes no row for it.
+struct Unheard<'m>(&'m mut Mem);
+
+impl Call for Unheard<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut owner = &mut *self.0;
+        owner.call(request)?;
+        Err("the owner did not answer inside the limit".to_owned())
+    }
+}
+
+/// The rows of the cell's ledger, 0 where none stands.
+fn rows(cell: &Cell) -> usize {
+    let held = Book::open(cell.dir(), &cell.exercise.header()).unwrap();
+    held.map_or(0, |(ledger, _)| ledger.lines.len())
+}
+
+/// A fill of a cycle whose pattern record stands sends nothing. The first fill here is cut at its first act:
+/// the owner took the act and the fill read no acknowledgment, so the pattern record stands over a ledger with
+/// no row while the owner holds one act. The retry exits 2 ahead of its connection, and the owner is asked
+/// nothing more: a retry that sent the pattern would leave the owner one acknowledgment above the ledger's
+/// rows for good, and the count of owed acts false. The same holds where the record arrives behind the fill's
+/// first look, as the record of a fill that connected meanwhile does: the fill finds it under the book that it
+/// holds, exits 2 and sends nothing. The control is a fill of a fresh cycle, which sends each act of the
+/// pattern, writes a row for each and leaves the record.
+#[test]
+fn a_fill_behind_a_standing_pattern_record_exits_2_and_sends_nothing_and_a_fresh_fill_runs() {
+    let acts = pattern().acts().len();
+    let recorded = |cell: &Cell| {
+        let snapshot = cell.exercise.snapshot().unwrap();
+        patterned(&cell.exercise, &snapshot).map(|(_, standing)| standing)
+    };
+    let fresh = Cell::new(Opened::Warm);
+    let mut owner = Mem::new();
+    assert_eq!(recorded(&fresh), Ok(false), "premise: a fresh cycle");
+    assert_eq!(
+        (
+            fresh.fill(&mut owner),
+            owner.asked,
+            rows(&fresh),
+            recorded(&fresh)
+        ),
+        (0, acts, acts, Ok(true)),
+        "a fresh fill: its exit, its sends, its rows and its record"
+    );
+    // A cell holds the spawn guard, so one stands at a time.
+    drop(fresh);
+
+    let cut = Cell::new(Opened::Warm);
+    let mut owner = Mem::new();
+    let first = filled(&cut.exercise, |_: &Exercise, _: &Pattern, _: &Opening| {
+        Ok::<_, String>(Unheard(&mut owner))
+    });
+    assert_eq!(
+        (
+            first,
+            owner.asked,
+            owner.held.len(),
+            rows(&cut),
+            recorded(&cut)
+        ),
+        (1, 1, 1, 0, Ok(true)),
+        "premise: the cut fill's exit, the one act that the owner took, no row and the record"
+    );
+    assert_eq!(
+        (
+            cut.fill(&mut owner),
+            cut.connects.get(),
+            owner.asked,
+            rows(&cut)
+        ),
+        (2, 0, 1, 0),
+        "the retry: its exit, no connection, no further send and no row"
+    );
+    drop(cut);
+
+    let met = Cell::new(Opened::Warm);
+    let mut owner = Mem::new();
+    let behind = filled(&met.exercise, |_: &Exercise, _: &Pattern, _: &Opening| {
+        met.pattern_published();
+        Ok::<_, String>(&mut owner)
+    });
+    assert_eq!(
+        (behind, owner.asked, rows(&met)),
+        (2, 0, 0),
+        "a record that arrives behind the first look: the exit, no send and no row"
+    );
 }
 
 #[test]
@@ -19686,6 +19787,7 @@ fn a_fill_and_a_check_that_add_entries_beside_a_held_lifecycle_lock_are_refused(
     assert_eq!(stood.after(), stood.before, "the check wrote nothing");
     assert_eq!(mem.asked, 0, "the check sent no request");
     drop(held);
+    cell.pattern_withdrawn();
     std::fs::remove_file(cell.dir().join(LIFECYCLE)).unwrap();
     std::fs::create_dir(cell.dir().join(LIFECYCLE)).unwrap();
     let stood = held_tree(cell.dir());
@@ -19694,10 +19796,14 @@ fn a_fill_and_a_check_that_add_entries_beside_a_held_lifecycle_lock_are_refused(
         1,
         "a fill over a directory at the lock"
     );
+    assert_eq!(stood.after(), stood.before, "the fill wrote no entry");
+    cell.pattern_published();
+    let stood = held_tree(cell.dir());
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!((exit, out.as_str()), (1, ""), "a check over a directory");
-    assert_eq!(stood.after(), stood.before, "neither wrote an entry");
+    assert_eq!(stood.after(), stood.before, "the check wrote no entry");
     assert_eq!(mem.asked, 0, "neither sent a request");
+    cell.pattern_withdrawn();
     std::fs::remove_dir(cell.dir().join(LIFECYCLE)).unwrap();
     assert_eq!(cell.fill(&mut mem), 0, "a fill behind the span");
     assert!(cell.dir().join(LEDGER).is_file());
