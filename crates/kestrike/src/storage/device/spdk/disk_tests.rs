@@ -386,6 +386,10 @@ pub(crate) fn scripted_answers(statuses: &[u16], late: Option<(Call, usize)>) {
     });
 }
 
+pub(crate) fn scripted_finished(counts: &[usize]) {
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(counts));
+}
+
 /// This thread's next qpair free passes `hook` the number of commands it aborted, once their callbacks ran.
 pub(crate) fn scripted_freed(hook: Box<dyn FnOnce(usize)>) {
     SCRIPT.with_borrow_mut(|script| script.freed = Some(hook));
@@ -402,8 +406,8 @@ pub(crate) fn scripted_finishes_by_address(counts: &[usize]) {
         let mut queued: Vec<usize> = script.queued.drain(..).collect();
         queued.sort_by_key(|&at| script.submits[at].lba);
         script.queued.extend(queued);
-        script.finished.extend(counts);
     });
+    scripted_finished(counts);
 }
 
 type Sectors = BTreeMap<u64, Vec<u8>>;

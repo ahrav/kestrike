@@ -1714,3 +1714,218 @@ fn arrived_bytes_that_wait_for_their_check_with_no_command_out_are_checked_by_on
     let ended = soak.close();
     assert_eq!(ended.failure, None);
 }
+
+/// A take that sees a path error ends its read once and writes the read's second read, which waits for a ring.
+/// The volume is of the kind `nvme` over the scripted driver, which holds an accepted read until its next pick
+/// writes it, so the case reads the driver's calls on the I/O queue at each step. A take reaps the first
+/// command's Data Transfer Error: the read's one failed outcome comes there and its second read is accepted.
+/// The next take's pick writes the second read, and the takes make reaping polls alone. A ring releases it, a
+/// later take applies its Data Transfer Error as one more failed read command with no second outcome, and the
+/// object stays resident through the soak's maintenance.
+#[test]
+fn a_path_error_a_take_sees_on_scripted_nvme_ends_the_read_once_and_its_second_read_waits_for_a_ring()
+ {
+    use super::stepped::Stepped;
+    use crate::bind::DeviceKind;
+    use crate::native::{Environment, registration_tests};
+    use crate::storage::device::{
+        Call, calls, scripted_answers, scripted_finished, scripted_medium, scripted_silent_over,
+    };
+    use crate::storage::volume_fixture::{TICK, facts_for};
+    use crate::storage::{Disk, PoolKind, ReadEvent, ReadStatus, ServingAuthority};
+    const DATA_TRANSFER_ERROR: u16 = 0x04 << 1;
+    let env = Environment::detached();
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let mut registration = registration_tests::ready(&env, &arena);
+    let grant = (8, 256, 128 << 10);
+    let mut disk =
+        scripted_silent_over("scripted:soak-take-path-error", &mut registration, 0, grant);
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(16_384).unwrap());
+    drop(probe);
+    let geometry = disk.geometry();
+    disk.set_facts_as(
+        DeviceKind::Nvme,
+        facts_for(geometry.capacity, geometry.max_transfer),
+    );
+    scripted_medium();
+    let volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        8,
+        TICK,
+        &mut crate::storage::EngineBudget::new(1 << 25),
+    )
+    .map_err(|(error, _)| error)
+    .expect("premise: the volume attaches over the scripted driver");
+    let reader = storage.register().unwrap();
+    let config = SoakConfig {
+        patience: Duration::from_secs(10),
+        ..CONFIG
+    };
+    let mut soak = Soak::new(&storage, volume, reader, config, Vec::new());
+    soak.clock = Some(Stepped::by(0, 1));
+    for _ in 0..200 {
+        if soak.live {
+            break;
+        }
+        soak.poll();
+    }
+    assert!(
+        soak.live && soak.failure().is_none(),
+        "premise: the soak's volume is live: {:?}",
+        soak.failure()
+    );
+    publish_sized(&mut soak, 0, 1..=100);
+    for _ in 0..8 {
+        soak.poll();
+    }
+    let on_queue = |from: usize| -> Vec<Call> {
+        (calls()[from..].iter().copied())
+            .filter(|call| matches!(call, Call::Submit | Call::Poll | Call::Reap))
+            .collect()
+    };
+    let rest = calls().len();
+    soak.poll();
+    assert_eq!(
+        on_queue(rest),
+        [],
+        "premise: the volume is at rest, and a poll makes no call on the I/O queue"
+    );
+    let lease = soak
+        .lookup(0)
+        .expect("premise: the published key gives a lease");
+    assert_eq!(
+        soak.published[0].as_ref().map(|held| held.resident),
+        Some(true),
+        "premise: the object is resident"
+    );
+    let now = soak.now();
+    let report = soak.volume.report();
+    let (submitted, failed) = (report.reads_submitted, report.reads_failed);
+    let mut mark = calls().len();
+    let op = (soak.volume)
+        .read(lease, u64::MAX)
+        .expect("premise: the volume admits the read");
+    let report = soak.volume.report();
+    assert_eq!(
+        (on_queue(mark), report.reads_submitted, report.reads_failed),
+        (Vec::new(), submitted + 1, failed),
+        "(the calls on the I/O queue, the read commands accepted, the read commands failed): the driver holds an \
+         accepted read of the kind nvme, unwritten, until its next pick"
+    );
+    scripted_finished(&[0, 1, 0, 0, 0, 1]);
+    scripted_answers(&[DATA_TRANSFER_ERROR, DATA_TRANSFER_ERROR], None);
+    let mut events = Vec::with_capacity(8);
+    mark = calls().len();
+    soak.volume.poll_storage(now, &mut events);
+    assert_eq!(
+        (on_queue(mark), events.len()),
+        (vec![Call::Submit, Call::Poll], 0),
+        "(the calls on the I/O queue, the events): the poll writes the held read and rings it, and the device \
+         has finished nothing"
+    );
+    mark = calls().len();
+    let first = soak.volume.take_arrived(now, &mut events);
+    let ended: Vec<_> = (events.drain(..))
+        .map(|event| match event {
+            ReadEvent::Done { op, status, .. } => Some((op, status)),
+            ReadEvent::Chunk { .. } => None,
+        })
+        .collect();
+    let report = soak.volume.report();
+    assert_eq!(
+        (
+            on_queue(mark),
+            ended,
+            first.terminals,
+            report.reads_submitted,
+            report.reads_failed,
+        ),
+        (
+            vec![Call::Reap],
+            vec![Some((op, ReadStatus::DeviceError))],
+            1,
+            submitted + 2,
+            failed + 1,
+        ),
+        "(the calls on the I/O queue, the outcomes, the terminals applied, the read commands accepted, the read \
+         commands failed): the take reaps the path error, ends the read and accepts its second read, which the \
+         driver holds unwritten; a take that defers the second read to a poll accepts one read command here, \
+         and a take that polls through the ordinary pick makes Poll"
+    );
+    mark = calls().len();
+    let idle = [(); 2].map(|()| {
+        let taken = soak.volume.take_arrived(now, &mut events);
+        (taken.terminals, taken.waiting, taken.reaped)
+    });
+    assert_eq!(
+        (on_queue(mark), idle, events.len()),
+        (
+            vec![Call::Submit, Call::Reap, Call::Reap],
+            [(0, false, 0); 2],
+            0
+        ),
+        "(the calls on the I/O queue, what each take took, the events): the first take's pick writes the held \
+         second read, and both takes reap and ring nothing"
+    );
+    mark = calls().len();
+    let rung = soak.volume.ring();
+    assert_eq!(
+        (rung, on_queue(mark)),
+        (1, vec![Call::Poll]),
+        "(the entries the ring released, the calls on the I/O queue)"
+    );
+    mark = calls().len();
+    let later = now + (4 << 20);
+    let last = soak.volume.take_arrived(later, &mut events);
+    let report = soak.volume.report();
+    assert_eq!(
+        (
+            on_queue(mark),
+            last.terminals,
+            events.len(),
+            report.reads_submitted,
+            report.reads_failed,
+        ),
+        (vec![Call::Reap], 1, 0, submitted + 2, failed + 2),
+        "(the calls on the I/O queue, the terminals applied, the events, the read commands accepted, the read \
+         commands failed): the take applies the second read's path error, which is counted once and ends no \
+         read a second time"
+    );
+    mark = calls().len();
+    soak.volume.poll_storage(later, &mut events);
+    let report = soak.volume.report();
+    assert_eq!(
+        (
+            on_queue(mark),
+            events.len(),
+            report.reads_submitted,
+            report.reads_failed,
+        ),
+        (Vec::new(), 0, submitted + 2, failed + 2),
+        "(the calls on the I/O queue, the events, the read commands accepted, the read commands failed): the \
+         poll behind the takes finds no command out"
+    );
+    soak.clock = Some(Stepped::by(later + 1, 1));
+    for _ in 0..8 {
+        soak.poll();
+    }
+    assert_eq!(
+        (
+            soak.published[0].as_ref().map(|held| held.resident),
+            soak.failure(),
+        ),
+        (Some(true), None),
+        "(whether the object is resident behind eight rounds of maintenance, the failure): the read's path \
+         failure is recorded once, at its second read's terminal, four ticks behind its first command's, so \
+         the place holds one mark and the object stays; a volume that records the path fault at both terminals \
+         of the read evicts the object"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}

@@ -254,7 +254,7 @@ pub(crate) use spdk::{
     AbortOnUnwind, Call, Live, Medium, NextOwner, Scripted, ScriptedAdmin, bind_driver, calls,
     cell_cpus_of, grant_transfer, granted_transfer, isolated, on_detach, pause, recorded_attach,
     recorded_serving_attach, refuse_submit_as_gone, scripted_answers, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_drive,
+    scripted_connect_host_id, scripted_device_commanded, scripted_drive, scripted_finished,
     scripted_finishes_by_address, scripted_freed, scripted_hdd_over, scripted_loss,
     scripted_medium, scripted_park, scripted_qpair_requests, scripted_range, scripted_registers,
     scripted_registrants, scripted_reservations, scripted_reserving, scripted_silent,
