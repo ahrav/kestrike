@@ -1,11 +1,13 @@
-# 2026-12-31. A listing handed to the reconciler carries two readings, and the reconciler alone holds the settle rule
+# 2026-12-31. A listing handed to the reconciler carries two readings, and the reconciler proves the settle rule by its own check
 
 A listing handed to `Reconciler::mark_deposed`,
 `Reconciler::release_attach` or `Reconciler::flip_to` carries two
 readings of the caller's clock. `Listing`, in
 `crates/kestrike/src/failover/reconcile.rs`, holds `from`, the start of
-the survey whose tick read the listing, and `until`, a reading at or
-behind its read. The steps' one check, `settled`, holds
+the survey whose tick read the listing, and `until`: for the first
+listing a reading at or behind its read, and for the later listing its
+own survey's start again, no bound from above, which no step reads.
+The steps' one check, `settled`, holds
 `Settle::requested` to the first listing's `from` and the first
 listing's `until` to the second listing's `from`, each by the settle
 time. It is directed, so the three steps refuse a pair handed later

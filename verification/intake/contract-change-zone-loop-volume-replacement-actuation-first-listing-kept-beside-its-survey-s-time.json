@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-first-listing-kept-beside-its-survey-s-time",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation said that the loop keeps the earlier of a flip's two listings with no time. ZoneLoop::fence of crates/kestrike/src/failover/zone_loop/reclaim.rs keeps that listing beside the loop time of its own survey, its keeping survey's time, and with no date; Fencing::stamp gives it the next survey's start as its date, and the step that settles hands Reconciler::flip_to both readings, the keeping survey's time as the listing's lower reading and the date as its upper one. The clause now says that the listing is kept beside its keeping survey's time and with no date, and calls the next survey's time the listing's date in the words behind it. The clause follows the code. No behaviour changes: what the loop keeps, when a listing takes its date, what drops one and when the fence settles are as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the kept reading in the clause that begins \"Reconciler::flip_to writes the flip only over two complete listings\". The change is of words alone and adds no case. failover::zone_loop::tests::replace::fence::flip_to_refuses_a_first_listing_started_inside_the_settle_time_under_a_late_upper_bound holds what the reconciler does with the kept reading: a first listing whose survey started less than the settle time behind the request flips nothing, though its date stands that far behind the request. No case reads the reading that the loop stores beside the listing: while the loop's own stop ahead of each keep stands, a loop that stored the date in its place passes every case."
+  }
+}

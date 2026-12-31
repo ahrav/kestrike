@@ -823,17 +823,17 @@ impl DeposedInstance<'_> {
 }
 
 /// One complete control-plane attachment listing of the witnessed volume: `instances` holds every record the
-/// listing returned, and `from` and `until` are two readings of the caller's clock ([`Settle`]) that bound its read.
+/// listing returned, and `from` and `until` are two readings of the caller's clock ([`Settle`]) beside its read.
 /// `from` is the start of the survey whose tick read the listing, taken before the listing's request is sent, so
-/// the read stands at or behind it. `until` is a reading at or behind the read: for the earlier of two listings,
-/// which its caller keeps, the start of the next survey, taken behind the return of the call that read the listing.
-/// The later listing carries its own survey's start in both readings, and the steps read its `from` alone.
+/// the read stands at or behind it. `until` is a reading at or behind the read for the earlier of two listings alone,
+/// which its caller keeps: the start of the next survey, taken behind the return of the call that read the listing.
+/// The later listing carries its own survey's start in both: its `until` is no bound from above, and no step reads it.
 ///
 /// SETTLED-PAIR: [`Reconciler::mark_deposed`], [`Reconciler::release_attach`] and [`Reconciler::flip_to`] take two
 /// listings, the earlier first, and write only over a settled pair. The earlier listing's `from` stands
 /// [`Settle::settle`] or more behind [`Settle::requested`], which proves its read that far behind the request. The
 /// later listing's `from` stands that far behind the earlier listing's `until`, which proves the two reads that far
-/// apart. A read stands anywhere between its two readings, so the gap that starts at the request takes the reading
+/// apart. The earlier read stands between its two readings, so the gap that starts at the request takes the reading
 /// ahead of the read and the gap that ends at the next read takes the reading behind it. The earlier listing's
 /// `until` stands at or behind its `from`. Over any other two listings a step writes nothing and, where none of its
 /// earlier checks answers, returns [`ReconcileError::Conflict`]: a pair handed later first, two listings of one
