@@ -222,6 +222,43 @@ fn each_of_the_65_536_sets_of_landed_blocks_of_a_command_of_16_reads_as_the_rule
 
 type Folded = (Vec<CaptureEntry>, Vec<u64>, Vec<u64>);
 
+/// A load that took each landed block for a command of its own would give the rule each block's own LSN as its
+/// command's start. A set then reads as damage where a landed block stands above the lowest missing one. By hand: that
+/// is each of the 65,536 sets but the 17 whose landed blocks are the first ones, from none of them to all 16, and
+/// 65,536 less 17 is 65,519.
+#[test]
+fn control_a_load_that_reads_each_block_as_its_own_command_parts_from_the_rule() {
+    let base = base();
+    let own = sent(&mut log_of(SESSION, REGION, RUN), &changes(&base, RUN));
+    let suffix = suffix_of(SESSION, REGION, REGION, REGION + RUN as u64 + 1);
+    let (mut agreed, mut parted) = (0_u32, 0_u32);
+    for landed in 0..1_u32 << RUN {
+        let at = |lsn: u64| match landed >> (lsn - REGION) & 1 {
+            1 => At::Landed { start: lsn },
+            _ => At::Hole,
+        };
+        let blocks: Vec<At> = (suffix.start..suffix.end).map(at).collect();
+        let load = load(SESSION + 2, &base, &[suffix], |lsn, unit| {
+            let n = (lsn - REGION) as usize;
+            *unit = match blocks[n] {
+                At::Landed { .. } => *own[n].1,
+                _ => [0; UNIT_LEN],
+            };
+            true
+        });
+        match (verdict_of(&load), by_the_rule(REGION, REGION, &blocks)) {
+            (Verdict::Tail(taken), Verdict::Tail(hole)) if taken == hole => agreed += 1,
+            (Verdict::Tail(taken), Verdict::Damage(hole)) if taken == hole => parted += 1,
+            both => panic!("{landed:#018b}: {both:?}"),
+        }
+    }
+    assert_eq!(
+        (agreed, parted),
+        (17, 65_519),
+        "control: a load that reads each block as its own command takes 65,519 of the 65,536 sets for damage"
+    );
+}
+
 fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> Folded {
     let limits = LoadLimits {
         slot_count: 1 << 12,
