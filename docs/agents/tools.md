@@ -1152,6 +1152,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/test_run/command.rs` | `crates/kestrike-tools/src/tools/lane_quarantine/rows.rs` | The quarantine lane's reading of a registry row's recipe, which `quarantine` of the lane script starts as `bash scripts/tool.sh lane-quarantine <evidence> <summary>`: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line (`recipe` and `key` of the second module, and `Run::row` of `lane.rs` beside it). The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units and the LTO setting of a release run's children: `LIBRARY_TEST_UNITS` and `LIBRARY_TEST_LTO` in both, 16 and `false`, which the lane exports for its loom lane and `release_settings` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and `CARGO_PROFILE_RELEASE_LTO` in the environment a release run is made over. The case `the_release_values_are_the_lane_scripts_values` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and its one line `LIBRARY_TEST_LTO=<setting>` and fails where a value differs. |
 | `crates/kestrike-tools/src/tools/baseline_executor/kind.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md` | The constants of the kind `io2` from which the tool `baseline-executor` builds a baseline's executor, `IO2` of the Rust module, where each stands once for the tool: the start commit; the module's directory and the two names of the cell's form, `cell_form.rs` and `cell_form.start.rs`; the file of test modules with the line `mod gated;` and the line `mod io2;` that the overlay adds behind it; the package; the probe's id; the measure case's id; and the openings of the copy's name and of a staged file's name. The recipe names each of them in prose and gives the tool's one command line; the rule file `verification/measurement/targets/value-rules-io2.md` names the start commit; `crates/kestrike/src/storage/device/spdk/hardware_tests.rs` holds the two lines; and the two ids are the paths and names of `fn measure` in `hardware_tests/io2/measure.rs` and of `fn built_at_the_shipped_tick` in `hardware_tests/cell/measure.rs`. `the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state` of `crates/kestrike-tools/src/tools/baseline_executor/tests.rs` reads those files as text. It holds `mod gated;` to one line of the file of test modules with `mod io2;` once, as the first line behind it that is no attribute line, with one line `#[cfg(test)]` between the two at most, the module's directory to that file's path and the added line's name, both forms to files of the directory, each id to its file's path and to one line that declares the function, the package to the manifest's name, the recipe to each constant and to one command line of the tool, and the rule file to the start commit. The case reads this tree's files: it holds the probe's id to this tree's cell, where the tool runs the probe of the start commit's cell, which no case reads, and it holds the recipe to the names alone, so the recipe's sentences on what the tool does are the editor's to keep. An edit of a constant changes the Rust module, the recipe and each file the case names in one change. The tool's source files are inputs of `verification/measurement/targets/workload-io2.json`, so the same change records their rows again. |
+| `crates/kestrike-tools/src/tools/build_record/record.rs` | `crates/kestrike/src/bin/kestrike-inspect.rs` | The form of a build record and of a print. The record: `text` of the Rust module writes the line `build-record=1`, the line `source-revision=` with the commit's full name, one line `output=<name> executable-sha256=<digest> set-printed-by=<digest>` for each output in the order of the names' bytes, the owner's with the inspector's digest as the second and ` because=it-prints-none` behind it, and then each print whole in the same order; `record` of the inspector's module `built` inside `formats` reads that form and refuses a record whole that departs from it, a set that no output prints among them. Both hold the form's two names: `OWNER` and `INSPECTOR` of `crates/kestrike-tools/src/tools/build_record/mod.rs`, `kestrike-owner` and `kestrike-inspect`, stand again as `OWNER` and `INSPECTOR` of the inspector's module `built`, which takes ` because=it-prints-none` on the line of the output named `kestrike-owner` alone, holds the digest that line names to the output named `kestrike-inspect`, and holds every other output to naming its own digest. No case compares the two pairs of constants as text; the fixture's record, whose owner's line both sets of cases read, holds each side to the two names. The print: `rows` of `crates/kestrike-tools/src/tools/build_record/prints.rs` takes a print as the form line `format-set=1`, the digest line `executable-sha256=` with the digest the tool computed, and one family row or more, `family=<name> reads=<low>-<high> writes=<low>-<high>`, with a name of ASCII letters and digits that stands once in the print, four numbers below 2^32 with no sign and no leading zero, and each range low to high; the inspector reads a record's sets through `entries` of `crates/kestrike/src/failover/rollout/print.rs`, which takes its lines through the parsers of `crates/kestrike/src/version.rs`, and refuses a set with no row. The tools crate does not depend on the kernel crate, so the writer holds a reader of a print of its own, and it takes no print that the inspector refuses. The case `a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_and_path` of `crates/kestrike-tools/tests/build_record/mod.rs` holds the writer to the fixture `crates/kestrike/tests/support/build_record/record`, and the cases of the word `built` in `mod formats` of `crates/kestrike/tests/inspect_cli.rs` hold the inspector to the same file, so a change of the record's form moves the fixture and both sets of cases. No case gives one print to both readers of a print: a change of what either takes as a row is the editor's to carry to the other. |
 | `crates/kestrike-tools/src/tools/clock_daemon_build/mod.rs` | `crates/kestrike/clock-daemon/README.md` | The build of the clock daemon. The readme gives it as the commands under "The build", and the Rust module as `SOURCE`, `COMMIT`, `TREE`, `PATCH`, `TARGET` and the words and variables of `build` and `built_under`. The module also holds the patch's SHA-256, `PATCH_SHA256`, which the readme does not state. `the_tool_and_the_readme_s_commands_start_the_same_programs` of `crates/kestrike-tools/tests/clock_daemon_build.rs` runs the readme's commands in a shell and starts the tool, each over stand-ins for `git` and `cargo`, and compares each start's program, working directory and words and the build's seven variables. It compares no start of `readlink`, `mkdir` or `sha256sum`. The readme prints a line at another source tree and goes on, where the tool ends; `another_tree_a_failed_step_another_patch_a_taken_name_and_a_name_with_a_blank_each_end_1_and_start_nothing_more` of that file holds the tool's end. A shell passes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` on to `git`, where the tool starts `git` without them; `the_tool_s_git_starts_without_the_variables_that_name_another_repository` holds both. |
 | `crates/kestrike-tools/src/tools/clock_daemon_build/mod.rs` | `crates/kestrike/src/storage/portable/clock_writer.rs` | The audited executable: `AUDITED_SHA256` and `COMMIT` of the Rust module are the `sha256` and the `commit` of one entry of `AUDITED_WRITERS`. `the_audited_digest_and_the_commit_stand_in_one_entry_of_the_reader_s_table` of `crates/kestrike-tools/tests/clock_daemon_build.rs` holds the pair. The tool holds one digest: an entry added to the table adds none to it. |
 | `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>`, `check <kind>`, `lock <kind>` and `listing <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD_IN`, `COPIED_IN`, `COMPARE_IN`, `COMPARE`, `HELD_COPY`, `LOCKSUM`, `LISTSUM` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments and writes the kept file for `lock` and `listing`. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check and each read of a kept file passes them and each refuses a replaced listing. `an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_publishing_block` of that file runs a publishing block's reads of the kind on the built tool with a file of the kind exchanged around a numbered start of the tool, or written in place behind one. |
@@ -1191,7 +1192,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw_pair/command.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The suffix of a samples file's second name: `PENDING` in the Rust module, in the case's file and in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. `samples` of the module and `placed_below` of each case refuse a path under it. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` requires the declaration once in each case file, with the module's text. |
 | `crates/kestrike-tools/src/tools/measure_raw_pair/plan.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The names and the order of the plan's eight lines and the form of a line, a name and its values separated by single spaces: `NAMES` and `text` in the Rust module, `PLAN` and `Plan::read` in the case's file, and the same two in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. Equal literals hold the pair: the `expected` text of `the_plan_is_one_line_for_each_figure_in_the_plan_s_order` in `plan_tests.rs` is `PLAN_TEXT` of `raw_volume_tests.rs` and of `raw_wire_tests.rs`, byte for byte. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads both case files as source text and requires `PLAN` once in each, outside comments, with the names of `NAMES` in their order. The plan's digest: each case writes the SHA-256 of the plan file's bytes into the header's `facts` as `plan_sha256`, and `facts` of `raw.rs` holds it to the SHA-256 of `text`'s output. Equal literals hold the pair: `PLAN_SHA256` of both companions and the digests of `the_reader_opens_the_headers_the_raw_cases_fixtures_hold`. |
 | `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/net/host_pair_tests/raw_wire.rs` | The form of the wire's raw samples file, which the pinger's `run` and `part` write and `Opened::open` and `Opened::read` hold a file to: the header's members and its `facts`, the parts `open`, `hit-1`, `hit`, `fill-1` and `fill` with their depths and order, the member `counters` behind the stamp of each of a rate part's two lines, and a row's six members with the operations `hit` and `fill` and the outcomes `ok` and `lost`. The DATA datagrams of an object stand on both sides, `ceil((body + metadata) / 8192)`: `datagrams` over `DATA_LEN` in the case's file, `DATA_BYTES` in the Rust module. No test holds the pair but for a rate part's two lines: `the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes` of `raw_tests.rs` reads the companion as source text and requires that the reader takes the opening line and the closing line the companion holds `part` to, and refuses each without its `counters`. The tool's other cases read files that `samples` of `raw_tests.rs` makes, and the case's cases compare what it writes with their own literals. The loss second, 1,000,000 microseconds from the send: `LOST_US` in both files. The rows of a part, 33,554,432: `PART_ROWS` in the case's file, `bounds::COUNT_MAX` in `Opened::read` and in `open_rows` of `schedule.rs`. The DATA datagrams of one object, 64 at most: `STRIPE` in the case's file, `STRIPE_DATAGRAMS` in the Rust module. Equal edges hold the pair: the companion takes 524,288 bytes and refuses 524,289, and `a_file_of_an_object_longer_than_its_raw_case_takes_is_refused` takes 64 datagrams and refuses 65. A row's longest span, `u32::MAX` microseconds: the `u32` of `Stamp::span_us` in the case's file, `SPAN_MAX_US` in the Rust module, which refuses a longer row. The exchanges in flight, 1,024 at the most: `SLOTS` in both files, which the Rust module holds the wire's open part to. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file and `crates/kestrike/src/net/geometry.rs` as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `SLOTS` (`SLOTS`), `LOST_US` (`LOST_US`), `STRIPE` (`STRIPE_DATAGRAMS`), `COUNTERS` (`COUNTERS`), `PART_ROWS` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `DATA_LEN` as `FRAGMENT_LEN`, which the file takes by its `use` of the geometry's constant, with the geometry's `FRAGMENT_LEN` of 8,192 (`DATA_BYTES`), and the field line `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `room` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. |
-| `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The form of the volume's raw samples file, as the row above states it for the wire but for the member `counters`, with the parts `open`, `read-1`, `read`, `write-1` and `write`, of which the file of a run that wrote nothing holds the first three, the operations `read` and `write`, the outcomes `ok` and `error`, the page lines of the two readings of the volume's statistics page at each part with the look ahead of a later part, and the line of the held reads behind the open part of a run that held one. Two readers read the lines of one reading, the three of a reading that returned a page and the one of a reading that gave none: `Opened::paged` reads a volume's file, and `grouped` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs` reads the two groups that a measuring driver's file holds around its saturation. The two share the parse of a reading's first line, `reading` of the Rust module, and of a line of bins, `bins`. Each reader assembles a group by its own rules, names the two lists of bins itself and admits the states by its own set: `grouped` takes each state of `STATES`, and `Opened::failed` holds a state to the raw volume case's rules of a file. A third check holds the same lines ahead of the driver: `formed` of `crates/kestrike/benches/end_to_end/page.rs` holds each answer of the `page_command` of `kestrike-end-to-end` to the case's own spelling of one reading, under the word of the asked edge, before the adapter hands the lines to the driver. It takes a part of what `reading` and `bins` take: no space, each number in its own digits within `u64`, at most 64 bins a histogram (`BINS_MAX` there, `PAGE_BINS` in the Rust module) with a count within `u32`, a state of the five (`STATES` in both), and a reason with no quote, no backslash and no control character. Equal literals hold the pair: `OPEN` and `CLOSE` of `crates/kestrike/benches/end_to_end/page_tests.rs` are those of `crates/kestrike-tools/src/tools/measure_drive/page_tests.rs`, `CLOSE_PAGE` of the first is the three lines that `page` of `crates/kestrike-tools/src/tools/measure_pair/page_tests.rs` gives for that file's `CLOSE` at the close, and the four lines of a close with no answer in `crates/kestrike/benches/end_to_end/program_tests.rs` are the lines that `the_reader_takes_a_reading_that_gave_none_of_a_file_the_driver_wrote` of `crates/kestrike-tools/src/tools/measure_pair/page_tests.rs` drives through the driver and `grouped`. No test reads the program's states or its bound of bins from the Rust module. Three figures stand on both sides: the 4,096-byte unit (`UNIT`, `UNIT_BYTES`), the driver's largest command of 256 KiB (`BUFFER`, `COMMAND_MAX_BYTES`) and the rounding of an object's bytes to the device's block (`length`, the `facts` check). No test holds the rounding; the declared limits below hold the other two. A row's longest span, `u32::MAX` microseconds: `poll` ends the case above it, `SPAN_MAX_US` refuses it. The rows of a part: `PART_ROWS_MAX`, `bounds::COUNT_MAX`. A plan whose `raw_flush` is true: `Shape::of` and `facts` refuse it. The commands of one object, 255 at most: the `u8` of `Stamp::left`, which `Shape::of` refuses above, and `COMMANDS_MAX` in the Rust module. Equal edges hold the pair: the companion takes `255 * 4096` bytes at a transfer of 4,096 and refuses a byte more, and the tool's case refuses 256 commands by the count and 255 by the queue. The span of the volume, 95 GiB at most: `SPAN_GIB_MAX` in both files, which `Shape::of` and `facts` refuse above. Equal edges hold the pair: both companions take 95 GiB and refuse 96. The queue the case asks its driver for, four commands an object of the concurrency and 64 at least: `QUEUE`, `QUEUE_PER_OBJECT` and `queue` in both files. `Shape::of` refuses a plan whose `concurrency` objects of the longest class take more commands than the granted queue, which is the asked one or a shorter one; `facts` refuses a header whose objects take more than the asked queue, and `rows` an open row whose class's commands, with one command for each row in flight at its start, pass that queue. Equal values hold the pair: `queue` of 1, 16, 17 and 1,024 gives 64, 64, 68 and 4,096 in both companions. The fit of the span in the device and the granted queue stand in the case's file alone. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `UNIT` (`UNIT_BYTES`), `SPAN_GIB_MAX` (`SPAN_GIB_MAX`), `BUFFER` (`COMMAND_MAX_BYTES`), `QUEUE` (`QUEUE`), `QUEUE_PER_OBJECT` (`QUEUE_PER_OBJECT`), `PART_ROWS_MAX` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `PAGE_BOUND_US` (`PAGE_BOUND_US`), and the field lines `left: u8,` (`COMMANDS_MAX`) and `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `Rig::full` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. The first turn of a rate part: `closed` in the case's file starts rows until the part's depth is in flight, ahead of that turn's one pick of completions, and `poll` reads the clock for a row's end only behind a pick. `Batch` in the Rust module states it again for a volume's file: it refuses a rate part at its depth-th row where that row starts behind the end of a row before it, and at its closing line where the part holds a row and fewer rows than its depth; a row that ends in the microsecond of the depth-th start is read, a part with no row is read, and a wire's part has no floor. Equal edges hold the pair: `a_rate_part_keeps_its_depth_in_flight_behind_every_completion` of `raw_volume_tests.rs` holds that row `n` below the depth starts with `n` rows in flight, and the tool's cases refuse the part `read` and the part `write` with their rows one behind another at the fourth row and a part of three rows at its closing line. That a part kept its depth in flight between its first rows and its last stands in the case's file alone. |
+| `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The form of the volume's raw samples file, as the row above states it for the wire but for the member `counters`, with the parts `open`, `read-1`, `read`, `write-1` and `write`, of which the file of a run that wrote nothing holds the first three, the operations `read` and `write`, the outcomes `ok` and `error`, the page lines of the two readings of the volume's statistics page at each part with the look ahead of a later part, which the case writes by the functions of `crates/kestrike/src/storage/device/spdk/page_reading.rs`, the one writer of a reading's lines for the case and for the ask of a lab owner's word `page`, with the bound `BOUND_US` that a constant assertion of the case's file holds equal to its `PAGE_BOUND_US` and that the ask holds three times over as its own bound, and the line of the held reads behind the open part of a run that held one. Two readers read the lines of one reading, the three of a reading that returned a page and the one of a reading that gave none: `Opened::paged` reads a volume's file, and `grouped` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs` reads the two groups that a measuring driver's file holds around its saturation. The two share the parse of a reading's first line, `reading` of the Rust module, and of a line of bins, `bins`. Each reader assembles a group by its own rules, names the two lists of bins itself and admits the states by its own set: `grouped` takes each state of `STATES`, and `Opened::failed` holds a state to the raw volume case's rules of a file. A third check holds the same lines ahead of the driver: `formed` of `crates/kestrike/benches/end_to_end/page.rs` holds each answer of the `page_command` of `kestrike-end-to-end` to the case's own spelling of one reading, under the word of the asked edge, before the adapter hands the lines to the driver. It takes a part of what `reading` and `bins` take: no space, each number in its own digits within `u64`, at most 64 bins a histogram (`BINS_MAX` there, `PAGE_BINS` in the Rust module) with a count within `u32`, a state of the five (`STATES` in both), and a reason with no quote, no backslash and no control character. Equal literals hold the pair: `OPEN` and `CLOSE` of `crates/kestrike/benches/end_to_end/page_tests.rs` are those of `crates/kestrike-tools/src/tools/measure_drive/page_tests.rs`, `CLOSE_PAGE` of the first is the three lines that `page` of `crates/kestrike-tools/src/tools/measure_pair/page_tests.rs` gives for that file's `CLOSE` at the close, and the four lines of a close with no answer in `crates/kestrike/benches/end_to_end/program_tests.rs` are the lines that `the_reader_takes_a_reading_that_gave_none_of_a_file_the_driver_wrote` of `crates/kestrike-tools/src/tools/measure_pair/page_tests.rs` drives through the driver and `grouped`. No test reads the program's states or its bound of bins from the Rust module. Three figures stand on both sides: the 4,096-byte unit (`UNIT`, `UNIT_BYTES`), the driver's largest command of 256 KiB (`BUFFER`, `COMMAND_MAX_BYTES`) and the rounding of an object's bytes to the device's block (`length`, the `facts` check). No test holds the rounding; the declared limits below hold the other two. A row's longest span, `u32::MAX` microseconds: `poll` ends the case above it, `SPAN_MAX_US` refuses it. The rows of a part: `PART_ROWS_MAX`, `bounds::COUNT_MAX`. A plan whose `raw_flush` is true: `Shape::of` and `facts` refuse it. The commands of one object, 255 at most: the `u8` of `Stamp::left`, which `Shape::of` refuses above, and `COMMANDS_MAX` in the Rust module. Equal edges hold the pair: the companion takes `255 * 4096` bytes at a transfer of 4,096 and refuses a byte more, and the tool's case refuses 256 commands by the count and 255 by the queue. The span of the volume, 95 GiB at most: `SPAN_GIB_MAX` in both files, which `Shape::of` and `facts` refuse above. Equal edges hold the pair: both companions take 95 GiB and refuse 96. The queue the case asks its driver for, four commands an object of the concurrency and 64 at least: `QUEUE`, `QUEUE_PER_OBJECT` and `queue` in both files. `Shape::of` refuses a plan whose `concurrency` objects of the longest class take more commands than the granted queue, which is the asked one or a shorter one; `facts` refuses a header whose objects take more than the asked queue, and `rows` an open row whose class's commands, with one command for each row in flight at its start, pass that queue. Equal values hold the pair: `queue` of 1, 16, 17 and 1,024 gives 64, 64, 68 and 4,096 in both companions. The fit of the span in the device and the granted queue stand in the case's file alone. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `UNIT` (`UNIT_BYTES`), `SPAN_GIB_MAX` (`SPAN_GIB_MAX`), `BUFFER` (`COMMAND_MAX_BYTES`), `QUEUE` (`QUEUE`), `QUEUE_PER_OBJECT` (`QUEUE_PER_OBJECT`), `PART_ROWS_MAX` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `PAGE_BOUND_US` (`PAGE_BOUND_US`), and the field lines `left: u8,` (`COMMANDS_MAX`) and `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `Rig::full` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. The first turn of a rate part: `closed` in the case's file starts rows until the part's depth is in flight, ahead of that turn's one pick of completions, and `poll` reads the clock for a row's end only behind a pick. `Batch` in the Rust module states it again for a volume's file: it refuses a rate part at its depth-th row where that row starts behind the end of a row before it, and at its closing line where the part holds a row and fewer rows than its depth; a row that ends in the microsecond of the depth-th start is read, a part with no row is read, and a wire's part has no floor. Equal edges hold the pair: `a_rate_part_keeps_its_depth_in_flight_behind_every_completion` of `raw_volume_tests.rs` holds that row `n` below the depth starts with `n` rows in flight, and the tool's cases refuse the part `read` and the part `write` with their rows one behind another at the fourth row and a part of three rows at its closing line. That a part kept its depth in flight between its first rows and its last stands in the case's file alone. |
 | `crates/kestrike-tools/src/tools/measure_raw_pair/schedule.rs` | `crates/kestrike/src/net/host_pair_tests/raw_wire.rs` | Which tape rows a part follows: the open section's rows with an offset below `steady_s` seconds, a key at or above the population as a fill (`Tape::read` and `open` in the case's file, `Schedule::of` in the Rust module), and a rate part's classes in a cycle over its section, each row intended at its start, in start order and at most the depth in flight, for `saturation_s` or longer, with at most the depth of rows that end at or behind `saturation_s` and no row started behind the first such end (`closed` and `part` in the case's file, `expected`, `sample`, `Flight`, `Drain` and `part` of `raw.rs`). The same rules stand in `raw_volume.rs`, where a run that wrote nothing follows the open section's rows of a key of the population alone and no write part (`Tape::without_writes` in the case's file, `Opened::open_rows` of `raw.rs`), and whose turn that starts a row leaves the depth in flight ahead of its pick (`Rig::closed`): `Drain::closes` holds a volume's rate part whose last row starts at or behind `saturation_s` to exactly the depth of rows that end there. No test holds the pair. The tape's digest: each case writes the SHA-256 of the tape file's bytes into `facts` as `tape_sha256`, and `Opened::read` holds it to `Schedule::tape_sha256`. Equal literals hold the pair: the digest of the small workload's tape of seed 1 in both companions and in `the_reader_opens_the_headers_the_raw_cases_fixtures_hold`. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three, gives `configure` and `make` its `CC` with the build tree's prefix map behind it, and writes the three as its shell holds them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names, and `built_as` of that file holds the `CC` each stand-in starts under and the `CXX` word of `make` to one map. |
 | `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. `digest_words` of `select.rs` reads a prefix that is no UTF-8 as none, and the build refuses an include root that is no UTF-8 ahead of the rule, so over bytes that are no UTF-8 the two differ on no input the build reaches. |
@@ -2607,8 +2608,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   repetition, as a macro's call does, the reading passes over it and the start is read.
   The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
-  string literal that spells a script's text, its first line opening with `#!` and a word, in which
-  the word behind an `exec` is such an absolute path. The word ends at white space and at a shell
+  string literal that spells a script's text, its first line opening with `#!` and a word that does
+  not open with `[`, in which the word behind an `exec` on a later line is such an absolute path.
+  The word ends at white space and at a shell
   operator and counts with the quote marks at its ends aside; where it opens with a quote mark it
   counts as the bytes up to the mark that closes it as well, which in double quotes is no mark that
   a backslash takes, and either reading is a finding. The word behind each `exec` is read, the one
@@ -2668,9 +2670,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   line with no row. A line of the source that holds white space alone, which the backslash takes
   with the line feed, or nothing but the backslash that carries the text on, holds no such byte
   and is no starting line. The first form stands on the line on which its literal opens,
-  where its `#!` stands. An `exec` of an absolute path in a script's text, which the item above
-  takes with the line on which the literal opens, is a line of that item alone and no starting
-  line beside it.
+  where its `#!` stands. An `exec` of an absolute path on a later line of a script's text that the
+  item above takes with the line on which the literal opens draws no second line by these two forms.
+  The reading by lines of a shell text can take the line of the `exec` as well.
 
   Where a Rust source opens with an interpreter line as the compiler tells one, a shell's
   among them, the rule reads
@@ -2684,10 +2686,12 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
 The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
 literals and the string literals of the text: the build script compiles the rule with the standard
 library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust
-text is out of its reach. The rule cuts a Rust source into its pieces only where the source's bytes,
-its comments among them, spell the name directly behind a `/`, or directly behind a `"` in a source
-that holds the word `Command`, in each case with or without a backslash at a line's end between the
-two; every other source is held whole and read no further for that class. For the two forms of a
+text is out of its reach. For the class on a program's name the rule cuts a Rust source into its
+pieces only where the source's bytes, its comments among them, spell the name directly behind a
+`/`, or directly behind a `"` where they hold `Command` as well, as a word or inside a longer one.
+Between the mark and the name may stand a backslash with a line feed or a carriage return directly
+behind it and further ASCII white space. Every other source is held whole and read
+no further for that class. For the two forms of a
 literal's text and the second form in a source's code the rule cuts a source, and reads a
 literal's bytes, only where the
 source's bytes hold the letters in a place a form may hold them: in the bytes
@@ -2710,17 +2714,29 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
 
 - a line that starts Python by a word spelled in pieces (`pyth''on3`) or built at run time;
-- an interpreter under another name or behind another program, as `pypy3` or `uv run`;
+- an interpreter whose name the text does not spell: one under another name, as `pypy3`, or one that
+  another program starts, as `uv run tool.py` does. Where the text spells the name behind another
+  program, the items under "A tree fails:" decide: `env python3 tool.py` is a starting line of a
+  shell file, and a script's text that a Rust source hands to `sh -c` is read for its `exec`;
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
-- a start of Python in a Rust source in a form the rule does not read: a name the source spells in
-  pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
+- a start of Python in a Rust source in a form the rule does not read: a name whose letters `python`
+  the source spells in pieces alone or builds at run time, a name in the literal of a `Command::new`
+  or in a constant's value with an escape or a backslash at a line's end inside it or directly ahead
+  of it, as in `Command::new("python\x33")`, a name in a script's text whose version holds another
+  escape than the seven the rule reads, a name that a `let`, a parameter or a field
+  holds, as in
   `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
   this file shares its name with, a program that a function looks up on
-  the `PATH`, a start behind another program or through a function other than `Command::new`,
+  the `PATH`, the name as the argument of a call that the reader takes for no `Command::new`, in
+  `Command::new("sh").arg("-c").arg("python3")`, `host_program("python3")`,
+  `Pair::<Command, u8>::new("python3")` and `<Factory<Command>>::new("python3")`, where it takes
+  `Factory::<Command>::new("python3")` and `<&Command>::new("python3")` for one,
   a line of a script's text that the shell itself joins with the next, the code of a
-  doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
-  a start through an alias of `Command`. Among the texts that are refused though they may start
+  doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, a
+  `Command::new` in parentheses that close ahead of its call, as in `(Command::new)("python3")`,
+  and a start through an alias of `Command` whose call holds no word `Command`. Among the texts that
+  are refused though they may start
   nothing are: an `exec` of such a path in a comment of a script's text; a word behind an `exec`
   that is such a path by one of its two readings alone, as `exec '/usr/bin/python3'x`; a start by
   a constant where another constant of the source under the same name holds the interpreter's
@@ -2768,7 +2784,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   to read one: judging an anchor can start the build of the source lister, the lister itself and
   Git's listing of the tracked files, and no interpreter. An `exec` of the bare name in a script's text,
   which the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of the class on a
-  program's name, and the second form of a literal's text takes both;
+  program's name, and the second form of a literal's text takes both where the source spells the
+  name in the line with the `exec` as that form reads it and the word behind the `exec` passes that
+  form's test;
 - in the text of a string literal of a Rust source, or in its code, a start in another way than
   the two forms. What the items above say passes is said of the class on a program's name: the two
   forms read each line by themselves, and a line that holds one is a starting line whatever that
@@ -2782,9 +2800,11 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   and a name behind a quote mark (`exec "python3"`), which the class on a program's name takes
   only as an absolute path behind an `exec` of a script's text. A name that a format argument, a
   shell variable or a constant fills (`exec {python}`, `exec "$PYTHON"`): no reader of text can
-  refuse it, since the name is no part of the text. A name that a literal spells in pieces: with a
-  backslash at a line's end inside it, with another escape than the seven the rule reads
-  (`"exec\x20python3"`), or through `concat!`. A script line behind a backslash at a line's end
+  refuse it, since the name is no part of the text. A name whose letters `python` the source
+  spells in pieces alone: with a backslash at a line's end inside them, with another escape than the
+  seven the rule reads, or through `concat!`. A name with such an escape in its version
+  (`"exec python\x33"`). An `exec` or an `env` with such an escape directly
+  behind it (`"exec\x20python3"`). A script line behind a backslash at a line's end
   that opens the literal: the first form reads a literal whose bytes between its quotes open with
   `#!`. A script line that does not open its literal is no first form, on a later line of the
   literal as behind other bytes of its first, and is a starting line only where it holds the
@@ -2817,9 +2837,11 @@ by line: a line of a Rust source that names an interpreter as a program to start
 without a row. A line of a Rust source that a form of a literal's text or of the code makes a
 starting line passes on a row
 as every starting line does; the list holds none, and the case
-`no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds the
-checkout's list to the files the rule reads line by line, so the change that lists such a line
-brings that case to it. A line that holds the first form of a literal's text can wait in no row,
+`no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds each
+row of the checkout's list to two functions of `rule.rs`: `scanned`, asked of the row's path with
+an empty first line, and `starts`, asked of the row's line. A change that lists a row
+which either refuses, as the row of such a starting line of a source outside `scripts/`, changes
+the case with it. A line that holds the first form of a literal's text can wait in no row,
 since a row's text ends at the first `"#` and such a line holds one: its cure is its removal.
 A listed line keeps its bytes and its path, white space included, until its port: a
 change of either leaves a row that no line takes and a line that no row takes, and the port, with
@@ -2849,7 +2871,7 @@ readings of the checkout's list to the same rows.
 | Entry | Tree | Started by |
 | --- | --- | --- |
 | `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan and the tool `tracker-references` |
-| `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
+| `no-python --pushed` | The tree that each ref line on standard input names by its local id, the id of a commit, of a tree or of an annotated tag that leads to one of the two, each id once and a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
 | The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | A build that selects the whole workspace, as `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace`; a build of named packages (`-p kestrike`) leaves the package out |
 | `no-python --commit HEAD --since BASE` | The tree of the checkout's head, a pull request's test merge, and the tree of each other commit on the head's first-parent chain that `BASE` does not reach. `BASE` is the test merge's first parent on a pull request, the commit `main` held before a push, and `origin/main` on the schedule and on a manual start | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
 
@@ -2891,7 +2913,7 @@ held to its first parent's shell files
 as well: a shell file of the commit at a path where the parent's tree holds no shell file is the
 fault `the commit adds a shell file`. A shell file is an entry whose path ends in `.sh`, or a regular
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
-ends in `sh`, the line behind `#!` cut at white space, `/`, `=` and quote marks. A commit whose first
+ends in `sh`, the line behind `#!` cut at ASCII white space, `/`, `=` and quote marks. A commit whose first
 parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
 commit whose stored header names no parent is read by its tree alone. A first parent outside the judged range that holds
 a directory at the port list's path counts as a parent with no port list for the comparison of rows.
@@ -2903,9 +2925,10 @@ paths alone, and a path that ends in `.sh` tells a shell file with no byte of it
 source of such a parent is scanned, no line check runs on it and no file of it but the port list is
 held whole, so a file of such a parent that the comparison does not read keeps no commit of the
 range from its verdict. These sentences hold for a commit whose list gains no row. For a commit
-whose list holds a row that its first parent's list lacks, the tool reads one file more of that
-parent, in the range or outside it: the file at the row's path, whole and by the rule, a Rust source
-where the path names one, as the sentences above on a row that enters state. For that read the tool
+whose list holds a row that its first parent's list lacks, the tool reads more of that parent, in
+the range or outside it: the regular file that the listing of the parent's tree gives at the path
+of each such row, where it gives one, as it reads a file of a tree it judges, and as the sentences
+above on a row that enters state. For that read the tool
 lists the parent's tree once more, and holds that listing to 16,777,216 bytes: a parent whose
 listing takes more, or for whose listing the memory is refused, gives the range no verdict. The
 cap is on that one listing: the listing of a tree that the tool judges, and the listing of a first
@@ -2956,7 +2979,9 @@ gives no verdict either: Git lists a record for each directory ahead of that dir
 so such a record stands for a tree entry whose own name holds a `/`. Behind a real directory of
 that prefix such an entry lists as a path below it, so `record-places pinned` and
 `workload-inputs --commit` ask Git's own lookup of `<commit>:<path>` for each path they take from a
-commit's listing, and give no verdict where it fails or names another object. A listing of more
+commit's listing, and give no verdict where it fails or names another object. `no-python` asks no
+such lookup: where a sentence on the no-Python rule or on its port list says that a tree holds a
+file or a line at a path, the path is one that the tree's listing gives. A listing of more
 than 67,108,864 bytes gives no verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
@@ -2977,10 +3002,12 @@ the rows that the parent's list lacks, their paths, the starting lines that the 
 in the files at those paths, and the count of those lines. A tree whose lists take more, or
 for which the memory is refused, has no verdict in one line.
 The pieces that the rule cuts one Rust source into and the lists that its reader makes of them are
-held to 134,217,728 bytes together. The bytes counted are the room the reader asks for them ahead
-of each growth, not the bytes they fill, so a source whose pieces and lists would fit in less can
-pass the limit; a source whose request passes it, and one for which the memory is refused, has no
-verdict in one line that names it.
+held to 134,217,728 bytes together once the source is cut. While the reader cuts it, the list of
+the pieces and the list of the counts that place its char literals are each held to that limit
+alone, so the two can stand reserved above it together until the cutting ends. The bytes counted
+are the room the reader asks for them ahead of each growth, not the bytes they fill, so a source
+whose pieces and lists would fit in less can pass the limit; a source whose requests pass it
+together, and one for which the memory is refused, has no verdict in one line that names it.
 The lists that the reader makes of a source's pieces are charged to the same room, among them one
 name for each rename it follows, the words that may end the path of a `use` with a repetition and,
 for a source with a start, or a `$(` of a `use`, that asks where a group ends, two indexes for each
@@ -3021,17 +3048,18 @@ which the kernel reaps a child and may give its process id to another process.
 
 `--pushed` reads a ref line from its right: the remote id, the remote ref name and the local id
 are its last three fields with one space between two, and every byte before them is the push
-source, which may hold spaces. A remote ref name may hold any white space but an ASCII control
-byte. The local id's tree is listed by that id, and the listing's ids must have its length. The
+source, which may hold spaces. A remote ref name may hold white space outside ASCII, as U+00A0,
+and holds no ASCII control byte and no space, which ends its field. The local id's tree is listed
+by that id, and the listing's ids must have its length. The
 hook's second reader, `pre-push-checks`, cuts a line at any white space and refuses a line that
 this reader takes for its white space. A file that is in the work tree and not in the
 index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
-| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by, a commit's but for a pushed annotated tag, whose own id it is |
+| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by: a commit's under `--commit`, and under `--pushed` the local id of the ref line, whatever object it names |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or more than 16,777,216 bytes of the listing of a first parent's tree that a gained row has it read, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the id that the entry named, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or more than 16,777,216 bytes of the listing of a first parent's tree that a gained row has it read, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
@@ -3047,7 +3075,8 @@ lists a line which its first parent held under a constant that named the interpr
 rows enter against a first parent that holds a Rust source over the limit, and on a commit
 that adds a shell file with no Python. They hold the listing that the range check asks of a
 first parent for a row that enters to its cap, and the lines it counts of that parent to the
-lines that hold a form, each once. The cases `no_python::readers` hold
+lines that the reading by lines takes or on which one of the two forms stands, each once. The
+cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
 its limit and to no fetch. Two more of them hold the range check and the reader's limit through
@@ -6407,6 +6436,89 @@ write to. The tool runs on Linux, and its modules and cases are compiled on Linu
 alone: on another system the tool exits 2 with
 `activation-records: error: the check needs Linux`. No hook row and no workflow step starts the tool.
 Its cases run with the crate's cases, and alone by the command that the same rule of `AGENTS.md` gives.
+
+## The tool build-record
+
+```sh
+bash scripts/tool.sh build-record write --directory DIRECTORY
+```
+
+The tool makes one release build of the seven programs a release ships and writes one record of it,
+`DIRECTORY/build-record`, which names each output by the SHA-256 of its file, with the commit the build
+was made from and the format set that each output but the owner's printed. The programs are `kestrike-bind`,
+`kestrike-client`, `kestrike-inspect`, `kestrike-record` and `kestrike-soak` of the package `kestrike`,
+`kestrike-owner` of `kestrike-aws` and `kestrike-reconciler` of its own package.
+`bash scripts/tool.sh build-record -h` states each step, the record's lines, each refusal, the exit
+statuses 0, 1, 2 and 120 and what a record does not show. The entry of 2026-12-30 under "Failover
+rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons.
+
+`DIRECTORY` is an absolute UTF-8 path at which nothing stands, with no `.`, no `..` and no brace. The run
+makes it with mode 0700 and gives it to Cargo as the target directory and as the build directory, so no
+unit of an earlier build stands there, and it starts one `cargo build --locked --release` for each of the
+three packages, each program by `--bin` and with no feature word: one build of the three would turn on
+features of shared crates that a package's own default build leaves off. Start the tool with no profile
+value and no other variable that shapes a build in the environment, as the tool `end-to-end-inputs` is
+started: it refuses them through the same check, ahead of any start of Cargo, and it refuses an ignored
+SIGCHLD. The build is a release build of every crate of the three packages under link-time optimization
+and takes the time and the memory of one.
+
+The run reads the checkout's commit and whether a tracked file differs from it, ahead of the builds and
+behind them, with `GIT_DIR=.git` and no other variable whose name opens with `GIT_`, and gives the commit
+to each build as `KESTRIKE_SOURCE_REVISION`. It takes each output from Cargo's messages: the one
+executable of the program's bin target whose message reads `fresh` false, inside `DIRECTORY`. It
+computes the output's SHA-256, starts the output by its path with an empty environment and no standard
+input, once with `--version` and once with `format-set`, and takes a print only at status 0 under the
+digest it computed. The owner's output is started once, with `format-set`, and must refuse as a default
+build does, with status 2 and an empty standard output: the record gives it the print of the same
+build's inspector under both digests and says `because=it-prints-none`. Where the checkout or one output
+is refused the run prints a line that opens with `refused:` for each cause, writes no record and exits
+1; the directory then holds what Cargo built. A branch with no commit is such a refusal, by the one end
+that Git gives for it, status 1 and no output of `git rev-parse --verify --quiet HEAD`; every other end
+of that read without a commit's name, over a `.git` that is no repository as by a signal, is Git's
+failure and ends the run at exit 2 with Git's status. The record's text is written to a new file of
+the name `build-record.writing` in the directory, which is linked at `build-record` and then removed,
+so the record's name stands only behind a whole write; the help states what a failed write can leave.
+No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name and
+from the lines of the screen of a shaped build, which name the variables and the entries of Cargo's
+configuration that it refuses.
+
+`kestrike-inspect formats built --record FILE [--laid FILE]... [--printed FILE]...` reads the record.
+It refuses a record that is not of the form whole, one that gives `because=it-prints-none` to another
+output than `kestrike-owner` or whose owner's line names another digest than that of `kestrike-inspect`
+among them, computes the SHA-256 of each laid file itself,
+matches the file to an output by the last name of its path, and holds each captured print to the
+record's set of the print's digest. It exits 0 only where every output has an equal laid file and every
+capture given is equal.
+
+A record states what one run did on one host. It holds no signature, so it cannot show who wrote it,
+and it names neither the toolchain nor the native install of its build. Git's status passes over an
+entry that the index marks assume-unchanged. The run waits for Cargo and for each output it starts with
+no limit of its own, so an output that hangs holds it. No record of a real build is committed: the
+fixture `crates/kestrike/tests/support/build_record/` holds a record written by hand, the 26 rows of
+its sets and `programs.rs`, the text in Rust source of the seven scripts that stand in for outputs and
+that the record's digests are written over: six print a set, and the owner's refuses every command
+line. The checkout holds no file of a script: each case writes the scripts from that text into a
+directory of its own.
+
+The tool's directory `crates/kestrike-tools/src/tools/build_record/` holds the words, the help and the
+order of the checks (`command.rs`), the two reads of the checkout (`checkout.rs`), the builds and the
+outputs (`outputs.rs`), the starts of the outputs and the form of a print (`prints.rs`) and the record's
+text (`record.rs`). It drives Cargo through `unshaped` and `ran` of
+`crates/kestrike-tools/src/tools/end_to_end_inputs/fresh.rs` and reads Cargo's messages through
+`compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. The cases of
+`crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
+commit, under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
+scripts, as the case wrote them into its state directory, and prints Cargo's messages; they start Git,
+`/usr/bin/sha256sum` and, for the names of the
+three packages' binary targets, the `cargo` that runs the test with `metadata --no-deps --offline` on
+the checkout. The cases of the word `built` stand in `mod formats` of
+`crates/kestrike/tests/inspect_cli.rs` and read the same fixture, whose `programs.rs` both test targets
+take in by path, so one text gives the scripts of both. The tool runs on Linux, and its
+modules and cases are compiled on Linux alone: on another system the tool exits 2 with
+`build-record: error: the tool needs Linux`. No hook row and no workflow step starts the tool. Its cases
+run with the crate's cases, and alone by
+`cargo test -p kestrike-tools --test tools -- build_record::` and
+`cargo test -p kestrike --test inspect_cli -- formats::`.
 
 ## The tool native-install
 
