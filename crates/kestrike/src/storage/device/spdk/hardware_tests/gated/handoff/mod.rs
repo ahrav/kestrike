@@ -11,7 +11,7 @@
 mod acts;
 mod acts_tests;
 
-mod commands;
+pub(super) mod commands;
 
 mod membership;
 

@@ -1,4 +1,5 @@
-//! The commands of a planned handoff, with the cases that a cell starts.
+//! The commands of a planned handoff, which the gated cases `handoff`, `handoff_start` and `handoff_successor` and the two
+//! units' cases run.
 //!
 //! `handoff` runs on the first host behind the `fill`. It exits 0 behind its line once the transfer landed and the former's
 //! unit is gone, so the store can then be carried to the second host with no writer left. It exits 2 for a word it cannot
@@ -42,9 +43,9 @@ pub(super) const STANDBY: &str = "STANDBY_INSTANCE";
 /// The state-directory entries that the ask and the owner's record add, with a staging name for each.
 const RESERVE: usize = 4;
 
-const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::handoff::commands::owner";
+const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::handoff_owner";
 const SUCCESSOR_CASE: &str =
-    "storage::device::spdk::hardware_tests::gated::handoff::commands::successor_owner";
+    "storage::device::spdk::hardware_tests::gated::commands::handoff_successor_owner";
 
 /// How a command ends short of its line: the exit and the reason.
 type Cut = (i32, String);
@@ -173,7 +174,7 @@ pub(super) fn transfer(
     }
 }
 
-fn handoff_command(var: Var<'_>) -> i32 {
+pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
     let read = commands::stated_as(var, (0, (own_euid(), &Host::system())));
     let read = read.and_then(|exercise| {
         let standby = Reader(var).text(STANDBY)?;
@@ -210,8 +211,8 @@ pub(super) fn alone(var: Var<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// `start_over` is the gated start of either host. The first host's unit runs the case [`owner`], and the second one's
-/// [`successor_owner`], whose record it reads behind the launch ([`standby::succeeded`]).
+/// `start_over` is the gated start of either host. The first host's unit runs the case `handoff_owner`, and the second
+/// one's `handoff_successor_owner`, whose record it reads behind the launch ([`standby::succeeded`]).
 pub(super) fn start_over<U: Units>(
     var: Var<'_>,
     second: bool,
@@ -262,8 +263,16 @@ fn start_of(var: Var<'_>, second: bool) -> i32 {
     })
 }
 
+pub(in super::super) fn start_command(var: Var<'_>) -> i32 {
+    start_of(var, false)
+}
+
+pub(in super::super) fn successor_command(var: Var<'_>) -> i32 {
+    start_of(var, true)
+}
+
 /// The first host's owner, which takes a handoff's ask.
-fn owner_command(var: Var<'_>) -> i32 {
+pub(in super::super) fn owner_command(var: Var<'_>) -> i32 {
     let read = alone(var).and_then(|()| Exercise::read(var));
     let read = read.and_then(|exercise| Ok((exercise, Reader(var).number("ORDINAL")?)));
     let (exercise, ordinal) = match read {
@@ -274,39 +283,9 @@ fn owner_command(var: Var<'_>) -> i32 {
     gated::owner_of(var, &gated::ebs)
 }
 
-fn successor_owner_command(var: Var<'_>) -> i32 {
+pub(in super::super) fn successor_owner_command(var: Var<'_>) -> i32 {
     match alone(var) {
         Ok(()) => gated::owner_taking(var, &gated::ebs, Some(&standby::taking())),
         Err(why) => usage(&why),
     }
-}
-
-#[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable and attached to both hosts, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text; the step start of the exercise planned-handoff runs it on the first host"]
-fn start() {
-    commands::run(|var| start_of(var, false));
-}
-
-#[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that the handoff's start bound, its state directory and its KESTRIKE_CELL_* variables; that start runs it as a unit"]
-fn owner() {
-    commands::run(owner_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, the state directory of a handoff's start whose fill ended, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_STANDBY_INSTANCE of the gated guide; the step handoff of the exercise planned-handoff runs it on the first host behind successor_prepare on the second"]
-fn handoff() {
-    commands::run(handoff_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory that holds the record successor_prepare laid and the store that the step handoff left on the first host, and the KESTRIKE_CELL_* variables of the usage text; the step successor of the exercise planned-handoff runs it on the second host"]
-fn successor() {
-    commands::run(|var| start_of(var, true));
-}
-
-#[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that the handoff's successor bound, its state directory and its KESTRIKE_CELL_* variables; that start runs it as a unit"]
-fn successor_owner() {
-    commands::run(successor_owner_command);
 }
