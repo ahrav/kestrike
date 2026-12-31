@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 131 |
+| Revision | 132 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1121,9 +1121,9 @@ leaves a mark of the running boot. The next soak over the directory then ends wi
 a soak makes no proof of a quiet controller and lifts no mark of an earlier start in its boot. Behind a soak that was
 killed, and behind one that parked once its process has been ended, start the owner whose configuration names the
 state directory once: it takes the proofs above. Where no
-configuration of an owner names it, or that start is refused, the reboot is the one way on. The owner's start behind the lift can end
-`ended rerun: Rerun(Records)` with status 3 over the volume that the soak wrote, as it did on one host: the soak's store
-holds the shard's record and none of the volume, and no start adds one beside it. That end is no fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
+configuration of an owner names it, or that start is refused, the reboot is the one way on. What the owner's start reads of the volume's records is its configuration's: an owner alone on its drive
+reads the volume's record in the table that its configuration names, ahead of the owner lock and of the proofs, and nothing of the soak's store, so over a table that holds no record of the volume it ends with status 2 and a line that holds `holds no record of the volume`, a refused start that took no proof and left the mark, and over a table that a `reset --config FILE fresh` seeded it goes on to the lock and the proofs. A start of several owners of one drive reads the store at the drive's root behind the lift, and where the soak wrote that store it
+holds the shard's record and none of the volume, no start adds one beside it, and the range's owner ends each of its starts with a line that holds `ended Rerun(Records)`. That end is no fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)), or one start of that directory's owner whose line ends
 `the next start goes on`, behind which a bind, a release and a soak are open again. Remove no
