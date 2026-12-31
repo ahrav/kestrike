@@ -40,8 +40,9 @@ kestrike-reconciler running-file --kept <the absolute path of a kept executable>
 output and exits 0, or 1 where standard output refuses the text. The
 help holds, behind each usage line, one line that says what the command
 does, what it reads and whether it writes; then each exit status in one
-clause, under a line that says that the line on standard error names the
-condition; then this guide's path, which names a file of the source
+clause, under a line that says where the program names the condition, a
+line on standard error or, as `running-file` at 1 and `verdict` at 5
+can, the report on standard output; then this guide's path, which names a file of the source
 repository. A word behind one of the three, other than `--version` or
 `-V`, is a
 refused command line: `--help --version` prints the version, since the
