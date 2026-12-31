@@ -5017,9 +5017,12 @@ enum Sent {
 /// Why the acts ahead of a signal's command sent no signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unready {
-    /// An act ended otherwise than at 0 with nothing laid on the host, with its words.
+    /// A mask ended otherwise than at 0 and the unit's `LoadState` then read, and not as `masked`:
+    /// nothing is laid on the host. With the mask's words.
     Bare(String),
-    /// An act did not hold behind a mask that ended at 0, with its words: the mask may stand for the
+    /// An act did not hold behind a mask that may stand: one that ended at 0, or one that ended
+    /// otherwise behind which the unit's `LoadState` reads `masked` or does not read. With its words:
+    /// the mask may stand for the
     /// running boot, so the host is not as a case that ends ahead of its kill leaves it.
     Masked(String),
 }
@@ -5612,30 +5615,37 @@ type Managed = (Option<i32>, String);
 /// lets the manager start the unit again behind the kill. Behind the mask the child is looked at
 /// once more, since the checks approved it ahead of the mask. Gives `true`, for a mask that was
 /// laid, where each act held: the kill of the unit's processes follows ([`takeover_kill`]).
+/// The `LoadState` is read behind a mask that ended otherwise than at 0 as well: such a mask may
+/// have laid its link ahead of its end, and its status alone does not say that nothing was laid.
 ///
 /// # Errors
 ///
-/// [`Unready::Bare`] with the words of a mask that ended otherwise than at 0. [`Unready::Masked`]
-/// with the words of an act behind a mask that ended at 0, which say that the case takes no mask
-/// back ([`MASK_KEPT`]). No signal follows either.
+/// [`Unready::Bare`] with the words of a mask that ended otherwise than at 0, where the unit's
+/// `LoadState` then read, and not as `masked`. [`Unready::Masked`] with the words of such a mask
+/// behind which the `LoadState` reads `masked` or does not read, and with the words of an act behind
+/// a mask that ended at 0: each says that the case takes no mask back ([`MASK_KEPT`]). No signal
+/// follows either.
 fn takeover_ahead(
     unit: &str,
     manager: &mut dyn FnMut(&[&str]) -> Managed,
     look: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<bool, Unready> {
     let (status, out) = manager(&["mask", "--runtime", unit]);
-    if status != Some(0) {
-        let out = out.trim_end();
-        return Err(Unready::Bare(format!(
-            "the mask of {unit} ended at {status:?}: {out}"
-        )));
-    }
-    let (status, load) = manager(&["show", "--property=LoadState", "--value", unit]);
+    let (shown, load) = manager(&["show", "--property=LoadState", "--value", unit]);
     let load = load.trim_end();
-    if status != Some(0) || load != "masked" {
+    if status != Some(0) {
+        let ended = format!("the mask of {unit} ended at {status:?}: {}", out.trim_end());
+        return Err(match shown {
+            Some(0) if load != "masked" => Unready::Bare(ended),
+            _ => Unready::Masked(format!(
+                "{ended}, and the unit's LoadState reads {load:?} at status {shown:?}; {MASK_KEPT}"
+            )),
+        });
+    }
+    if shown != Some(0) || load != "masked" {
         return Err(Unready::Masked(format!(
             "the mask of {unit} is not shown to hold: its LoadState reads {load:?} at status \
-             {status:?}; {MASK_KEPT}"
+             {shown:?}; {MASK_KEPT}"
         )));
     }
     look().map_err(|other| Unready::Masked(format!("{other}; {MASK_KEPT}")))?;
@@ -8095,10 +8105,31 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
         acts([ok, (Some(1), ""), ok], Ok(())),
         (unheld("", 1), "mask, show".to_owned())
     );
+    // A mask that ended otherwise than at 0 is read by the unit's `LoadState` as well: where that
+    // reads, and not as `masked`, nothing was laid; where it reads `masked`, or does not read, a
+    // mask may stand, and the end is one under a mask. A sender that took such a mask's status for
+    // nothing laid removes its marker beside a unit that is masked for the boot.
     let refused = "the mask of kestrike-owner@lab.service ended at Some(1): refused";
     assert_eq!(
+        acts([(Some(1), "refused\n"), (Some(0), "loaded\n"), ok], Ok(())),
+        (
+            Err(Unready::Bare(refused.to_owned())),
+            "mask, show".to_owned()
+        )
+    );
+    let laid = |load: &str, status: i32| {
+        Err(Unready::Masked(format!(
+            "{refused}, and the unit's LoadState reads {load:?} at status Some({status}); \
+             {MASK_KEPT}"
+        )))
+    };
+    assert_eq!(
         acts([(Some(1), "refused\n"), masked, ok], Ok(())),
-        (Err(Unready::Bare(refused.to_owned())), "mask".to_owned())
+        (laid("masked", 0), "mask, show".to_owned())
+    );
+    assert_eq!(
+        acts([(Some(1), "refused\n"), (Some(1), ""), ok], Ok(())),
+        (laid("", 1), "mask, show".to_owned())
     );
     let gone =
         format!("the child of the readiness line ended ahead of the kill, exit=3: {serving}");
