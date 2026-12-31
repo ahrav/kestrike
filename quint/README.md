@@ -481,7 +481,8 @@ clock slack. A shard started only after the other has ended can start past
 that minute while the first ran inside its own deadline, and the join then
 refuses it. The tools come first because two shards that both find the tool
 cache empty, or an entry that differs from its declaration, would both
-install into one staging directory.
+install into one staging directory. A run of the lane `long-run` under the same
+`HOME` installs into that directory as well.
 
 A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its
@@ -8799,8 +8800,9 @@ model to the implementation for the schedules its traces record.
 
 ### Replay against the grace words
 
-`crates/kestrike/src/storage/grace_replay_tests.rs` replays committed
-traces of the model against the module's `pin`, `unpin`, `bump`,
+`crates/kestrike/src/storage/grace_replay_tests.rs` replays traces of the
+model, the committed ones and in the job `long-run` sixteen of other seeds,
+against the module's `pin`, `unpin`, `bump`,
 `PassCursor` and `releasable` at the production strength `Sequential`, over
 `std` atomics on one thread. After every step it requires the call's
 return, and the outcome the replay derives from it, to equal the step's
@@ -8810,7 +8812,7 @@ word and the pass cursor to equal the model's state; `observe`, `remove` and
 unchanged across them. A nonzero model era `e` is production era
 `ERA_TERMINAL - 3 + e`, and zero, the inactive record and the unset
 certificate, stays zero, so the model's terminal era is the production
-one. `bash scripts/tool.sh grace_fixtures` writes the traces
+one. `bash scripts/tool.sh grace_fixtures` writes the committed traces
 with `quint run --mbt`: seven directed recipes and six traces of sixteen
 steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
@@ -8846,7 +8848,25 @@ field fails at that state. A state's label is its
 event's action or the wrapper `step` gives that action, compared
 case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
 fails at that state. The replay is evidence for
-exactly the schedules these traces record.
+exactly the schedules of the traces it replays.
+
+The nightly case
+`grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words` of the
+simulation worker starts `grace_fixtures --seeds=LIST`, which writes one trace
+of sixteen steps of `step` for each seed of the list and no recipe's trace. Its
+sixteen seeds run from `0x16a00` to `0x106a00`, and no committed trace records
+one of them. They stand `0x10000` apart because the pinned Quint counts its
+draws up from the seed, so two seeds closer together than one run's draws write
+shifted copies of one schedule. The case fails unless each trace replays; it
+then replays the trace of `0x36a00` with the unpin skipped, which must fail at
+the words of its first unpin of a pinned reader. It prints the pairs of action
+and outcome that the traces reached and asserts no set of them. The lane's arm
+installs the pinned Quint and puts its `npm/node_modules/.bin` and `node/bin`
+first on `PATH`; `replay.txt` does not name the two. A hand run of the case
+needs them there as well: `bash scripts/rust-lane.sh quinttools` installs the
+tree under `~/.cache/kestrike-quint/`, in the directory that
+`bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json`
+names.
 
 ## Receive window model
 
