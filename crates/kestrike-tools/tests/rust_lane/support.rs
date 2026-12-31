@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{Lane, carries, led_by, numbered, removed, scanned};
+use super::{Lane, PRIVATE, carries, led_by, namespaced, numbered, removed, scanned};
 use crate::pre_push_checks::push::signal;
 use crate::process_support::Stat;
 use crate::restart::{Start, bounded, executable, started_again, waitable};
@@ -562,16 +562,22 @@ fn the_stand_in_cargo_s_watch_records_the_watched_names_and_no_value_of_its_envi
     }
 }
 
-/// `over_a_mount` is the body of a case that mounts, in a started test process. It writes each
-/// file of `planted` into the lane's directory as an executable: one of `bin/` is a stand-in that
-/// stands first on the lane's `PATH`, and `lane.sh` is the lane's command. It runs that command
-/// through [`Lane::over_mount`], reads the run through [`Lane::mount_kept`] and prints the line of
-/// a body that ran.
-fn over_a_mount(name: &str, planted: &[(&str, &str)]) {
+/// `host` is a [`Lane`] with each file of `planted` written into its directory as an executable:
+/// one of `bin/` is a stand-in that stands first on the lane's `PATH`, and `lane.sh` is the lane's
+/// command.
+fn host(planted: &[(&str, &str)]) -> Lane {
     let lane = Lane::new();
     for (file, text) in planted {
         executable(&lane.path(file), text);
     }
+    lane
+}
+
+/// `over_a_mount` is the body of a case that mounts, in a started test process. On the [`host`]
+/// of `planted` it runs the lane's command through [`Lane::over_mount`], reads the run through
+/// [`Lane::mount_kept`] and prints the line of a body that ran.
+fn over_a_mount(name: &str, planted: &[(&str, &str)]) {
+    let lane = host(planted);
     let command = lane.lane(lane.dir(), Path::new("lane.sh"), &[]);
     let step = lane.run(lane.over_mount(&command, "held"));
     if lane.mount_kept(&step, "evidence", "held", &lane.path("held")) {
@@ -606,17 +612,17 @@ fn again(variable: &str, name: &str, row: &str, required: bool) -> (Option<i32>,
     )
 }
 
-/// `not_run` reads the case `name` through [`again`] twice: once without `KESTRIKE_REQUIRE_BODY`
-/// and once with it. It requires that the first process passes its one case and the second fails
-/// it, that neither prints a `body ran` line, and that each holds one line of standard error
-/// with the words `not run`: the whole line of [`super::unrun`] for `reason` in the first, and the
-/// whole message of its failure for `reason` in the second.
-fn not_run(variable: &str, name: &str, reason: &str) {
+/// `not_run` reads the row `row` of the case `name` through [`again`] twice: once without
+/// `KESTRIKE_REQUIRE_BODY` and once with it. It requires that the first process passes its one
+/// case and the second fails it, that neither prints a `body ran` line, and that each holds one
+/// line of standard error with the words `not run`: the whole line of [`super::unrun`] for
+/// `reason` in the first, and the whole message of its failure for `reason` in the second.
+fn not_run(variable: &str, name: &str, row: &str, reason: &str) {
     let said = |stderr: &str| -> Vec<String> {
         let lines = stderr.lines().filter(|line| line.contains("not run"));
         lines.map(str::to_owned).collect()
     };
-    let (code, stdout, stderr) = again(variable, name, "unrun", false);
+    let (code, stdout, stderr) = again(variable, name, row, false);
     assert!(
         code == Some(0)
             && stdout.contains("test result: ok. 1 passed")
@@ -624,7 +630,7 @@ fn not_run(variable: &str, name: &str, reason: &str) {
             && said(&stderr) == [format!("not run: {reason}")],
         "without the variable: {code:?}: {stdout}{stderr}"
     );
-    let (code, stdout, stderr) = again(variable, name, "unrun", true);
+    let (code, stdout, stderr) = again(variable, name, row, true);
     let failed = format!("not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}");
     assert!(
         code == Some(101) && !stdout.contains("body ran") && said(&stderr) == [failed],
@@ -652,7 +658,7 @@ fn a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace() {
     }
     let unmade = "`unshare` makes no user and mount namespace here: \
                   Run { code: Some(1), stdout: \"\", stderr: \"\" }";
-    not_run(UNMADE, NAME, unmade);
+    not_run(UNMADE, NAME, "unmade", unmade);
 }
 
 /// `REFUSED` names the environment variable for the directory of the process that runs a lane over
@@ -660,9 +666,10 @@ fn a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace() {
 const REFUSED: &str = "KESTRIKE_TOOLS_RUST_LANE_NO_MOUNT";
 
 /// An `unshare` that makes no `mount` of its own and reads the words of [`Lane::over_mount`]
-/// alone. It ends at 1 for a word that is none of them, and where the words leave the propagation
-/// of the mount tree to it, which `unshare` changes by a `mount`. Where they keep the
-/// propagation, in either spelling of that option, it starts its program.
+/// and of the probe alone. It ends at 1 for a word that is none of them. Where the words leave
+/// the propagation of the mount tree to it, which `unshare` changes by a `mount`, it ends at 1
+/// with the line of `unshare` for that `mount` refused. Where they keep the propagation, in
+/// either spelling of that option, it starts its program.
 const KEEPS: &str = r#"#!/bin/sh
 kept=
 while [ "$#" -gt 0 ]; do
@@ -674,7 +681,10 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
-[ -n "$kept" ] || exit 1
+[ -n "$kept" ] || {
+  echo 'unshare: cannot change root filesystem propagation: Permission denied' >&2
+  exit 1
+}
 exec "$@"
 "#;
 
@@ -695,7 +705,7 @@ fn a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the
     }
     let refused = "no mount in a user namespace here: \
                    Run { code: Some(77), stdout: \"\", stderr: \"\" }";
-    not_run(REFUSED, NAME, refused);
+    not_run(REFUSED, NAME, "refused", refused);
 }
 
 /// `JUDGED` names the environment variable for the directory of the process that runs a lane over
@@ -790,4 +800,85 @@ fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_
             "{row}: {code:?}: {stdout}{stderr}"
         );
     }
+}
+
+/// `PROBED` names the environment variable for the directory of the process that probes one host
+/// of the case below ahead of a run; the directory's name is the host's.
+const PROBED: &str = "KESTRIKE_TOOLS_RUST_LANE_PROBED_HOST";
+
+/// An `unshare` that starts its program behind the words of [`PRIVATE`] and ends at 2 for others.
+const STARTS: &str = r#"#!/bin/sh
+[ "$1 $2 $3" = '--user --map-root-user --mount' ] || exit 2
+shift 3
+exec "$@"
+"#;
+
+/// The line of `unshare` on a host that makes no user namespace.
+const NO_SPACE: &str = "unshare: unshare failed: No space left on device";
+
+/// The line of `unshare` where it made the namespace and cannot start the shell.
+const NO_SHELL: &str = "unshare: failed to execute bash: No such file or directory";
+
+/// The probe that stands ahead of a run, [`Lane::unshared`] read through [`namespaced`], says a
+/// case as not run for `unshare`'s own failure alone, and each host below is one start of the
+/// test executable. On the first, [`STARTS`] makes the namespace and a `true` first on the
+/// lane's `PATH` ends at 127: the probe starts the shell's builtin and no program beside the
+/// shell, so the body runs, where a probe that ran `true` would read a host with no namespace.
+/// On the second and the third `unshare` ends at 1, with its line for a namespace it could not
+/// make and, from [`KEEPS`], with its line for the refused `mount` of the propagation: each is
+/// said as that host, in one whole line with the probe's run. On the last `unshare` ends at 127
+/// for a shell it cannot start, which is neither, and the case fails without
+/// `KESTRIKE_REQUIRE_BODY` as well.
+#[test]
+fn a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alone_as_not_run() {
+    const NAME: &str =
+        "a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alone_as_not_run";
+    if let Some(place) = started_again(PROBED) {
+        let fails = |said: &str, code: i32| format!("#!/bin/sh\necho '{said}' >&2\nexit {code}\n");
+        let (unmade, unstarted) = (fails(NO_SPACE, 1), fails(NO_SHELL, 127));
+        let planted: &[(&str, &str)] = match place.file_name().and_then(OsStr::to_str) {
+            Some("made") => &[
+                ("bin/unshare", STARTS),
+                ("bin/true", "#!/bin/sh\nexit 127\n"),
+            ],
+            Some("unmade") => &[("bin/unshare", &unmade)],
+            Some("refused") => &[("bin/unshare", KEEPS)],
+            Some("unstarted") => &[("bin/unshare", &unstarted)],
+            host => panic!("{host:?} names no host of the case"),
+        };
+        if namespaced(&host(planted).unshared(&PRIVATE)) {
+            println!("body ran {NAME}");
+        }
+        return;
+    }
+    let run = |code: i32, said: &str| {
+        let said = format!("{said}\n");
+        format!("Run {{ code: Some({code}), stdout: \"\", stderr: {said:?} }}")
+    };
+    let (code, stdout, stderr) = again(PROBED, NAME, "made", false);
+    assert!(
+        code == Some(0)
+            && stdout.contains(&format!("body ran {NAME}\n"))
+            && !stderr.contains("not run"),
+        "made: {code:?}: {stdout}{stderr}"
+    );
+    let unmade = run(1, NO_SPACE);
+    let unmade = format!("`unshare` makes no user and mount namespace here: {unmade}");
+    not_run(PROBED, NAME, "unmade", &unmade);
+    let refused = "unshare: cannot change root filesystem propagation: Permission denied";
+    let refused = run(1, refused);
+    let refused = format!("no propagation mount in a user namespace here: {refused}");
+    not_run(PROBED, NAME, "refused", &refused);
+    let (code, stdout, stderr) = again(PROBED, NAME, "unstarted", false);
+    let failed = run(127, NO_SHELL);
+    let failed = format!(
+        "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {failed}"
+    );
+    assert!(
+        code == Some(101)
+            && !stdout.contains("body ran")
+            && stderr.lines().any(|line| line == failed)
+            && !stderr.contains("not run"),
+        "unstarted: {code:?}: {stdout}{stderr}"
+    );
 }

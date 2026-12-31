@@ -166,6 +166,10 @@ exec "$@"
 /// What [`unrun`] says of a host on which `unshare` makes no namespace and ends at 1.
 const NO_NAMESPACE: &str = "`unshare` makes no user and mount namespace here";
 
+/// What `unshare` says on standard error, under the locale `C`, of the `mount` by which it makes
+/// the propagation of the mount tree private, where the host turns that `mount` down.
+const PROPAGATION: &str = "cannot change root filesystem propagation";
+
 /// The `bin/cargo` stand-in. With `STUB_RUN`, a call that reaches the last arm prints that file and
 /// then sends SIGKILL to itself for `STUB_RUN_KILL=self`, or to its parent for
 /// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
@@ -562,16 +566,33 @@ impl Lane {
         command
     }
 
-    /// `unshared` runs `true` under `unshare` with `spaces`, the words a case gives `unshare` for
-    /// the namespaces of its run, and returns the run, which exits 0 where the host makes those
-    /// namespaces for this user. It is the probe of the lane cases, and it stands ahead of the
-    /// run it answers for. The probe runs in the lane's environment, so a stand-in `unshare` on
-    /// the lane's `PATH` answers it as it answers the run. A caller reports a failed probe
-    /// through [`namespaced`] or with a line of its own.
+    /// `unshared` is the probe of the lane cases, and it stands ahead of the run it answers for.
+    /// It runs `bash -c :` under `unshare` with `spaces`, the words a case gives `unshare` for
+    /// the namespaces of its run, and returns the run. The run exits 0 where the host makes
+    /// those namespaces for this user and starts in them the shell of a case's body, whose
+    /// builtin `:` starts no further program. It exits 1, the status of `unshare`'s own failure,
+    /// where `unshare` ends ahead of the shell. The probe runs in the lane's environment, so a
+    /// stand-in `unshare` on the lane's `PATH` answers it as it answers the run, with `LC_ALL`
+    /// as `C`, under which `unshare` words its failure as [`namespaced`] reads it. A caller
+    /// reports a probe that exited 1 through [`namespaced`] or with a line of its own.
+    ///
+    /// # Panics
+    ///
+    /// `unshared` panics where the probe ends otherwise than at 0 or 1, as where `unshare`
+    /// cannot start the shell: that end shows neither a host that runs the body nor one whose
+    /// `unshare` fails, so the case fails.
     pub(crate) fn unshared(&self, spaces: &[&str]) -> Run {
         let mut probe = self.command("unshare");
-        probe.args(spaces).arg("true");
-        self.run(probe)
+        probe
+            .args(spaces)
+            .args(["bash", "-c", ":"])
+            .env("LC_ALL", "C");
+        let run = self.run(probe);
+        assert!(
+            matches!(run.code, Some(0 | 1)),
+            "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {run:?}"
+        );
+        run
     }
 
     /// `mount_kept` reads `step`, the run of the lane's last [`Lane::over_mount`], by that run's
@@ -807,9 +828,11 @@ impl Drop for Lane {
     }
 }
 
-/// `namespaced` is whether `probe`, a run of `true` under `unshare`, exited 0. Where it did not,
-/// the host makes no user and mount namespace for the case, whose body does not run:
-/// `namespaced` says so through [`unrun`] with the run.
+/// `namespaced` is whether `probe`, a run of [`Lane::unshared`], exited 0. Where it did not,
+/// `unshare` failed and the case's body does not run: `namespaced` says so through [`unrun`]
+/// with the run. A probe whose `unshare` names [`PROPAGATION`] met a host that makes the
+/// namespace and turns down the `mount` of the private propagation, and is said as that. Each
+/// other one is said as a host that makes no user and mount namespace.
 ///
 /// # Panics
 ///
@@ -818,7 +841,12 @@ pub(crate) fn namespaced(probe: &Run) -> bool {
     if probe.code == Some(0) {
         return true;
     }
-    unrun(&format!("{NO_NAMESPACE}: {probe:?}"));
+    let premise = if probe.stderr.contains(PROPAGATION) {
+        "no propagation mount in a user namespace here"
+    } else {
+        NO_NAMESPACE
+    };
+    unrun(&format!("{premise}: {probe:?}"));
     false
 }
 
