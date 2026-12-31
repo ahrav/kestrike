@@ -1,0 +1,3 @@
+# 2026-12-20. The C interface is the crate `kestrike-c`, a `cdylib` over the hosted client whose library links whole every SPDK and DPDK archive of the native install. Its shipped library is the one that the release command for the crate alone builds; a library of a workspace-wide test build is never loaded or pinned.
+
+Reason: a second package keeps the C exports out of every other artifact. The native build's link plan links the install's two ISA-L archives plain, in this library as in every binary of the workspace; the constructors that the native registries rest on stand in archives it links whole.

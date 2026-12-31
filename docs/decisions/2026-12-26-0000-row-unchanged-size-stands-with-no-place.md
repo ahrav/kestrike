@@ -1,0 +1,3 @@
+# 2026-12-26. The row UNCHANGED-SIZE of `docs/storage-assumptions.md` stands with no place that states its premise and with a party that no cited place names.
+
+This narrows the entry of 2026-12-15 above that opens "The storage assumptions that a claim about recovery or about a planned handoff can rest on stand in one record", by which each assumption stands with the place that states it and the party that establishes it. Reason: a claim about a restart or a takeover can rest on an unchanged size, and no place of the repository states that premise; the row quotes the places of what the attach checks against the recorded size and names the deployment as the party, whose operator alone asks the provider to change a size.
