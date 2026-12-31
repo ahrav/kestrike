@@ -476,6 +476,8 @@ mod owners_root_tests;
 #[cfg(test)]
 mod peer_station_tests;
 #[cfg(test)]
+mod proc_subset_tests;
+#[cfg(test)]
 mod proxy_lookup_tests;
 #[cfg(test)]
 mod reading_label_tests;
