@@ -6056,16 +6056,21 @@ struct Ahead<'a> {
 impl Ahead<'_> {
     /// What the watermark log holds: [`Place::New`] for the reset's first record alone, the empty
     /// watermark, as on a host that seeds nothing; [`Place::ThisCycle`] for that record raised by the
-    /// seed alone, whose one shard mark is shard 1's at generation 1 with no attempt and whose other
-    /// marks are that shard's coverage pages, so that no tenure has opened under the log since the seed;
+    /// seed alone, whose one mark is shard 1's at generation 1 with no attempt: the seed leaves no
+    /// mark of a coverage page, so a log that holds one has been read under since the seed;
     /// [`Place::Other`] for every other log that decodes; and [`Place::Unread`] for one that did not
     /// read or does not decode. Where `opened`, behind the cycle's own opens, the shard's mark is held
-    /// to generation 1 alone, with whatever attempts those opens left.
+    /// to generation 1 alone, with whatever attempts those opens left, and the marks of that shard's
+    /// coverage pages stand beside it.
     fn log(&self, opened: bool) -> Place {
         use crate::storage::store::Watermark;
-        let Some((bytes, mark)) =
-            (self.log).and_then(|bytes| Some((bytes, Watermark::decode(bytes).ok()?)))
-        else {
+        let read = |bytes| {
+            Some((
+                Watermark::decode(bytes).ok()?,
+                Watermark::listed(bytes).ok()?,
+            ))
+        };
+        let Some((mark, marks)) = self.log.and_then(read) else {
             return Place::Unread;
         };
         if mark == Watermark::default() {
@@ -6074,8 +6079,9 @@ impl Ahead<'_> {
         let shard = crate::net::ownership::Shard::new(1).expect("shard 1");
         let seeded = mark.shard_mark(shard).map(|(_, value)| value);
         let seeded = seeded.is_some_and(|(g, attempts)| g == 1 && (opened || attempts == 0));
-        let own = |line: &String| line.starts_with("shard 1: ") || line.starts_with("page 1#");
-        let marks = Watermark::listed(bytes).unwrap_or_default();
+        let own = |line: &String| {
+            line.starts_with("shard 1: ") || (opened && line.starts_with("page 1#"))
+        };
         match seeded && marks.iter().skip(1).all(own) {
             true => Place::ThisCycle,
             false => Place::Other,
@@ -6114,8 +6120,8 @@ impl Ahead<'_> {
         let log = match self.log(false) {
             Place::New => "the watermark log holds the reset's first record alone",
             Place::ThisCycle => {
-                "the watermark log holds, behind the reset's first record, the seed's marks of shard \
-                 1 at generation 1 with no attempt and of its coverage pages alone"
+                "the watermark log holds, behind the reset's first record, the seed's one mark \
+                 alone, of shard 1 at generation 1 with no attempt"
             }
             Place::Other => {
                 return Err(
@@ -8584,8 +8590,8 @@ fn a_kill_form_starts_only_over_a_log_of_the_reset_and_the_seed_alone_and_no_loc
     assert_eq!(
         look(Some(&seeded), Some(&reset)),
         line(
-            ", behind the reset's first record, the seed's marks of shard 1 at generation 1 with no \
-             attempt and of its coverage pages alone"
+            ", behind the reset's first record, the seed's one mark alone, of shard 1 at \
+             generation 1 with no attempt"
         )
     );
     let beyond = "the watermark log holds a mark beyond the reset's first record and the seed's";
@@ -8643,6 +8649,71 @@ fn a_kill_form_starts_only_over_a_log_of_the_reset_and_the_seed_alone_and_no_loc
     for log in [&flipped, &elsewhere, &beside] {
         assert_eq!(behind(log), Place::Other);
     }
+}
+
+/// The look ahead of a kill form's `start` takes the log that the seed itself leaves ([`Ahead::log`]).
+/// The seed is the owner's store session's own (`host::owner_store::seeded`), run over the store's test
+/// double under the owner lock of a state directory that holds the sample mappings, behind the reset's
+/// first record. The log it leaves is read from that directory and listed here: it holds one mark, of
+/// shard 1 at generation 1 with no attempt, and no mark of a coverage page. The look reads the reset's
+/// own log as `new` and the seed's as `this-cycle`. A session that then reads the shard's first
+/// coverage page leaves that page's mark in the log: ahead of a start it is no seed's and reads
+/// `other`, and behind the cycle's own opens it is this cycle's. A look that took each mark of a page
+/// for the seed's passes the log of an earlier reader.
+#[test]
+fn the_look_ahead_of_the_start_takes_the_log_that_the_seed_itself_leaves() {
+    use crate::failover::records::{CoveragePage, Host, Layout};
+    use crate::host::owner_store::{Seed, WATERMARK_NAME, first_log, opened, seeded};
+    use crate::storage::store::{Key, Watermark};
+    let state = crate::host::config::tests::Scratch::new("exercise-seed-log");
+    let mappings = crate::bind::mappings_tests::sample(None);
+    mappings.write(&state.path("mappings")).unwrap();
+    let nvme = mappings.nvme.expect("the sample's controller");
+    let mut lock = crate::bind::OwnerLock::acquire(&state.path("")).expect("the owner lock");
+    first_log(&mut lock).expect("the reset's first record");
+    let held = || std::fs::read(state.path(WATERMARK_NAME)).expect("the watermark log");
+    let look = |log: &[u8]| {
+        let log = Some(log);
+        Ahead { log, entries: None }.log(false)
+    };
+    assert_eq!(look(&held()), Place::New);
+    let instance = "i-0123456789abcdef0";
+    let seed = Seed {
+        owner: (
+            Host::new(7).unwrap(),
+            crate::failover::attachments::InstanceId::new(instance).unwrap(),
+        ),
+        layout: Layout {
+            units: 64,
+            slots: 3,
+            slot_units: 3,
+            entries: 64,
+        },
+        keys: 1024,
+    };
+    let store = crate::storage::store::sim::Shared::new();
+    seeded(&mut lock, &nvme, store.clone(), &seed).expect("the seed");
+    let seeded = held();
+    let marks = Watermark::listed(&seeded).expect("the seed's log lists");
+    assert_eq!(
+        marks,
+        ["format 3, marks: 1", "shard 1: version 1, (g, E) = (1, 0)"]
+    );
+    assert_eq!(look(&seeded), Place::ThisCycle);
+    let (_, mut client, (shard, _)) = opened(&mut lock, &nvme, store).expect("a session");
+    let page = client.read::<CoveragePage>(Key::Page(shard, 0));
+    page.expect("the seed's first coverage page");
+    drop(client);
+    let read = held();
+    let marks = Watermark::listed(&read).expect("the reader's log lists");
+    assert_eq!(marks.len(), 3, "{marks:?}");
+    assert!(marks[2].starts_with("page 1#0: "), "{marks:?}");
+    assert_eq!(look(&read), Place::Other);
+    let behind = Ahead {
+        log: Some(&read),
+        entries: None,
+    };
+    assert_eq!(behind.log(true), Place::ThisCycle);
 }
 
 /// The record of shard 1 at generation 1 with no attempt, as a seed creates it.
