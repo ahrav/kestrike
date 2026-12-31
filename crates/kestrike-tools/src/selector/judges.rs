@@ -1055,7 +1055,13 @@ fn run(
             return Err(members.mismatch(text!(target, " produced no summary")));
         };
         if summary.lines() != 1 && !target.starts_with(&doc) {
-            let reason = text!(target, " produced ", summary.lines(), " summaries");
+            let failed: BTreeSet<&str> =
+                summary.failed_names().iter().map(String::as_str).collect();
+            let reason = if failed.is_empty() {
+                text!(target, " produced ", summary.lines(), " summaries")
+            } else {
+                text!(target, " reports failed outcomes ", list_of(failed))
+            };
             return Err(members.mismatch(reason));
         }
         let Value::Object(counts) = &mut members.0[at].1 else {

@@ -19,7 +19,7 @@ use crate::storage::record::header_bytes;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
 use crate::storage::{
-    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, IO_UNIT, PoolKind, ReceiveError,
+    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, IO_UNIT, Part, PoolKind, ReceiveError,
     WorkBudget, WritableFill,
 };
 
@@ -994,10 +994,12 @@ impl Arrival {
             let (Some(bytes), Some(stated)) = read else {
                 return true;
             };
-            let taken = match done == 0 && room == len {
-                true => fill.receive_verified(volume, bytes, stated, io),
-                false => fill.receive(volume, bytes, io),
+            let part = Part {
+                checksum: stated,
+                taken: done,
+                behind: len - done - room,
             };
+            let taken = fill.receive_verified(volume, bytes, part, io);
             let Ok(taken) = taken else {
                 return failed(&taken);
             };

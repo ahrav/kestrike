@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, PassShape,
@@ -143,6 +143,8 @@ struct World {
     /// The incarnation runs as D in C's place, a standby attached with no enrolled pair: it issues as the pair of
     /// D's local record and reads that record.
     unenrolled: bool,
+    /// The bytes of a device that awaits its first format, in place of a blank one.
+    unformatted: Option<Media>,
 }
 
 impl World {
@@ -155,6 +157,7 @@ impl World {
             media: Some(media),
             standby: false,
             unenrolled: false,
+            unformatted: None,
         }
     }
 
@@ -179,6 +182,7 @@ impl World {
             media: None,
             standby: false,
             unenrolled: false,
+            unformatted: None,
         }
     }
 
@@ -206,7 +210,10 @@ impl World {
     fn driver(&self) -> (Reserving, SimControl) {
         match &self.media {
             Some(media) => host_over(&self.registry, media, self.pair()),
-            None => crate::host::fencer_tests::host(&self.registry, fresh_own(), 1),
+            None => match &self.unformatted {
+                Some(media) => host_over(&self.registry, media, fresh_own()),
+                None => crate::host::fencer_tests::host(&self.registry, fresh_own(), 1),
+            },
         }
     }
 
@@ -398,7 +405,8 @@ struct Drive<'d> {
     budget: usize,
     log: MemLog,
     /// Makes the caller's stop refuse every custody it is handed, the driver, a transport alone and the custody
-    /// of a refused connect among them, as a stop that is not proven.
+    /// of a refused connect among them, as a stop that is not proven. One custody passes it: a fencer's table
+    /// where the case sets `stops_table`, which the stop ends itself.
     unproven: bool,
     /// Runs where [`incarnate`] takes a bring-up that ended short of `Live`, ahead of its fallback.
     short: Box<dyn FnMut()>,
@@ -482,6 +490,8 @@ struct Drive<'d> {
     word: Option<&'d AtomicBool>,
     /// When `arena` is `Some`, the incarnation's device and table take their buffers from it.
     arena: Option<&'d BufferArena<TestPlatform>>,
+    range: Option<&'d owner_body::Hands<'d>>,
+    window_ends: Option<&'d AtomicU64>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -572,6 +582,8 @@ impl Drive<'_> {
             faults: Vec::new(),
             word: None,
             arena: None,
+            range: None,
+            window_ends: None,
         }
     }
 }
@@ -622,6 +634,7 @@ struct Ran {
     /// reading and the incarnation's end, respectively. The third is true where the first such call follows
     /// the arena's last map or populate call.
     locks: (usize, usize, bool),
+    left: Option<owner_body::LeftBehind>,
 }
 
 const ADMIN_LIMIT_US: u64 = 30_000_000;
@@ -889,6 +902,8 @@ fn incarnation_over(
         faults,
         word,
         arena: lent,
+        range,
+        window_ends,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -1199,6 +1214,10 @@ fn incarnation_over(
         let over = Cell::new(false);
         let hook = as_hook(|owner, duties, now| {
             note("turn");
+            if let Some(ends) = window_ends {
+                let (_, end, _) = owner.serving_window();
+                ends.store(end.unwrap_or(0), Ordering::Release);
+            }
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
             let never = ran_on.then(|| Exit::Fault("the tenure never ended".to_owned()));
@@ -1280,7 +1299,24 @@ fn incarnation_over(
             }
             at
         };
-        incarnate(
+        if let Some(hands) = range {
+            let ended = crate::host::range_tenure::tenure(
+                gates,
+                incarnation,
+                now,
+                (vet, lane, told),
+                hook,
+                parking,
+                hands,
+            );
+            let left = owner_body::LeftBehind {
+                port: ended.port.is_some(),
+                proof: ended.proof,
+                stuck: ended.stuck,
+            };
+            return (ended.ending, Some(left));
+        }
+        let incarnated = incarnate(
             gates,
             incarnation,
             now,
@@ -1288,24 +1324,28 @@ fn incarnation_over(
             hook,
             stopped,
             parking,
-        )
+        );
+        let ending = Ending {
+            exit: incarnated.exit,
+            role: incarnated.role,
+            left: incarnated.left,
+            open: incarnated.open,
+            refusal: incarnated.refusal,
+            fallback: incarnated.fallback,
+            unpublished: incarnated.unpublished,
+            stopped: match incarnated.stopped {
+                Stopped::Custody(stopped) => Stopped::Custody(stopped),
+                Stopped::Nothing(_) => Stopped::Nothing(()),
+            },
+            client: incarnated.client,
+            unreceived: incarnated.unreceived,
+            counted: incarnated.counted,
+            passes: incarnated.passes,
+        };
+        (ending, None)
     });
-    let ending = Some(Ending {
-        exit: incarnated.exit,
-        role: incarnated.role,
-        left: incarnated.left,
-        open: incarnated.open,
-        refusal: incarnated.refusal,
-        fallback: incarnated.fallback,
-        unpublished: incarnated.unpublished,
-        stopped: match incarnated.stopped {
-            Stopped::Custody(stopped) => Stopped::Custody(stopped),
-            Stopped::Nothing(_) => Stopped::Nothing(()),
-        },
-        client: incarnated.client,
-        unreceived: incarnated.unreceived,
-        counted: incarnated.counted,
-    });
+    let (ending, left) = incarnated;
+    let ending = Some(ending);
     let events = events.take();
     if let Some(ending) = &ending {
         let short = events.contains(&"short");
@@ -1337,6 +1377,7 @@ fn incarnation_over(
         charged: budget.used(),
         client: client_end.take(),
         locks: (locked_early.get(), locks(), built_then_locked(arena)),
+        left,
     };
     if !twice {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);

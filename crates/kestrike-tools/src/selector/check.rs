@@ -3218,7 +3218,7 @@ const CELL_LIBRARY: [(&str, &str); 5] = [
     ),
 ];
 
-const GATED_LIBRARY: [(&str, &str); 2] = [
+const GATED_LIBRARY: [(&str, &str); 3] = [
     (
         "commands.rs",
         "storage::device::spdk::hardware_tests::gated::commands::",
@@ -3226,6 +3226,10 @@ const GATED_LIBRARY: [(&str, &str); 2] = [
     (
         "crash.rs",
         "storage::device::spdk::hardware_tests::gated::crash::",
+    ),
+    (
+        "late_completion/mod.rs",
+        "storage::device::spdk::hardware_tests::gated::late_completion::",
     ),
 ];
 
@@ -6810,7 +6814,9 @@ impl Keepers {
         let attributed = match self.attributed.get(root) {
             Some(attributed) => *attributed,
             None => {
-                let text = rust_source(&top.join(root))?;
+                let path = top.join(root);
+                let text = crate::control_text::lexed(rust_source(&path)?, &path)
+                    .map_err(|error| fault(error.to_string()))?;
                 let found = crate::rust_text::code(&text).contains(ATTRIBUTE);
                 self.attributed.insert(root.to_owned(), found);
                 found

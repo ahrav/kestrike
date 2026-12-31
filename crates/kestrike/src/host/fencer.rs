@@ -345,7 +345,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         })
     }
 
-    /// `began` is the start's first reading of `steps`; a start whose clock gave none stays undated.
+    /// `began` is the reading of `steps` directly ahead of the fencer; a start whose clock gave none stays undated.
     pub(super) fn dated(mut self, steps: &'a dyn ServingClock, began: Option<u64>) -> Self {
         self.began = began.map(|began| (steps, began));
         self

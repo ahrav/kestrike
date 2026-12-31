@@ -3949,3 +3949,30 @@ fn a_case_without_an_interpreter_line_is_unstarted_and_no_shell_runs_it() {
         }
     }
 }
+
+/// The read at the kill point stops at the lane's budget of a transcript. With standard output a
+/// hole of one byte past the budget and no notice on standard error, the kill is withheld by the
+/// sentence of an output that cannot be read: the lane has read no part of that stream, so it
+/// knows nothing of a notice in it. A read with no bound takes the hole as text with no notice
+/// and lets the kill go out. Both streams within the budget and with no notice withhold nothing.
+#[test]
+fn a_transcript_past_the_budget_withholds_the_kill_as_an_output_that_cannot_be_read() {
+    let place = Place::new("run-kill-budget");
+    let environ = Environ::new();
+    let start = Start {
+        argv: &[],
+        environ: &environ,
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    fs::write(place.stdout(), "READY\n").expect("the stream is written");
+    fs::write(place.stderr(), "a line\n").expect("the stream is written");
+    assert_eq!(super::withheld(&start), None);
+    let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
+    let hole = fs::File::options().write(true).open(place.stdout());
+    let sized = hole.and_then(|hole| hole.set_len(past));
+    sized.expect("the hole is made");
+    let unread = "kill withheld: the case's output cannot be read";
+    assert_eq!(super::withheld(&start), Some(unread));
+}
