@@ -6512,7 +6512,14 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
 
 /// The build script rejects an install when its header digest differs from the digest in its
 /// record, and its refusal names a digest other than the record's. The header digest covers
-/// `spdk/keyring.h`, which `spdk/nvme.h` includes.
+/// `spdk/keyring.h`, which `spdk/nvme.h` includes. The refusal is the text of
+/// `native/refusal.rs`: it names the record the install selected, sends the builder to
+/// `rte_build_config.h` and to the build's detections, and gives both routes on, the first
+/// with the options the record's line shows. The case is compiled for an install of no
+/// sanitizer and runs over the install of its host, so it sees the sentence on the portable
+/// build where that install selected the plain native x86-64 record and its absence for every
+/// other record; `refusal_tests.rs` holds the text for each record, the sanitized ones among
+/// them. A build script that printed a text of its own fails the case at the routes.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
@@ -6561,51 +6568,25 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             resampled(&stood) == stood,
             "{changed}: the refused run wrote a checked copy or the link plan"
         );
+        let record = Path::new(env!("SPDK_SYS_INSTALL")).file_name().unwrap();
+        let record = record.to_str().unwrap();
+        let options = match record == PORTABLE {
+            true => " --target-arch=x86-64-v2",
+            false => "",
+        };
+        let routes = std::format!(
+            ") differ from the ones src/generated/installs/{record}{}",
+            crate::refusal_tests::routes(options)
+        );
+        assert!(refused.stderr.contains(&routes), "{}", refused.stderr);
+        let portable = ". On x86-64 a -march=native install of another CPU than the record's";
+        assert_eq!(
+            refused.stderr.contains(portable),
+            record == NATIVE,
+            "{changed}: {}",
+            refused.stderr
+        );
     }
-}
-
-/// The build's refusal of an install whose `rte_build_config.h` holds a line of a library that
-/// its build host's discovery found names the record the install selected, sends the builder to
-/// that header and to the build's detections, and gives both routes on. It names the portable
-/// build where that record is one of the two x86-64 records of a `-march=native` install, and
-/// for no other record.
-#[cfg(not(spdk_sys_asan))]
-#[test]
-fn the_build_s_refusal_of_other_headers_names_the_record_the_header_and_both_routes() {
-    use std::io::Write;
-    let warm = Warm::new("other-headers-routes");
-    let header = warm.headers.join("rte_build_config.h");
-    let mut opened = std::fs::File::options().append(true).open(&header).unwrap();
-    opened.write_all(b"#define RTE_HAS_JANSSON 1\n").unwrap();
-    drop(opened);
-    let refused = warm.cargo(&["build"], "measured", None);
-    assert!(
-        !refused.passed,
-        "a header with one more line builds:\n{}",
-        refused.stderr
-    );
-    let record = Path::new(env!("SPDK_SYS_INSTALL")).file_name().unwrap();
-    let record = record.to_str().unwrap();
-    // The first route names the build with the options the record's line shows. The case is
-    // compiled for an install of no sanitizer, so the portable record's option is the one a
-    // record of this host can show.
-    let options = match record == PORTABLE {
-        true => " --target-arch=x86-64-v2",
-        false => "",
-    };
-    let named = std::format!(
-        ") differ from the ones src/generated/installs/{record}{}",
-        crate::refusal_tests::routes(options)
-    );
-    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
-    let native = [NATIVE, NATIVE_ASAN].contains(&record);
-    let portable = ". On x86-64 a -march=native install of another CPU than the record's";
-    assert_eq!(
-        refused.stderr.contains(portable),
-        native,
-        "{}",
-        refused.stderr
-    );
 }
 
 /// A copy of the install under a second prefix whose metadata names another library directory
