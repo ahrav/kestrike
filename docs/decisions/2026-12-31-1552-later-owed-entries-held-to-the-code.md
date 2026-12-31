@@ -63,7 +63,9 @@ words, in the page's order:
 - 2026-12-20, "A client takes an activating READY that names its pending handshake"
 
 One of these, the entry of 2026-12-17, is narrowed in references alone,
-and the entries of 2026-12-19 and of 2026-12-21 in references beside
-their other places: each named an entry by its date and its heading
-where the heading holds several entries of that day, and now names the
-one it means by its opening words.
+and two in references beside their other places, the entry of 2026-12-19
+and the entry of 2026-12-21 that opens "The record write for a caller
+that replaces the file it read publishes by an exchange": each named an
+entry by its date and its heading where the heading holds several
+entries of that day, and now names the one it means by its opening
+words.
