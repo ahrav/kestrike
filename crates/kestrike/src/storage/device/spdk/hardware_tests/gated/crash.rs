@@ -469,17 +469,21 @@ impl<C: Call> Call for Relay<'_, C> {
     }
 }
 
-/// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit. The texts
-/// are those of `cell/channel.rs`: of `Remote::sent` and `Remote::unchecked` for a channel that ended, of `broken`
-/// for one that broke, and of `left` for a passed limit. `unanswered` takes no other error of a call as such a
+/// Whether `error` is the cell's channel's report of a channel that ended or broke, which is what a kill of
+/// the owner leaves of a call and what another end of the owner leaves as well. The texts are those of
+/// `cell/channel.rs`: of `Remote::sent` and `Remote::unchecked` for a channel that ended, and of `broken` for
+/// one that broke.
+fn channel_ended(error: &str) -> bool {
+    error == "the channel ended" || error.starts_with("the channel: ")
+}
+
+/// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit: a
+/// channel that ended or broke, as [`channel_ended`] reads it, and the text of `left` in `cell/channel.rs`
+/// for a passed limit. `unanswered` takes no other error of a call as such a
 /// report: one that names a reply or a clock, among others, or a failure of the channel ahead of the call, whose
 /// cause the call's error does not state.
 fn unanswered(error: &str) -> bool {
-    let texts = [
-        "the channel ended",
-        "the owner did not answer inside the limit",
-    ];
-    texts.contains(&error) || error.starts_with("the channel: ")
+    channel_ended(error) || error == "the owner did not answer inside the limit"
 }
 
 /// `Ended` ends the watcher of a fill at its drop, also where the fill's scope unwinds: it closes the fill's word
@@ -1653,9 +1657,13 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
     if let Err(why) = Form::read(var) {
         return usage(&why);
     }
-    // The late form's word, where it is set. `killed` alone changes a `reuse`, and that of a first tenure
-    // alone, so an unset variable and every other text run the pass of every other `reuse`.
-    let form = late_completion::Form::read(var).ok();
+    // The late form's word, where it is set. An unset variable means no form. A text that is neither of the
+    // two words ends the command with its usage, ahead of its connection. `killed` alone changes a `reuse`,
+    // and that of a first tenure alone.
+    let form = match late_completion::Form::given(var) {
+        Ok(form) => form,
+        Err(why) => return usage(&why),
+    };
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
         Ok(exercise) => {
@@ -1920,7 +1928,7 @@ pub(super) fn reusing_with<C: Call>(
     });
     // The kill ends the channel, so the call that it cut ends with the channel's report of a channel that ended
     // or broke. A call that ended at its limit ended beside an owner that still held the channel.
-    let cut = |why: &str| why == "the channel ended" || why.starts_with("the channel: ");
+    let cut = channel_ended;
     let name = record_name("reuse", last);
     let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
     // The settle record stands only over a taken record, behind a cut and behind the reuse record. A fault

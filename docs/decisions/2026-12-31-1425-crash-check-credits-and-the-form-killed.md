@@ -56,7 +56,8 @@ channel, which the kill leaves and which does not show that the kill was its
 cause. It then exits 0. A pass
 that ended whole, at a call's limit or with no record taken writes no settle
 record and exits 1, and `check` reads no result. A reuse record that cannot be
-published leaves no settle record.
+published leaves no settle record. A text of `KESTRIKE_CELL_SETTLE` that is
+neither of the two words ends `reuse` with exit 2 ahead of its connection.
 
 Reason: `reuse` returns behind its last reply, so a later command's ask names
 no write outstanding. The first cycle of the form on a device read no result

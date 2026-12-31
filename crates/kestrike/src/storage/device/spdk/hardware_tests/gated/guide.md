@@ -2152,7 +2152,9 @@ the record of such an ask names no write outstanding and `check` reads the cycle
 **`reuse` in the form `killed`.** The first tenure's `reuse` of that cycle is given
 `KESTRIKE_CELL_SETTLE=killed`. The word changes a `reuse` only where the last start was armed with `late` and
 stands behind no interrupted start: the second tenure's `reuse`, and a `reuse` with the variable unset or
-with any other text, runs as every other `reuse` does, publishes no ask and prints no line. The first
+with the word `settled`, runs as every other `reuse` does, publishes no ask and prints no line. A text of
+the variable that is neither of the two words ends `reuse` with its usage and exit 2, ahead of its
+connection. The first
 tenure's `reuse` runs the same pass and asks for the owner's record inside it:
 
 - Ahead of each refill it publishes an ask through `cell-ask.<ordinal>` and waits for no answer. It sends

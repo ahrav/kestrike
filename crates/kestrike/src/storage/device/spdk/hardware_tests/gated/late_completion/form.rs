@@ -71,6 +71,20 @@ impl Form {
             .ok_or_else(|| Reader::name(SETTLE))
     }
 
+    /// `given` takes the form's word for a command that reads it only where it is set: `None` for an unset
+    /// variable, and [`Form::read`]'s answer for every text.
+    ///
+    /// # Errors
+    ///
+    /// `given` returns [`Reader::set`]'s error for a value that is no UTF-8 text, and the variable's name
+    /// for another word than the two.
+    pub(crate) fn given(var: Var<'_>) -> Result<Option<Self>, String> {
+        match Reader(var).set(SETTLE)? {
+            None => Ok(None),
+            Some(_) => Self::read(var).map(Some),
+        }
+    }
+
     /// Whether a `settle` of this form states its form over `record`: in `Settled` only over a record that
     /// names no command outstanding, the one its wait ends at, and in `Killed` over the record of its one ask,
     /// whatever it names outstanding. `settle` holds the record it takes to it and [`unstated`] the record it

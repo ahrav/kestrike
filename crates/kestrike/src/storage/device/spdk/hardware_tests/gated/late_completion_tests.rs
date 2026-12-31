@@ -8927,11 +8927,26 @@ fn the_reuse_command_reads_the_late_form_s_word_behind_the_takeover_s_and_hands_
         ),
         "with no variable set the command ends at the exercise's own, behind its read of the two words"
     );
+    // A word that is neither `settled` nor `killed`: the command ends with its usage ahead of the exercise's
+    // variables, and so ahead of its connection.
+    let reads = RefCell::new(Vec::new());
+    let exit = super::crash::reuse_command(&|name: &str| {
+        reads.borrow_mut().push(name.to_owned());
+        (name == "KESTRIKE_CELL_SETTLE").then(|| "kiled".into())
+    });
+    let reads = reads.into_inner();
+    let words = ["KESTRIKE_CELL_TAKEOVER", "KESTRIKE_CELL_SETTLE"];
+    assert_eq!(exit, 2, "a misspelled form's word is refused: {reads:?}");
+    assert!(
+        reads.iter().all(|name| words.contains(&name.as_str())),
+        "the command reads no variable of the exercise behind the refused word: {reads:?}"
+    );
     let source = include_str!("crash.rs");
     let from = source.find("\npub(crate) fn reuse_command(").unwrap();
     let body = &source[from..source.find("\npub(crate) fn reuse_in(").unwrap()];
     let handed = [
-        "let form = late_completion::Form::read(var).ok();",
+        "let form = match late_completion::Form::given(var) {",
+        "Err(why) => return usage(&why),",
         "(StateDir::Of(0), (form, &mut Printed));",
         "reusing_with(&exercise, state, commands::remote, &mut clock_us, taking)",
     ];
