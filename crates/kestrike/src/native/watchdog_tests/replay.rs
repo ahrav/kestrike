@@ -28,6 +28,11 @@ use crate::native::watchdog::{self, Rearmable};
 use crate::replay_trace::{self, Trace};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/watchdog.qnt");
+/// The model's `step`, whose four choices the replay drives, with the draw of the elapsed time.
+const STEP: &str = "  action step = {
+    nondet dt = Set(0, 1, 2, 3).oneOf()
+    any {rearm, disarm, pass(dt), wake(dt)}
+  }";
 const STATE: &str = "watchdogCase::watchdog::st";
 /// One model tick on the scripted clock.
 const TICK: Duration = Duration::from_secs(1);
@@ -308,10 +313,7 @@ fn committed_watchdog_traces_replay_and_reach_every_step_choice() {
         reached.extend(steps);
     }
     // `init` and every choice of the model's `step`.
-    assert!(
-        model.contains("    any {rearm, disarm, pass(dt), wake(dt)}\n"),
-        "the model's step chooses among other actions than the replay drives"
-    );
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     let actions: BTreeSet<&str> = reached.iter().map(|(act, _)| act.as_str()).collect();
     assert_eq!(
         actions,
@@ -389,6 +391,13 @@ fn the_trace_of_a_disarm_at_the_deadline_expires_by_the_disarm_s_own_reading() {
         replay(&running, Driver::DueFirst).unwrap_err(),
         "disarm at 3: due answered true, recorded Running"
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_watchdog_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver drops one production call a model step stands for. A
