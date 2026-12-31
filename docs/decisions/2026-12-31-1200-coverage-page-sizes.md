@@ -32,7 +32,7 @@ Two shapes, worked by arithmetic alone. Neither is adopted.
 | Entries a page | 1,364 | 8,531 |
 | Entries of the shard | 349,184 | 3,668,330 |
 | Keys at one entry each | 261,888 | 2,751,247 |
-| Keys at four entries each | 65,472 | 687,811 |
+| Keys at four entries each | None: step 8 asks 1,704 entries a page here, and this page holds 1,364. | 687,811 |
 | Calls of an open | 8 | 54 |
 | Bytes each way | 16,777,216 | 176,108,220 |
 
@@ -41,8 +41,10 @@ that fills ahead of the others refuses its own keys while the others have
 room, which is why a quarter stays free and why a small page is refused.
 
 The lower bound of a page is 426 entries (`SPREAD_ENTRIES` in
-`crates/kestrike/src/storage/cache/coverage.rs`). It is safe at each page
-count from 2 to 2,400 and the least at none: fewer pages need fewer
-entries. One number was chosen over a figure for each count, since step 8
+`crates/kestrike/src/storage/cache/coverage.rs`), for keys that take one
+entry each. The code asks no more, since a creation does not state how many
+entries a key takes. Step 8 asks `k` times that where a key takes `k`. For
+keys of one entry the bound is safe at each page count from 2 to 2,400 and
+the least at none: fewer pages need fewer entries. One number was chosen over a figure for each count, since step 8
 already asks it. A shard of one page has no lower bound, because it holds
 every key and no page can fill ahead of another.
