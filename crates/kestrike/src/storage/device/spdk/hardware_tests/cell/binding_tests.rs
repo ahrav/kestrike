@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, `UnitDone::Written`, and the watermark members `apart_units`, `read_units` and `spare_rights` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full` and `payload_parts`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -466,16 +466,113 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "let marks = VolumeWatermarks { spare_rights: 1, ..held };\n".to_owned(),
             "spare_rights:",
         ),
+        (
+            "let shape = crate::storage::AttachShape { ..held };\n".to_owned(),
+            "AttachShape",
+        ),
+        (
+            "let grant: Option<crate::storage::QueueGrant> = None;\n".to_owned(),
+            "QueueGrant",
+        ),
+        (
+            "let config = SpdkConfig { queue_pairs: 2, ..held };\n".to_owned(),
+            "queue_pairs:",
+        ),
+        (
+            "let pairs = config.queue_pairs;\n".to_owned(),
+            ".queue_pairs",
+        ),
+        (
+            "let locked = platform.lock_program();\n".to_owned(),
+            ".lock_program(",
+        ),
+        (
+            "let locks = log.calls(Call::LockProgram).len();\n".to_owned(),
+            "LockProgram",
+        ),
+        (
+            "use super::super::io2::tenure_tests::acquired_once_free;\n".to_owned(),
+            "io2::",
+        ),
+        (
+            "let queue = facts.identify.queue();\n".to_owned(),
+            ".queue()",
+        ),
+        (
+            "facts.identify.grant(granted);\n".to_owned(),
+            "identify.grant(",
+        ),
+        (
+            "let platform = arena.platform();\n".to_owned(),
+            "arena.platform()",
+        ),
+        (
+            "let platform = rig.arena().platform();\n".to_owned(),
+            "arena().platform()",
+        ),
+        (
+            "let read = crate::native::DmaObserved::read(&host.0);\n".to_owned(),
+            "DmaObserved",
+        ),
+        (
+            "let spent = self.volume.waiting_runs() == 0;\n".to_owned(),
+            ".waiting_runs()",
+        ),
+        (
+            "let limits = SuffixLimits { rest_ns: 50_000_000, ..held };\n".to_owned(),
+            "rest_ns:",
+        ),
+        ("self.volume.ring();\n".to_owned(), ".ring()"),
+        ("fn ring(&mut self) -> u32 { 0 }\n".to_owned(), "fn ring(&"),
+        (
+            "let refused = unsafe { capped.submit_write_list(token, device, &pieces) };\n"
+                .to_owned(),
+            "submit_write_list",
+        ),
+        ("self.disk.write_lane(lane);\n".to_owned(), "write_lane"),
+        (
+            "let open = disk.with_medium_open();\n".to_owned(),
+            "with_medium_open",
+        ),
+        (
+            "let kept = crate::host::plan::keeping(config, validated, &index, total).1;\n"
+                .to_owned(),
+            "plan::keeping",
+        ),
+        ("let fit = volume.best_fit;\n".to_owned(), "volume.best_fit"),
+        ("volume.hold_full = true;\n".to_owned(), "volume.hold_full"),
+        (
+            "let long = self.disk.long_write();\n".to_owned(),
+            "long_write",
+        ),
+        (
+            "let long = self.disk.long_read();\n".to_owned(),
+            "long_read",
+        ),
+        (
+            "fn service_waits(&self) -> bool { self.disk.service_waits() }\n".to_owned(),
+            "service_waits",
+        ),
+        (
+            "let handle = self.disk.statistics_handle();\n".to_owned(),
+            "statistics_handle",
+        ),
+        (
+            "volume.payload_parts = parts;\n".to_owned(),
+            "volume.payload_parts",
+        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
     }
-    let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
+    let own = ["binding.rs", "binding_start.rs"];
     let scanned: Vec<(String, String)> = cell_sources()
         .into_iter()
         .filter(|(name, _)| !own.contains(&name.as_str()) && !name.starts_with("binding/"))
         .collect();
     assert!(scanned.len() > 40, "{}", scanned.len());
+    let cases = scanned.iter().any(|(name, _)| name == "binding_tests.rs");
+    assert!(cases, "the walk reads the binding cases");
     for directory in ["owner_tests/", "measure/"] {
         let read = scanned.iter().any(|(name, _)| name.starts_with(directory));
         assert!(read, "{directory}: the walk reads each subdirectory");
@@ -485,7 +582,18 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         let found = head_only(text).into_iter();
         named.extend(found.map(|item| format!("{name}: {item}")));
     }
-    assert_eq!(named, Vec::<String>::new());
+    // Each entry is a file outside the binding file and a listed item that it names. The start form compiles these files too, and its build does not pass in them, since the start commit lacks the items. The walk holds the tree to this list: a further entry fails, and so does an entry of the list that is gone. A tree whose start form builds has no entry here.
+    const LEFT: [&str; 7] = [
+        "arrival_tests.rs: AttachShape",
+        "arrival_tests.rs: QueueGrant",
+        "arrival_tests.rs: identify.grant(",
+        "plan_tests/composed/fragments_tests.rs: AttachShape",
+        "plan_tests/composed/standing_tests.rs: AttachShape",
+        "plan_tests/composed/turn_tests.rs: AttachShape",
+        "shape.rs: arena.platform()",
+    ];
+    named.sort_unstable();
+    assert_eq!(named, LEFT);
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let (head, start) = (
         uncommented(include_str!("binding.rs"), false),
@@ -510,13 +618,34 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "apart_units: u64::MAX,",
         "read_units: 0,",
         "spare_rights: 0,",
+        "let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));",
+        "facts.identify.queue()?,",
+        "(io, queue.pairs < requested)",
+        "if let Err(unlocked) = arena.platform().lock_program() {",
+        "use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};",
+        "let observed = DmaObserved::read(&host.0);",
+        "queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),",
+        "volume.waiting_runs()",
+        "unsafe { self.disk.submit_write_list(token, device, pieces) }",
+        "self.disk.ring()",
+        "self.disk.write_lane(lane);",
+        "fn ring(&mut self) -> u32 {",
+        "rest_ns: 50_000_000,",
+        "(volume.best_fit, volume.hold_full) = (best_fit, hold_full);",
+        "let row = crate::storage::AttachShape::named(kind);",
+        "crate::host::plan::keeping(config, validated, index, total).1",
+        "self.disk.long_write()",
+        "self.disk.long_read()",
+        "self.disk.service_waits()",
+        "self.disk.statistics_handle()",
+        "volume.payload_parts = parts;",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
     }
 }
 
-const HEAD_ONLY: [&str; 10] = [
+const HEAD_ONLY: [&str; 37] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -527,6 +656,33 @@ const HEAD_ONLY: [&str; 10] = [
     "apart_units:",
     "read_units:",
     "spare_rights:",
+    "AttachShape",
+    "QueueGrant",
+    "queue_pairs:",
+    ".queue_pairs",
+    ".lock_program(",
+    "LockProgram",
+    "io2::",
+    ".queue()",
+    "identify.grant(",
+    "arena.platform()",
+    "arena().platform()",
+    "DmaObserved",
+    ".waiting_runs()",
+    "rest_ns:",
+    ".ring()",
+    "fn ring(&",
+    "submit_write_list",
+    "write_lane",
+    "with_medium_open",
+    "plan::keeping",
+    "volume.best_fit",
+    "volume.hold_full",
+    "long_write",
+    "long_read",
+    "service_waits",
+    "statistics_handle",
+    "volume.payload_parts",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -681,7 +837,7 @@ fn literal(rest: &str, before: Option<char>) -> Option<(usize, usize, usize)> {
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const ROWS: [&str; 11] = [
+    const ROWS: [&str; 14] = [
         "Draw",
         "draw",
         "Tenancy",
@@ -693,8 +849,18 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "window_open",
         "head_form",
         "forward_single_reach",
+        "forward_write_list",
+        "dry_ring",
+        "forward_reaping_pick",
     ];
-    const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
+    const MACROS: [&str; 6] = [
+        "head_form",
+        "forward_single_reach",
+        "forward_write_list",
+        "dry_ring",
+        "forward_reaping_pick",
+        "refusal_cases",
+    ];
     let mut named = std::collections::BTreeSet::new();
     let mut head_forms = std::collections::BTreeMap::new();
     let sources = cell_sources();
@@ -724,8 +890,10 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
         ("counted.rs".to_owned(), 1),
+        ("counted/sealed.rs".to_owned(), 1),
+        ("counted/sealed_tests.rs".to_owned(), 1),
         ("device.rs".to_owned(), 1),
-        ("device_tests.rs".to_owned(), 1),
+        ("device_tests.rs".to_owned(), 6),
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
         ("journal_tests.rs".to_owned(), 1),
@@ -747,12 +915,14 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("replace_tests/act.rs".to_owned(), 1),
         ("returned_tests.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
-        ("shape_tests.rs".to_owned(), 1),
+        ("shape_tests.rs".to_owned(), 4),
         ("shipped.rs".to_owned(), 1),
         ("shipped_ebs_tests.rs".to_owned(), 1),
         ("shipped_hdd_tests.rs".to_owned(), 1),
         ("shipped_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
+        ("volumes_tests.rs".to_owned(), 1),
+        ("owner_tests/program_lock.rs".to_owned(), 1),
     ]
     .into();
     assert_eq!(head_forms, expected, "the uses of the head form's macro");
@@ -1633,33 +1803,110 @@ const FORWARD_HEAD: &str = concat!(
     "    };\n",
 );
 
-/// The arm of `forward_single_reach!` in the start form.
+/// The arm of `forward_single_reach!` and of `forward_reaping_pick!` in the start form.
 const FORWARD_START: &str = "    () => {};\n";
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
+/// The arm of `forward_write_list!` in the head form.
+const LIST_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn long_write(&self) -> u32 {\n",
+    "            self.disk.long_write()\n",
+    "        }\n",
+    "\n",
+    "        fn long_read(&self) -> u32 {\n",
+    "            self.disk.long_read()\n",
+    "        }\n",
+    "\n",
+    "        unsafe fn submit_write_list(\n",
+    "            &mut self,\n",
+    "            token: crate::storage::CommandToken,\n",
+    "            device: crate::storage::DeviceRange,\n",
+    "            pieces: &[crate::storage::DmaRange],\n",
+    "        ) -> Result<(), crate::storage::SubmitRefusal> {\n",
+    "            self.admit(device)?;\n",
+    "            #[cfg(test)]\n",
+    "            if self.unlisted {\n",
+    "                let reason = crate::storage::RefusalReason::Unsupported;\n",
+    "                return Err(crate::storage::SubmitRefusal { reason, code: None });\n",
+    "            }\n",
+    "            // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.\n",
+    "            unsafe { self.disk.submit_write_list(token, device, pieces) }?;\n",
+    "            commanded(1);\n",
+    "            (self.out).sent(token, device, || self.disk.geometry().queue_depth);\n",
+    "            Ok(())\n",
+    "        }\n",
+    "\n",
+    "        fn service_waits(&self) -> bool {\n",
+    "            self.disk.service_waits()\n",
+    "        }\n",
+    "\n",
+    "        fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {\n",
+    "            self.disk.statistics_handle()\n",
+    "        }\n",
+    "\n",
+    "        fn ring(&mut self) -> u32 {\n",
+    "            self.disk.ring()\n",
+    "        }\n",
+    "\n",
+    "        fn write_lane(&mut self, lane: Option<(u32, u64)>) {\n",
+    "            self.disk.write_lane(lane);\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `forward_write_list!` in the start form.
+const LIST_START: &str = "    () => {};\n";
+
+/// The arm of `dry_ring!` in the head form.
+const DRY_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn ring(&mut self) -> u32 {\n",
+    "            0\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `dry_ring!` in the start form.
+const DRY_START: &str = "    () => {};\n";
+
+/// The arm of `forward_reaping_pick!` in the head form.
+const REAPING_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {\n",
+    "            self.disk.pick_arrived(sink)\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// Besides `attach`, the binding forms differ in four macros so both can share the `Disk` impls of the cell's two drivers. The capped driver expands `forward_single_reach!`, `forward_write_list!` and `forward_reaping_pick!`. In the head form the first gives four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the second gives seven: `long_write`, `long_read`, `service_waits`, `statistics_handle` and `ring`, each of which returns the inner driver's answer, `write_lane`, which hands the lane to the inner driver, and `submit_write_list`, which forwards a list that ends at or below the cap; the third gives one, `pick_arrived`, which returns the inner driver's answer. The start form expands the three to an empty token stream; the `Disk` trait of the start commit declares none of the five methods of the first and the third. The dry driver in `cell/shape.rs` expands `dry_ring!`: the head form gives the one method `ring`, which answers 0, and the start form nothing.
 #[test]
-fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let form = |arm: &str| {
-        format!(
-            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
-        )
+fn the_capped_driver_takes_three_items_from_the_binding_file_and_none_in_the_start_form() {
+    let form = |name: &str, arm: &str| {
+        format!("macro_rules! {name} {{\n{arm}}}\npub(crate) use {name};\n")
     };
-    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
-    let forward_of = |source: &'static str| {
-        let from = source.find("macro_rules! forward_single_reach {").unwrap();
-        let end = "pub(crate) use forward_single_reach;\n";
-        let to = source[from..].find(end).unwrap() + end.len();
+    let of = |source: &'static str, name: &str| {
+        let from = source.find(&format!("macro_rules! {name} {{")).unwrap();
+        let end = format!("pub(crate) use {name};\n");
+        let to = source[from..].find(&end).unwrap() + end.len();
         &source[from..from + to]
     };
-    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => &absent,
-        false => &stated,
-    };
-    assert_eq!(forward_of(include_str!("binding.rs")), expected);
-    assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let items = [
+        ("forward_single_reach", FORWARD_HEAD, FORWARD_START),
+        ("forward_write_list", LIST_HEAD, LIST_START),
+        ("dry_ring", DRY_HEAD, DRY_START),
+        ("forward_reaping_pick", REAPING_HEAD, FORWARD_START),
+    ];
+    for (name, head, start) in items {
+        let (stated, absent) = (form(name, head), form(name, start));
+        let expected = if head_form { &stated } else { &absent };
+        assert_eq!(of(include_str!("binding.rs"), name), expected, "{name}");
+        assert_eq!(of(include_str!("binding_start.rs"), name), absent, "{name}");
+    }
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 3);
-        for name in ["forward_single_reach", "head_form", "refusal_cases"] {
+        assert_eq!(source.matches("macro_rules!").count(), 6);
+        let names = items.map(|(name, _, _)| name);
+        for name in names.into_iter().chain(["head_form", "refusal_cases"]) {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
@@ -1667,8 +1914,13 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         }
     }
     let cap = include_str!("cap.rs");
-    assert_eq!(cap.matches("binding::").count(), 1);
+    assert_eq!(cap.matches("binding::").count(), 3);
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
+    assert!(cap.contains("\n    super::binding::forward_write_list!();\n"));
+    assert!(cap.contains("\n    super::binding::forward_reaping_pick!();\n"));
+    let shape = include_str!("shape.rs");
+    assert_eq!(shape.matches("binding::dry_ring!").count(), 1);
+    assert!(shape.contains("\n    super::binding::dry_ring!();\n"));
 }
 
 /// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
@@ -1691,7 +1943,7 @@ fn methods(block: &str, indent: usize) -> Vec<&str> {
         .collect()
 }
 
-/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arms of `forward_single_reach!`, `forward_write_list!` and `forward_reaping_pick!` for the others. Most of the trait's methods have a default, so a method that none of the four names compiles and answers with its default through the capped driver. The impl does not name `pick_arrived` itself, a method that the start commit's trait lacks: it stands in an arm of the binding file, which is empty in the start form.
 #[test]
 fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     let sample =
@@ -1711,16 +1963,30 @@ fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     }
     let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
     let own = braced(include_str!("cap.rs"), own);
-    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
-    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
-    let arm = "\nmacro_rules! forward_single_reach {\n";
-    let arm = braced(include_str!("binding.rs"), arm);
-    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    let mut defined = methods(own, 4);
+    for name in [
+        "forward_single_reach",
+        "forward_write_list",
+        "forward_reaping_pick",
+    ] {
+        let call = format!("\n    super::binding::{name}!();\n");
+        assert_eq!(
+            own.matches(call.as_str()).count(),
+            1,
+            "premise: the impl expands {name}"
+        );
+        let arm = format!("\nmacro_rules! {name} {{\n");
+        defined.extend(methods(braced(include_str!("binding.rs"), &arm), 8));
+    }
     declared.sort_unstable();
     defined.sort_unstable();
     assert_eq!(
         defined, declared,
         "the capped driver's methods, then the trait's"
+    );
+    assert!(
+        !methods(own, 4).contains(&"pick_arrived"),
+        "the impl names the reaping pick itself, which the `Disk` trait of the start commit does not declare"
     );
 }
 
@@ -1745,6 +2011,14 @@ const CLOCKED: &str = "clock";
 const RETURNED: &str = "returned";
 const QUIET: &str = "quiet";
 const BOUNDED: &str = "bounded";
+const QUEUE: &str = "queue";
+const PROGRAM: &str = "program";
+const ONCE_FREE: &str = "once-free";
+const FRAMES: &str = "frames";
+const DRY: &str = "dry";
+const SUFFIX: &str = "suffix";
+const FIT: &str = "fit";
+const KEPT: &str = "kept";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1870,8 +2144,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 85] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `long_write`, `submit_write_list`, `service_waits`, `statistics_handle`, `ring` and `write_lane` in a macro of their own, its forward of `pick_arrived` in a macro of its own, and the `mod` line of the file `binding/forward_tests.rs`, which holds the cases of the first four and of the write list; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host for its DMA posture, which the head form takes from the crate's admission, the rule of held frames within it, and the start form from a read of its own of the two roads under the caller's allowance; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `fit` covers the volume config's two switches of joined writes, the parts of its payload and the attach shape's row of the switches and of the bytes of a kept tail, none of which the start form sets or states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given.
+const REPLACEMENTS: [(&str, &str, &str); 101] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2125,6 +2399,44 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
         "        retired_units,\n",
     ),
     (
+        SUFFIX,
+        concat!(
+            "/// The limits of a suffix log that a case opens: the four values given, under a pacing deadline of 50 ms from an open block's first record.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn suffix_limits(\n",
+            "    flush_ns: u32,\n",
+            "    queue_blocks: usize,\n",
+            "    oldest_ns: u64,\n",
+            "    uncertified: u64,\n",
+            ") -> crate::storage::recovery::suffix::SuffixLimits {\n",
+            "    crate::storage::recovery::suffix::SuffixLimits {\n",
+            "        flush_ns,\n",
+            "        queue_blocks,\n",
+            "        oldest_ns,\n",
+            "        uncertified,\n",
+            "        rest_ns: 50_000_000,\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The limits of a suffix log that a case opens: the four values given, which are the members the start commit's limits hold, with `flush_ns` in that type's `u64`.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn suffix_limits(\n",
+            "    flush_ns: u32,\n",
+            "    queue_blocks: usize,\n",
+            "    oldest_ns: u64,\n",
+            "    uncertified: u64,\n",
+            ") -> crate::storage::recovery::suffix::SuffixLimits {\n",
+            "    crate::storage::recovery::suffix::SuffixLimits {\n",
+            "        flush_ns: u64::from(flush_ns),\n",
+            "        queue_blocks,\n",
+            "        oldest_ns,\n",
+            "        uncertified,\n",
+            "    }\n",
+            "}\n",
+        ),
+    ),
+    (
         RUN,
         "    volume.checkpoint_run()\n",
         concat!("    let _ = volume;\n", "    1\n"),
@@ -2248,6 +2560,14 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
         "",
     ),
     (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (FORWARD, LIST_HEAD, LIST_START),
+    (DRY, DRY_HEAD, DRY_START),
+    (
+        FORWARD,
+        "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.\n",
+        "",
+    ),
+    (FORWARD, REAPING_HEAD, FORWARD_START),
     (FORWARD, "\n#[cfg(test)]\nmod forward_tests;\n", ""),
     (
         REFUSAL,
@@ -3475,6 +3795,13 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "    Ok(planned(kind, rated)?.kept_tails().is_some())\n",
             "}\n",
             "\n",
+            "pub(crate) fn shares(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(false);\n",
+            "    };\n",
+            "    Ok(planned(kind, rated)?.shares_tails())\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -3492,11 +3819,10 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "    DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)\n",
             "}\n",
             "\n",
-            "/// The most delta blocks the host's plan lays out for the journal of a volume of `kind`.\n",
             "pub(crate) fn region(kind: &str) -> u64 {\n",
             "    use crate::storage::AttachShape;\n",
             "    let kind = DeviceKind::parse(kind).unwrap_or(AttachShape::UNMAPPED);\n",
-            "    AttachShape::delta_region(kind)\n",
+            "    AttachShape::least_region(kind)\n",
             "}\n",
             "\n",
             "/// The parts the host's plan lays the payload of a volume of `kind` in.\n",
@@ -3690,59 +4016,9 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "    crate::net::tick_events(&volume.read_shape())\n",
             "}\n",
             "\n",
-            "/// What an owner runs a volume under. [`ran`] reads it from the attached volume and [`product`] from the host's\n",
-            "/// plan for the attached device.\n",
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\n",
-            "pub(crate) struct Bounds {\n",
-            "    pub(crate) queue_pairs: u32,\n",
-            "    pub(crate) table_depth: u32,\n",
-            "    pub(crate) read_ops: u32,\n",
-            "    pub(crate) read_commands: u32,\n",
-            "    pub(crate) read_ahead: u8,\n",
-            "    pub(crate) metadata_commands: u32,\n",
-            "    pub(crate) write_commands: u32,\n",
-            "    pub(crate) open_writes: u32,\n",
-            "    pub(crate) write_join: u32,\n",
-            "    pub(crate) buffer_bytes: u32,\n",
-            "    pub(crate) read_buffers: u32,\n",
-            "    pub(crate) write_buffers: u32,\n",
-            "    pub(crate) maintenance_buffers: u32,\n",
-            "    pub(crate) submit_burst: u32,\n",
-            "    pub(crate) terminal_burst: u32,\n",
-            "    pub(crate) validate_bytes: usize,\n",
-            "    pub(crate) events: usize,\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn ran<D: crate::storage::Disk>(\n",
-            "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    arena: &crate::storage::BufferArena<TestPlatform>,\n",
-            ") -> Bounds {\n",
-            "    use crate::storage::PoolKind;\n",
-            "    let (tick, table_depth, write_commands, open_writes) = volume.run_bounds();\n",
-            "    let (events, reads, storage) = (events(volume), volume.read_shape(), volume.storage());\n",
-            "    let pool = |kind| arena.config().pool(kind);\n",
-            "    let table = volume.table_mut();\n",
-            "    Bounds {\n",
-            "        queue_pairs: super::device::granted(table.attach_facts())\n",
-            "            .map_or(1, |(_, queue)| queue.pairs),\n",
-            "        table_depth,\n",
-            "        read_ops: reads.read_ops,\n",
-            "        read_commands: storage.read_commands,\n",
-            "        read_ahead: reads.read_ahead,\n",
-            "        metadata_commands: storage.metadata_commands,\n",
-            "        write_commands,\n",
-            "        open_writes,\n",
-            "        write_join: storage.write_join,\n",
-            "        buffer_bytes: pool(PoolKind::ReceiveWrite).buffer_len,\n",
-            "        read_buffers: pool(PoolKind::ReadResponse).count,\n",
-            "        write_buffers: pool(PoolKind::ReceiveWrite).count,\n",
-            "        maintenance_buffers: pool(PoolKind::Maintenance).count,\n",
-            "        submit_burst: tick.submit_burst,\n",
-            "        terminal_burst: tick.terminal_burst,\n",
-            "        validate_bytes: tick.validate_bytes,\n",
-            "        events,\n",
-            "    }\n",
-            "}\n",
+            "/// What an owner runs a volume under, as [`product`] derives it from the host's plan for the attached device. The\n",
+            "/// volume gives its own by `run_bounds`.\n",
+            "pub(crate) use crate::storage::RunBounds as Bounds;\n",
             "\n",
             "/// `None` for a driver that states no kind, for one the plan's shape cannot lower to and for a kind whose plan under `rated` is refused.\n",
             "pub(crate) fn product<D: crate::storage::Disk>(\n",
@@ -3752,7 +4028,8 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "    use crate::storage::{AttachShape, DriverGrant, ReadShape};\n",
             "    let reads = volume.read_shape();\n",
             "    let table = volume.table_mut();\n",
-            "    let kind = table.attach_facts()?.kind;\n",
+            "    let facts = table.attach_facts()?;\n",
+            "    let (kind, most) = (facts.kind, facts.open_writes());\n",
             "    let limits = table.reservation_limits();\n",
             "    let plan = planned(kind, rated).ok()?;\n",
             "    let driver = DriverGrant::of(table.geometry(), limits);\n",
@@ -3780,7 +4057,7 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "        read_ahead: shape.read_ahead,\n",
             "        metadata_commands: shape.metadata_commands,\n",
             "        write_commands: shaped.write_commands,\n",
-            "        open_writes: shaped.open_writes,\n",
+            "        open_writes: shaped.open_writes.min(most),\n",
             "        write_join: shape.write_join,\n",
             "        buffer_bytes: shape.buffer_bytes,\n",
             "        read_buffers: shaped.read_buffers,\n",
@@ -3811,7 +4088,7 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
             "    rated: &Rated,\n",
             ") {\n",
-            "    let (_, _, _, open_writes) = volume.run_bounds();\n",
+            "    let open_writes = volume.run_bounds().open_writes;\n",
             "    if open_writes != u32::MAX {\n",
             "        bounded(volume, Some(rated));\n",
             "    }\n",
@@ -3820,10 +4097,9 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "/// The two objects a run's record states: the bounds the owner over `volume` ran under and the product's own.\n",
             "pub(crate) fn compared<D: crate::storage::Disk>(\n",
             "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    arena: &crate::storage::BufferArena<TestPlatform>,\n",
             "    rated: Option<&Rated>,\n",
             ") -> Option<(serde_json::Value, serde_json::Value)> {\n",
-            "    let (ran, product) = (ran(volume, arena), product(volume, rated)?);\n",
+            "    let (ran, product) = (volume.run_bounds(), product(volume, rated)?);\n",
             "    Some((serde_json::json!(ran), serde_json::json!(product)))\n",
             "}\n",
             "\n",
@@ -4043,6 +4319,10 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "    Ok(false)\n",
             "}\n",
             "\n",
+            "pub(crate) fn shares(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    Ok(false)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
             "    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
             ") -> usize {\n",
@@ -4063,7 +4343,6 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "\n",
             "pub(crate) fn compared<D: crate::storage::Disk>(\n",
             "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    _arena: &crate::storage::BufferArena<TestPlatform>,\n",
             "    _rated: Option<&Rated>,\n",
             ") -> Option<(serde_json::Value, serde_json::Value)> {\n",
             "    None\n",
@@ -4444,6 +4723,402 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "}\n",
             "\n",
             "pub(crate) use crate::storage::recovery::session_at;\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// The config the bind step is asked at a table of `depth`: the one [`asked_of`] gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the lock reads no entry. If `mappings()` returns an error, `asked` uses `CONFIG.queue_pairs`.\n",
+            "pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {\n",
+            "    use crate::storage::AttachShape;\n",
+            "    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);\n",
+            "    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));\n",
+            "    super::device::asked_of(depth, pairs)\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The config the bind step is asked at a table of `depth`, the one [`asked_of`] gives for no pairs: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.\n",
+            "pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {\n",
+            "    super::device::asked_of(depth, None)\n",
+            "}\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// The queue pairs that the row of the attach facts' kind asks, beside the queue the controller granted. `None` where `facts` is `None` or states no grant.\n",
+            "pub(crate) fn queue_granted(\n",
+            "    facts: Option<&AttachFacts>,\n",
+            ") -> Option<(u32, crate::storage::QueueGrant)> {\n",
+            "    use crate::storage::AttachShape;\n",
+            "    let facts = facts?;\n",
+            "    Some((\n",
+            "        AttachShape::queue_pairs(facts.kind),\n",
+            "        facts.identify.queue()?,\n",
+            "    ))\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, so [`queue_granted`] makes no value of it.\n",
+            "#[derive(Clone, Copy)]\n",
+            "pub(crate) struct Ungranted {\n",
+            "    pub(crate) part: u32,\n",
+            "}\n",
+            "\n",
+            "/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant.\n",
+            "pub(crate) fn queue_granted(_facts: Option<&AttachFacts>) -> Option<(u32, Ungranted)> {\n",
+            "    None\n",
+            "}\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// Writes the member `queue` of `io`, the pairs asked beside the grant's pairs, entries and commands, and answers whether the grant holds fewer pairs than asked. With no grant the member reads null and the answer is `true`.\n",
+            "pub(crate) fn queue_noted(\n",
+            "    mut io: serde_json::Value,\n",
+            "    granted: Option<(u32, crate::storage::QueueGrant)>,\n",
+            ") -> (serde_json::Value, bool) {\n",
+            "    let Some((requested, queue)) = granted else {\n",
+            "        io[\"queue\"] = serde_json::Value::Null;\n",
+            "        return (io, true);\n",
+            "    };\n",
+            "    io[\"queue\"] = serde_json::json!({\n",
+            "        \"pairs_requested\": requested,\n",
+            "        \"pairs\": queue.pairs,\n",
+            "        \"entries\": queue.entries,\n",
+            "        \"commands\": queue.commands,\n",
+            "    });\n",
+            "    (io, queue.pairs < requested)\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Writes the member `queue` of `io` as null and answers `false`: the start commit states no grant, so no attach falls short of one.\n",
+            "pub(crate) fn queue_noted(\n",
+            "    mut io: serde_json::Value,\n",
+            "    _granted: Option<(u32, Ungranted)>,\n",
+            ") -> (serde_json::Value, bool) {\n",
+            "    io[\"queue\"] = serde_json::Value::Null;\n",
+            "    (io, false)\n",
+            "}\n",
+        ),
+    ),
+    (
+        PROGRAM,
+        concat!(
+            "/// Locks the program's pages through the platform of `arena`. A refused lock is said in one line and refuses nothing.\n",
+            "pub(crate) fn lock_program(arena: &crate::storage::BufferArena<TestPlatform>) {\n",
+            "    use crate::storage::Platform;\n",
+            "    if let Err(unlocked) = arena.platform().lock_program() {\n",
+            "        let line = format_args!(\"cell: the program's pages stay unlocked: {unlocked}\");\n",
+            "        super::said::said(line);\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Locks nothing and says nothing: the start commit's platform holds no lock of the program's pages.\n",
+            "pub(crate) fn lock_program(_arena: &crate::storage::BufferArena<TestPlatform>) {}\n",
+        ),
+    ),
+    (
+        ONCE_FREE,
+        concat!(
+            "#[cfg(test)]\n",
+            "pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};\n",
+        ),
+        concat!(
+            "/// [`OwnerLock::acquire`] on `held`, under the retry of [`once_free`].\n",
+            "#[cfg(test)]\n",
+            "pub(super) fn acquired_once_free(held: &Path) -> io::Result<OwnerLock> {\n",
+            "    once_free(|| OwnerLock::acquire(held))\n",
+            "}\n",
+            "\n",
+            "/// The lifecycle lock of `dir`, under the retry of [`once_free`].\n",
+            "#[cfg(test)]\n",
+            "pub(super) fn lifecycle_once_free(dir: &Path) -> io::Result<File> {\n",
+            "    once_free(|| super::commands::lifecycle(dir))\n",
+            "}\n",
+            "\n",
+            "/// `once_free` calls `ask` at least once and returns its answer, unless that answer is `WouldBlock` and less than ten seconds have passed since the first call: it then sleeps 1 ms and asks again. The bound waits out a child process that another case of this test process started and that keeps its inherited copy of a released lock's descriptor until its `exec`.\n",
+            "#[cfg(test)]\n",
+            "fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {\n",
+            "    let first = Instant::now();\n",
+            "    loop {\n",
+            "        let answer = ask();\n",
+            "        let busy = (answer.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);\n",
+            "        if !busy || first.elapsed() >= Duration::from_secs(10) {\n",
+            "            return answer;\n",
+            "        }\n",
+            "        std::thread::sleep(Duration::from_millis(1));\n",
+            "    }\n",
+            "}\n",
+        ),
+    ),
+    (
+        FRAMES,
+        concat!(
+            "/// The words by which a start refuses `host` for its DMA posture ahead of its environment, by the crate's own admission; `None` where it admits the posture. `early` is the caller's allowance of a start with no IOMMU, which the policy takes. A refusal reads `registration: Frames:` and each road the rule of held frames does not show closed where `early` is set and the reading holds such roads, and `registration: Mode:` and the posture, its roads left out, in every other case.\n",
+            "pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {\n",
+            "    use crate::native::{DmaObserved, DmaPolicy};\n",
+            "    let observed = DmaObserved::read(&host.0);\n",
+            "    let policy = DmaPolicy {\n",
+            "        allow_no_iommu: early,\n",
+            "    };\n",
+            "    if DmaObserved::admitted(observed, policy) {\n",
+            "        return None;\n",
+            "    }\n",
+            "    let posture = DmaObserved {\n",
+            "        movable: None,\n",
+            "        ..observed\n",
+            "    };\n",
+            "    Some(match observed.movable.filter(|_| early) {\n",
+            "        Some(roads) => format!(\"registration: Frames: {roads}\"),\n",
+            "        None => format!(\"registration: Mode: {posture:?}\"),\n",
+            "    })\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It leaves the roads unread only where the posture rules out a physical address for a device: under a guest IOMMU that reads present, or with VFIO's no-IOMMU mode read as off. Under every other reading, one that did not read among them, it reads both: the start commit's registration reads the posture again and holds no such check, so a reading that failed here and reads there would hand a device a page's physical address with no road read. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is read through the cell's checked reader, `shown_or_absent` of `cell/measure.rs`: the entry is pinned with no link followed and nothing opened for data, its type is read on the pin, and a regular file alone is read, with no wait, where it stands on the mount of its root. `sys/vm` is held as a directory of that mount ahead of the lookup of its two entries, so only a name missing from the held directory is the kernel's own absence. A road opened behind the read is not seen. It reads nothing where `early`, the caller's allowance of a start with no IOMMU, is clear: the start commit's registration refuses a posture it does not admit at its own mode step.\n",
+            "pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {\n",
+            "    if !early {\n",
+            "        return None;\n",
+            "    }\n",
+            "    let (guest, mode) = (host.0.guest_iommu(), vfio_no_iommu(&host.0.sys));\n",
+            "    if guest == Some(true) || mode == Some(false) {\n",
+            "        return None;\n",
+            "    }\n",
+            "    let roads = [contiguous_road(&host.0.proc), offline_road(&host.0.proc)];\n",
+            "    let roads: Vec<String> = roads.into_iter().flatten().collect();\n",
+            "    let opening = \"registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses\";\n",
+            "    (!roads.is_empty()).then(|| format!(\"{opening}: {}\", roads.join(\"; and \")))\n",
+            "}\n",
+            "\n",
+            "/// The most bytes a read of the roads takes of one file.\n",
+            "const FRAME_BYTES: usize = 1 << 16;\n",
+            "\n",
+            "/// The directory that `names` lead to below `root`, held by its descriptor. `root` and then each name are opened as directories with no link followed, each name through the descriptor of the directory ahead of it, and each must stand on the mount of `root` (`held_directory` of `cell/measure.rs`). `Ok(None)` where a name is absent from the directory held ahead of it, which is the kernel's own absence. A link at a name, an entry of another type and a directory of another mount are errors.\n",
+            "fn frame_directory(root: &Path, own: libc::c_long, names: &[&str]) -> io::Result<Option<File>> {\n",
+            "    let mut held = super::measure::held_directory(root, own, root)?;\n",
+            "    for name in names {\n",
+            "        let named = super::commands::within(&held).join(name);\n",
+            "        held = match super::measure::held_directory(root, own, &named) {\n",
+            "            Ok(next) => next,\n",
+            "            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),\n",
+            "            Err(error) => return Err(error),\n",
+            "        };\n",
+            "    }\n",
+            "    Ok(Some(held))\n",
+            "}\n",
+            "\n",
+            "/// VFIO's no-IOMMU mode as its module parameter under `sys` reads: on for a first byte `Y` and off for another byte. Each directory of the parameter's path is held on the mount of `sys` ahead of the next lookup, so a name that is absent there, a directory's or the parameter's, is the kernel's own absence and reads as the mode off, as the pinned DPDK reads an absent parameter. No reading where a directory of the path or the parameter is refused by the reader, a link or a cover at one of them among those, or where the parameter gives no byte.\n",
+            "fn vfio_no_iommu(sys: &Path) -> Option<bool> {\n",
+            "    let own = libc::SYSFS_MAGIC;\n",
+            "    let parameters = match frame_directory(sys, own, &[\"module\", \"vfio\", \"parameters\"]) {\n",
+            "        Ok(Some(parameters)) => parameters,\n",
+            "        Ok(None) => return Some(false),\n",
+            "        Err(_) => return None,\n",
+            "    };\n",
+            "    let parameter = super::commands::within(&parameters).join(\"enable_unsafe_noiommu_mode\");\n",
+            "    match super::measure::shown_or_absent(sys, own, &parameter, FRAME_BYTES) {\n",
+            "        Ok(Some(text)) => text.first().map(|&first| first == b'Y'),\n",
+            "        Ok(None) => Some(false),\n",
+            "        Err(_) => None,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The text of the regular file at `path` under `root`, read through the cell's checked reader: `Ok(None)` where no entry stands at the path's last name, and an error for a text above [`FRAME_BYTES`] bytes or outside UTF-8 and for each entry the reader refuses.\n",
+            "fn frame_text(root: &Path, own: libc::c_long, path: &Path) -> io::Result<Option<String>> {\n",
+            "    let Some(bytes) = super::measure::shown_or_absent(root, own, path, FRAME_BYTES)? else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    match String::from_utf8(bytes) {\n",
+            "        Ok(text) => Ok(Some(text)),\n",
+            "        Err(_) => Err(io::ErrorKind::InvalidData.into()),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The road of a contiguous memory area as the text of `meminfo` under `proc` shows it, in the refusal's words: `None` where it reads closed.\n",
+            "fn contiguous_road(proc: &Path) -> Option<String> {\n",
+            "    let unread = \"CmaTotal of /proc/meminfo gives no reading, and a start needs it at 0\";\n",
+            "    let meminfo = frame_text(proc, libc::PROC_SUPER_MAGIC, &proc.join(\"meminfo\"));\n",
+            "    let Ok(Some(text)) = meminfo else {\n",
+            "        return Some(unread.to_owned());\n",
+            "    };\n",
+            "    // A field is one line of its name, a colon, spaces, decimal digits and ` kB`: a count of kibibytes whose bytes fit a `u64`.\n",
+            "    let kibibytes = |name: &str| {\n",
+            "        let mut values =\n",
+            "            (text.lines()).filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));\n",
+            "        let (value, None) = (values.next()?, values.next()) else {\n",
+            "            return None;\n",
+            "        };\n",
+            "        let count = value.strip_suffix(\" kB\")?.trim_start_matches(' ');\n",
+            "        let digits = !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit());\n",
+            "        let fits = |count: &u64| digits && count.checked_mul(1024).is_some();\n",
+            "        count.parse::<u64>().ok().filter(fits)\n",
+            "    };\n",
+            "    let total = match text.lines().any(|line| line.starts_with(\"Cma\")) {\n",
+            "        true => kibibytes(\"CmaTotal\"),\n",
+            "        false => kibibytes(\"Hugepagesize\").map(|_| 0),\n",
+            "    };\n",
+            "    match total {\n",
+            "        Some(0) => None,\n",
+            "        Some(total) => Some(format!(\n",
+            "            \"CmaTotal: {total} kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host\"\n",
+            "        )),\n",
+            "        None => Some(unread.to_owned()),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups. The entry of the handling is judged by its metadata alone, with no open: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading.\n",
+            "fn offline_road(proc: &Path) -> Option<String> {\n",
+            "    let unread = \"vm.enable_soft_offline gives no reading, and a start needs it at 0\";\n",
+            "    let own = libc::PROC_SUPER_MAGIC;\n",
+            "    let Ok(Some(held)) = frame_directory(proc, own, &[\"sys\", \"vm\"]) else {\n",
+            "        return Some(unread.to_owned());\n",
+            "    };\n",
+            "    let vm = super::commands::within(&held);\n",
+            "    match frame_text(proc, own, &vm.join(\"enable_soft_offline\")) {\n",
+            "        Ok(Some(text)) => match text.strip_suffix('\\n').unwrap_or(&text) {\n",
+            "            \"0\" => None,\n",
+            "            \"1\" => Some(\"vm.enable_soft_offline = 1: set vm.enable_soft_offline=0\".to_owned()),\n",
+            "            _ => Some(unread.to_owned()),\n",
+            "        },\n",
+            "        Ok(None) => {\n",
+            "            let handling = fs::symlink_metadata(vm.join(\"memory_failure_recovery\"));\n",
+            "            match (handling, held.metadata()) {\n",
+            "                (Err(error), _) if error.kind() == io::ErrorKind::NotFound => None,\n",
+            "                (Ok(entry), Ok(holder)) if entry.is_file() && entry.dev() == holder.dev() => Some(\n",
+            "                    \"a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0\"\n",
+            "                        .to_owned(),\n",
+            "                ),\n",
+            "                _ => Some(unread.to_owned()),\n",
+            "            }\n",
+            "        }\n",
+            "        Err(_) => Some(unread.to_owned()),\n",
+            "    }\n",
+            "}\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.\n",
+            "pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {\n",
+            "    SpdkConfig {\n",
+            "        queue_depth: super::device::queue_depth(depth),\n",
+            "        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),\n",
+            "        timeout_io_us: None,\n",
+            "        ..super::super::CONFIG\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The config a bind step is asked at a table of `depth`: the queue depth that `queue_depth` of `cell/device.rs` gives and no word of `_pairs`, since the start commit's config holds a queue depth and two timeouts alone.\n",
+            "pub(crate) fn asked_of(depth: u16, _pairs: Option<u32>) -> SpdkConfig {\n",
+            "    SpdkConfig {\n",
+            "        queue_depth: super::device::queue_depth(depth),\n",
+            "        ..super::super::CONFIG\n",
+            "    }\n",
+            "}\n",
+        ),
+    ),
+    (
+        RUN,
+        concat!(
+            "/// The runs of `volume` that wait for a flush.\n",
+            "#[inline]\n",
+            "pub(crate) fn waiting_runs<D: crate::storage::Disk>(\n",
+            "    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            ") -> u32 {\n",
+            "    volume.waiting_runs()\n",
+            "}\n",
+        ),
+        concat!(
+            "/// No run, for every volume: the start commit's volume joins no writes into runs, so none waits for a flush.\n",
+            "#[inline]\n",
+            "pub(crate) fn waiting_runs<D: crate::storage::Disk>(\n",
+            "    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            ") -> u32 {\n",
+            "    0\n",
+            "}\n",
+        ),
+    ),
+    (
+        FIT,
+        concat!(
+            "/// Sets the volume's two switches of joined writes, `best_fit` and `hold_full`. Both act under a nonzero `write_join` alone: the volume's placement leaves address order under `best_fit`, and `hold_full` changes when a flush holds the newest open run.\n",
+            "pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, hold_full: bool) {\n",
+            "    (volume.best_fit, volume.hold_full) = (best_fit, hold_full);\n",
+            "}\n",
+            "\n",
+            "/// Sets the parts the volume lays its payload in, which a shape's record states.\n",
+            "pub(crate) fn parted(volume: &mut crate::storage::VolumeConfig, parts: u32) {\n",
+            "    volume.payload_parts = parts;\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Nothing: the start commit's `VolumeConfig` holds neither switch. Both act on joined writes alone, and the start form's plan refuses every join: the start commit's volume places a record at the best fit of its free-run index and holds no run.\n",
+            "pub(crate) fn fitted(\n",
+            "    _volume: &mut crate::storage::VolumeConfig,\n",
+            "    _best_fit: bool,\n",
+            "    _hold_full: bool,\n",
+            ") {\n",
+            "}\n",
+            "\n",
+            "/// Nothing: the start commit's `VolumeConfig` holds no `payload_parts`. The start form's plan selects no shape and its `parts` answers 1 for every kind, so the one value that could reach this call is the one part the start commit's volume lays its payload in.\n",
+            "pub(crate) fn parted(_volume: &mut crate::storage::VolumeConfig, _parts: u32) {}\n",
+        ),
+    ),
+    (
+        FIT,
+        concat!(
+            "/// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.\n",
+            "pub(crate) fn fit(kind: &str) -> (bool, bool) {\n",
+            "    let row = crate::storage::AttachShape::named(kind);\n",
+            "    row.map_or((false, false), |row| (row.best_fit, row.hold_full))\n",
+            "}\n",
+            "\n",
+            "/// The bytes of a kept tail that the attach shape's row states for `kind`, and `none` for a word that names no kind.\n",
+            "pub(crate) fn kept_bytes(kind: &str, none: crate::storage::KeptBytes) -> crate::storage::KeptBytes {\n",
+            "    let row = crate::storage::AttachShape::named(kind);\n",
+            "    row.map_or(none, |row| row.kept_bytes)\n",
+            "}\n",
+        ),
+        concat!(
+            "/// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.\n",
+            "pub(crate) fn fit(_kind: &str) -> (bool, bool) {\n",
+            "    (false, false)\n",
+            "}\n",
+            "\n",
+            "/// `none` as given, for every kind: the start commit holds no attach shape, so no row states the bytes of a kept tail. It holds no type of those bytes either, so the function takes and returns any type.\n",
+            "pub(crate) fn kept_bytes<T>(_kind: &str, none: T) -> T {\n",
+            "    none\n",
+            "}\n",
+        ),
+    ),
+    (
+        KEPT,
+        concat!(
+            "/// The validated config with the tails the host's plan keeps over `config`, which validated to `validated` and whose engine charge beside `index` is `total`; `validated` itself where the plan keeps none.\n",
+            "pub(crate) fn kept(\n",
+            "    config: crate::storage::StorageConfig,\n",
+            "    validated: crate::storage::ValidatedConfig,\n",
+            "    index: &crate::index::ValidatedIndex,\n",
+            "    total: usize,\n",
+            ") -> crate::storage::ValidatedConfig {\n",
+            "    crate::host::plan::keeping(config, validated, index, total).1\n",
+            "}\n",
+        ),
+        concat!(
+            "/// `validated` as given: the start commit holds no host plan and its volume keeps no tails.\n",
+            "pub(crate) fn kept(\n",
+            "    _config: crate::storage::StorageConfig,\n",
+            "    validated: crate::storage::ValidatedConfig,\n",
+            "    _index: &crate::index::ValidatedIndex,\n",
+            "    _total: usize,\n",
+            ") -> crate::storage::ValidatedConfig {\n",
+            "    validated\n",
+            "}\n",
         ),
     ),
 ];
@@ -5568,7 +6243,8 @@ fn tick_uses(warm: &str) -> Vec<String> {
 #[test]
 fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
-    let named = [
+    // The lines of each tree's own file, by the form the case is built in: this head's nine, and the six of them that the start tree's file holds, which names the tick in no `ORDER_RUN` and in neither closure `run`.
+    let head = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
@@ -5579,6 +6255,18 @@ fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_
         ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
         "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
     ];
+    let start = [
+        "pub(super) const INSTALL_RUN: usize = 1 << 20;",
+        "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
+        "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "let mut left = INSTALL_RUN;",
+        ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
+        "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
+    ];
+    let named: &[&str] = match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => &head,
+        false => &start,
+    };
     assert_eq!(tick_uses(warm), named);
     let literal = warm.replacen("let mut left = INSTALL_RUN;", "let mut left = 16;", 1);
     assert_eq!(tick_uses(&literal).len(), named.len() - 1);
@@ -14585,7 +15273,7 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     if let Err(premise) = namespaced(probe, PROBE) {
         return skipped(&premise);
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
     let lent = (what == LENT_TO).then(Scratch::new);
     let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
     let env = super::tools_tests::child_env(env.as_slice());

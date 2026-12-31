@@ -8,10 +8,16 @@
 //!
 //! - ABOVE THE HANDLE: the adapter reaches a cache through [`adapter::Hosted`] alone, the seam
 //!   whose every call of a cache is one call of the hosted client's public handle, and for the
-//!   peer rows two; beside those the seam reads the host's wall clock, for the header. No file
-//!   here names the request driver, its transport or an engine's client.
+//!   peer rows two; beside those the seam reads the host's wall clock, for the header, and at
+//!   a phase's bound the host's CPU-time clock of the runtime's polling thread, which the
+//!   handle does not give and which is no call of a cache. No file
+//!   here names the request driver, its transport or an engine's client. The volume's
+//!   statistics page is no call of a cache: the adapter asks it of a child of the program,
+//!   which runs the command the settings file names, and reads the seam's clock for the wait.
 //! - A CLIENT AND NO OWNER: the program starts one hosted client through the library's own
-//!   start, as a service does, and starts no owner and names no gate.
+//!   start, as a service does, and starts no owner and names no gate. Ahead of that start it
+//!   makes the two children of `page_command`, where the settings file names one, and it
+//!   makes no process behind it.
 //! - THE DRIVER'S FILES AS THEY STAND: the eight files are compiled from the tools crate's own
 //!   directory and changed by nothing here. What the driver needs of a build, of a patch set
 //!   and of a clock it takes from this program through the values of its entry and through its
@@ -45,6 +51,7 @@ mod tape;
 
 mod adapter;
 mod hosted;
+mod page;
 mod program;
 mod settings;
 
@@ -54,6 +61,8 @@ mod adapter_tests;
 mod double_tests;
 #[cfg(test)]
 mod hosted_tests;
+#[cfg(test)]
+mod page_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
+use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS, port_offset};
 use super::env::Environment;
 use super::mempool::{OpsState, PacketMempool, Role};
 use super::mock::{self, COUNT, Forged, MockPort, arrive_on, iova, segment_bytes as bytes};
@@ -20,8 +20,8 @@ use super::watchdog_tests::Hold;
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::link::rx_drawn_stands;
 use crate::net::{
-    DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
-    Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
+    DatagramError, Datagrams, FLAGS_AT, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT,
+    KIND_AT, Kind, Outgoing, PUT_AHEAD, PacketLease, PacketPool, Payload, PeerId, Received, encode,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Buffer, BufferArena, BufferPoolReport, Crc32c, EngineBudget, PoolKind};
@@ -1642,6 +1642,27 @@ fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
+#[test]
+fn a_buffer_returned_twice_in_one_burst_is_leased_once() {
+    let mut f = fixture();
+    let (frame, meta) = mock::inbound(&LOCAL, &PEER, b"once");
+    let head = arrive(&f, &frame, meta, std::ptr::null_mut());
+    f.burst.port_mut().arriving = vec![head, head];
+    let mut leases: [Option<PacketLease<'_>>; 2] = std::array::from_fn(|_| None);
+    let mut meta_out = [Received::default(); 2];
+    assert_eq!(
+        f.burst.receive(f.receive, &mut leases, &mut meta_out),
+        Ok(1)
+    );
+    assert_eq!(f.burst.report().dropped[Refused::Foreign as usize], 1);
+    let [Some(lease), None] = &leases else {
+        panic!("one buffer gives one lease");
+    };
+    assert_eq!(lease.bytes(), b"once");
+    drop(leases);
+    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+}
+
 /// A frame refused on its bytes leaves the caller's slots past the count as they were: after a
 /// receive fills two slots, a frame from an unknown source port then a valid frame replace only
 /// the first slot, the second keeps its lease, and a lone byte-level refusal changes no slot.
@@ -2944,7 +2965,7 @@ fn a_composed_endpoint_charges_each_allocation_once() {
     let payload = mock::payload_pool(arena, 8);
     let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
     let pools = [header.state, payload.state, receive.state];
-    let valid = config.validate::<u64>(arena.config()).unwrap();
+    let valid = config.validate::<u64>(arena.config(), 0).unwrap();
     let mut budget = EngineBudget::unlimited();
     use crate::instrument::charged;
     let (memory, _, endpoint) = charged(&mut budget, |b| valid.initialize(arena, b).unwrap());
@@ -3043,7 +3064,7 @@ impl StallClock {
         *self.0.pending.lock().unwrap() = Some((std::thread::current().id(), first, reading));
     }
 
-    fn timing(&self, deadline: Duration) {
+    pub(super) fn timing(&self, deadline: Duration) {
         let waits = self.0.hold.waits.lock().unwrap();
         let (waits, timeout) = self
             .0
@@ -3852,13 +3873,33 @@ fn data_header(fill: u8, slot: u16, index: u32) -> Vec<u8> {
     header
 }
 
-/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is a DATA frame's index divided by [`STRIPE_FRAGMENTS`], or zero for another kind.
+#[test]
+fn a_fragment_ahead_of_its_ready_leaves_from_its_begin_s_port_at_each_send() {
+    for slot in [0, 6, 13] {
+        let begin = port_offset(&frame_header(0, slot), 0, 8);
+        for (index, resend) in (0..32).flat_map(|index| (0..4).map(move |resend| (index, resend))) {
+            let mut header = data_header(0, slot, index);
+            header[KIND_AT] = Kind::PutData as u8;
+            let granted = port_offset(&header, resend, 8);
+            let behind = u32::from(slot) + index + u32::from(resend);
+            assert_eq!(u32::from(granted), behind % 8, "{slot} {index} {resend}");
+            header[FLAGS_AT] = PUT_AHEAD;
+            assert_eq!(
+                port_offset(&header, resend, 8),
+                begin,
+                "{slot} {index} {resend}"
+            );
+        }
+    }
+}
+
+/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is the index of a DATA or a PUT DATA frame divided by [`STRIPE_FRAGMENTS`], and zero for a PUT DATA frame under [`PUT_AHEAD`] and for another kind.
 fn spread_offset(header: &[u8]) -> u16 {
     let slot = header
         .get(56..58)
         .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
     let stripe = match header.get(INDEX_AT..INDEX_AT + 4) {
-        Some(index) if header[KIND_AT] == Kind::Data as u8 => {
+        Some(index) if [Kind::Data as u8, Kind::PutData as u8].contains(&header[KIND_AT]) => {
             u32::from_be_bytes([index[0], index[1], index[2], index[3]]) / STRIPE_FRAGMENTS
         }
         _ => 0,

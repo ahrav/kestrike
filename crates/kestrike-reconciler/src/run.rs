@@ -30,6 +30,9 @@
 //!
 //! REFUSED-REPORT: After each tick's status line, the run prints `tick <number>: <change>` for each
 //! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
+//!
+//! UNDECODED-LOOKUP: the run reports decoding failures for looked-up records on standard error after the tick's
+//! status line and any refused-report lines. Each undecoded-lookup line names at most [`NAMED_MAX`] records.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -40,26 +43,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
-use kestrike::failover::records::Namespace;
+use kestrike::failover::records::{CodecError, Namespace};
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::{RefusedReports, Source};
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source, UndecodedLookups};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
-use kestrike::storage::store::Client;
-use kestrike::storage::store::dynamo::{Dynamo, Exchange};
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
+use kestrike::storage::store::{Client, Key};
 use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
-use crate::config::{ConfigError, GuardError, Service};
+use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
-use crate::{check, cli, directory, signal, status};
+use crate::{base, check, cli, directory, signal, status};
 
 /// How a run ended.
 #[derive(Debug)]
@@ -122,6 +125,39 @@ impl fmt::Display for SecondSends {
             0 => Ok(()),
             count => write!(f, ", second sends: {count}"),
         }
+    }
+}
+
+const NAMED_MAX: usize = 3;
+
+/// `Undecoded` identifies each named record by its item's `pk`, the key `kestrike-record` takes.
+struct Undecoded<'a>(&'a [(Key, CodecError)]);
+
+impl fmt::Display for Undecoded<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some((first, error)) = self.0.first() else {
+            return Ok(());
+        };
+        let first = text(first);
+        if self.0.len() == 1 {
+            return write!(
+                f,
+                "looked-up record {first} does not decode ({error:?}); read it with kestrike-record '{first}'"
+            );
+        }
+        write!(f, "{} looked-up records do not decode: ", self.0.len())?;
+        for (at, (key, error)) in self.0.iter().take(NAMED_MAX).enumerate() {
+            let gap = if at == 0 { "" } else { ", " };
+            write!(f, "{gap}{} ({error:?})", text(key))?;
+        }
+        match self.0.len().saturating_sub(NAMED_MAX) {
+            0 => {}
+            more => write!(f, " and {more} more")?,
+        }
+        write!(
+            f,
+            "; read each with kestrike-record, the first as kestrike-record '{first}'"
+        )
     }
 }
 
@@ -347,7 +383,17 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
-    let mut held: Option<status::Held> = None;
+    let (mut left, unkept) = match base::left(&Target {
+        zone,
+        directory: directory_path.clone(),
+        state: service.state.clone(),
+        capped: service.capped,
+        tick_us,
+    }) {
+        Ok(left) => (left, None),
+        Err(unkept) => (None, Some(unkept)),
+    };
+    let mut held = left.as_ref().map(|left| left.held.clone());
     let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
@@ -357,6 +403,9 @@ where
         table_id(instance),
         service.state.display()
     ));
+    if let Some(unkept) = unkept {
+        cli::report(format_args!("{unkept}"));
+    }
     let (last_us, mut unstamped) =
         match status::sealed_stamp(state, service.writer, service.status_key) {
             Ok(last_us) => (Some(last_us), None),
@@ -367,6 +416,7 @@ where
     let mut lifted = false;
     let mut unread = status::Unread::default();
     let mut refused = RefusedReports::default();
+    let mut undecoded = UndecodedLookups::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -389,12 +439,18 @@ where
         }
         let wall_us = wall();
         let (read_sha256, read) = read_directory(&directory_path, zone);
+        let refused_before = (left.as_ref())
+            .filter(|left| read.is_ok() && read_sha256.as_deref() == Some(left.sha256.as_str()));
         let (read, keys, rejected) = match read {
+            Ok(_) if refused_before.is_some() => (Err(Unreachable), None, None),
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
         let version = read.as_ref().ok().map(Directory::version);
-        let tick = zone_loop.tick(read, sources, now_us);
+        let mut tick = zone_loop.tick(read, sources, now_us);
+        if let Some(before) = refused_before {
+            before.count(&mut tick.part);
+        }
         // The loop admits the directory before reading the stores, so a store read failure still updates `held`
         // with the admitted directory's version and SHA-256.
         let unadmitted = matches!(
@@ -407,10 +463,14 @@ where
         }
         let (failed, lost) = (sources.failures.take(), faults());
         let spans = marks.spans();
-        let directory_read = match &rejected {
-            Some(unread) => DirectoryRead::failed(unread),
-            None => DirectoryRead::observed(&tick.survey.observation().zone),
+        let directory_read = match (&rejected, refused_before) {
+            (Some(unread), _) => DirectoryRead::failed(unread),
+            (None, Some(before)) => DirectoryRead::Left(before.succession.clone()),
+            (None, None) => DirectoryRead::observed(&tick.survey.observation().zone),
         };
+        if !unadmitted {
+            left = None;
+        }
         let report_failed = || {
             let number = tick.survey.status().tick;
             if let Some(rejected) = &rejected {
@@ -437,6 +497,15 @@ where
                      so the tick read no store record; {SUCCESSION}",
                     tick.survey.status().tick,
                     directory_path.display()
+                ));
+            }
+            if let (DirectoryRead::Left(rule), Some(held)) = (&directory_read, &held) {
+                cli::report(format_args!(
+                    "tick {}: directory file {}: refused by succession ({rule}) in the run before this one, which held \
+                     version {}, so the tick read no store record; {SUCCESSION}",
+                    tick.survey.status().tick,
+                    directory_path.display(),
+                    held.version
                 ));
             }
         };
@@ -523,8 +592,8 @@ where
         if !foreign && warming && tick.survey.observation().records_foreign() == Some(true) {
             foreign = true;
             cli::report(format_args!(
-                "tick {}: no live attach entry in store table {:?} names an instance of directory file {}, so the \
-                 loop holds every step",
+                "tick {}: no live attach entry in store table {:?} names an instance of this zone in directory file \
+                 {}, so the loop holds every step",
                 tick.survey.status().tick,
                 service.table,
                 directory_path.display()
@@ -539,6 +608,14 @@ where
         );
         for change in refused.changes(tick.survey.observation()) {
             cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
+        }
+        let records = undecoded.changes(tick.survey.observation(), NAMED_MAX);
+        if !records.is_empty() {
+            cli::report(format_args!(
+                "tick {}: {}",
+                tick.survey.status().tick,
+                Undecoded(&records)
+            ));
         }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);

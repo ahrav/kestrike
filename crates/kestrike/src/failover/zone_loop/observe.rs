@@ -1,8 +1,8 @@
 //! One tick's observation of a zone, with the completeness of each source.
 //!
 //! - OBSERVE-ORDER: [`ZoneLoop::observe`] reads each zone host's report, the instance listing, the volume listing,
-//!   the census `Key::Standbys(zone)`, and then shard by shard the shard record, its active volume's record, its
-//!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a `Shared`
+//!   the census `Key::Standbys(zone)`, and then, for one group of shards at a time, the shard records, the records of
+//!   their active volumes and named spares, and their receipts `Key::Replacement(shard)`, then the record of the volume a `Shared`
 //!   shard's later-generation receipt names when its volume ID differs from the active ID and any spare ID
 //!   (CENSUS-COVERS in `failover::standbys`). When a read shard's active volume has an error run on the tick
 //!   (`VolumeMemory::erring`), or a read Shared shard holds a receipt of a later generation, the call then reads the
@@ -12,7 +12,7 @@
 //!   a failure. On any other call whose volume listing, census and shard reads all succeeded, `ZoneLoop::count_unnamed`
 //!   runs last. For `ZoneView::unnamed`, it reads records for listed impaired or lost volumes missing from both the
 //!   records already read and the loop's `uncounted` set.
-//!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
+//!   One tick's reads see the store at different times, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
 //! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, wrapping at the
 //!   end. It starts at the shard `ZoneLoop::read_from` holds where the directory lists that shard, and at index
@@ -66,8 +66,8 @@ use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Cause, Decision, Health, Phase, RECEIPT_CAUSE_LEN, Receipt, unserved};
 use crate::failover::reconcile::{PageZero, Reconciler, replaced, unused};
 use crate::failover::records::{
-    CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
-    VolumeState,
+    CodecError, CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId,
+    VolumeRecord, VolumeState,
 };
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
@@ -244,6 +244,7 @@ pub struct ShardRecords {
 #[derive(Debug, Clone)]
 pub struct ShardView {
     pub shard: Shard,
+    pub owner: Option<Host>,
     /// `None` when the store holds no shard record for the shard.
     pub records: Result<Option<ShardRecords>, Source>,
 }
@@ -252,14 +253,15 @@ pub struct ShardView {
 pub enum Exit {
     /// The survey holds a pending volume-loss receipt, or holds zero pending receipts.
     Outside,
-    /// The receipt's cause names another owner than the shard record, or page 0 reads [`PageZero::Fenced`].
+    /// `receipt.cause.names(&self.record)` returns `false`, page 0 reads [`PageZero::Fenced`], or the shard record
+    /// names a standby while page 0 reads [`PageZero::Unfenced`].
     Ended,
     /// The page read failed, the store holds zero bytes for page 0, the page reads [`PageZero::Unjudged`], or the
     /// survey skipped the read.
     Unread,
     /// Page 0 reads [`PageZero::Sealed`].
     Sealed,
-    /// Page 0 reads [`PageZero::Unfenced`].
+    /// Page 0 reads [`PageZero::Unfenced`], and the shard record names no standby.
     Unfenced,
 }
 
@@ -298,6 +300,7 @@ pub struct ZoneView {
     /// a delisted shard of the call did not read. The call reads only the directory's
     /// shards, so the active volume of a shard the directory omits counts here while it reads impaired or lost.
     pub unnamed: Option<u32>,
+    pub unjudged: u32,
     pub proved: BTreeMap<Shard, Decision>,
     pub disks: DiskRecords,
     pub dropped: BTreeSet<VolumeId>,
@@ -325,7 +328,7 @@ impl ZoneView {
         if bound.peek().is_none() {
             return false;
         }
-        let hosts = self.directory.hosts().iter();
+        let hosts = self.directory.zone_hosts();
         let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
         !bound.any(|instance| listed.contains(&instance))
     }
@@ -367,6 +370,8 @@ pub struct Observation {
     pub refused: Vec<(Host, ReportError)>,
     /// Each zone host whose report read returned no report while this loop holds an accepted report of the host.
     pub absent: Vec<Host>,
+    /// `undecoded` preserves the read order of replacement receipts and volume records that fail to decode.
+    pub undecoded: Vec<(Key, CodecError)>,
 }
 
 impl Observation {
@@ -396,7 +401,10 @@ impl std::fmt::Display for RefusedChange {
             Self::Refused(host, error) => {
                 let verified = matches!(
                     error,
-                    ReportError::Flag | ReportError::Field | ReportError::Duplicate
+                    ReportError::Flag
+                        | ReportError::Field
+                        | ReportError::SecondOwner(_)
+                        | ReportError::Duplicate
                 );
                 let host = host.get();
                 let key = match verified {
@@ -446,6 +454,32 @@ impl RefusedReports {
         }
         self.0 = held;
         changes
+    }
+}
+
+/// `UndecodedLookups` retains the `CodecError` from the most recent call to [`UndecodedLookups::changes`] that
+/// returned the key among its first `named` entries, until a complete lookup tick omits the key from
+/// [`Observation::undecoded`].
+#[derive(Debug, Clone, Default)]
+pub struct UndecodedLookups(BTreeMap<Key, CodecError>);
+
+impl UndecodedLookups {
+    /// `changes` returns, in key order, each entry of `observation.undecoded` whose key is not retained or whose
+    /// `CodecError` differs from the retained one, and retains the first `named` of them. With the same
+    /// `observation`, the next call returns the remaining entries. When `complete.store` and `complete.volumes`
+    /// are both set, `changes` first drops retained keys that `observation.undecoded` omits.
+    pub fn changes(&mut self, observation: &Observation, named: usize) -> Vec<(Key, CodecError)> {
+        let read = &observation.undecoded;
+        if observation.complete.store && observation.complete.volumes {
+            self.0
+                .retain(|key, _| read.iter().any(|(listed, _)| listed == key));
+        }
+        let retained = |(key, error): &(Key, CodecError)| self.0.get(key) == Some(error);
+        let unnamed: BTreeMap<Key, CodecError> = (read.iter().copied())
+            .filter(|entry| !retained(entry))
+            .collect();
+        self.0.extend(unnamed.iter().take(named));
+        unnamed.into_iter().collect()
     }
 }
 
@@ -597,6 +631,7 @@ impl ShardRecords {
         match self.page_zero {
             Some(Ok(PageZero::Fenced)) => Exit::Ended,
             Some(Ok(PageZero::Sealed)) => Exit::Sealed,
+            Some(Ok(PageZero::Unfenced)) if self.record.standby.is_some() => Exit::Ended,
             Some(Ok(PageZero::Unfenced)) => Exit::Unfenced,
             Some(Ok(PageZero::Unjudged) | Err(_)) | None => Exit::Unread,
         }
@@ -795,6 +830,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.latest = Some(id.clone());
         self.unread_now.clear();
         self.named.clear();
+        self.undecoded.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -842,6 +878,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     dropped: 0,
                     refused: Vec::new(),
                     absent: Vec::new(),
+                    undecoded: Vec::new(),
                 };
             }
         };
@@ -939,12 +976,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let width = self.reconciler.width(VOLUME_MAX).min(AT_ONCE);
         let mut shards: Vec<ShardView> = Vec::with_capacity(order.len());
         for group in order.chunks(width) {
-            let records = match &census {
+            shards.extend(match &census {
                 Ok(_) => self.shard_records(group, &entries, (&live, &lost), sources),
-                Err(source) => group.iter().map(|_| Err(*source)).collect(),
-            };
-            let views = group.iter().zip(records);
-            shards.extend(views.map(|(&shard, records)| ShardView { shard, records }));
+                Err(source) => {
+                    let unread = |&shard: &Shard| ShardView {
+                        shard,
+                        owner: None,
+                        records: Err(*source),
+                    };
+                    group.iter().map(unread).collect()
+                }
+            });
         }
         let read = |shard: &ShardView| shard.records.is_ok() && page_error(shard).is_none();
         let mut unread = shards.iter().skip(1).filter(|shard| !read(shard));
@@ -965,7 +1007,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let viewed =
             (census.as_ref()).is_ok_and(|census| shards.iter().all(|shard| !shard.unread(census)));
         let countable = store && volumes.is_ok();
-        let (looked_up, unnamed) =
+        let (looked_up, unnamed, unjudged) =
             self.judge(&mut shards, (viewed, countable), tick, !advanced, sources);
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
@@ -986,6 +1028,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             census,
             shards,
             unnamed,
+            unjudged,
             proved: BTreeMap::new(),
             disks: DiskRecords::new(),
             dropped: BTreeSet::new(),
@@ -999,6 +1042,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             dropped: refused.len(),
             refused,
             absent,
+            undecoded: std::mem::take(&mut self.undecoded),
         }
     }
 
@@ -1205,11 +1249,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         entries: &BTreeMap<Shard, Vec<(Host, &VolumeEntry)>>,
         (live, lost): (&BTreeSet<Host>, &BTreeSet<Host>),
         sources: &mut impl VolumeSource,
-    ) -> Vec<Result<Option<ShardRecords>, Source>> {
+    ) -> Vec<ShardView> {
         let keys: Vec<Key> = group.iter().map(|&shard| Key::Shard(shard)).collect();
         let records = self.read_all::<ShardRecord>(&keys, SINGLE_REACH_LEN, sources);
         let records: Vec<Result<Option<ShardRecord>, Source>> =
             records.into_iter().map(present).collect();
+        let owner =
+            |read: &Result<Option<ShardRecord>, Source>| Some(read.as_ref().ok()?.as_ref()?.owner);
+        let owners: Vec<Option<Host>> = records.iter().map(owner).collect();
         let read = || (records.iter()).filter_map(|read| read.as_ref().ok()?.as_ref());
         for record in read() {
             self.named.insert(record.active);
@@ -1311,7 +1358,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             Ok(())
         });
-        held
+        let views = group.iter().zip(owners).zip(held);
+        views
+            .map(|((&shard, owner), records)| ShardView {
+                shard,
+                owner,
+                records,
+            })
+            .collect()
     }
 
     fn reported(
@@ -1390,7 +1444,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: u64,
         repeat: bool,
         sources: &mut impl VolumeSource,
-    ) -> (bool, Option<u32>) {
+    ) -> (bool, Option<u32>, u32) {
         let mut runs: BTreeMap<Shard, ViewRun> = (shards.iter())
             .filter(|shard| !matches!(shard.records, Ok(Some(_))))
             .map(|shard| (shard.shard, ViewRun::unjudged(tick)))
@@ -1438,6 +1492,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
             .collect();
         let judged = self.volumes.judge_each(&subjects, &lookup.named, tick);
+        let actives: BTreeSet<VolumeId> = subjects.iter().map(|(active, _)| *active).collect();
+        let unjudged = (self.volumes.unjudged(&lookup.named, tick))
+            .filter(|volume| !actives.contains(volume))
+            .count();
+        let unjudged = u32::try_from(unjudged).unwrap_or(u32::MAX);
         let run_length = loss_run(self.bounds.config().loss_ticks);
         for (records, judged) in read.iter_mut().zip(judged) {
             let record = &records.record;
@@ -1455,7 +1514,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
         }
         self.runs = runs;
-        (answered, unnamed)
+        (answered, unnamed, unjudged)
     }
 
     /// Counts [`ZoneView::unnamed`] when the caller skips [`Self::look_up`]. It skips record reads for
@@ -1489,7 +1548,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
                 }
-                Ok(None) | Err(Source::Store(StoreError::Codec(_))) => {}
+                Ok(None) => {}
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    self.undecoded.push((Key::Volume(volume), error));
+                }
                 Err(_) => count = None,
             }
         }
@@ -1569,7 +1631,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(_) => {
                     self.issuers.remove(&shard);
                 }
-                Err(Source::Store(StoreError::Codec(_))) => undecoded = true,
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    undecoded = true;
+                    self.undecoded.push((Key::Replacement(shard), error));
+                }
                 Err(_) => answered = false,
             }
         }
@@ -1592,7 +1657,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.uncounted.insert(volume);
                 }
                 Ok(None) => recordless = true,
-                Err(Source::Store(StoreError::Codec(_))) => undecoded = true,
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    undecoded = true;
+                    self.undecoded.push((Key::Volume(volume), error));
+                }
                 Err(_) => answered = false,
             }
         }
@@ -1689,9 +1757,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let at = at.unwrap_or_else(|at| {
             let none = BTreeSet::new();
             let read = self.shard_records(&[shard], &BTreeMap::new(), (&none, &none), sources);
-            let unanswered = Err(Source::Store(StoreError::Unavailable));
-            let records = read.into_iter().next().unwrap_or(unanswered);
-            omitted.insert(at, ShardView { shard, records });
+            let unanswered = ShardView {
+                shard,
+                owner: None,
+                records: Err(Source::Store(StoreError::Unavailable)),
+            };
+            omitted.insert(at, read.into_iter().next().unwrap_or(unanswered));
             at
         });
         omitted[at].records.is_ok()
@@ -1710,8 +1781,10 @@ pub(super) struct Pass {
     pub(super) retired: BTreeSet<VolumeId>,
 }
 
-/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt
-/// of the volume charges that host (ATTACH-DEBT in `zone_loop::plan`).
+/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. The
+/// volume's debt is set on this host where a shard's records start a debt (`recorded` in `zone_loop::plan`) and
+/// where the restart pass names the volume (`Pass::named`); until then a debt of the loop's own attach record
+/// write can stand on another host (ATTACH-DEBT in `zone_loop::plan`).
 pub(super) fn debtor(held: &VolumeRecord) -> Option<Host> {
     let host = held.events.first()?.host;
     unused(held, host).then_some(host)

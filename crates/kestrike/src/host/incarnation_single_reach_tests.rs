@@ -35,12 +35,12 @@ use crate::failover::single_reach::tests::{
 };
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::host::cause::Cause;
-use crate::host::duties::Periods;
-use crate::host::duties::tests::fill_step;
+use crate::host::duties::tests::fill_bytes_until;
+use crate::host::duties::{PassEnd, Periods, Unpublished};
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Link, Run, Status};
 use crate::host::recover::{Role, Sources, survey};
 use crate::host::recover_reach_tests::{admission_of, admitted, compared, lent, mapped_at};
 use crate::host::recover_tests::{Watch, WatchedClock, inputs, role_pair};
@@ -56,7 +56,7 @@ use crate::storage::device::DeviceStatus;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Stage, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
-use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Interval};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::shard;
@@ -64,8 +64,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, MEDIA, committed_label, config_for, facts};
 use crate::storage::warm_sim::{SuffixRecord, invalidation_of, object_key, storage};
 use crate::storage::{
-    BufferArena, CaptureConfig, CaptureEntry, Disk, EngineBudget, MetadataOutcome, OpenReason,
-    Operation, ServingClock, SpdkAttachError,
+    BufferArena, CacheVersion, CaptureConfig, CaptureEntry, Disk, EngineBudget, MetadataOutcome,
+    OpenReason, Operation, ServingClock, SpdkAttachError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,8 @@ fn mapped(reach: Reach) -> NvmeBinding {
 pub(crate) struct Ran {
     pub(crate) exit: Exit,
     left: Option<Exit>,
+    counted: Option<(crate::storage::VolumeReport, crate::net::PutReport)>,
+    passes: Vec<PassEnd>,
     pub(crate) open: Opening,
     connects: u32,
     admits: u32,
@@ -143,9 +145,15 @@ const LONG_PARK: usize = 12;
 pub(crate) enum Step {
     Gets(u8),
     Fills(u8),
+    Publishes(u8, u8),
     Invalidates(u8),
+    Covers(u8),
     Names,
+    Captures,
+    /// A capture pass runs.
+    Passes,
     Drops,
+    Cuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +183,8 @@ impl Drive {
     }
 
     fn capture(self) -> Option<(CaptureConfig, EngineBudget, super::PassShape)> {
-        let names = self.steps().contains(&Step::Names);
+        let mut steps = self.steps().into_iter();
+        let names = steps.any(|step| matches!(step, Step::Names | Step::Captures | Step::Passes));
         names.then(|| {
             let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
@@ -326,6 +335,14 @@ pub(crate) trait Rig<D> {
     fn fail(&self) {
         unimplemented!("a rig under Drive::Fails fails the commands its device holds ready")
     }
+
+    fn hold(&self) {
+        unimplemented!("a rig under Step::Cuts holds the completions of its device")
+    }
+
+    fn cut(&self) -> bool {
+        unimplemented!("a rig under Step::Cuts cuts the power of its device")
+    }
 }
 
 impl Rig<SimDisk> for SimControl {
@@ -387,6 +404,22 @@ impl Getting {
 pub(crate) fn started<'x, D, C, R>(
     store: &Shared,
     local: &mut R,
+    device: (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
+    drive: Drive,
+    rig: &impl Rig<D>,
+) -> Ran
+where
+    D: Disk,
+    C: Connect<D>,
+    R: HoldSource + HoldRecords,
+{
+    started_as(run(2), store, local, device, drive, rig)
+}
+
+pub(crate) fn started_as<'x, D, C, R>(
+    run: Run,
+    store: &Shared,
+    local: &mut R,
     (connect, single, arena): (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
     drive: Drive,
     rig: &impl Rig<D>,
@@ -434,7 +467,7 @@ where
     let composition = Composition {
         announce: Announce {
             link,
-            run: run(2),
+            run,
             ended: None,
             unsettled: false,
             tries: std::num::NonZeroU32::MIN,
@@ -442,7 +475,7 @@ where
         },
         inputs: &fixed,
         instance: &unbound,
-        execution: execution_bytes(),
+        execution: run.1.execution(),
         client,
         local,
         state: std::path::Path::new("/srv/state"),
@@ -495,7 +528,8 @@ where
     let (mut getting, mut filling, mut at) = (Getting::default(), None, 0);
     let mut dropped = false;
     let ends = Cell::new(None);
-    let hook = as_hook::<D, _>(|owner, _, now| {
+    let covering = Cell::new(false);
+    let hook = as_hook::<D, _>(|owner, duties, now| {
         let since = first.get().unwrap_or(now);
         first.set(Some(since));
         if late && now < since + 2 * WINDOW_US {
@@ -525,11 +559,43 @@ where
                 ends.set(Some((rig.writes(), shard_now(store))));
                 std::panic::resume_unwind(Box::new("the owner is dropped"))
             }
-            Some(Step::Fills(_) | Step::Invalidates(_)) if !idle => false,
-            Some(Step::Fills(n)) => match fill_step(owner, &volume, &mut filling, n) {
-                Some(filled) => filled.map(|()| true).expect("a FILL publishes"),
-                None => false,
-            },
+            Some(Step::Cuts) => {
+                if rig.cut() {
+                    ends.set(Some((rig.writes(), shard_now(store))));
+                    std::panic::resume_unwind(Box::new("the power is cut"))
+                }
+                false
+            }
+            Some(Step::Fills(_) | Step::Publishes(..) | Step::Invalidates(_) | Step::Covers(_))
+                if !idle && !covering.get() =>
+            {
+                false
+            }
+            Some(step @ (Step::Fills(n) | Step::Publishes(n, _))) => {
+                let bytes = match step {
+                    Step::Publishes(_, fill) => content(n, fill),
+                    _ => content(n, n),
+                };
+                match fill_bytes_until(owner, &volume, &mut filling, (n, &bytes), u64::MAX) {
+                    Some(filled) => filled.map(|()| true).expect("a FILL publishes"),
+                    None => false,
+                }
+            }
+            Some(Step::Covers(n)) => {
+                let interval = Interval::new(CacheVersion(0), CacheVersion(0)).unwrap();
+                if covering.replace(true) {
+                    let entry = (object_key(n), interval);
+                    let acknowledged = duties.acknowledged().contains(&entry);
+                    covering.set(!acknowledged);
+                    acknowledged
+                } else {
+                    let mut work = crate::storage::WorkBudget::new(1 << 20);
+                    let held = owner.invalidate_interval(&object_key(n), interval, 4, &mut work);
+                    let removal = held.expect("an open owner holds the INVALIDATE").unwrap();
+                    assert!(removal.removed.is_some(), "premise: the key was present");
+                    false
+                }
+            }
             Some(Step::Invalidates(n)) => {
                 let mut work = crate::storage::WorkBudget::new(1 << 20);
                 let ended = owner.invalidate(&object_key(n), 4, &mut work);
@@ -538,6 +604,14 @@ where
                 true
             }
             Some(Step::Names) => shard_now(store).checkpoint.is_some(),
+            Some(Step::Passes) => duties.passing(),
+            Some(Step::Captures) => {
+                let record = shard_now(store);
+                let session = owner.tenure().get();
+                let named = (record.checkpoint).is_some_and(|named| named.session == session);
+                let behind = volume.with_suffix(|log| log.blocks_from(record.cut));
+                named && matches!(behind, Ok(Some(0)))
+            }
             Some(Step::Gets(n)) => {
                 let mut peer = peer.borrow_mut();
                 match getting.asked {
@@ -566,6 +640,9 @@ where
             }
         };
         at += usize::from(done);
+        if done && steps.get(at) == Some(&Step::Cuts) {
+            rig.hold();
+        }
         None
     });
     let opened = RefCell::new(None);
@@ -616,6 +693,8 @@ where
     Ran {
         exit: ending.exit,
         left: ending.left,
+        counted: ending.counted,
+        passes: ending.passes,
         open: ending.open,
         connects: 0,
         admits: 0,
@@ -1364,65 +1443,65 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         (
             restart_over(suffixed),
             Meets::Nothing,
-            (C::SuffixOnly, 3),
+            (C::SuffixOnly, 3, "transport"),
             (Restart, RecoveryCheck::SuffixOnly, None),
         ),
         (
             checkpointed(another),
             Meets::Nothing,
-            (C::Named, 3),
+            (C::Named, 3, "transport"),
             (Restart, RecoveryCheck::Named, None),
         ),
         (
             under_the_hold(),
             Meets::Nothing,
-            (C::Unconfirmed, 3),
+            (C::Unconfirmed, 3, "transport"),
             (Restart, RecoveryCheck::Named, None),
         ),
         (
             past_the_last_lsn(),
             Meets::Nothing,
-            (C::PastLimit(past), 3),
+            (C::PastLimit(past), 3, "transport"),
             (Restart, RecoveryCheck::Records, None),
         ),
         (
             (restart_at(instance()).0, Locals::default()),
             Meets::Nothing,
-            (C::Local(Local::Absent), 3),
+            (C::Local(Local::Absent), 3, "transport"),
             (Restart, RecoveryCheck::Local, None),
         ),
         (
             restart_over(capped),
             Meets::Nothing,
-            (C::Coverage(page_cap), 3),
+            (C::Coverage(page_cap), 3, "transport"),
             (Restart, RecoveryCheck::Coverage, None),
         ),
         (
             restart_at(instance()),
             Meets::Config,
-            (C::Attach(SpdkAttachError::Config), 3),
+            (C::Attach(SpdkAttachError::Config), 3, "refused"),
             (Restart, RecoveryCheck::Driver, None),
         ),
         (
             at_e_zero(),
             Meets::Nothing,
-            (C::Named, 0),
+            (C::Named, 0, "transport"),
             (Fresh, RecoveryCheck::Named, None),
         ),
         (
             fresh_at(instance()),
             Meets::Behind(raced),
-            (C::Named, 1),
+            (C::Named, 1, "driver"),
             (Fresh, RecoveryCheck::Named, None),
         ),
         (
             fresh_at(instance()),
             Meets::Behind(raced_page_cap),
-            (C::Reread(successor), 1),
+            (C::Reread(successor), 1, "driver"),
             (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Successor)),
         ),
     ];
-    for ((store, mut local), meets, (check, attempts), entry) in rows {
+    for ((store, mut local), meets, (check, attempts, custody), entry) in rows {
         let arm = format!("{check:?} at E = {attempts}");
         let (device, behind) = (media(MEDIA), store.clone());
         let connector = |disk: SimDisk, own: Pair, connects: Rc<Cell<u32>>| {
@@ -1443,13 +1522,26 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         assert_eq!(ran.exit, exit, "{arm}: {:?}", ran.open);
         assert_eq!(shard_now(&store).attempts, attempts, "{arm}");
         reads_its_entry(&ran, entry, &arm);
-        if let Meets::Config = meets {
-            assert_eq!(
-                ran.custody,
-                Some("refused"),
-                "{arm}: the stop is handed the custody of a connect that ran and refused"
-            );
-        }
+        // Each row's stop is handed what its fencer released: the transport alone where the sequence refused
+        // ahead of its connect, the custody of a refused connect where the connect returned an attach error,
+        // and the driver where the sequence refused behind a connect that attached.
+        assert_eq!(
+            ran.custody,
+            Some(custody),
+            "{arm}: the custody the stop was handed"
+        );
+        // The connector counts each call ahead of its result. The count is the row's own, by what its connect
+        // meets, and not read from the custody: none where the sequence refused ahead of its connect, one
+        // where the connect refused or attached.
+        let connects = match meets {
+            Meets::Nothing => 0,
+            Meets::Config | Meets::Behind(_) => 1,
+        };
+        assert_eq!(ran.connects, connects, "{arm}: the connector's calls");
+        assert!(
+            !ran.told_ahead,
+            "{arm}: no parked status stood in the cell as the stop ran"
+        );
     }
 }
 
@@ -2029,6 +2121,12 @@ fn parks_on_the_device(
         "{arm}: each report"
     );
     assert_eq!(ran.healthy, [true; LONG_PARK], "{arm}: the host's health");
+    let row = ("device-refused".to_owned(), ("ticket", 1));
+    assert_eq!(
+        ran.fired,
+        BTreeMap::from([row]),
+        "{arm}: the alarm rows over the park's reports"
+    );
     let evidence = evidence_of_an_entry(&after, ran.reported[0][0]).expect(arm);
     let decision = single_reach(&after, &evidence);
     let next = after.generation.get() + 1;
@@ -2086,4 +2184,46 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
             &arm,
         );
     }
+}
+
+/// The incarnation's end carries the volume's counters from the owner's shutdown: the root that a fresh tenure wrote is
+/// counted and each metadata command that it sent has ended. An end that carried none, or a fresh count, says nothing
+/// of the tenure. An incarnation that never served carries none.
+#[test]
+fn an_incarnation_s_end_carries_the_counters_that_its_owner_s_shutdown_read() {
+    let (store, mut local) = fresh_at(attached());
+    let device = media(MEDIA);
+    let handed = (Handed::Single(attached()), false);
+    let served = incarnation((&store, &device), &mut local, handed, Drive::Stops);
+    assert_eq!(served.exit, Exit::Stopped, "{:?}", served.open);
+    let (counted, _) = served.counted.expect("the owner shut down");
+    assert!(counted.metadata_done > 0, "{counted:?}");
+    let ended = counted.metadata_done + counted.metadata_failed;
+    assert_eq!(counted.metadata_submitted, ended, "{counted:?}");
+    let refused = incarnation((&store, &device), &mut local, handed, Drive::Unvetted);
+    assert_eq!(refused.counted, None, "{:?}", refused.open);
+}
+
+/// A stop on the turn behind a pass's start cuts the pass off, and the incarnation's end says so. The next tenure stops
+/// behind its first Publish, and its end names that pass published at the record's cut. An end that carried the
+/// published passes alone gives the first tenure none.
+#[test]
+fn an_incarnation_s_end_carries_the_pass_that_its_stop_cut_off_and_the_one_that_published() {
+    let (store, device, before) = warm_single(instance());
+    let mut local = holding();
+    let handed = (Handed::Single(instance()), false);
+    let drive = Drive::Serves(&[Step::Passes]);
+    let stopped = incarnation((&store, &device), &mut local, handed, drive);
+    let ends = |ran: &Ran| {
+        let ends = ran.passes.iter();
+        ends.map(|end| (end.capture, end.published, end.began_us_ago > 0))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ends(&stopped), [(1, Err(Unpublished::Stopped), true)]);
+    assert!(stopped.passes[0].log.is_some(), "{:?}", stopped.passes);
+    assert_eq!(shard_now(&store).checkpoint, before.checkpoint);
+    let drive = Drive::Serves(&[Step::Captures]);
+    let named = incarnation((&store, &device), &mut local, handed, drive);
+    assert_eq!(ends(&named), [(1, Ok(()), true)]);
+    assert_eq!(named.passes[0].cut, shard_now(&store).cut);
 }

@@ -1792,7 +1792,8 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 
 /// Each refusal class maps to the one exit the host's table names, independently of the sequence's own split: a
 /// later tenure's page fence deposes, a failed read and an unreadable host-local record rerun, a page whose record
-/// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
+/// or entries do not decode, a page of format 1 that the tenure's placement would give another meaning and a
+/// `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
 /// failed takes the exit of the refusal it wraps. Of the restart's refusals that park, the park of a record
@@ -1803,6 +1804,7 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
     let malformed = Withdraw::Malformed { page: 0 };
+    let placed = Withdraw::Placement { page: 1 };
     let undecodable = Withdraw::Store(StoreError::Codec(CodecError::Length));
     let generation = shard_record(4).generation.get() as u32;
     let newer = Withdraw::NewerFence {
@@ -1881,6 +1883,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         // the host requests nothing.
         Check::Local(Local::Ended),
         Check::Coverage(FenceRefused::Fence(malformed)),
+        Check::Coverage(FenceRefused::Fence(placed)),
         Check::Coverage(FenceRefused::Fence(undecodable)),
         Check::Coverage(FenceRefused::Fence(impossible)),
         Check::Coverage(FenceRefused::Fence(exhausted)),
@@ -2008,6 +2011,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     }
     let fresh_parks = [
         fresh::Check::Fence(malformed),
+        fresh::Check::Fence(placed),
         fresh::Check::Fence(undecodable),
         fresh::Check::Fence(impossible),
         fresh::Check::Fence(exhausted),
@@ -2077,7 +2081,8 @@ fn a_failed_step_of_the_lineage_arm_ends_held_at_the_bumped_target() {
 
 /// A report's next step is the refused sequence's own rule, and the host's exit is a separate classification of the
 /// same refusal. Where the host parks or deposes a restart's no-holder or coverage hold, the report still reads
-/// `Hold`, and where it parks a fresh coverage refusal after the bump, the report still reads `Restart`. A fresh
+/// `Hold`, a page of format 1 that the tenure's placement refuses reading as a malformed page does, and where it
+/// parks a fresh coverage refusal after the bump, the report still reads `Restart`. A fresh
 /// refusal that shows a later tenure, a superseding record or a page that tenure's activated session fenced, reads
 /// `Stop` beside the host's `Deposed`, and both read that fence through one predicate: a fence above the own
 /// session that no tenure can activate reads `Restart` where the host parks.
@@ -2098,6 +2103,10 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
     let restart_rows = [
         (Check::Unheld, true),
         (Check::Coverage(FenceRefused::Fence(malformed)), true),
+        (
+            Check::Coverage(FenceRefused::Fence(Withdraw::Placement { page: 1 })),
+            true,
+        ),
         (Check::Coverage(FenceRefused::Fence(newer)), false),
     ];
     for (check, parks) in restart_rows {
@@ -2903,6 +2912,10 @@ impl crate::storage::store::Store for Unconfirmed {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[test]
@@ -3498,7 +3511,17 @@ struct Recovered {
     attempts: RecoveryStatus,
 }
 
-fn recovered_under(time: &Source<'_>, role: Role, mut attempts: RecoveryStatus) -> Recovered {
+fn recovered_under(time: &Source<'_>, role: Role, attempts: RecoveryStatus) -> Recovered {
+    recovered_with(time, role, attempts, false)
+}
+
+/// [`recovered_under`], with a serving clock whose drop unwinds where `sours`.
+fn recovered_with(
+    time: &Source<'_>,
+    role: Role,
+    mut attempts: RecoveryStatus,
+    sours: bool,
+) -> Recovered {
     let (store, mut local) = owned(role == Role::Fresh);
     let (registry, pair) = match role {
         Role::Fresh => (shared_table(Vec::new()), fresh_tests::own()),
@@ -3532,7 +3555,7 @@ fn recovered_under(time: &Source<'_>, role: Role, mut attempts: RecoveryStatus) 
             refusals: &mut Refusals::default(),
         },
         fencer,
-        Box::new(ZeroClock),
+        serving_clock(sours),
         (&mut attempts, 7),
     );
     let ended = match recovery {
@@ -3589,11 +3612,25 @@ fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_s
             let recovered = recovered_under(&time, role, earlier);
             let exit = Exit::Rerun(Rerun::TimeNamespace);
             let cause = Some(Cause::TimeNamespace(refused));
-            assert_eq!(recovered.ended, Some((exit, cause, None, true)), "{role:?}");
+            assert_eq!(
+                recovered.ended,
+                Some((exit, cause.clone(), None, true)),
+                "{role:?}"
+            );
             assert!(!recovered.connected, "{role:?}: no connect");
             assert_eq!(recovered.calls, Vec::new(), "{role:?}: no store request");
             assert!(recovered.commands.is_empty(), "{role:?}: no command");
             assert_eq!(recovered.attempts, earlier, "{role:?}: the earlier attempt");
+            // The serving clock that no sequence took unwinds as the end drops it: the unwind stays inside the
+            // call, the exit reads that drop, and the namespace's refusal stays the cause, with no refusal of
+            // a sequence. An end that took the exit it had as its cause there, or that let the unwind out,
+            // fails here.
+            let soured = recovered_with(&time, role, earlier, true);
+            let exit = Exit::Rerun(Rerun::Unwound);
+            assert_eq!(soured.ended, Some((exit, cause, None, true)), "{role:?}");
+            assert!(!soured.connected, "{role:?}: no connect");
+            assert_eq!(soured.calls, Vec::new(), "{role:?}: no store request");
+            assert_eq!(soured.attempts, earlier, "{role:?}: the earlier attempt");
         }
     }
 }

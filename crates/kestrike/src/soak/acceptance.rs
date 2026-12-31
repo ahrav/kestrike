@@ -7,12 +7,13 @@
 //!
 //! The mode holds its DMA policy to the host's posture behind its device claim and ahead of its arena
 //! ([`posture_admitted`]). Where the registration's rule admits neither address mode for what the host shows under
-//! the policy, the mode ends there with an error that names the policy and the reading and gives the cause and the
-//! remedy in the words of the registration's mode refusal. The same check holds
-//! FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
-//! huge page ends there on the registration's own line for it. A mode that ends at the check has built no arena,
-//! and the environment is not initialized with the volume's address. The registration keeps its own check of the
-//! address mode the environment chose.
+//! the policy, the mode ends there with an error that names the policy and the reading's two observations, without
+//! the roads, and gives the cause and the remedy in the words of the registration's mode refusal. The same check
+//! holds FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host that shows none, no
+//! guest IOMMU unit with VFIO in no-IOMMU mode, and whose kernel may move a huge page ends there on the
+//! registration's own line for it, which names the roads and their acts. A mode that ends at the check has built
+//! no arena, and the environment is not initialized with the volume's address. The registration keeps its own
+//! check of the address mode the environment chose.
 
 use std::fmt::Display;
 use std::os::fd::AsFd;
@@ -22,7 +23,7 @@ use std::time::Duration;
 use super::SMOKE;
 use super::bound::{
     Recorded, SPDK, core_below, inspection_arena, owner_lock, posture_admitted, recorded,
-    registered, release, started_within, startup_notice, torn_down,
+    registered, release, started_within, startup_notice, step_parks_over, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::marked::{POOL, held_files, under_mark, unmarked};
@@ -133,7 +134,7 @@ pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
 }
 
-fn behind(error: String, cleanup: Result<(), String>) -> String {
+pub(super) fn behind(error: String, cleanup: Result<(), String>) -> String {
     match cleanup {
         Ok(()) => error,
         Err(failure) => format!("{error}; {failure}"),
@@ -397,6 +398,7 @@ pub(super) fn opened(
                 return Err(failure.into());
             }
         };
+        step_parks_over(&arena);
         let stepped = step::<Spdk>(
             host,
             lock,

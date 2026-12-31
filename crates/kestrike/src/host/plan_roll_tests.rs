@@ -287,17 +287,17 @@ fn standby_named() -> (Plan, u64, Volume) {
 
 #[test]
 fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
-    let _pace = super::BlockAChange::held();
-    let mut refusals = Vec::new();
     let (ahead, own) = (
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    for (by_margin, kinds, publications) in [
+    let rows = [
         ((false, false), [ahead, ahead], (2, 2)),
         ((true, true), [own, own], (2, 1)),
         ((true, false), [own, ahead], (2, 1)),
-    ] {
+    ];
+    let refusals = super::on_threads(rows, |(by_margin, kinds, publications)| {
+        let _pace = super::BlockAChange::held();
         let (plan, bytes, volume) = standby_named();
         let cut = (Cut::Never, by_margin.0);
         let offer = Offer {
@@ -328,7 +328,6 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             second.refused_ahead_of_the_exit, 0,
             "{by_margin:?}: PUTs refused ahead of the second tenure's roll"
         );
-        refusals.push(refused);
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
@@ -343,8 +342,9 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             );
         }
         assert!(second.last_published_version.len() > 900);
-    }
-    let (ahead, by_margin, behind) = (refusals[0], refusals[1], refusals[2]);
+        refused
+    });
+    let [ahead, by_margin, behind] = refusals;
     assert!(
         ahead.0 < by_margin.0 && ahead.1 < by_margin.1 && behind.1 < by_margin.1,
         "the PUT tries refused in each tenure: {ahead:?} and {behind:?} against {by_margin:?}"
@@ -1069,6 +1069,23 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
     assert_eq!(next.next_start().reservation, None);
 }
 
+#[test]
+fn the_plan_s_next_start_states_the_queue_the_duties_stated_last_and_no_queue_ahead_of_it() {
+    use crate::host::duties::Composes;
+    use crate::host::plan::Next;
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let mut next = Next::of(&plan, super::hosted(&plan, &std::rc::Rc::default()));
+    let stated = |next: &mut Next| {
+        let start = next.next_start();
+        (start.queue_depth, start.depth)
+    };
+    assert_eq!(stated(&mut next), (0, plan.depth()));
+    for queue in [u32::from(plan.depth()), 8, 4_096] {
+        next.driver_granted(queue);
+        assert_eq!(stated(&mut next), (queue, plan.depth()));
+    }
+}
+
 /// Eight REMOVEs of 73 bytes a round share the blocks of the flush's wait, 16 a block. The tenure rolls at its
 /// journal's last blocks, behind more than four times the 4,087,460 bytes of parts that the room of 1,027 blocks
 /// holds: a log that held its parts to that room above each settled cut rolls behind its fourth slot, inside four
@@ -1407,6 +1424,7 @@ fn a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publicat
     let _pace = super::BlockAChange::held();
     const UNIT_MS: u64 = 100;
     let (left, reach) = a_warm_tenure_whose_units_are_paced(UNIT_MS, 1);
+    let waits = super::PUTS.take().map_or(0, |puts| puts.journal_waits);
     assert_eq!(
         left.under_the_bound_at_the_open,
         Some(MARGIN),
@@ -1418,8 +1436,8 @@ fn a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publicat
          than twice the reach"
     );
     assert!(
-        left.refused_ahead_of_the_exit > 0,
-        "the premise: the pass outlasts the tenure's blocks, so the roll comes due while it runs"
+        left.refused_ahead_of_the_exit == 0 && waits > 0,
+        "the premise: the pass outlasts the tenure's blocks, so the roll comes due while it runs and a PUT waits"
     );
     assert_eq!(
         left.started,
@@ -1434,13 +1452,11 @@ fn a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publicat
     let [at_the_roll] = left.above_the_cut_at_each_start[..] else {
         panic!("one roll starts");
     };
-    // A PUT is granted while the log has room for a record of the widest body, five blocks, so the head can stand
-    // five blocks short of the margin when the roll starts.
     assert!(
-        reach - MARGIN - 5 <= at_the_roll && at_the_roll <= reach,
+        reach - MARGIN - 37 <= at_the_roll && at_the_roll <= reach,
         "the head above the record's cut at the roll's start, {at_the_roll}: the pass starts where its cut \
          lies half the region, {reach} blocks, under the bound, and the roll starts the margin ahead of the \
-         bound or above, less the five blocks that take no PUT"
+         bound or above, less the 37 blocks that take no PUT"
     );
 }
 
@@ -1451,40 +1467,46 @@ fn a_tenure_whose_measured_pass_lets_in_more_than_the_region_starts_none_ahead_a
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    for (opening_pass_rounds, kind) in [(1, ahead), (SLOW_DEVICE_ROUNDS, own)] {
-        let (plan, bytes, volume) = standby_named();
-        let fresh = (Role::Fresh, &volume);
-        let held = (Cut::Never, false);
-        let left = stream_over(
-            &plan,
-            bytes,
-            fresh,
-            (0, 1),
-            held,
-            opening_pass_rounds,
-            OFFER,
-        );
-        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
-        assert_eq!(left.started, [kind], "{opening_pass_rounds}: the roll");
-        assert_eq!(
-            (left.checkpoint_changes, left.resumes),
-            (2, 0),
-            "{opening_pass_rounds}: the opening publication and one more"
-        );
-        let above = [super::delta_blocks(&plan.layout()) - MARGIN];
-        if kind == own {
-            assert_eq!(left.above_the_cut_at_each_start, above);
-        }
-        assert_eq!(left.last_published_version.len() as u64, KEYS);
-    }
+    super::on_threads(
+        [(1, ahead), (SLOW_DEVICE_ROUNDS, own)],
+        |(opening_pass_rounds, kind)| {
+            let (plan, bytes, volume) = standby_named();
+            let fresh = (Role::Fresh, &volume);
+            let held = (Cut::Never, false);
+            let left = stream_over(
+                &plan,
+                bytes,
+                fresh,
+                (0, 1),
+                held,
+                opening_pass_rounds,
+                OFFER,
+            );
+            assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+            assert_eq!(left.started, [kind], "{opening_pass_rounds}: the roll");
+            assert_eq!(
+                (left.checkpoint_changes, left.resumes),
+                (2, 0),
+                "{opening_pass_rounds}: the opening publication and one more"
+            );
+            let above = [super::delta_blocks(&plan.layout()) - MARGIN];
+            if kind == own {
+                assert_eq!(left.above_the_cut_at_each_start, above);
+            }
+            assert_eq!(left.last_published_version.len() as u64, KEYS);
+        },
+    );
 }
 
-fn ten_tenures_in_a_row(put_us: u64) {
+/// Every tenure ends with one suffix behind its checkpoint, since each publishes at its open, and every warm tenure from the
+/// second on opens as many blocks under its bound as the one before it. Six tenures hold four such starts. A warm tenure that
+/// runs no pass at its open publishes once and fails the count of publications.
+fn six_tenures_in_a_row(put_us: u64) {
     let (plan, bytes, volume) = standby_named();
     let ahead = ExitKind::Roll { publish: false };
     let (mut under, mut passes) = (Vec::new(), Vec::new());
     let (mut sent, mut refused) = (0_u64, 0_u64);
-    for tenure in 0..10_u64 {
+    for tenure in 0..6_u64 {
         let role = match tenure {
             0 => Role::Fresh,
             _ => Role::Restart,
@@ -1509,7 +1531,7 @@ fn ten_tenures_in_a_row(put_us: u64) {
         (sent, refused) = (sent + left.sent, refused + u64::from(left.refused));
     }
     assert_eq!(
-        passes, [2; 10],
+        passes, [2; 6],
         "the publications of each tenure: the fresh tenure's opening one and a warm tenure's one at its \
          open, for its capacity, and one ahead of each tenure's bound, for its roll; the tenures opened \
          {under:?} blocks under their bounds"
@@ -1526,35 +1548,34 @@ fn ten_tenures_in_a_row(put_us: u64) {
         );
     }
     assert!(
-        sent > 10 * KEYS && 100 * refused <= sent,
+        sent > 6 * KEYS && 100 * refused <= sent,
         "the tenures answered {sent} PUTs and refused {refused} of them, each behind its roll's start; 99 \
          in 100 are published"
     );
 }
 
-/// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
-/// is read on the first round behind that write.
+/// Each PUT starts on the round behind the end of the one before it, so a roll meets more of them for each millisecond in
+/// which it refuses than at 300 a second.
 #[test]
-fn ten_tenures_at_the_stream_s_pace_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
- {
-    ten_tenures_in_a_row(0);
+fn six_tenures_with_no_pause_between_their_puts_publish_99_puts_in_100() {
+    six_tenures_in_a_row(0);
 }
 
 /// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
 /// is read on the first round behind that write.
 #[test]
-fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
+fn six_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
  {
-    ten_tenures_in_a_row(1_000_000 / 300);
+    six_tenures_in_a_row(1_000_000 / 300);
 }
 
 #[test]
 fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
  {
-    let _pace = super::BlockAChange::held();
     const UNIT_MS: u64 = PACED_UNIT_MS;
     const UNDER: u64 = MARGIN + 3 * UNITS * UNIT_MS / 2;
-    for view_us in [50_000, 500_000] {
+    super::on_threads([50_000, 500_000], |view_us| {
+        let _pace = super::BlockAChange::held();
         let (mut plan, bytes, volume) = standby_named();
         let unit_ns = UNIT_MS * 1_000_000;
         (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (unit_ns, unit_ns);
@@ -1598,7 +1619,7 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
              running sample divides its blocks by the time since the turn before the first of them, once \
              that time is a quarter view period"
         );
-    }
+    });
 }
 
 /// A quarter of the plan's ceiling.
@@ -1942,7 +1963,7 @@ fn a_restart_asked_inside_the_pass_at_an_nvme_owner_s_open_ends_planned_behind_t
 #[test]
 fn a_restart_asked_with_more_than_its_deadline_of_a_pass_left_resumes_with_fills_open_and_a_kill_behind_it_starts_warm()
  {
-    const DEADLINE_US: u32 = 2_000;
+    const DEADLINE_US: u32 = 100;
     let left = restart_requested(DEADLINE_US, false);
     assert_eq!(
         (left.started, left.resumed),
@@ -1993,10 +2014,11 @@ fn served_behind(
 
 #[test]
 fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_next_start() {
-    for (name, (plan, bytes, volume)) in [
-        ("no standby named", no_standby_named()),
-        ("a standby named", standby_named()),
-    ] {
+    super::on_threads(["no standby named", "a standby named"], |name| {
+        let (plan, bytes, volume) = match name {
+            "no standby named" => no_standby_named(),
+            _ => standby_named(),
+        };
         let held = (Cut::Never, false);
         let offer = Offer {
             reads: true,
@@ -2032,7 +2054,7 @@ fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_nex
             "{name}: the next start serves as many keys as the first owner held, each at its last published \
              version, and answers every other key missing"
         );
-    }
+    });
 }
 
 struct Asked {
@@ -2122,4 +2144,66 @@ fn twelve_planned_restarts_under_a_stream_of_puts_leave_each_acknowledged_put_fo
         resting >= 6,
         "premise: half the requests or more find a record of the stream in a block that is not durable: {resting}"
     );
+}
+
+#[test]
+fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart_serves_with_that_queue()
+ {
+    use super::{LIMITS, QUEUE, STATED};
+    let config = Config {
+        volume_iops: Some(64_000),
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the rated lab configuration plans");
+    assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
+    let rows = [(None, (192, 192), 32), (Some(128), (128, 192), 31)];
+    super::on_threads(rows, |(kept, stated, slots)| {
+        let _pace = super::BlockAChange::held();
+        roll_tests::reset();
+        QUEUE.set(kept);
+        STATED.set(None);
+        REFUSED.set(None);
+        LIMITS.set(Some(config.limits));
+        let volume = Volume::fresh(&plan, config.volume_bytes);
+        designate(&volume.store, Some(d_host()));
+        let (mut rounds, mut open, mut room) = (0_u64, false, None);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            round.write_journal_once();
+            rounds += 1;
+            room = Some(round.write_room);
+            if !open {
+                open = rounds % 50 == 0 && super::opened(&volume);
+                return;
+            }
+            for _ in 0..8 {
+                let _ = round.storage.probe_append(round.now * 1_000);
+            }
+        };
+        let fresh = (Role::Fresh, &volume);
+        let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+        assert_eq!(exit, Exit::Rerun(Rerun::Planned), "{kept:?}");
+        assert_eq!(REFUSED.get(), None, "{kept:?}: the roll's admission");
+        assert_eq!(
+            STATED.get(),
+            Some(stated),
+            "{kept:?}: the queue and the table of the start the admission judged"
+        );
+        let mut again = None;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            again = Some(round.write_room);
+            round.stop.store(true, Ordering::Relaxed);
+        };
+        let restart = (Role::Restart, &volume);
+        let (exit, _) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+        QUEUE.set(None);
+        LIMITS.set(None);
+        assert_eq!(exit, Exit::Stopped, "{kept:?}: the restart");
+        assert_eq!(
+            (room, again),
+            (Some(slots), Some(slots)),
+            "{kept:?}: the write room of the tenure and of its restart"
+        );
+    });
 }

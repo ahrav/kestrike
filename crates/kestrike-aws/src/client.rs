@@ -102,6 +102,13 @@ pub struct Client<W, C> {
     clock: C,
 }
 
+#[cfg(test)]
+impl<W, C> Client<W, C> {
+    pub(crate) fn role(&self) -> &Role {
+        &self.role
+    }
+}
+
 impl<W: Wire, C: Clock> Client<W, C> {
     pub fn new(config: Config, wire: W, role: Role, clock: C) -> Self {
         Self {
@@ -144,6 +151,10 @@ impl<W: Wire, C: Clock> Client<W, C> {
     pub fn send(&mut self, call: &Call<'_>) -> Result<Reply, Fault> {
         let start = Instant::now();
         self.send_from(call, start, start + self.config.service.deadline)
+    }
+
+    pub(crate) fn deadline(&self) -> Duration {
+        self.config.service.deadline
     }
 
     /// The instant `Service::deadline` from now. `Config::new` bounds the

@@ -42,8 +42,8 @@ pub(super) fn body(len: usize) -> Vec<u8> {
     (0..len).map(|at| (at * 7 + len) as u8).collect()
 }
 
-pub(super) fn sealed(sender: &KeyRing, key_epoch: u32, body: &[u8]) -> Vec<u8> {
-    let header = Header {
+fn header(key_epoch: u32, body: &[u8]) -> Header {
+    Header {
         flags: 0,
         put_ahead: 0,
         cut_ahead: 0,
@@ -68,15 +68,23 @@ pub(super) fn sealed(sender: &KeyRing, key_epoch: u32, body: &[u8]) -> Vec<u8> {
         key: [0x5A; 32],
         epoch: 3,
         tag: [0; 16],
-    };
+    }
+}
+
+fn encoded(sender: &KeyRing, header: &Header, body: &[u8]) -> [u8; HEADER_LEN] {
     let mut encoded = [0u8; HEADER_LEN];
-    encode(Crc32c::detect(), &header, [body, &[]], &mut encoded).expect("the header encodes");
+    encode(Crc32c::detect(), header, [body, &[]], &mut encoded).expect("the header encodes");
     let unsealed = encoded;
     let mut digest = [0; 16];
     let travels = (ENDPOINT, Direction::ClientToOwner);
     let input = sender.mac_input(PEER, &unsealed, [body, &[]], travels, &mut digest);
     let tag = sender.tag(PEER, &input.expect("a PUT DATA input"));
     seal(&mut encoded, tag.expect("peer 0 holds a key"));
+    encoded
+}
+
+pub(super) fn sealed(sender: &KeyRing, key_epoch: u32, body: &[u8]) -> Vec<u8> {
+    let encoded = encoded(sender, &header(key_epoch, body), body);
     [encoded.as_slice(), &[0; HEADER_TAG_LEN], body].concat()
 }
 
@@ -99,8 +107,8 @@ pub(super) fn job(
     lease: &PacketLease<'_>,
     hold: &NicHold<'_>,
 ) -> Job<u32> {
-    let header = lease.bytes().first_chunk().expect("a whole header");
-    Job::new(place, PEER, key_epoch, ENDPOINT, header, hold)
+    let lead = (lease.len() - hold.bytes().len()) as u32;
+    Job::new(place, PEER, key_epoch, ENDPOINT, lead, hold).expect("a whole header")
 }
 
 pub(super) fn within(what: &str, mut reached: impl FnMut() -> bool) {
@@ -154,7 +162,7 @@ fn a_whole_fragment_and_a_short_one_pass_with_the_crc32c_of_their_bytes() {
                 "form {cpu:?}, {len} bytes"
             );
             assert_eq!(verdict.checksum, Crc32c::detect().checksum(&body));
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = parse(Crc32c::detect(), lease.bytes(), false);
             let frame = frame.expect("the datagram parses");
             let authenticated = ring.authenticate_checked(&frame, PEER, &verdict);
             let authenticated = authenticated.expect("a passed verdict of the ring's epoch");
@@ -188,7 +196,7 @@ fn a_changed_body_a_changed_tag_and_another_key_fail_and_authenticate_nothing() 
             let lies = Crc32c::detect().checksum(&datagram[HEADER_LEN + HEADER_TAG_LEN..]);
             assert_eq!(verdict.checksum, lies);
             assert_eq!(lies == Crc32c::detect().checksum(&body), intact);
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = parse(Crc32c::detect(), lease.bytes(), false);
             let frame = frame.expect("the datagram parses");
             let refused = ring
                 .authenticate_checked(&frame, PEER, &verdict)
@@ -213,20 +221,56 @@ fn a_verdict_authenticates_the_frame_at_its_own_address_alone() {
         checker.publish();
         let verdict = taken(&mut checker);
         let frame = |lease: &PacketLease<'_>| {
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = parse(Crc32c::detect(), lease.bytes(), false);
             let frame = frame.expect("it parses");
             ring.authenticate_checked(&frame, PEER, &verdict)
                 .map(|_| ())
         };
         assert_eq!(frame(&first), Ok(()));
         assert_eq!(frame(&second), Err(AuthError::Tag), "form {cpu:?}");
-        let own = parse(Crc32c::detect(), first.bytes(), false).expect("it parses");
-        let own = ring.authenticate_checked(&own, PEER, &verdict).map(|_| ());
-        assert_eq!(
-            own,
-            Err(AuthError::Tag),
-            "the packet's header, form {cpu:?}"
-        );
+    }
+}
+
+/// The first fragment of an upload of two carries a pad of 236 bytes ahead of its 7,956 body bytes, and a second sealed header with its header tag lies in the last 208 bytes of that pad. Both headers parse with the same body. The verdict of the first authenticates no frame of the second.
+#[test]
+fn a_verdict_authenticates_no_frame_of_another_header_over_the_same_body() {
+    const PAD: usize = 236;
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(4, 1).unwrap();
+    let crc = Crc32c::detect();
+    let body = body(8192 - PAD);
+    let outer = Header {
+        total: 2 * 8192 - PAD as u64,
+        body_len: 2 * 8192 - PAD as u32,
+        count: 2,
+        offset: (PAD as u64) << 48,
+        ..header(1, &body)
+    };
+    let inner = sealed(&ring, 1, &body);
+    let mut datagram = encoded(&ring, &outer, &body).to_vec();
+    datagram.resize(HEADER_LEN + HEADER_TAG_LEN + PAD - BODY_AT, 0);
+    let second_at = datagram.len();
+    datagram.extend_from_slice(&inner);
+    for cpu in forms() {
+        let mut checker = started(4, cpu, &ring);
+        let mut lease = pool.acquire(PacketUse::Data).expect("a free buffer");
+        lease.buffer_mut()[..datagram.len()].copy_from_slice(&datagram);
+        lease.set_len(datagram.len());
+        let body_at = second_at + BODY_AT;
+        let hold = pool.hold(&mut lease, body_at..datagram.len());
+        let hold = hold.expect("a first reference");
+        let pushed = job(1, 1, &lease, &hold);
+        assert!(checker.push(hold, pushed).is_ok());
+        checker.publish();
+        let verdict = taken(&mut checker);
+        let of = |at: usize| {
+            let frame = parse(crc, &lease.bytes()[at..], false).expect("it parses");
+            assert_eq!(frame.raw_body(), body);
+            ring.authenticate_checked(&frame, PEER, &verdict)
+                .map(|_| ())
+        };
+        assert_eq!(of(0), Ok(()), "form {cpu:?}");
+        assert_eq!(of(second_at), Err(AuthError::Tag), "form {cpu:?}");
     }
 }
 
@@ -244,7 +288,7 @@ fn a_verdict_of_an_earlier_epoch_authenticates_no_frame_behind_the_ring_s_rekey(
             let verdict = taken(&mut checker);
             assert_eq!((verdict.passed, verdict.key_epoch), (true, 1));
             rekeyed(&mut ring, next, 2);
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = parse(Crc32c::detect(), lease.bytes(), false);
             let frame = frame.expect("the datagram parses");
             let refused = ring
                 .authenticate_checked(&frame, PEER, &verdict)
@@ -319,6 +363,68 @@ fn a_packet_its_upload_dropped_stays_off_the_free_stack_until_its_verdict_is_tak
     }
 }
 
+/// The volume holds a packet's body for its write while the check holds it too. It lays the record's header into the pad ahead of the first body of an upload and zeros behind a last one, up to the page's end. The packet lies where the network card leaves it, with its body on a page's start behind the network's 42 bytes, for a body of one byte, the first of an upload of 253,888 bytes and a whole one. The packet then still holds its header and its header tag as sent, and the check that runs behind both writes passes.
+#[test]
+fn the_volume_s_writes_beside_a_held_body_leave_the_packet_s_header_to_its_check() {
+    const NETWORK: usize = 42;
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(4, 1).unwrap();
+    for (pad, len) in [(0, 1), (236, 7_956), (0, 8_192)] {
+        let body = body(len);
+        let count = if pad > 0 { 2 } else { 1 };
+        let total = (len + (count - 1) * 8192) as u32;
+        let header = Header {
+            total: u64::from(total),
+            body_len: total,
+            count: count as u32,
+            offset: (pad as u64) << 48,
+            ..header(1, &body)
+        };
+        let lead = vec![0; HEADER_TAG_LEN + pad];
+        let sent = [&encoded(&ring, &header, &body)[..], &lead, &body].concat();
+        let mut lease = pool.acquire(PacketUse::Data).expect("a free buffer");
+        lease.buffer_mut()[NETWORK..][..sent.len()].copy_from_slice(&sent);
+        lease.set_len(NETWORK + sent.len());
+        lease.keep(NETWORK..NETWORK + sent.len());
+        let held = sent.len() - len..sent.len();
+        let hold = pool.hold_inner(&mut lease, held.clone());
+        let hold = hold.expect("the check's reference");
+        let mut checker = started(1, None, &ring);
+        let pushed = job(1, 1, &lease, &hold);
+        assert!(checker.push(hold, pushed).is_ok());
+        checker.publish();
+        // SAFETY: no reference into the lease's bytes from before this call is used behind it.
+        let edged = unsafe { pool.hold_edged(&mut lease, held, pad as u32) };
+        let mut edged = edged.expect("the volume's reference");
+        assert!(pad == 0 || edged.put_front(&vec![0xEE; pad]), "{len} bytes");
+        assert!(edged.pad_back(), "{len} bytes: zeros up to the page's end");
+        assert_eq!(edged.bytes().len(), (pad + len).next_multiple_of(4096));
+        assert!(edged.bytes()[..pad].iter().all(|&byte| byte == 0xEE));
+        let front = HEADER_LEN + HEADER_TAG_LEN;
+        assert_eq!(lease.bytes()[..front], sent[..front], "{len} bytes");
+        assert!(taken(&mut checker).passed, "{len} bytes");
+    }
+}
+
+#[test]
+fn a_hold_whose_buffer_holds_no_whole_header_ahead_of_the_body_makes_no_job() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(4, 1).unwrap();
+    let (_lease, hold) = packet(&pool, &sealed(&ring, 1, &body(100)));
+    let made = |lead: u32| Job::new(1, PEER, 1, ENDPOINT, lead, &hold).is_some();
+    let (offset, _) = hold.span();
+    assert!(offset as usize >= BODY_AT);
+    for (lead, whole) in [
+        (HEADER_LEN as u32 - 1, false),
+        (HEADER_LEN as u32, true),
+        (offset, true),
+        (offset + 1, false),
+        (u32::MAX, false),
+    ] {
+        assert_eq!(made(lead), whole, "{lead} bytes ahead");
+    }
+}
+
 #[test]
 fn verdicts_come_back_in_push_order_and_a_push_past_the_slots_hands_its_job_back() {
     let ring = keyed(&KEY, 1);
@@ -353,32 +459,6 @@ fn verdicts_come_back_in_push_order_and_a_push_past_the_slots_hands_its_job_back
         let refused = refused.expect("a job outside the hold it is pushed with");
         assert!(checker.check_here(&refused).is_none());
         assert_eq!(checker.out(), 0);
-    }
-}
-
-#[test]
-fn a_header_altered_in_the_packet_behind_the_verdict_changes_nothing_of_the_verdict_s_frame() {
-    let ring = keyed(&KEY, 1);
-    let pool = test_pool(4, 1).unwrap();
-    let crc = Crc32c::detect();
-    let body = body(8192);
-    let datagram = sealed(&ring, 1, &body);
-    let sent = parse(crc, &datagram, false).expect("the datagram parses");
-    for cpu in forms() {
-        let mut checker = started(4, cpu, &ring);
-        let (mut lease, hold) = packet(&pool, &datagram);
-        let pushed = job(4, 1, &lease, &hold);
-        assert!(checker.push(hold, pushed).is_ok());
-        checker.publish();
-        let verdict = taken(&mut checker);
-        lease.buffer_mut()[..BODY_AT].fill(0xEE);
-        assert!(verdict.passed, "form {cpu:?}");
-        assert!(parse(crc, lease.bytes(), false).is_err());
-        let frame = verdict.frame(crc, lease.bytes()).expect("the kept header");
-        let settled = ring.authenticate_checked(&frame, PEER, &verdict);
-        let settled = settled.expect("the verdict's own frame");
-        assert_eq!(settled.header(), sent.header(), "form {cpu:?}");
-        assert_eq!(settled.check_body(crc).expect("the body's crc32c"), body);
     }
 }
 
@@ -442,7 +522,7 @@ fn a_start_refuses_no_capacity_and_a_cpu_the_thread_can_not_take() {
     }
     assert_eq!(kind(4, Some(1 << 20)), invalid);
     let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let outside = (0..1024).find(|&cpu| !permitted.contains(cpu));
+    let outside = (0..1024).rev().find(|&cpu| !permitted.contains(cpu));
     let outside = outside.expect("a CPU number below 1,024 outside the permitted set");
     let started: std::io::Result<BodyChecker<'static, u32>> =
         Checker::start(4, Some(outside), &ring);
@@ -468,7 +548,6 @@ impl Source for Units {
     }
 }
 
-/// Two units wait with no job pushed, and the thread takes both. Job 0 finds no unit and its pass waits at the case's gate, while jobs 1 and 2 are pushed and three units arrive. Behind the gate the thread takes one unit ahead of the pass of job 1, one ahead of the pass of job 2 and the third with no job left. A thread that passed every waiting job ahead of the source would record jobs 1 and 2 ahead of the three units.
 #[test]
 fn the_thread_takes_one_unit_of_the_source_ahead_of_each_job_s_pass_and_the_rest_where_no_job_waits()
  {
@@ -771,4 +850,39 @@ fn the_thread_publishes_a_burst_s_verdicts_behind_its_last_pass_and_behind_two_a
     );
     opener.join().expect("the opener");
     drop(leases);
+}
+
+#[test]
+fn a_panic_of_an_owner_s_checking_thread_counts_against_that_owner_though_take_raises_it_past_the_hook()
+ {
+    let id = "net::body_check::checker_tests::a_panic_of_an_owner_s_checking_thread_counts_against_that_owner_though_take_raises_it_past_the_hook";
+    crate::exact_child::run(id, Duration::from_secs(120), || {
+        use crate::host::panic_note::{adopt, bounded, mark};
+
+        let (own, beside) = (mark(0), mark(1));
+        adopt(Some(0));
+        let ring = keyed(&KEY, 1);
+        let pool = test_pool(4, 1).unwrap();
+        let planted = |_: &_, _: &Job<u32>| -> Verdict<u32> { panic!("planted in the pass") };
+        let mut checker: BodyChecker<'static, u32> =
+            Checker::started(4, thread_cpu(), &ring, planted, Empty).expect("the checker starts");
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(100)));
+        let pushed = job(1, 1, &lease, &hold);
+        assert!(checker.push(hold, pushed).is_ok());
+        checker.publish();
+        drop(lease);
+        within("the thread's end", || checker.failed());
+        let (taken, note) = bounded("owner.0", || checker.take());
+        assert!(
+            taken.is_none() && note.is_none(),
+            "the take unwinds on the owner's thread and the hook reads no panic there"
+        );
+        adopt(None);
+        assert!(
+            own.struck(),
+            "the panic of its checking thread counts against owner 0"
+        );
+        assert!(!beside.struck(), "the neighbour's mark reads none");
+        drop(checker);
+    });
 }

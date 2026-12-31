@@ -329,14 +329,25 @@ and for a reply that reached it cut short, and so is a listing whose
 bytes are no valid UTF-8: a bind refuses, and the replay of a release
 that read it fails at its `network` step, ahead of the commands that
 would rest on the listing. A read of routes or of rules is made as
-several runs of `ip`: each of the two programs of a bind's capture that
+several runs of `ip`: each of the three programs of a bind's capture that
 list routes and rules and a
 release's route read runs `ip` again on the same commands, six runs at
 the most, until two runs that count print the same listings, with no
 run that counts between them, the count of
-seconds of an expiry and a route's words `linkdown`
-and `dead` apart, and hold each line or element a run
-before them printed. Every run counts but a run of a capture's IPv6
+seconds of an expiry and a route's flags `linkdown`
+and `dead` apart, and in a listing of JSON what the paragraph on the
+IPv6 listings below names beside them, and hold each line or element
+a run before them printed. In a printed listing the word behind `dev` is a
+device's name and counts whatever it spells, and a rule's line counts
+as printed. The word `dev` is known by its spelling: where a names
+file gives a table, a protocol, a scope, a realm or a type of service
+the name `dev`, that operand is taken for the word, and the word
+behind it for a name. A run of the IPv4 listings is one `ip` process for each
+listing, which takes its command as arguments and under no `-batch`:
+`ip` asks the kernel for a strict route listing only so, and a listing
+that is not strict walks each route's cached exceptions and can leave a
+route out behind them, in every run alike, on a host that nothing
+changes. Each such listing may print 1 MiB. Every run counts but a run of a capture's IPv6
 program that the counts below moved across, so in every other read
 the two are two runs in a row. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
@@ -412,7 +423,7 @@ refuses the bind as well: the tool refuses once and ends, and one more
 run of the same command reads the neighbors afresh, while under
 RB-bind-volume its step 3 escalates the line. A release
 reads the host's links as the
-JSON `ip -json -details link show` prints, ahead of its first command and
+JSON `ip -json link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
 unsigned whole number, its `ifname` a string and its `altnames`, where
@@ -463,13 +474,56 @@ number, `src` as a string, and `dst`, `iif` and `oif` as strings and
 `table` as a number in a string where the rule has them; a rule names
 the ENI where its `iif` or its `oif` is, whole, the ENI's name or one of
 its alternative names, or its `src` or `dst` the ENI's link-local
-address. An output outside the form, or a device of the link array
+address. The mark of a detached device is the member `iif_detached`
+or `oif_detached` with `null`, as `ip` prints it, or `true`; under
+another value the rule is outside its row. A bind reads the host's IPv4
+rules a second time in that form, on a host with IPv6 and on one
+without: one `ip -4 -json -details -N` process prints two arrays, for
+`link show` and `rule show`, and a bind takes each rule of them as it
+takes an IPv6 rule, but for the link-local address. The printed IPv4
+rule listing stays the one a bind reads for its words: each word
+behind a rule's priority is held against the ENI's name, each word of
+each of its alternative names and each of its IPv4 addresses, alone or
+ahead of a prefix length, and the lookup of each recorded gateway
+reads the rules' lines. The two IPv4 rule listings are two processes
+at two instants, and no judgment rests on their agreement. A rule of
+either family whose `iif` or `oif`
+carries no such mark and is the name
+or an alternative name of no device of the link array of its own
+process is attached to a
+device whose name left it, as an alternative name that was taken off
+the ENI: the kernel keeps matching it by the device's index, the
+listing no longer says whose it is, and a bind refuses with `rules`
+until the rule is removed or a device carries the name again. Such a
+rule prints in `ip -4 rule show` or, for an IPv6 rule, in
+`ip -6 rule show`, with its name and no `[detached]`, and
+`ip link show <name>` finds no device. To bind an ENI on such a host,
+the owner of its network configuration removes the rule and, where
+the host needs it, adds it again by a name its device holds, or gives
+the name back to the device the rule was made for
+(`ip link property add dev <device> altname <name>`). Where that
+device is the ENI to be bound, the removal alone lets its bind pass:
+a rule by a name that the ENI holds names the ENI and refuses with
+`rules` as well, so the rule added again by such a name, and the name
+given back, each leave that bind refused. Under
+RB-bind-volume the line goes to step 3's item on
+`Eni(Unverifiable("rules"))`, which removes no rule and escalates. A rule
+whose name another device carries by now is admitted, also where the
+kernel still matches it by the ENI's index: no listing shows the
+device a rule is attached to, so the owner of the host's network
+configuration keeps a name that a rule selects by on its device, or
+removes the rule, ahead of a bind. An output outside the form, or a device of a link array
 outside its row, refuses the bind with `ip`; a route outside its row
 refuses it with `routes`, and with `tables` where it lacks `table`; a
 rule outside its row refuses it with `rules`. A device whose name or
 alias holds a control byte that `ip` prints raw puts the link array
-outside the form: on a host with IPv6 it refuses each bind with `ip`
-while it stands, whichever device it is. The `ip` of iproute2
+outside the form: it refuses each bind with `ip`
+while it stands, whichever device it is and on every host, since a
+bind lists every device of the host beside the IPv4 rules. For the
+same reason a device, or a name of a device, that leaves the host
+between two runs of that listing refuses the bind with `ip` on every
+host, as the read of several runs states above; a bind made again
+reads the host without it. The `ip` of iproute2
 6.2.0 prints a tunnel encapsulation as the string `encap` with the
 encapsulation's members among the route's own, and 6.3.0 and newer
 print the object: on a host whose `ip` is 6.2.0, an IPv6 route with a
@@ -488,7 +542,11 @@ does. The
 three arrays share the 1 MiB a tool may print: a device's object takes
 about 500 bytes of it and an IPv6 route's about 125, so about 8,000
 IPv6 routes fit beside a few devices, and a host whose links, IPv6
-routes and IPv6 rules print more refuses each bind with `ip`. A
+routes and IPv6 rules print more refuses each bind with `ip`. The two
+arrays of the links and the IPv4 rules share 1 MiB of their own: an
+IPv4 rule's object takes about 80 bytes, so about 2,000 devices fit
+beside a few rules, and a host whose links and IPv4 rules print more
+refuses each bind with `ip`. A
 bind reads the ENI's neighbor entries as JSON as well: it starts
 `ip -4 -json -N` for each of two listings with that listing's one
 command, for `neigh show proxy`, the proxy entries of every device and
@@ -542,7 +600,7 @@ bind takes its IPv6 listing as of every table only where one route of
 it stands in another table than main,
 where the network namespace holds an IPv6 address, and, on a
 host with IPv6, where it holds none and the kernel's own listing of its
-IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
+IPv6 routes, `/proc/net/ipv6_route`, holds a route: a
 line other than the one the kernel lists for the root of a table that
 holds no route to `::/0`, whose
 destination and source read zero at the prefix length zero, whose
@@ -556,6 +614,55 @@ namespace with no IPv6 address whose kernel listing reads as root lines
 alone, or as empty, and on a host without IPv6, a bind asks no route
 outside the main table of its IPv6 listing; its other checks of it
 stand.
+
+On a host with IPv6 a bind reads that listing of the kernel's,
+`/proc/net/ipv6_route`, on each capture that reaches this check. The
+check stands behind the four `ip` programs and behind the refusals
+ahead of it: a capture that ends earlier, as on a master, a stacked
+device, an address table it cannot read or a second link-local
+address, reads no such listing. The bind holds the ENI's IPv6 routes
+against it as well as against
+the listing of `ip`. The kernel's dump, which `ip` prints, can leave a
+route out of every run on a host that nothing changes: it gives the
+next hops of a multipath route as one record and goes on behind the
+last of them, past a route of the same prefix and metric that stands
+between two of them, and by a reading of the kernel's source a
+multipath record that fits no reply ends the dump as complete on some
+kernels. The kernel's own listing prints each route as a line of its
+own. A line of it on the ENI that is none of the three entries the
+kernel makes again on the returned interface refuses the bind with
+`routes`: `fe80::/64` at the metric 256 beside a link-local address,
+the local entry of that one address, and `ff00::/8` at the metric 256,
+each with no source and no next hop. The kernel's listing prints no
+table and no protocol, so a line in the shape of one of those entries
+can be a route of another table, which the kernel does not make
+again: a bind admits no more lines of an entry than the listing of
+`ip` holds routes of it, and a line beyond them refuses with `routes`
+as well. An entry of the kernel's that comes to stand between the run
+of `ip` and the reading, as the local entry of a link-local address
+whose duplicate detection ends there, refuses so too, and a second
+bind does not meet it. Where the listing of `ip` lacks an entry of the
+kernel's on every run, as behind the dump's skip above, each bind
+refuses with `routes`, also where a release could replay the ENI's
+state: the classes behind the refusal then show no route that explains
+it, and `/proc/net/ipv6_route` holds more lines on the interface than
+`ip -6 route show table all` prints routes of it. A line of another count of fields
+than ten refuses with `routes`; the resolution of an ENI, which reads
+the same listing for an IPv6 default route, refuses such a line with
+`ipv6_route`. The two words stand apart for what each asks: the
+capture asks whether a line is a route of the ENI that it admits, and
+a line it cannot cut is none; the resolution asks the listing alone,
+and a listing outside its form is one it cannot read. The bind takes two readings of
+the listing that agree, a line's reference count apart, under still
+counts of `/proc/net/rt6_stats`, all seven of them, and judges the
+mounts over the listing and the counts ahead of each reading; where the
+listing cannot be read, no two of six readings agree under still
+counts, or a reading is larger than 64 MiB, the bind refuses with
+`ipv6_route`, with a route outside the main table in the listing of
+`ip` and with none. On a link whose
+traffic moves a count across so many of the six readings that no two
+stand still and agree, as neighbor discovery
+moves the third, a bind can so be refused and is run again.
 
 A bind that takes an ENI, and a release that restores an ENI,
 first judge the host's names files of `ip`, ahead of their first
@@ -643,7 +750,12 @@ hold:
   No alternative name of the ENI holds a line feed: a rule that selects
   by such a name prints over two lines, an index can open the second, and
   a bind beside that name refuses with `text`.
-  An IPv6 rule's device name is one string of the JSON listing, and a
+  Each alternative name of the ENI holds a word: a rule that selects by
+  a name of ASCII whitespace alone, or of no byte, prints no word of it,
+  so the rule's line names no name of the ENI, and a bind beside that
+  name refuses with `text`.
+  A rule's device name is one string of the JSON listing of either
+  family, and a
   bind compares it whole: a rule whose `iif` or `oif` is a name of the
   ENI refuses with `rules`, with a newline in it or without.
   A bind reads the ENI's addresses and names, and a release the host's
@@ -691,7 +803,8 @@ So a deployment that binds an ENI holds these for the bind tool: the
 network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
 ENI's interface index kept through a release; IPv4 rule device
-names with no newline and alternative names of the ENI with no line feed; an `ip` that reads its names files from the three
+names with no newline and alternative names of the ENI that each hold
+a word and no line feed; an `ip` that reads its names files from the three
 directories the tool judges, names
 files that stay as the tool judged them, with each recorded name at
 its value through the release; one device
@@ -877,7 +990,13 @@ with `deprecated` where it is deprecated, and with `addresses` where
 its object in the address listing holds a member outside those named
 above, as `tentative` or `protocol`, or one of them in another type or
 range, as a prefix length above 32; an IPv6 address of the ENI
-other than one link-local address refuses it with `ipv6`. On a link that
+other than one link-local address refuses it with `ipv6`. The address
+listing is a bind's second view of the ENI's IPv6 addresses, behind the
+kernel's own table, `/proc/net/if_inet6`: an IPv6 address in it that
+the table did not give, as one that arrived between the two reads,
+refuses with `ipv6` as well, whatever its state, tentative or
+deprecated among them, and an IPv6 object of the listing outside its
+form, as one with a peer's address, refuses with `addresses`. On a link that
 is up, an IPv4 address of the ENI that is the broadcast address of
 another of its addresses, that address's `brd` or the last address of its
 prefix, refuses the bind with `broadcast`. The kernel's local table holds
@@ -904,10 +1023,11 @@ ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
 unless release replays it as the same route. A bind reads the ENI's
-IPv4 routes in two listings of one `ip` run, the listing by device and the
-listing of every table, and refuses with `routes` a route that the second
+IPv4 routes in two listings of one read, the listing by device and the
+listing of every table, each printed by an `ip` process of its own, and refuses with `routes` a route that the second
 names under the ENI and the first does not hold in the same words, apart
-from the kernel's own entries of the ENI's addresses. It runs that `ip`
+from the kernel's own entries of the ENI's addresses. It runs those
+listings
 again until two runs in a row print the same listings and hold each
 line a run before them printed, so a route
 added while it reads makes it read again, two runs that agree and lack
@@ -926,12 +1046,14 @@ routes and rules, element for element,
 and hold each element a run before them printed, of a run that does
 not count as well. Two such runs may
 differ in the number of a route's `expires`, in the flags `linkdown`
-and `dead` of a route and of its next hops, and in the digits of a
-number with a sign, a fraction or an exponent, or one past 64 bits, as a
-bridge's timers are, and in nothing else. A link
+and `dead` of a route and of its next hops, in the digits of a
+number with a sign, a fraction or an exponent, or one past 64 bits,
+in a link's member `linkinfo`, the details of its driver, whose counts
+and timers move with traffic and with the clock, and in nothing else. A link
 whose state changes while the bind reads, as a carrier that arrives
 does, makes it read once more; two runs that agree and lack a link
-that a run before them listed, or such a route or rule, do not settle
+that a run before them listed, a name that such a run listed for a
+link, its `ifname` or one of its alternative names, or such a route or rule, do not settle
 the read, which refuses the bind with `ip` where no two later runs
 agree and hold it inside the six. A
 route of either family added behind the listings leaves with the device, and a
@@ -1028,24 +1150,53 @@ of the ENI than its default route and the kernel's own entries, those
 of its link-local address and the local table's `multicast ff00::/8`,
 which an ENI whose link is up and ready with IPv6 enabled holds with no
 IPv6 address as well, also
-refuses with `routes`, and with `tables` where the IPv6 listing is
-that of a table named `all` and leaves it out; an IPv4 rule of which a
+refuses with `routes`. Where the IPv6 listing is
+that of a table named `all` and leaves that route out, the bind
+refuses with `tables` where the listing holds a route, which then
+lacks its `table`, and with `routes` where it is empty, since the
+kernel's own listing holds the route on the ENI; an IPv4 rule of which a
 word behind its priority is the ENI's name, a word of one of its
 altnames or one of its addresses, a table's or a protocol's name among
-those words, refuses with `rules`, and so does an IPv6 rule whose `iif`
-or `oif` is, whole, the ENI's name or one of its altnames, or whose
-`src` or `dst` is its link-local address, and an IPv6 rule outside its
+those words, refuses with `rules`, and so does a rule of either family
+whose `iif`
+or `oif` is, whole, the ENI's name or one of its altnames, an IPv6
+rule whose
+`src` or `dst` is its link-local address, a rule of either family of
+the host that
+is attached to a name no device of the link listing of its own `ip`
+process holds,
+and a rule of a JSON rule listing outside its
 row of the form. Behind the first line of `Eni(Management)`, `routes` and `rules`
 a bind prints three classes of the ENI's entries as the `ip` listings of
 that run read them: its default routes of the main table; its routes
 of another table, without the kernel's own entries of its
 addresses; and the rules that name it, an IPv4 rule by a word behind
-its priority and an IPv6 rule by its `iif`, `oif`, `src` or `dst`, as
-stated above. An IPv4 entry prints as the words of
-its line; an IPv6 entry prints as compact words of the members of its
+its priority, as its line prints, a rule of either family by its
+`iif` or `oif` and an IPv6 rule by its `src` or `dst`, as
+stated above, each by its members, with each rule of either family
+attached to a name that no listed
+device holds; an IPv4 rule whose printed line is listed stands there
+once, as that line, and one that its JSON listing alone shows stands
+by its members. Of two IPv4 rules at one priority that print the same
+source, destination, `iif` and `oif`, the class can show one alone,
+as its line; a bind behind that rule's removal shows the other. The class of rules can list a rule of the kernel's own:
+a word of one of the ENI's altnames that such a rule holds names the
+ENI there, as `main` of the altname `up main` stands in
+`32766: from all lookup main`, and a bind refuses with `rules` while
+that altname stands. No row of a class is taken from the kernel's own route
+listing: where a line of it caused the `routes`, the classes print
+what the `ip` listings hold of the ENI, which can be nothing. Which
+IPv6 routes of those listings are the kernel's own entries, and so in
+no class, is decided with the link-local address that the kernel's
+address table gave. An IPv4 route, and an IPv4 rule that the class
+lists as its printed line, prints as the words of that line; an IPv6
+entry, and an IPv4 rule that its JSON listing alone shows, prints as
+compact words of the members of its
 object in the JSON listing, in their order, each name followed by its
 value where the words hold one, as
-`priority 32765 src all iif ens6 table 7 protocol 3` for a rule. A
+`priority 32765 src all iif ens6 table 7 protocol 3` for a rule. The
+words of a rule printed so do not say its family: `ip -4 rule show`
+and `ip -6 rule show` tell which of the two holds it. A
 member that holds `null`, as `not` of a rule, or a number of which
 the form reads no value, one with a sign, a fraction or an exponent or
 past 64 bits, prints as its name alone, and a member that holds an
@@ -1132,9 +1283,7 @@ ahead of its own hold of the lock among them (that owner's release
 appends it again where its record holds that route, and no command
 puts it back where its record holds none); a route that stood
 through the read while every run of it left the route out, as each
-listing of a route table that changes while it is listed can, and as
-each can with no change where the kernel passes over a route behind
-another route's cached exceptions (no one change of the table hides a
+listing of a route table that changes while it is listed can (no one change of the table hides a
 route from both of the two runs that agree, and two runs that agree
 are no snapshot of the table); and the route of a
 device whose routes `ip` printed under a name that the ENI holds once
@@ -1175,11 +1324,12 @@ release at its
 `network` step before any route command, with the mappings file kept;
 run the release again, behind the change of the host's state where the
 failure names one. The read is two reads of `ip`, the route listings
-and the link listing. The route listings are run at least twice and six
+and the link listing. The route listings, each an `ip` process of its
+own under no `-batch`, are run at least twice and six
 times at the most, until two runs in a row agree and hold each line a
 run before them printed, and those runs share
 one bound of 30 seconds; the link listing is one run of at most 30
-seconds. Each run prints at most
+seconds. Each listing prints at most
 1 MiB of output, the bound of every tool the bind
 starts: a
 host whose IPv4 routes, or whose links, print more fails the release
@@ -1334,7 +1484,8 @@ another instance or of another boot at a release and at a bind with
 `Eni(Attribute("local-ipv4s"))`
 and `Eni(Unverifiable(..))`, the last with the condition its word stands
 for and, for a word of the ENI's addresses, its master or its upper
-devices, the listing that shows it. Every other
+devices, the listing that shows it, and for `version` at a bind also
+with the error of the tool's read of `ip -V`. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record
@@ -1682,7 +1833,26 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `choose one action`.
 - `Wc(Kernel)`, `Wc(Interface("<symbol>"))`, `Wc(Module("<name>"))` and
   `Wc(Loaded("<name>"))`: a check of the kernel, its configuration or the
-  approved modules, as stated above.
+  approved modules, as stated above. A `proc` at `/proc` that is mounted
+  with `subset=` counts as a cover of every entry below `/proc`, of an
+  entry that a shell there can read as well, so a bind or a release under
+  it ends at the first of its checks that reads below `/proc`. Whatever
+  message that check prints, the last field of the `proc` record in
+  `/proc/thread-self/mountinfo` names the option: know the cause by the
+  mount table and not by the message. The cure is a `proc` mounted
+  without the option, which under systemd is a unit without
+  `ProcSubset=pid`. The ends named here were read in the tool's code,
+  and the list is not whole: another start can end at another check that
+  reads below `/proc` first. Where the `proc` shows no `sys`, a bind and
+  a release end at the state directory's check, with the name
+  `/proc/sys/kernel/overflowuid` and the error of its open. Where a
+  mount of its `sys` directory still shows that directory, a bind with
+  `--owner-file` ends with a line that opens `owners:` where `meminfo`
+  does not read; behind it, a state directory that holds the mark of a
+  boot, of this one or of another, or an entry that a removal set
+  aside, ends a bind and a release with `Marked`, since the boot ID
+  does not read; any other bind ends with `Wc(Kernel)`, and a bind with
+  `--earlier-boot` and a release of a record end with `Host`.
 - `identity: <code>`, with what the check read. `not-found`,
   `kind-model`, `kind-pci`, `serial-stated` and `serial-missing` are
   stated above. `duplicate`: more than one controller reports the serial
@@ -1892,7 +2062,12 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   memory: reboot the host, then bind with `--earlier-boot`. Inside that boot
   release no device of the directory, bind none and remove no such
   entry. The mark of another boot bars neither command, and neither
-  removes it. `--move-kept` reads no mark: it moves no device.
+  removes it. Under a `proc` mounted with `subset=` whose `sys`
+  directory still shows, the boot ID does not read, so the mark of any
+  boot and an entry set aside each end the command with this code, and
+  the line asks for a reboot: a reboot does not cure that while the unit
+  or the boot sets the option again, and a `proc` mounted without the
+  option does. `--move-kept` reads no mark: it moves no device.
 - `Root(<rule>) { state_dir: .. }`: at a bind, the state directory, its
   record or the command breaks a rule of a drive that several owners
   share, as stated below under the root of a shared drive. `<rule>` is
@@ -2238,7 +2413,7 @@ queue depth and its largest transfer.
 The root of a shared drive. One process of several owners shares one
 drive, and its state root holds one record for each device: the drive's
 in the root itself, and the interface of owner `<k>` in the directory
-`owner.<k>` below it, `<k>` from 0 to 3. No build that this text ships
+`owner.<k>` below it, `<k>` from 0 to 7. No build that this text ships
 with starts such a process: the binds are stated for the state they
 leave. Bind the drive first, with `--volume` and no `--eni`, then each
 interface with `--eni`, its `--peer` addresses, `--owner-file` and no
@@ -2259,7 +2434,7 @@ itself, named or not, ahead of every check of a device, and refuses:
 - `Root(FunctionAlone)` where the record of an `owner.<k>`, or a bind in
   it, names a volume.
 - `Root(Inside)` for every other state directory inside one that holds a
-  record, `owner.4` and `owner.0/owner.0` among them.
+  record, `owner.8` and `owner.0/owner.0` among them.
 - `OtherOwner` where another `owner.<k>` of the root records the same
   ENI, of this boot or of an earlier one.
 
@@ -2272,7 +2447,8 @@ A release acts on its own directory alone: the release of one interface
 leaves the drive and the other owners bound. Stop the process, release
 the interfaces, and release the drive last: the record of an interface
 alone reads as a client's once the root holds no record. The mark of the
-boot bars the directory that holds it and no other.
+boot bars the directory that holds it, and one in the root bars each
+`owner.<k>` below it as well.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release that restores devices applies

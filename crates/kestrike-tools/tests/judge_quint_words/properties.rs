@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 58] = [
+const MODELS: [(&str, &[&str]); 61] = [
     (
         "allowance.qnt",
         &[
@@ -29,6 +29,8 @@ const MODELS: [(&str, &[&str]); 58] = [
             "OneLiveRecordPerVfioDevice",
             "RecordBeforeDriverExit",
             "ReleaseRestoresOwnRecordOnly",
+            "RollbackKeepsEarlierRecord",
+            "WritesUnderOwnRecordOnly",
             "safety",
         ],
     ),
@@ -73,6 +75,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "NoAckBeforeAuthoritative",
             "NoAdoptionFromUnknown",
             "NoCoveredResidency",
+            "SparedIsAdmitted",
             "safety",
         ],
     ),
@@ -81,8 +84,11 @@ const MODELS: [(&str, &[&str]); 58] = [
         &[
             "CreationReturnsItsOwnRecord",
             "OneAttachForLife",
+            "OneShardPerVolume",
             "PagesBeforeTheShard",
+            "ShardNamesItsVolume",
             "WitnessMeansRecorded",
+            "firstSafety",
             "safety",
         ],
     ),
@@ -210,6 +216,20 @@ const MODELS: [(&str, &[&str]); 58] = [
         ],
     ),
     (
+        "following.qnt",
+        &[
+            "equalPairIsOwn",
+            "followsNeverFall",
+            "hitReadsItsOwnWrite",
+            "leaderMayFollow",
+            "oneHostServes",
+            "progress",
+            "removedStaysRemoved",
+            "safety",
+            "tenureTakenOnce",
+        ],
+    ),
+    (
         "gate.qnt",
         &[
             "AdmitsExactlyOnce",
@@ -236,6 +256,7 @@ const MODELS: [(&str, &[&str]); 58] = [
         "joins.qnt",
         &[
             "AcksAgree",
+            "CoveredExcluded",
             "DropCovered",
             "ExclusionCovered",
             "FloorBelowReachable",
@@ -260,6 +281,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "RemovalLegal",
             "ReuseAtZero",
             "RevokedNeverPublishes",
+            "SparedLiesAbove",
             "UnitsConserved",
             "safety",
         ],
@@ -310,6 +332,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "retiredIsLost",
             "safety",
             "spareReadUnheld",
+            "withdrawnSafety",
         ],
     ),
     (
@@ -355,6 +378,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "withinBound",
         ],
     ),
+    ("overtaken.qnt", &[]),
     (
         "parked.qnt",
         &[
@@ -432,6 +456,7 @@ const MODELS: [(&str, &[&str]); 58] = [
     (
         "put.qnt",
         &[
+            "GrantNeedsStandingRecord",
             "HeaderLast",
             "PublishedClientBytes",
             "PublishedComplete",
@@ -489,6 +514,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "HitReturnsItsOwnBytes",
             "HitWaitsForOneRewrite",
             "ListedObjectLiesWhole",
+            "NoCommandIsLeftBehind",
             "NoHitWaitsForASlot",
             "NoReadStartsBehindTheDecision",
             "OpenPlaceGoesToNobody",
@@ -500,6 +526,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "RewritesAreFew",
             "SlotGoesBack",
             "SuccessorIsUntouched",
+            "UnsentCostsNoRecord",
             "anyDrive",
             "holdEnds",
             "progress",
@@ -515,7 +542,9 @@ const MODELS: [(&str, &[&str]); 58] = [
         &[
             "LogInductive",
             "RefusalChangesNothing",
+            "SecondUseIsSettled",
             "SlotInductive",
+            "StepKeepsReservation",
             "WriteMissesNamed",
             "safety",
         ],
@@ -585,6 +614,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "ClosedReturnUntaken",
             "ColdOpenIsEmpty",
             "DamageFromFault",
+            "DrainLossAccountsDamage",
             "DrainedEntryRetained",
             "DroppedNeverReturns",
             "HandoffCutIsExact",
@@ -622,11 +652,23 @@ const MODELS: [(&str, &[&str]); 58] = [
             "LostPageIsHeld",
             "LostPageLosesItsOwnersAlone",
             "OtherOwnersStand",
-            "PageWaitsOneTurnAtMost",
+            "PlannedStopRecordsEach",
             "PoolIsFree",
+            "ReplacedVersionStaysOut",
             "TailIsWrittenOnce",
             "UnitWaitsForItsWrites",
             "progress",
+            "safety",
+        ],
+    ),
+    (
+        "tails.qnt",
+        &[
+            "HitServesItsOwnBytes",
+            "JournalNamesTheIndex",
+            "LostIsAMiss",
+            "SoundObjectIsServed",
+            "StopCountsItsLosses",
             "safety",
         ],
     ),
@@ -676,7 +718,10 @@ const MODELS: [(&str, &[&str]); 58] = [
             "BoundManifest",
             "ClosedOwesOneAck",
             "CompleteNeedsAll",
+            "CopiedHoldsItsManifest",
+            "DroppedLeavesZeros",
             "ExposedIsIncomplete",
+            "GoodRangeStays",
             "InOrder",
             "InWindow",
             "RecordEndsInBound",

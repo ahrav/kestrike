@@ -65,6 +65,7 @@ use super::identify::{
     ReadShare,
 };
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::reach::Reach;
 use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
@@ -74,7 +75,6 @@ use crate::bind::{
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::identity::{MAX_VOLUME_LEN, is_volume};
-use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 use crate::storage::volume::Coded;
 
@@ -579,6 +579,23 @@ pub(crate) fn facts_hold(
         && shared_namespace(namespace) == shared_namespace(raw.namespace())
         && TornWriteFields::of_page(namespace, facts) == TornWriteFields::decode(raw, facts)
         && namespace[rescap] == raw.namespace()[rescap]
+}
+
+/// `facts_hold_grown` compares the namespace's NGUID and EUI64 beside the facts of [`facts_hold`], and passes every value of NSZE.
+pub(crate) fn facts_hold_grown(
+    accepted: &IdentifySnapshot,
+    controller: &[u8; IDENTIFY_LEN],
+    namespace: &[u8; IDENTIFY_LEN],
+) -> bool {
+    use std::mem::offset_of;
+    let kept = accepted.raw().namespace();
+    let size = offset_of!(spdk_sys::spdk_nvme_ns_data, nsze);
+    let size = size..size + 8;
+    let identity = offset_of!(spdk_sys::spdk_nvme_ns_data, nguid);
+    let identity = identity..identity + 24;
+    let mut page = *namespace;
+    page[size.clone()].copy_from_slice(&kept[size]);
+    namespace[identity.clone()] == kept[identity] && facts_hold(accepted, controller, &page)
 }
 
 fn observe<T>(

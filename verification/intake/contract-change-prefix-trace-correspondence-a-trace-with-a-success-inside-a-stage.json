@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-prefix-trace-correspondence-a-trace-with-a-success-inside-a-stage",
+  "kind": "contract-change",
+  "changed": "The record prefix-trace-correspondence compared ten committed traces with the code, 78 steps and 88 states, each of which takes a capture in one step. quint/prefix.qnt now takes a capture in three steps, and the run successUnderAStage has a trace: place, writeUnits, a Confirm with its apply and its success, publish, and its apply and its success. The driver of crates/kestrike/src/storage/prefix_replay_tests.rs takes place as StagedCheckpoint::new, which reserves the stage's slot in the set, writeUnits as the stage's units landed and read back, and publish as publish of that stage. The record states eleven traces, 86 steps and 97 states, of which 61 lie outside a publish or confirm call and compare the set and its quarantine, and eighteen calls and successes. The model's new variable stage is compared at no state. The code agreed with the model's states at the first run.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's property and its controls stand: the seventeen compared variables are the same, each with its edit, and the faults of the driver and of the reader fail as before. The trace adds states at which the set holds a reservation while a success settles it, which no earlier trace held."
+  }
+}

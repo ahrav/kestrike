@@ -51,13 +51,20 @@ cat > "$state/cell-samples" <<EOF
 {"phase":"refill","end_us":30013}
 EOF
 fi
+gets=3
+if [ -n "${STAND_IN_UNSERVED-}" ]; then
+  gets=4
+  sed -i "s/^{\"phase\":\"saturation\",\"end_us\":30005}\$/[10009,10009,10010,\"get\",$7,8192,\"$STAND_IN_UNSERVED\"]\n&/" "$state/cell-samples"
+fi
 echo
 digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
 samples=none
 if [ -f "$state/cell-samples" ]; then samples=$(digest "$state/cell-samples"); fi
 if [ -n "${STAND_IN_LATE_ROW-}" ]; then sed -i 's/,10015,/,10016,/' "$state/cell-samples"; fi
+stated="\"samples_sha256\":\"$samples\","
+if [ -n "${STAND_IN_UNDATED-}" ]; then stated=; fi
 cat > "$state/cell-record" <<EOF
-{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","executable_sha256":"${STAND_IN_EXECUTABLE-$(digest "${0%/*}/measure")}","generator":${STAND_IN_GENERATOR-$GENERATOR}}
+{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","clock":"scripted","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},$stated"executable_sha256":"${STAND_IN_EXECUTABLE-$(digest "${0%/*}/measure")}","generator":${STAND_IN_GENERATOR-$GENERATOR}}
 EOF
 echo 'MEASURE {"target": "'"$kind"'.hit-throughput", "value": 1052000849, "low": 1049531224, "high": 1053680042, "members": {"warm_install_run": 1048576}}'
 echo 'MEASURE {"target": "'"$kind"'.fill-throughput", "value": 880321041, "low": 872847957, "high": 885643796, "members": {"warm_install_run": 1048576}}'
@@ -69,7 +76,7 @@ if [ -n "${STAND_IN_BYTES-}" ]; then printf '\377\n'; fi
 if [ -n "${STAND_IN_SIGNAL-}" ]; then kill -s "$STAND_IN_SIGNAL" $$; fi
 if [ -n "${STAND_IN_HOLD-}" ]; then sleep "$STAND_IN_HOLD" & fi
 if [ "${STAND_IN_EXIT-0}" != 0 ]; then exit "$STAND_IN_EXIT"; fi
-echo "verify: run $run: the saturation's 3 get rows hold 3 hits and no error row"
+echo "verify: run $run: the saturation's $gets get rows hold 3 hits and no error row"
 "#;
 
 struct Scratch(PathBuf);
@@ -481,6 +488,21 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
             "STAND_IN_LATE_ROW",
             "1",
             "cell-samples: other bytes than the record states",
+        ),
+        (
+            "STAND_IN_UNDATED",
+            "1",
+            "cell-record: the record states no digest of the samples file",
+        ),
+        (
+            "STAND_IN_UNSERVED",
+            "refused",
+            "the saturation holds 4 get rows and 3 hits, and a figure needs hits alone",
+        ),
+        (
+            "STAND_IN_UNSERVED",
+            "miss",
+            "the saturation holds 4 get rows and 3 hits, and a figure needs hits alone",
         ),
         (
             "STAND_IN_SPAN",

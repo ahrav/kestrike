@@ -77,6 +77,7 @@ fn filled(ttl_ms: u32) -> Filled {
             return;
         }
         round.pace.set(PACE);
+        volume.blank_behind(&plan.layout(), round.now);
         let second = (round.now - *began.get_or_insert(round.now)) / 1_000_000;
         if second >= SECONDS {
             let totals = round.storage.maintain_totals();
@@ -114,7 +115,6 @@ fn filled(ttl_ms: u32) -> Filled {
 
 #[test]
 fn an_ebs_owner_fills_a_full_table_of_two_second_objects_within_a_tenth_of_its_rate_at_a_day() {
-    let _memory = super::holding_mib(1_250);
     let [day, short] = super::on_threads([86_400_000, 2_000], filled);
     assert_eq!(
         (day.unpublished, short.unpublished),

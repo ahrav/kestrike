@@ -279,3 +279,20 @@ pub extern "C" fn kestrike_completion_release(
 ) -> i32 {
     boundary::guarded(|| boundary::completion_release(handle, ticket))
 }
+
+/// Moves a runtime's one principal to a new key on the client of every endpoint, or on none.
+///
+/// # Safety
+///
+/// The contract of [`boundary::rekey`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_rekey(
+    handle: boundary::HandleToken,
+    key_epoch: u32,
+    key: *const u8,
+    deadline_us: u64,
+    result: *mut boundary::RekeyResult,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::rekey(handle, key_epoch, key, deadline_us, result) })
+}

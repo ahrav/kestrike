@@ -14,7 +14,8 @@
 //! A command whose submit unwound ends only at the proven stop: the first tick after the table proved a stop, delivered every record and had every taken terminal applied.
 //! A tick marks itself armed for its length, so a tick that unwinds leaves the volume lost.
 //! A read waiting for a grant waits outside the ready set with its deadline under `next_deadline`; a read whose kept grant's submit found no room, for its next command or for a command ahead, waits in the waiting set, and a tick submits from that set only while the read share has a free slot (`share_full` is false), stopping at the first submit refused as full.
-//! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within `read_ops - 1` waiting submits of other reads, wherever the tick's cursor stands.
+//! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within the kept commands of `read_ops - 1` other reads, wherever the tick's cursor stands.
+//! SIDE-BY-SIDE: a volume whose row joins adjoining commands keeps a waiting read's grants apart, one for each command, and the waiting pass submits them one behind another ahead of the next slot. A read whose kept commands do not all find a slot of the share and a buffer ends the pass, first in the next one and marked as waiting for the share, so every read that comes later waits behind it until they do.
 //! While another read waits in the waiting set for a command of the read share, `read` queues the first command there, a grant queues any command it would otherwise submit in that call, and the tick's scan queues a kept grant's next command and a hand-off's command ahead for the waiting pass of the same call; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays none of them.
 //! A read that joins the waiting set in a tick that makes no submit of it, because an earlier submit of the call found no room or the call's submit burst is spent, waits for a command of the read share until a submit of it finds the share with room; a read already in the set keeps the mark it has through a tick that found a command of the share free and makes no submit of it.
 //! A tick that finds the read share full (`share_full`) moves every waiting read into that subset, and a terminals call whose output has room for terminals does the same before it takes them from the table, so a read whose submit found the share with room is passed by later reads only until the share is full again.
@@ -35,11 +36,14 @@ use super::super::kept::{Kept, kept_len};
 use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
+#[cfg(test)]
+use super::super::record::{ExpectedHeader, RecordIdentity, claim_header};
+use super::super::tail_page::{RowMismatch, TailPlace, open_row};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
     Carried, ChunkFold, ChunkTables, Command, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
-    ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying, exposed,
+    ReadStatus, Row, Stage, Tail, VerifiedReadInfo, Verifying, exposed,
 };
 use super::rewrite::{Rewrite, listed};
 use super::touches::Touches;
@@ -65,6 +69,17 @@ impl Drop for WithdrawOnUnwind<'_> {
 
 fn spare<T>(out: &Vec<T>) -> usize {
     out.capacity() - out.len()
+}
+
+/// What one [`Volume::take_arrived`] call did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Taken {
+    /// The terminals the call applied, of any owner's command, an abandoned command's among them. A completion that matches no command is no terminal and counts nothing.
+    pub(crate) terminals: u32,
+    /// Whether the call left a terminal it took unapplied, or a read in the ready set, with arrived bytes to verify or a decided outcome to deliver. A call whose output keeps two spare slots through its last pass leaves neither.
+    pub(crate) waiting: bool,
+    /// The entries the call's pick took from the device's queue, as [`Disk::pick_arrived`] counts them: an entry that matched no command and one that ended no command, such as one the driver's layer answered by writing its command again, count here and in no terminal. 0 where the call made no pick or the queue held no entry, and a poll of the driver that failed adds nothing. The shipped SPDK driver connects with a transport retry count of 0, so its layer writes no command again.
+    pub(crate) reaped: usize,
 }
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
@@ -102,6 +117,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.authority_deadlines();
         self.recovery.tick_at(now);
+        self.tails_at(now);
         self.observe_transition();
         if self.lost {
             self.halt_metadata();
@@ -145,6 +161,68 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.poll_storage_turn(now, out, false, fold)
     }
 
+    /// Takes the terminals the device hands over, applies each, verifies what is verifiable of the reads that arrived and delivers the outcomes, and its pick releases no submission.
+    ///
+    /// The soak's deadline collection is its one caller: behind a poll at or past a read's deadline, and behind the close's poll ahead of its cancels, the soak calls it a bounded number of times and then judges its reads, and no call's pick releases a submission. The calls can end at their bound with a completion still posted at the device (`collect_ready` of `crates/kestrike/src/soak/mod.rs`).
+    /// The call makes one pick where its output has two spare slots, of at most `terminal_burst` terminals, through the table's reaping poll ([`CommandTable::poll_arrived`]): the driver's [`pick_arrived`](Disk::pick_arrived) reaps the device's completions and releases no command the driver holds written and not yet released, one that the poll ahead of the call submitted among them. The call applies each terminal it took while the output has two spare slots.
+    /// It then serves the reads with a submit quota of zero, pass after pass, until the ready set is empty, the output has fewer than two spare slots, or a pass pushed no event and folded no byte; each earlier pass pushed an event or folded a byte, and both are finite.
+    /// It is no bounded tick: one call folds every arrived byte, at the most `read_ops * (1 + read_ahead)` read-response buffers, and on a volume that shares tails one tail page for each read besides, so the owner's turn does not call it.
+    ///
+    /// The call submits no joined run, no Report, no metadata command, no command of a kept grant or of a waiting read and no following read, and it grants no read a command.
+    /// It can write one kind of command: the second read ([`second_read`](Self::second_read)) of a read that failed its check or, on the kinds `nvme` and `hdd`, that the device failed or cut short. That submit is the take's own and stands apart from its pick, which releases no submission that waits (I13 of [`Disk`]). On a driver that defers what it accepts, as the shipped SPDK driver does, the second read waits for the next ordinary poll of its queue pair or a `ring`, and no take releases it. A driver that hands a command to its device at the submit sends this one within the take: the trait binds the pick and asks no driver to hold a new submit.
+    /// Applying the terminal of a second read that failed as its first read did can change the pool's table of failed ranges (`FailedWrites::record_read`), while the volume is open, not lost and admits the read's authority. For the bytes that failed the check, read again, or for an Unrecovered Read Error, the table can take the command's range and its object. For another failure of the device that is no controller event, or for a short read, it can take a mark of the range's first unit, or the object where a mark of that unit is old enough. The take evicts nothing. A later maintenance call tries to evict an object the table names; where a replacement or another removal took the object first, that call clears the entry and evicts nothing.
+    /// It ends a command in two ways, each a local expiry with no submission and no driver abort. Its deadline passes abandon a Report past its deadline ([`authority_deadlines`](Self::authority_deadlines)). A pass ends a read as a tick's does: `TimedOut` at or past the read's own deadline, which detaches that read's outstanding commands in the table, `Lost` on a lost volume and `Quiesced` on a closed one.
+    /// The next whole tick keeps the return of the lent pairs whose fill ended ([`return_ended_lent`](Self::return_ended_lent)), the flush of the open runs, a due Report, the metadata step, a following read, the rewrites' step ([`rewrite_step`](Self::rewrite_step)), and the proof of a quiesce with the failing of the unwound writes behind it. A rewrite's terminal is not left with that step: the take applies it as it applies each terminal it took.
+    /// A loss the call observes withdraws readiness where it halts the metadata. The call can observe one at its start, behind its pick and where it applies a terminal, and this list of those terminals is not whole: a metadata terminal that loses the volume (`apply_metadata`), and a joined write's `Written` terminal and a Report's terminal, behind each of which the call asks the driver for a loss (`observe_driver_loss`). It can observe one as well behind a second read's submit that the table accepted with a loss recorded. A second read's submit that the device's loss refuses withdraws readiness itself (`lose`), and the call halts no metadata behind it.
+    /// `now` is a tick value as [`poll_storage`](Self::poll_storage) takes it.
+    pub(crate) fn take_arrived(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> Taken {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+        if armed || self.lost_at_turn(out) {
+            self.lost = true;
+        }
+        self.authority_deadlines();
+        self.recovery.tick_at(now);
+        self.observe_transition();
+        if self.lost {
+            self.halt_metadata();
+        }
+        let mut terminals = 0;
+        let mut reaped = 0;
+        if spare(out) >= 2 {
+            self.mark_waiting_at_full_share();
+            let (picked, taken) = self.table.poll_arrived(&mut self.scratch);
+            self.report.stale += picked.stale as u64;
+            reaped = taken;
+            self.observe_recorded_loss();
+            // Collected terminals apply after a deadline pass that follows their collection.
+            if !self.scratch.is_empty() {
+                self.authority_deadlines();
+            }
+            while let Some(terminal) = self.scratch.pop() {
+                terminals += 1;
+                self.apply(terminal, now);
+            }
+        }
+        while spare(out) >= 2 && self.ready.any() {
+            let before = (out.len(), self.report.validated_bytes);
+            let (count, first) = (self.reads.len(), self.cursor);
+            self.cursor = if first + 1 == count { 0 } else { first + 1 };
+            self.serve(now, first, false, 0, out, &mut Plain);
+            if before == (out.len(), self.report.validated_bytes) {
+                break;
+            }
+        }
+        withdrawal.returned();
+        self.armed.set(false);
+        self.observe_recovery();
+        Taken {
+            terminals,
+            waiting: !self.scratch.is_empty() || self.ready.any(),
+            reaped,
+        }
+    }
+
     fn poll_storage_turn(
         &mut self,
         now: u64,
@@ -159,6 +237,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.authority_ready();
         self.recovery.tick_at(now);
+        self.tails_at(now);
         self.observe_transition();
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
         if armed || self.lost_at_turn(out) {
@@ -273,7 +352,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         out: &mut Vec<ReadEvent<'a>>,
         fold: &mut dyn ChunkFold,
     ) -> TickReport {
+        self.parts_due = false;
         self.return_ended_lent();
+        self.turn_of_tails();
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
@@ -508,7 +589,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Stage::Next if closed && !outstanding => {
                     record.stage = Stage::Ending(ReadStatus::Quiesced);
                 }
-                Stage::Verifying(_) if !authorized => {
+                Stage::Verifying(_) if !authorized || (closed && record.owes_page()) => {
                     record.end(ReadStatus::Quiesced);
                 }
                 Stage::Verified(_) if !authorized || closed || unlisted => {
@@ -529,15 +610,29 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         windows: self.read_windows as usize,
                     };
                     let hold = verdict == Some(Some(true));
-                    let checked = verify(
+                    let mut checked = verify(
                         record,
                         &mut tables,
                         (&self.record, self.crc, kept),
                         &mut budget,
                         (op, hold),
                         out,
-                        (fold, self.hits.as_mut()),
+                        (&mut *fold, self.hits.as_mut()),
                     );
+                    if record.row_arrived() {
+                        checked = match join_row(record, self.crc) {
+                            Joined::Row => verify(
+                                record,
+                                &mut tables,
+                                (&self.record, self.crc, kept),
+                                &mut budget,
+                                (op, hold),
+                                out,
+                                (&mut *fold, self.hits.as_mut()),
+                            ),
+                            Joined::Ended(checked) => checked,
+                        };
+                    }
                     match checked {
                         Checked::Passed => {}
                         Checked::Failed(failed) => self.seconds.note(slot, failed, true),
@@ -545,6 +640,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                             record.read_again();
                             if let Some((kept, id)) = kept.zip(record.right) {
                                 kept.refuse(id);
+                                self.tails.refuse_row(id);
                             }
                             self.report.kept_refused += 1;
                         }
@@ -605,9 +701,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     None => Stage::Reading,
                 };
                 // While another read waits for a command of the read share, the command ahead joins the waiting set for the waiting pass.
-                let wants = record.granted && quota > 0 && self.can_read_ahead(slot);
+                let wants = record.granted() && quota > 0 && self.can_read_ahead(slot);
                 let behind = wants && self.waiting.share_other(slot);
-                let ahead = (wants && !behind).then(|| self.submit_next_ahead(slot));
+                let together = self.waits_side_by_side(slot);
+                let ahead = (wants && !behind && !together).then(|| self.submit_next_ahead(slot));
                 match ahead {
                     Some(Submission::Submitted) => {
                         submitted += 1;
@@ -639,7 +736,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             match record.stage {
                 Stage::Ending(status) => {
-                    record.granted = false;
+                    record.grants = 0;
                     let info = record.info();
                     out.push(ReadEvent::Done { op, info, status });
                     let report = &mut self.report;
@@ -694,7 +791,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     }
                     continue;
                 }
-                Stage::Next if !closed && record.granted && !record.unmapped && quota > 0 => {
+                Stage::Next if !closed && record.granted() && !record.unmapped && quota > 0 => {
                     // While another read waits for a command of the read share, the next command joins the waiting set for the waiting pass.
                     if self.waiting.share_other(slot) {
                         bound = bound.min(deadline);
@@ -702,14 +799,22 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         self.waiting.wait(slot, true);
                         continue;
                     }
+                    if self.waits_side_by_side(slot) {
+                        bound = bound.min(deadline);
+                        self.place(slot, Place::Waiting);
+                        continue;
+                    }
+                    let sent = self.report.reads_submitted;
                     let submission = self.submit_next(slot);
                     let place = match submission {
                         Submission::Submitted => {
-                            submitted += 1;
-                            quota -= 1;
+                            let sent = (self.report.reads_submitted - sent) as u32;
+                            submitted += sent;
+                            quota = quota.saturating_sub(sent);
                             // The command is outstanding, so the record waits for its terminal under the bound.
                             bound = bound.min(deadline);
-                            Place::Outside
+                            (self.reads.slot(slot))
+                                .map_or(Place::Outside, |read| read.place(closed))
                         }
                         Submission::Busy => {
                             quota = 0;
@@ -756,6 +861,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Submits waiting reads in slot order from `waiting_cursor`, wrapping once, while `quota` and the read share allow, counting each in `submitted`, and stops at the first submit that finds no room.
     /// Each submit moves `waiting_cursor` to the slot after the submitted read and every other outcome leaves it, so the next call's pass starts at or before the read a refusal stopped at, and the reads this call submitted come last in its order.
+    /// On a volume whose reads leave side by side the cursor stays on a read until its kept commands are out, and the pass ends at a read whose kept commands do not all fit the share and the pool, or pass a quota that this call has begun to spend.
     /// A submitted read leaves the waiting set with its deadline in `bound`; a refusal that decided the outcome moves the read to the ready set for the next tick to deliver.
     /// A read whose deadline is at or below `now`, one a sweep that stopped for output room left unvisited, submits nothing and keeps its deadline in `bound`, so a later sweep ends it `TimedOut`.
     #[inline(never)]
@@ -782,13 +888,29 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             let ahead = !matches!(record.stage, Stage::Next);
             debug_assert!(
-                ahead || (record.granted && !record.unmapped),
+                ahead || (record.granted() && !record.unmapped),
                 "a waiting read holds a kept grant for its next command"
             );
             if ahead && !self.ahead_waits(slot) {
                 self.waiting.set(slot, false);
                 continue;
             }
+            // SIDE-BY-SIDE: a read whose kept commands do not all fit ends the pass and stays first in it, marked, so the slots and buffers that come free gather for it and no other read passes it.
+            if self.side_by_side
+                && let Some(grants) = self.reads.slot(slot).map(|record| record.grants)
+                && grants > 1
+            {
+                if !self.fits_side_by_side(grants, 0) {
+                    self.waiting.wait(slot, true);
+                    self.waiting_cursor = slot;
+                    break;
+                }
+                if *quota < u32::from(grants) && *submitted > 0 {
+                    self.waiting_cursor = slot;
+                    break;
+                }
+            }
+            let sent = self.report.reads_submitted;
             let submission = if ahead {
                 self.submit_next_ahead(slot)
             } else {
@@ -796,10 +918,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             };
             match submission {
                 Submission::Submitted => {
-                    *submitted += 1;
-                    *quota -= 1;
+                    let sent = (self.report.reads_submitted - sent) as u32;
+                    *submitted += sent;
+                    *quota = quota.saturating_sub(sent);
                     *bound = (*bound).min(deadline);
-                    self.waiting.set(slot, false);
+                    // SIDE-BY-SIDE: the read's further kept commands leave ahead of the next slot's, in this call or, where the quota or the share ends here, first in the next one.
+                    if self.side_by_side && self.ahead_waits(slot) {
+                        (from, self.waiting_cursor) = (slot, slot);
+                        continue;
+                    }
+                    self.waiting.set(slot, self.ahead_waits(slot));
                     self.waiting_cursor = if slot + 1 == count { 0 } else { slot + 1 };
                 }
                 // The share had room, so the read waits for the table, the device queue or a buffer.
@@ -831,13 +959,19 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         );
     }
 
+    /// Whether the read in `slot` leaves its commands to the waiting pass, which submits them one behind another.
+    #[inline]
+    pub(super) fn waits_side_by_side(&self, slot: u32) -> bool {
+        self.side_by_side && self.waiting.contains(slot)
+    }
+
     pub(super) fn ahead_waits(&self, slot: u32) -> bool {
-        self.read_ahead > 0
+        (self.read_ahead > 0 || self.shares_tails)
             && self
                 .reads
                 .generation_of(slot)
                 .and_then(|generation| self.reads.get(slot, generation))
-                .is_some_and(|record| record.granted)
+                .is_some_and(|record| record.granted())
             && self.can_read_ahead(slot)
     }
 
@@ -897,13 +1031,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     len: span.len_units().saturating_mul(IO_UNIT as u32),
                     ..Command::default()
                 };
-                counted(
-                    &mut self.touches,
-                    self.descriptor,
-                    self.session,
-                    record,
-                    &command,
-                );
+                if let Some(touches) = self.touches.as_mut() {
+                    counted(touches, self.descriptor, self.session, record, &command);
+                }
             }
             debug_assert!(
                 self.read_free < self.read_commands,
@@ -942,13 +1072,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         if let Some(command) = record.ahead.command_of(token) {
-            counted(
-                &mut self.touches,
-                self.descriptor,
-                self.session,
-                record,
-                &command,
-            );
+            if let Some(touches) = self.touches.as_mut() {
+                counted(touches, self.descriptor, self.session, record, &command);
+            }
             debug_assert!(
                 self.read_free < self.read_commands,
                 "a read terminal applies to a command the share counts"
@@ -995,19 +1121,18 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     if own {
                         self.seconds.note(slot, Failed::of(&command, None), false);
                     }
+                    let verifying = matches!(record.stage, Stage::Verifying(_));
+                    if verifying && command.tail == Tail::Page {
+                        self.ready.set(slot, true);
+                    }
                 }
             }
             return;
         }
         record.token = None;
-        let at_bar = counted(
-            &mut self.touches,
-            self.descriptor,
-            self.session,
-            record,
-            &record.command,
-        );
         if let Some(touches) = self.touches.as_mut() {
+            let command = &record.command;
+            let at_bar = counted(touches, self.descriptor, self.session, record, command);
             let whole = record.whole() && record.command.tail != Tail::Kept;
             touches.source(at_bar, whole, record.command.len);
         }
@@ -1040,7 +1165,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 self.ready.set(slot, true);
             }
             (Stage::Reading, Terminal::Read { mut done, .. }) => {
-                if record.command.tail == Tail::Kept && !done.present(record.command.len) {
+                let presented = match record.command.tail {
+                    Tail::Kept => done.present(record.command.len),
+                    Tail::Apart(Row::Kept(len)) => {
+                        done.present(record.command.len + u32::from(len))
+                    }
+                    _ => true,
+                };
+                if !presented {
                     record.read_again();
                     self.report.kept_refused += 1;
                     self.ready.set(slot, true);
@@ -1097,12 +1229,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
             return Submission::Busy;
         };
-        let refusal = match self.submit_read(slot, buffer) {
-            Ok(()) => return Submission::Submitted,
-            Err(Unsubmitted::Locator | Unsubmitted::Rewrite) => return Submission::Deferred,
-            Err(Unsubmitted::Behind) => return Submission::Busy,
-            Err(Unsubmitted::Refused(refusal)) => refusal,
-        };
+        match self.submit_read(slot, buffer) {
+            Ok(()) => Submission::Submitted,
+            Err(Unsubmitted::Locator | Unsubmitted::Rewrite) => Submission::Deferred,
+            Err(Unsubmitted::Behind | Unsubmitted::Buffer) => Submission::Busy,
+            Err(Unsubmitted::Refused(refusal)) => self.end_refused(slot, refusal),
+        }
+    }
+
+    fn end_refused(&mut self, slot: u32, refusal: Refusal) -> Submission {
         let status = match refusal {
             refusal if busy(refusal) => return Submission::Busy,
             Refusal::Closed | Refusal::Stopped => ReadStatus::Quiesced,
@@ -1113,9 +1248,38 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             _ => ReadStatus::DeviceError,
         };
         if let Some((_, record)) = self.reads.slot_mut(slot) {
-            record.stage = Stage::Ending(status);
+            record.end(status);
         }
         Submission::Ended
+    }
+
+    pub(super) fn ask_page(&mut self, slot: u32) {
+        if matches!(self.submit_page(slot), Submission::Busy)
+            && let Some((_, record)) = self.reads.slot_mut(slot)
+        {
+            record.grants = record.grants.max(1);
+        }
+    }
+
+    fn submit_page(&mut self, slot: u32) -> Submission {
+        if self.share_full() {
+            return Submission::Busy;
+        }
+        let spare = (self.reads.slot_mut(slot)).and_then(|(_, record)| record.ahead.take_spare());
+        let Some(buffer) = spare else {
+            unreachable!("a read that owes its page holds the page's buffer")
+        };
+        let Err(unsubmitted) = self.submit_ahead(slot, buffer) else {
+            return Submission::Submitted;
+        };
+        let Unsubmitted::Refused(refusal) = unsubmitted else {
+            unreachable!("a page's command waits for the share, the table and the queue alone")
+        };
+        let submission = self.end_refused(slot, refusal);
+        if matches!(submission, Submission::Ended) {
+            self.ready.set(slot, true);
+        }
+        submission
     }
 }
 
@@ -1173,6 +1337,7 @@ pub(super) enum Unsubmitted {
     /// The read's first command joins the waiting set while another read waits for a command of the read share; the tick's waiting pass submits the set's members in slot order from its own cursor.
     Behind,
     Rewrite,
+    Buffer,
     Refused(Refusal),
 }
 
@@ -1186,7 +1351,7 @@ impl Unsubmitted {
     /// The read keeps its command for later submission while its sequence locator is unavailable, while it waits behind a read that waits for room, or when [`busy`] reports a capacity refusal.
     pub(super) fn waits(self) -> bool {
         match self {
-            Self::Locator | Self::Behind | Self::Rewrite => true,
+            Self::Locator | Self::Behind | Self::Rewrite | Self::Buffer => true,
             Self::Refused(refusal) => busy(refusal),
         }
     }
@@ -1196,13 +1361,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Submits the read in `slot`'s next command ahead, after its current command and any already ahead, for a grant or for a kept grant the tick spends.
     /// An empty pool or a submit refused as full is `Busy`; any other refusal is `Ended`, keeps the grant for the read's next command, and `DeviceLost` or `DeviceGone` loses the volume.
     pub(super) fn submit_next_ahead(&mut self, slot: u32) -> Submission {
+        if self.shares_tails && self.reads.slot(slot).is_some_and(ReadRecord::owes_page) {
+            return self.submit_page(slot);
+        }
         let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
             return Submission::Busy;
         };
         match self.submit_ahead(slot, buffer) {
             Ok(()) => Submission::Submitted,
             Err(Unsubmitted::Locator | Unsubmitted::Rewrite) => Submission::Deferred,
-            Err(Unsubmitted::Behind) => Submission::Busy,
+            Err(Unsubmitted::Behind | Unsubmitted::Buffer) => Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) if busy(refusal) => Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) if lost(refusal) => {
                 self.lose();
@@ -1234,6 +1402,33 @@ enum Verdict {
     Verified,
     /// Chunk `index` failed its checksum.
     Mismatch { index: u32 },
+}
+
+/// A planted defect of the identity check: an extent index and an assignment from a stored record's identity to the
+/// expected one. [`verify`] runs the assignment ahead of `check_header` where the extent's index is at least the
+/// planted one and `claim_header` succeeds.
+#[cfg(test)]
+pub(crate) type Unread = (u32, fn(&mut RecordIdentity, &RecordIdentity));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNREAD: std::cell::Cell<Option<Unread>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn unread(
+    mut expected: ExpectedHeader,
+    config: &ValidRecordConfig,
+    crc: Crc32c,
+    bytes: &[u8],
+) -> ExpectedHeader {
+    if let Some((from, assign)) = UNREAD.get()
+        && expected.position.index >= from
+        && let Ok(claimed) = claim_header(crc, config, bytes)
+    {
+        assign(&mut expected.identity, &claimed.identity);
+    }
+    expected
 }
 
 /// What [`verify`] leaves its caller to do.
@@ -1306,18 +1501,22 @@ fn verify<'a>(
         let (verified, begins) = match *layout {
             Some(verified) => (verified, folded == 0),
             None => {
-                let claimed = match config.claimed_layout(
-                    bytes,
-                    expected.position.index,
-                    expected.len_units,
-                    expected.lengths,
-                ) {
+                let apart = command.tail.apart();
+                let claimed = match apart {
+                    true => config.claimed_past(bytes, expected.len_units),
+                    false => config.claimed_whole(
+                        bytes,
+                        (expected.position.index, expected.len_units),
+                        expected.lengths,
+                    ),
+                };
+                let claimed = match claimed {
                     Ok(claimed) => claimed,
                     Err(mismatch) => break 'verdict Verdict::Header(mismatch),
                 };
                 // `end` bounds the read. The header's combined metadata and body length must span the object's extent count.
                 let len = u64::from(claimed.metadata_len()) + u64::from(claimed.body_len());
-                if claimed.record_len() > *end || extent_count(len) != extents {
+                if !apart && (claimed.record_len() > *end || extent_count(len) != extents) {
                     break 'verdict Verdict::Header(HeaderMismatch::Lengths {
                         metadata_len: claimed.metadata_len(),
                         body_len: claimed.body_len(),
@@ -1328,10 +1527,14 @@ fn verify<'a>(
                 let Some(computed) = fold(&mut *folds, span, None) else {
                     break 'verdict Verdict::Suspended;
                 };
+                #[cfg(test)]
+                let (expected, named) = (&unread(*expected, config, crc, bytes), &mut *expected);
                 let header = match check_header(crc, bytes, &claimed, expected, computed) {
                     Ok(header) => header,
                     Err(mismatch) => break 'verdict Verdict::Header(mismatch),
                 };
+                #[cfg(test)]
+                let expected = named;
                 expected.lengths = Some((claimed.metadata_len(), claimed.body_len()));
                 debug_assert!(claimed.chunk_count() as usize <= tables.crcs.len());
                 for (slot, index) in tables.crcs.iter_mut().zip(0..claimed.chunk_count()) {
@@ -1342,10 +1545,9 @@ fn verify<'a>(
                 // Commands submitted ahead in this extent before the header verified each start at the previous command's end window, so their chunks follow in order; a command ahead in a later extent waits for that extent's own header.
                 let mut end = command.end;
                 let extent = command.extent;
-                for ahead in ahead
-                    .iter_mut()
-                    .filter(|ahead| ahead.command.extent == extent)
-                {
+                for ahead in ahead.iter_mut().filter(|ahead| {
+                    ahead.command.extent == extent && ahead.command.tail != Tail::Page
+                }) {
                     ahead.command.first = end;
                     ahead.command.end = ahead.command.chunks_end(&claimed);
                     end = ahead.command.end;
@@ -1355,6 +1557,15 @@ fn verify<'a>(
                 (claimed, true)
             }
         };
+        match command.tail {
+            Tail::Apart(Row::Wanted) => break 'verdict Verdict::Suspended,
+            Tail::Apart(Row::Kept(len))
+                if verified.record_len() != u64::from(command.len) + u64::from(len) =>
+            {
+                return Checked::Again;
+            }
+            _ => {}
+        }
         if let Some(hits) = hits {
             let begins = begins && *cursor == command.first && *cursor < command.end;
             let current = begins && command.wants(&verified, *cursor, done);
@@ -1415,7 +1626,13 @@ fn verify<'a>(
     };
     let noted = (matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
         && !(matches!(verdict, Verdict::Header(_)) && config.other_format(bytes)))
-    .then(|| Failed::of(command, Some(crc.checksum(bytes))));
+    .then(|| {
+        let read = match command.tail.apart() {
+            true => &bytes[..command.len as usize],
+            false => bytes,
+        };
+        Failed::of(command, Some(crc.checksum(read)))
+    });
     let (upto, failed) = match verdict {
         Verdict::Suspended => return Checked::Passed,
         Verdict::Header(mismatch) => {
@@ -1423,7 +1640,7 @@ fn verify<'a>(
             return noted.map_or(Checked::Passed, Checked::Failed);
         }
         Verdict::Mismatch { index }
-            if command.tail == Tail::Kept
+            if matches!(command.tail, Tail::Kept | Tail::Apart(Row::Kept(_)))
                 && layout.is_some_and(|layout| index + 1 == layout.chunk_count()) =>
         {
             return Checked::Again;
@@ -1435,11 +1652,15 @@ fn verify<'a>(
         unreachable!("chunks verify only under a verified header")
     };
     let last = upto == verified.chunk_count();
-    if let (None, true, Tail::Open, Some(kept), Some(id)) =
-        (failed, last, command.tail, kept, *right)
+    let units = match command.tail {
+        Tail::Open => Some(expected.len_units),
+        Tail::Apart(Row::Read) => Some(expected.len_units + 1),
+        _ => None,
+    };
+    if let (None, true, Some(units), Some(kept), Some(id)) = (failed, last, units, kept, *right)
         && command.offset == 0
         && command.first == 0
-        && let Some(len) = kept_len(verified.record_len(), expected.len_units)
+        && let Some(len) = kept_len(verified.record_len(), units, kept.1)
         && let Some(start) = (verified.record_len() as usize).checked_sub(usize::from(len))
         && let Some(bytes) = bytes.get(start..start + usize::from(len))
     {
@@ -1473,6 +1694,61 @@ fn verify<'a>(
     noted.map_or(Checked::Passed, Checked::Failed)
 }
 
+enum Joined {
+    Row,
+    Ended(Checked),
+}
+
+/// `join_row` appends the tail-page row after the record's units. On failure, the read ends with the tail page as the failed command.
+fn join_row(record: &mut ReadRecord<'_>, crc: Crc32c) -> Joined {
+    let (Some(layout), Some(page)) = (record.layout, record.ahead.pop_front()) else {
+        unreachable!("the row is joined behind its record's header and its page's arrival")
+    };
+    let shared = match page.arrived {
+        Some(Ok(shared)) => shared.into_held(),
+        arrived => {
+            record.command = page.command;
+            let status = arrived.and_then(Result::err);
+            record.end(status.unwrap_or(ReadStatus::DeviceError));
+            return Joined::Ended(Checked::Passed);
+        }
+    };
+    let identity = &record.expected.identity;
+    let len = layout.record_len() - u64::from(record.command.len);
+    let Some(place) = TailPlace::new(page.command.start_unit) else {
+        unreachable!("the page's command was planned from a place")
+    };
+    let (word, session) = (identity.allocation, identity.session);
+    let mismatch = match open_row(crc, shared.bytes(), place, word, session, len as u8) {
+        Ok(row) => {
+            let ReadRecord { stage, command, .. } = record;
+            if let Some(verifying) = take(stage, Stage::Next) {
+                let mut done = verifying.done.into_held();
+                assert!(
+                    done.join(row),
+                    "the read's admission leaves room behind its units"
+                );
+                *stage = Stage::Verifying(Verifying {
+                    done: Lent::new(done),
+                    ..verifying
+                });
+            }
+            command.tail = Tail::Apart(Row::Read);
+            return Joined::Row;
+        }
+        Err(mismatch) => mismatch,
+    };
+    let failed = Failed::of(&page.command, Some(crc.checksum(shared.bytes())));
+    record.command = page.command;
+    record.end(ReadStatus::ChunkMismatch { index: 0 });
+    Joined::Ended(match mismatch {
+        RowMismatch::Header(
+            HeaderMismatch::Version { .. } | HeaderMismatch::ChunkParameters { .. },
+        ) => Checked::Passed,
+        _ => Checked::Failed(failed),
+    })
+}
+
 /// Cancels `token`'s command in `table`, which quarantines its buffer until its terminal, and counts the quarantine in `report`.
 /// The table refuses the cancel once its admission is closed or stopped and for a command whose terminal is already in the scratch vector; that command stays attached, and its terminal ends it the same way.
 pub(super) fn quarantine<D: Disk>(
@@ -1496,18 +1772,15 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
 }
 
 fn counted(
-    touches: &mut Option<Touches>,
+    touches: &mut Touches,
     descriptor: &PoolDescriptor,
     session: u64,
     record: &ReadRecord<'_>,
     command: &Command,
 ) -> bool {
-    let Some(touches) = touches.as_mut() else {
-        return false;
-    };
     let len = match command.tail {
         Tail::Kept => record.expected.len_units.saturating_sub(1) * IO_UNIT as u32,
-        Tail::Device | Tail::Open => command.len,
+        Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,
     };
     let Some(range) = descriptor.device_range(command.start_unit, command.offset, len) else {
         return false;
@@ -1516,7 +1789,9 @@ fn counted(
         Some(_) => u32::MAX,
         None => record.expected.len_units,
     };
-    let object = record.right.map(|id| (id.slot().0, units));
+    let object = (record.right)
+        .filter(|_| command.tail != Tail::Page)
+        .map(|id| (id.slot().0, units));
     touches.read(object, session, range.start(), range.byte_len())
 }
 

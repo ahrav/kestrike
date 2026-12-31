@@ -12,8 +12,10 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
-    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, posture_refused,
+    private_state_dir, quiet,
 };
+pub(crate) use super::binding::{asked_of, queue_granted as granted, queue_noted as queued};
 use super::cap::Capped;
 use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
@@ -25,7 +27,7 @@ use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
 use crate::failover::evidence::Pair;
 use crate::native::{
-    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
 #[cfg(test)]
 use crate::storage::ControllerEvent;
@@ -34,8 +36,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
-    AttachFacts, AttachShape, BufferArena, Disk, EngineBudget, PoolKind, QueueGrant, QuiesceStatus,
-    ReadEvent, ReservationLimits, ServingAuthority, Storage, TickConfig, Volume,
+    BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
+    ServingAuthority, Storage, TickConfig, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -183,47 +185,7 @@ pub(crate) fn queue_depth(depth: u16) -> u32 {
     CONFIG.queue_depth.max(u32::from(depth))
 }
 
-pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
-    SpdkConfig {
-        queue_depth: queue_depth(depth),
-        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
-        timeout_io_us: None,
-        ..CONFIG
-    }
-}
-
-pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
-    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
-    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
-    asked_of(depth, pairs)
-}
-
 pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
-
-pub(crate) fn granted(facts: Option<&AttachFacts>) -> Option<(u32, QueueGrant)> {
-    let facts = facts?;
-    Some((
-        AttachShape::queue_pairs(facts.kind),
-        facts.identify.queue()?,
-    ))
-}
-
-pub(crate) fn queued(
-    mut io: serde_json::Value,
-    granted: Option<(u32, QueueGrant)>,
-) -> (serde_json::Value, bool) {
-    let Some((requested, queue)) = granted else {
-        io["queue"] = serde_json::Value::Null;
-        return (io, true);
-    };
-    io["queue"] = serde_json::json!({
-        "pairs_requested": requested,
-        "pairs": queue.pairs,
-        "entries": queue.entries,
-        "commands": queue.commands,
-    });
-    (io, queue.pairs < requested)
-}
 
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
@@ -370,7 +332,7 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// The closure holds the binding claim through `start`. With `early` set, it also requires [`hugepages_pooled`] to succeed and allows no-IOMMU mode during DMA admission. A failed admission reports `Frames` with the open roads when `early` is set and `observed.movable` is `Some`; otherwise it reports `Mode` with `movable` set to `None`. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
+/// The closure holds the binding claim through `start`. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment only where [`posture_refused`] gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
@@ -381,19 +343,8 @@ pub(crate) fn pooled<E>(
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
         }
-        let observed = DmaObserved::read(&host.0);
-        let policy = DmaPolicy {
-            allow_no_iommu: early,
-        };
-        if !DmaObserved::admitted(observed, policy) {
-            let posture = DmaObserved {
-                movable: None,
-                ..observed
-            };
-            return Err(Refused::new(match observed.movable.filter(|_| early) {
-                Some(roads) => format!("registration: Frames: {roads}"),
-                None => format!("registration: Mode: {posture:?}"),
-            }));
+        if let Some(refused) = posture_refused(host, early) {
+            return Err(Refused::new(refused));
         }
         start(nvme)
     }
@@ -896,6 +847,27 @@ impl<'a, 'l> Spdk<'a, 'l> {
             ArenaRegistration::register,
             attach,
         )
+    }
+
+    /// `start_gated_by` starts a driver as [`Spdk::start_gated`] does, under the rig's `pair` and `Medium::Gate`, through the caller's `register` and `bind` steps.
+    #[cfg(test)]
+    pub(crate) fn start_gated_by(
+        &mut self,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'_>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by((self.pair, Medium::Gate), register, bind)
     }
 
     pub(super) fn start_under(

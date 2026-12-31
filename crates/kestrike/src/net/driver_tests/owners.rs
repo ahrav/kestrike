@@ -7,12 +7,14 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod rekeys;
+
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{ClientConfig, ClientError, PollReport, SessionState};
-use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
+use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, SessionPolicy,
@@ -20,7 +22,7 @@ use crate::net::driver::{
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, OtherVersion, Status, VERSION};
-use crate::net::link::{Faults, LinkEnd, Net, network};
+use crate::net::link::{Counts, Faults, LinkEnd, Net, network};
 use crate::net::memory::sources;
 use crate::net::owner_tenure_tests::{
     install_deposed_view_of, install_flipped_view_of, install_retired_view_of,
@@ -91,6 +93,9 @@ struct Cell<'m> {
     invalidates: BTreeSet<([u8; 32], u64)>,
     /// Each HELLO toward the owner, by its bootstrap sequence, which no two bootstrap frames of a client share.
     hellos: BTreeSet<u64>,
+    /// The key epoch each frame toward the owner named, and the client nonce each HELLO bore, since a case last cleared them.
+    key_epochs: BTreeSet<u32>,
+    hello_nonces: BTreeSet<[u8; 16]>,
 }
 
 /// One driver beside its endpoints.
@@ -185,12 +190,14 @@ fn owners_with(
             begins: BTreeSet::new(),
             invalidates: BTreeSet::new(),
             hellos: BTreeSet::new(),
+            key_epochs: BTreeSet::new(),
+            hello_nonces: BTreeSet::new(),
         });
     }
     let (stray, _far, stranger) = network(64, 8400, seed.rotate_left(40), Default::default());
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
         peers: (boards.iter())
             .map(|releases| PeerMemory {
                 releases,
@@ -369,7 +376,9 @@ impl Owners<'_> {
                 }
                 if header.kind == Kind::Hello {
                     cell.hellos.insert(header.sequence);
+                    cell.hello_nonces.insert(header.client_nonce);
                 }
+                cell.key_epochs.insert(header.key_epoch);
             }
             let Some(owner) = cell.owner.as_mut() else {
                 cell.net.borrow_mut().clear(1);
@@ -1340,12 +1349,13 @@ fn a_standby_under_its_slots_fault_is_opened_within_one_opening_time_of_the_serv
     the_faulted_standby_behind_the_leaving();
 }
 
-/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
+/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, `launched` is called with it standing, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
 fn the_standby_answered_low_and_is_replaced(
     scene: &mut Owners<'_>,
     answered_us: u64,
     generation: u64,
     key: [u8; 32],
+    launched: impl FnOnce(&mut Owners<'_>),
 ) {
     let again = scene.driver.record_of(1);
     let standing = Standing::Down {
@@ -1358,6 +1368,7 @@ fn the_standby_answered_low_and_is_replaced(
     );
     scene.kill(1);
     scene.launch(1, (SHARDS[0], 3, 0));
+    launched(scene);
     assert!(
         scene.now() < answered_us + OPEN_US,
         "the third owner started behind the standby's next opening time"
@@ -1431,7 +1442,7 @@ fn the_deposed_standby_answers_behind_the_leaving() {
             (2, Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104), |_| ());
     });
 }
 
@@ -1492,7 +1503,7 @@ fn a_ready_to_an_opening_in_flight_at_the_serving_owners_leaving_is_classified()
             (Some(1), Some(2)),
             "the READY of the first tenure bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102), |_| ());
     });
 }
 
@@ -1878,7 +1889,7 @@ fn a_serving_endpoint_whose_session_ended_begins_the_recovery_by_its_latch() {
             (Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106), |_| ());
     });
 }
 
@@ -3214,6 +3225,28 @@ fn the_hub_behind_its_turns() {
     assert_eq!(hub.borrow().strangers(), 0);
     // Behind the turn's end each port still gives the draws of the hub's two receives, three datagrams over the two links, whichever port was handed them: the ports' own receives and the hub's `finish` left the count. The ports are read directly; the count's helper holds the hub's transport itself in the owner's scenes.
     assert_eq!(ports.each_ref().map(Datagrams::rx_drawn), [3, 3]);
+}
+
+#[test]
+fn each_port_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let packets = test_arena(16, 16384);
+    let kind = crate::storage::PoolKind::PacketReceive;
+    let receive = PacketPool::new(&packets, kind, 8).unwrap();
+    let hub = Hub::new(Counts::default(), &receive, 8, 2);
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    for at in [0, 1] {
+        let sent = Port::new(&hub, PeerId(at)).send_counted(&[datagram; 2], &[0, 3]);
+        assert_eq!(sent, Ok(2));
+    }
+    let seen = Hub::into_transport(hub).0;
+    assert_eq!(
+        seen,
+        [(0, 0), (0, 3), (1, 0), (1, 3)].map(|(peer, resend)| (PeerId(peer), resend))
+    );
 }
 
 #[test]

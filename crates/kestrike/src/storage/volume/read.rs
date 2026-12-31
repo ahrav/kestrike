@@ -185,9 +185,9 @@ pub enum ControlRefusal {
 /// How an accepted [`Volume::grant_read`](super::Volume::grant_read) changed, or left unchanged, its read's held grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grant {
-    /// The read acquired a grant while holding no kept grant; a submit during the call spent it, or it stays kept for a later submit.
+    /// The read acquired a grant while holding no kept grant, or one more for a further command that waits side by side; a submit during the call spent it, or it stays kept for a later submit.
     Added,
-    /// The grant joins the read's existing kept grant, which admits one command however many grants kept it.
+    /// The grant joins the read's existing kept grants, which admit no further command for it.
     Merged,
     /// The read's submitted commands reach the end of its last extent, so the grant admits zero commands and stays unkept.
     Exhausted,
@@ -380,9 +380,9 @@ pub(super) struct ReadRecord<'a> {
     pub(super) next_chunk: u32,
     /// The current extent's layout, fixed once its header verified and cleared when the read advances; each extent's first command carries its header.
     pub(super) layout: Option<RecordLayout>,
-    /// Set by every accepted [`Volume::grant_read`](super::Volume::grant_read) that does not return [`Grant::Exhausted`] and by a read's first submit, under [`Volume::read`](super::Volume::read) or [`Volume::read_key`](super::Volume::read_key), that the read share, the table or the device queue refused as full, and cleared by every submit that succeeds, so it stays set exactly while a grant is kept and any number of kept grants admit one command.
-    /// A cancel and the delivery of the operation's `Done` clear it.
-    pub(super) granted: bool,
+    /// The kept grants, each for one command: at most one, and on a volume whose reads leave side by side up to [`kept_most`](Self::kept_most) while the read waits. An accepted [`Volume::grant_read`](super::Volume::grant_read) that returns [`Grant::Added`] adds one, as does a read's first command, under [`Volume::read`](super::Volume::read) or [`Volume::read_key`](super::Volume::read_key), that joins the waiting set; every submit that succeeds takes one.
+    /// A cancel and the delivery of the operation's `Done` clear them.
+    pub(super) grants: u8,
     /// The current command's token, until its terminal arrives.
     pub(super) token: Option<CommandToken>,
     /// Set while a submit's driver call runs. A call that unwound leaves it set: the table keeps the command under a token the volume never mapped, and the first tick after a proven stop, with every taken terminal applied, clears it.
@@ -532,6 +532,26 @@ pub(super) enum Tail {
     Device,
     Open,
     Kept,
+    /// The command reads the extent's whole units, and [`Row`] says where the record's bytes past them come from.
+    Apart(Row),
+    /// The command reads the tail page that the record's place names.
+    Page,
+}
+
+/// The source of the bytes that a record keeps past its extent's whole units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Row {
+    /// The bytes arrive with the record's tail page.
+    Wanted,
+    Kept(u8),
+    /// The tail page's row follows the command's bytes in the buffer.
+    Read,
+}
+
+impl Tail {
+    pub(super) fn apart(self) -> bool {
+        matches!(self, Self::Apart(_))
+    }
 }
 
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
@@ -571,6 +591,8 @@ pub(super) struct Places<'a> {
     slots: [Option<Ahead<'a>>; MAX_READ_AHEAD as usize],
     /// Entry `i` identifies the extent `i + 1` past the current extent. Each new extent reached requires a command ahead in that extent, so [`MAX_READ_AHEAD`] entries cover the full reach.
     next: [Option<Extent>; MAX_READ_AHEAD as usize],
+    /// `spare` holds the buffer for a tail-page command awaiting submission.
+    spare: Option<Buffer<'a>>,
 }
 
 impl Places<'_> {
@@ -578,6 +600,7 @@ impl Places<'_> {
         Box::new(Self {
             slots: [const { None }; MAX_READ_AHEAD as usize],
             next: [None; MAX_READ_AHEAD as usize],
+            spare: None,
         })
     }
 }
@@ -637,8 +660,24 @@ impl<'a> Aheads<'a> {
         let mut places = self.slots.0.take()?;
         places.slots = [const { None }; MAX_READ_AHEAD as usize];
         places.next = [None; MAX_READ_AHEAD as usize];
+        places.spare = None;
         self.len = 0;
         Some(places)
+    }
+
+    pub(super) fn spare(&mut self, buffer: Buffer<'a>) {
+        let Some(places) = self.slots.0.as_mut() else {
+            unreachable!("a page's buffer waits in the places its read borrowed")
+        };
+        places.spare = Some(buffer);
+    }
+
+    pub(super) fn take_spare(&mut self) -> Option<Buffer<'a>> {
+        self.slots.0.as_mut()?.spare.take()
+    }
+
+    pub(super) fn page(&self) -> Option<&Ahead<'a>> {
+        self.iter().find(|ahead| ahead.command.tail == Tail::Page)
     }
 
     /// The extent `ahead` extents past the current one, `ahead >= 1`, once a command ahead was planned into it.
@@ -775,6 +814,7 @@ impl<'a> Aheads<'a> {
 
     /// Drops every command ahead whose terminal arrived, returning its bytes uninspected, and clears the recorded outcome of the rest, so an ending read keeps only the commands whose terminals it still awaits.
     pub(super) fn keep_outstanding(&mut self) {
+        drop(self.take_spare());
         let len = usize::from(self.len);
         let mut kept = 0;
         for at in 0..len {
@@ -898,6 +938,27 @@ impl ReadRecord<'_> {
         verifying || self.lends()
     }
 
+    /// Whether the read holds a kept grant.
+    pub(super) fn granted(&self) -> bool {
+        self.grants > 0
+    }
+
+    /// The kept grants a read that waits holds at most on a volume whose reads leave side by side: the commands of `windows` windows of `chunk_len` bytes that the current extent has left, at most those that `read_ahead` admits beside the ones it holds, and one for an object of several extents.
+    pub(super) fn kept_most(&self, (chunk_len, windows): (u32, u32), read_ahead: u8) -> u32 {
+        let left = match (self.sequence, self.layout) {
+            (Some(_), _) => return 1,
+            (None, Some(layout)) => layout.chunk_count() - self.next_chunk,
+            (None, None) => (self.end.div_ceil(u64::from(chunk_len)) as u32)
+                .saturating_sub(self.newest().end_window),
+        };
+        let held = match self.stage {
+            Stage::Next => 0,
+            _ => 1 + u32::from(self.ahead.len()),
+        };
+        left.div_ceil(windows)
+            .min((1 + u32::from(read_ahead)).saturating_sub(held))
+    }
+
     pub(super) fn checked(&self, hits: Option<&HitChecks>) -> bool {
         let Self { stage, .. } = self;
         match (stage, hits) {
@@ -907,9 +968,29 @@ impl ReadRecord<'_> {
     }
 
     pub(super) fn newest(&self) -> &Command {
-        self.ahead
-            .last()
-            .map_or(&self.command, |ahead| &ahead.command)
+        match self.ahead.last() {
+            Some(ahead) if !self.command.tail.apart() => &ahead.command,
+            _ => &self.command,
+        }
+    }
+
+    pub(super) fn owes_page(&self) -> bool {
+        self.command.tail == Tail::Apart(Row::Wanted)
+            && matches!(self.stage, Stage::Reading | Stage::Verifying(_))
+            && !self.unmapped
+            && self.ahead.page().is_none()
+    }
+
+    pub(super) fn row_arrived(&self) -> bool {
+        self.command.tail == Tail::Apart(Row::Wanted)
+            && self.layout.is_some()
+            && (self.ahead.page()).is_some_and(|page| page.arrived.is_some())
+    }
+
+    fn awaits_page(&self, closed: bool) -> bool {
+        self.command.tail == Tail::Apart(Row::Wanted)
+            && self.layout.is_some()
+            && (self.ahead.page()).map_or(!closed, |page| page.arrived.is_none())
     }
 
     /// Whether a command remains for the read to submit after the ones it holds, in any extent from the current one on.
@@ -1019,9 +1100,16 @@ impl ReadRecord<'_> {
         self.expected.lengths = None;
         self.layout = None;
         self.next_chunk = 0;
-        self.command = Command::default();
+        let tail = match self.command.tail.apart() {
+            true => Tail::Apart(Row::Wanted),
+            false => Tail::Device,
+        };
+        self.command = Command {
+            tail,
+            ..Command::default()
+        };
         self.stage = Stage::Next;
-        self.granted = true;
+        self.grants = 1;
     }
 
     /// Whether a tick has work for the operation: bytes to verify, an outcome to deliver, a granted command to submit, or, once the volume `closed`, a next command to end `Quiesced`; a record whose submit unwound waits for the proven stop.
@@ -1032,11 +1120,12 @@ impl ReadRecord<'_> {
     /// The set a tick leaves the operation in: the ready set for bytes to verify, an outcome to deliver or, once the volume `closed`, a next command to end `Quiesced`; the waiting set for a kept grant whose command found no room. A `Stage::Next` record whose submit unwound waits for the proven stop.
     pub(super) fn place(&self, closed: bool) -> Place {
         match self.stage {
+            Stage::Verifying(_) if self.awaits_page(closed) => Place::Outside,
             Stage::Verifying(_) | Stage::Verified(_) | Stage::Ending(_) => Place::Ready,
             Stage::Ended if self.lends() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,
-            Stage::Next if self.granted => Place::Waiting,
+            Stage::Next if self.granted() => Place::Waiting,
             Stage::Next | Stage::Reading | Stage::Rewrite(_) | Stage::Ended => Place::Outside,
         }
     }
@@ -1203,6 +1292,15 @@ impl Command {
     }
 }
 
+/// The windows of each read command of a record whose read ends at `end`: `windows`, or `fine`'s second count where the
+/// record reaches past its first count of bytes. `end` stands from the read's start, so all its commands have one answer.
+pub(super) fn windows_of(windows: u32, fine: Option<(u64, u32)>, end: u64) -> u32 {
+    fine.map_or(
+        windows,
+        |(from, fine)| if end > from { fine } else { windows },
+    )
+}
+
 /// Read command geometry in whole windows. The first command's required extent includes the window containing the first payload byte under the largest local header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadSpan {
@@ -1239,6 +1337,16 @@ impl ReadSpan {
 
     pub(crate) fn needed(&self) -> u64 {
         self.needed
+    }
+
+    /// READ-EDGES holds when reads and writes start at the record boundary, the read length is a multiple of the write length, and only the record end shortens a command: every edge of a read command then lies on an edge of a write command of its record or at the record's end. A record that leaves in commands of a part of a buffer (`KindFacts::fine_cut`) has more read edges: there every edge of a write command lies on an edge of a read command.
+    ///
+    /// `meeting` returns the read length in windows and the write length in bytes. When `write_max` limits the write length, `meeting` rounds the read capacity down first to whole writes, then to whole windows. The second rounding preserves the write boundary when `chunk_len` divides the whole-write byte count.
+    pub(crate) fn meeting(&self, chunk_len: u32, write_max: u32) -> (u32, u32) {
+        let read = self.windows * chunk_len;
+        let part = read.min(write_max);
+        let whole = read.checked_div(part).unwrap_or(0) * part;
+        (whole / chunk_len, part)
     }
 
     /// `holds_header` reports whether the first command can hold the largest local header and the window containing the first payload byte.

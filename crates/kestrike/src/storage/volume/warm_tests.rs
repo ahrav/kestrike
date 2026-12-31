@@ -53,14 +53,23 @@ const PAIR: (u64, u64) = (0x5eed_0001, 0x5eed_0002);
 
 /// A storage of 64 slots over two index shards of `visible` keys under [`PAIR`], records of up to three units.
 fn two_shards(visible: [usize; 2]) -> Storage<TestPlatform> {
+    two_shards_with(visible, |_| {})
+}
+
+pub(super) fn two_shards_with(
+    visible: [usize; 2],
+    edit: impl FnOnce(&mut super::super::VolumeConfig),
+) -> Storage<TestPlatform> {
     let fills = [4, 4];
     let index = IndexConfig {
         fills: &fills,
         ..index_config(&visible, (1, 1), 1)
     };
+    let mut volume = super::super::test_volume_with(65 * super::super::super::IO_UNIT, 32, 64);
+    edit(&mut volume);
     let config = StorageConfig {
         lease_limit: 16,
-        volume: super::super::test_volume_with(65 * super::super::super::IO_UNIT, 32, 64),
+        volume,
         body_cap: 3 * super::super::super::IO_UNIT,
         ..storage_config(64)
     };
@@ -248,12 +257,13 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 
 /// The load of `entries` a slot reader decodes under `storage`'s hasher and index geometry for the reader session
 /// `reader`, with the slot's last unit torn when `tear`.
-fn decoded(
+pub(super) fn decoded(
     storage: &Storage<TestPlatform>,
     entries: &[CaptureEntry],
     reader: u64,
@@ -318,7 +328,7 @@ pub(super) fn decoded_from(
 
 /// A load that names `entries` with their fingerprints under `storage`'s hasher, routed to their destinations, as a
 /// guard that accepted them would hand it over.
-fn handed(storage: &Storage<TestPlatform>, entries: Vec<CaptureEntry>) -> SlotLoad {
+pub(super) fn handed(storage: &Storage<TestPlatform>, entries: Vec<CaptureEntry>) -> SlotLoad {
     let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
     for held in printed(storage, &entries) {
         let destination = crate::index::reduce(held.1, DESTINATIONS);
@@ -337,7 +347,10 @@ fn handed_by_shard(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) ->
 }
 
 /// `entries`, each with its key's routing fingerprint under `storage`'s hasher.
-fn printed(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) -> Vec<(CaptureEntry, u64)> {
+pub(super) fn printed(
+    storage: &Storage<TestPlatform>,
+    entries: &[CaptureEntry],
+) -> Vec<(CaptureEntry, u64)> {
     let index = storage.index().unwrap();
     let printed = entries.iter().map(|entry| {
         let mut words = [0; crate::index::LANES];
@@ -1922,10 +1935,7 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
         ),
         (
             |load| {
-                let withheld = super::super::super::recovery::delta::identity_of(
-                    &load.shards[0][0].captured()[0].0,
-                );
-                load.suffix.withheld.push(withheld);
+                load.suffix.withheld += 1;
             },
             LoadRefusal::Unrestorable,
         ),
@@ -2323,6 +2333,12 @@ fn an_overlap_across_a_mark_band_edge_refuses_before_any_table_write() {
 
 /// A storage of 512 slots over four index shards whose warm bootstrap runs four lanes of 128 slots each.
 fn many() -> Storage<TestPlatform> {
+    many_with(|_| {})
+}
+
+pub(super) fn many_with(
+    edit: impl FnOnce(&mut super::super::VolumeConfig),
+) -> Storage<TestPlatform> {
     let fills = [2, 2, 2, 2];
     let index = IndexConfig {
         fills: &fills,
@@ -2331,6 +2347,7 @@ fn many() -> Storage<TestPlatform> {
     let mut volume = super::super::test_volume_with(513 * super::super::super::IO_UNIT, 256, 512);
     volume.recovery.helpers = 4;
     volume.recovery.jobs = 8;
+    edit(&mut volume);
     let config = StorageConfig {
         lease_limit: 16,
         volume,
@@ -2630,8 +2647,8 @@ fn steps(storage: &Storage<TestPlatform>, slots: impl Iterator<Item = usize>) ->
 }
 
 /// A load whose entries ascend by slot over three destinations installs each lane's slots in slot order, whatever
-/// destination holds an entry and across the ticks a lane takes: within a lane the insertion steps ascend with the
-/// slots.
+/// destination holds an entry and across the ticks a lane takes. The list behind each install tick but the last, which
+/// links the whole list by slot, tells the order: from its tail on, each lane's members ascend by slot.
 #[test]
 fn an_ascending_load_installs_each_lane_in_slot_order_across_destinations_and_ticks() {
     let (store, entries, _) = written_in(many, 200);
@@ -2654,22 +2671,29 @@ fn an_ascending_load_installs_each_lane_in_slot_order_across_destinations_and_ti
                     .iter()
                     .all(|converted| converted.late.is_empty())
             );
-            let mut installs = 0;
+            let (mut installs, mut most) = (0, 0);
             while stage(volume) == Some(Stage::Install) {
+                let list = listed(storage);
+                most = list.len();
+                for at in 0..512_usize.div_ceil(lane) {
+                    let members: Vec<_> = (list.iter()).filter(|&slot| slot / lane == at).collect();
+                    assert!(
+                        members.is_sorted(),
+                        "lane {at} behind {installs} ticks: {members:?}"
+                    );
+                }
                 tick(volume, control);
                 installs += 1;
                 assert!(installs < 64, "the installs end");
             }
-            assert!(installs > 1, "{installs} install ticks");
+            assert!(installs > 2, "{installs} install ticks");
+            assert!(
+                2 * most > entries.len(),
+                "{most} of {} members stood ahead of the last tick",
+                entries.len()
+            );
             let installed = steps(storage, entries.iter().map(CaptureEntry::slot));
             assert!(installed.iter().all(|&(_, step)| step > 0));
-            for pair in installed.windows(2) {
-                let ((low, before), (high, after)) = (pair[0], pair[1]);
-                assert!(
-                    low / lane != high / lane || before < after,
-                    "slot {low} at step {before}, slot {high} at step {after}"
-                );
-            }
         },
     );
 }
@@ -2794,7 +2818,7 @@ fn a_budget_one_byte_short_of_the_warm_bytes_refuses_memory() {
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage), 0).unwrap();
             volume.budget = EngineBudget::new(bytes - usize::from(short));
             if short {
                 let before = pristine(storage);
@@ -3128,6 +3152,8 @@ fn conversion_of(
         sample,
         record: storage.record,
         max_units: u64::from(volume.max_units),
+        tail_bound: 0,
+        places: None,
         writer: volume.authority.session().get(),
     }
 }
@@ -4484,7 +4510,7 @@ fn measured(
     let payload_units = job.split.payload_units;
     let routing = (index.hasher.clone(), index.geometry.clone());
     let groups = super::groups_of(&index.geometry);
-    let bytes = super::warm_bytes(&one, payload_units, split(storage)).unwrap();
+    let bytes = super::warm_bytes(&one, payload_units, split(storage), 0).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let converted = super::convert::<false>(job);
@@ -4965,7 +4991,7 @@ fn a_piece_that_holds_decides_a_load_whichever_of_its_pieces_lands_first() {
                 assert_eq!(
                     (
                         recovery.phase(RecoveryPhase::Adoption).operations,
-                        warm.converting
+                        warm.converting as usize
                     ),
                     (adopted, out),
                     "{name}: the terminals adopted, of three pieces, and the pieces not folded at the end"
@@ -4998,8 +5024,10 @@ fn a_conversion_of_late_entries_in_one_group_peaks_within_one_place_an_entry_of_
         let places = (converted.placed.len(), converted.late.capacity());
         assert_eq!(places, (1, 2048));
         assert!(peak <= bytes, "peak {peak} of {bytes} estimated bytes");
+        // The estimate holds the lanes' lists by part beside these terms, which the installs behind them take.
+        let lists = split(storage).0 * super::PARTS * size_of::<super::Links>();
         assert!(
-            peak > bytes - 2049 * size_of::<super::Placed>(),
+            peak > bytes - lists - 2049 * size_of::<super::Placed>(),
             "peak {peak} of {bytes} estimated bytes"
         );
     });
@@ -5233,7 +5261,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
         let index = storage.index().unwrap();
         let groups = super::groups_of(&index.geometry);
         let coverage = fenced(&[]);
-        let bytes = super::warm_bytes(&load, payload_units, (lanes, &index.geometry)).unwrap();
+        let bytes = super::warm_bytes(&load, payload_units, (lanes, &index.geometry), 0).unwrap();
         let pieces = super::pieces(vec![chunks], lanes);
         assert_eq!(
             pieces.len(),
@@ -5261,6 +5289,8 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
                 sample: volume.recovery_sample(),
                 record: storage.record,
                 max_units: u64::from(volume.max_units),
+                tail_bound: 0,
+                places: None,
                 writer: volume.authority.session().get(),
             }));
         }
@@ -5312,7 +5342,7 @@ fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estim
         let groups = super::groups_of(&storage.index().unwrap().geometry).1;
         let estimate = |chunks: usize| {
             let load = (count, chunks, DESTINATIONS);
-            super::warm_estimate(load, count as u64, (lanes, groups, 0)).unwrap()
+            super::warm_estimate(load, count as u64, (lanes, groups, 0), 0).unwrap()
         };
         let term = estimate(chunks) - estimate(0);
         let decoded: usize = load.shards.iter().map(Vec::capacity).sum();
@@ -5337,6 +5367,8 @@ fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estim
                 sample: volume.recovery_sample(),
                 record: storage.record,
                 max_units: u64::from(volume.max_units),
+                tail_bound: 0,
+                places: None,
                 writer: SESSION,
             });
             assert!(converted.refusal.is_none(), "{:?}", converted.refusal);
@@ -5461,8 +5493,20 @@ fn a_version_zero_entry_under_any_interval_of_its_key_is_omitted() {
     );
 }
 
-/// The page count of the coverage that the saturated-page cases hand a load: `key(n)` lies on page `n % 2`.
-const PAGES: std::num::NonZeroU16 = std::num::NonZeroU16::new(2).unwrap();
+/// The page count of the coverage that the saturated-page cases hand a load. Of its four pages, page 2 holds key 1
+/// with keys 5 and 9, and page 0 holds key 2 with keys 7 and 12; the cases leave pages 1 and 3 empty.
+const PAGES: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
+
+/// The page of [`PAGES`] that holds key 1, and the keys of it whose invalidations saturate it.
+const ONE: (u16, [u8; 2]) = (2, [5, 9]);
+
+/// The page of [`PAGES`] that holds key 2, and the keys of it whose invalidations saturate it.
+const TWO: (u16, [u8; 2]) = (0, [7, 12]);
+
+/// The values of the four pages, where the page of key 2 holds `two` and the page of key 1 holds `one`.
+fn paged(two: CoveragePage, one: CoveragePage) -> [CoveragePage; 4] {
+    [two, CoveragePage::default(), one, CoveragePage::default()]
+}
 
 /// What a load showed for one captured key: the key, and the bytes a read of it delivered at `Live` or `None` where
 /// the key read missing.
@@ -5476,11 +5520,11 @@ struct Counts {
     freed: u64,
 }
 
-/// The values of coverage page `page` of [`PAGES`] before and after its saturation, built by the merge function under
+/// The values of a coverage page of [`PAGES`] before and after its saturation, built by the merge function under
 /// a cap of one entry from the entries that two invalidations at version 0 would write: that of `key(held)`, then
 /// that of `key(over)`, which would pass the cap. Asserts as premises that both keys lie on `page`, that the first
 /// value holds its one entry and reads unsaturated, and that the second reads saturated.
-fn saturating(page: u16, [held, over]: [u8; 2]) -> (CoveragePage, CoveragePage) {
+fn saturating((page, [held, over]): (u16, [u8; 2])) -> (CoveragePage, CoveragePage) {
     use super::super::super::cache::coverage::{
         Interval, Limits, decode_entries, merged, page_len, page_of,
     };
@@ -5505,13 +5549,14 @@ fn published() -> [([u8; 32], Vec<u8>); 2] {
 }
 
 /// [`loaded_from`] on a relaunch of [`narrow`] for the entries [`written`] captured, each at version 0.
-fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
+fn loaded_under(pages: &[CoveragePage; 4]) -> (Counts, Vec<Shown>) {
     loaded_from(narrow, written(2), 0, pages)
 }
 
 /// Runs a warm load of the two entries a writer captured, handed with its media and its units as [`written`] returns
-/// them, on a relaunch of `make` under the coverage of `pages`, the values of pages 0 and 1, to `Live`. Asserts as
-/// premises that keys 1 and 2 lie on pages 1 and 0 and that the captured entry of key 1 stands at version `first` and
+/// them, on a relaunch of `make` under the coverage of `pages`, the values of the pages in page order, to `Live`.
+/// Asserts as premises that keys 1 and 2 lie on pages 2 and 0 and that the captured entry of key 1 stands at version
+/// `first` and
 /// that of key 2 at version 0, then that the load ends open and that its recovery report holds the warm attempt's own
 /// installed and omitted counts. Returns what the load counted and what a read of each captured key showed, in key
 /// order.
@@ -5519,10 +5564,10 @@ fn loaded_from(
     make: fn() -> Storage<TestPlatform>,
     (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
     first: u64,
-    pages: &[CoveragePage; 2],
+    pages: &[CoveragePage; 4],
 ) -> (Counts, Vec<Shown>) {
     use super::super::super::cache::coverage::{Coverage, page_of};
-    assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [1, 0]);
+    assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [ONE.0, TWO.0]);
     let mut captured: Vec<_> = (entries.iter())
         .map(|entry| (entry.key, entry.version))
         .collect();
@@ -5578,7 +5623,7 @@ fn loaded_from(
 /// the reference names no such key, and that `shown` holds each captured key once, in the order of `published`.
 fn judged(
     shown: &[Shown],
-    pages: &[CoveragePage; 2],
+    pages: &[CoveragePage; 4],
     published: &[([u8; 32], Vec<u8>)],
 ) -> Result<(), &'static str> {
     use super::super::super::cache::coverage::{decode_entries, page_of};
@@ -5604,15 +5649,15 @@ fn judged(
 }
 
 /// A warm load that is handed a coverage with a saturated page omits the captured entry whose key lies on that page,
-/// though no invalidation named the key, counts it once and serves the other entry: under the empty page 0 and the
-/// saturated page 1 the load ends open with one entry installed, one omitted and one unit more free than the writer
-/// left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load against the
-/// page values and the published bytes. Held to published bytes that differ from key 2's in any one byte, the same
-/// load fails by the judge's second rule: the key that nothing excludes is then served other bytes.
+/// though no invalidation named the key, counts it once and serves the other entry: under the empty page of key 2
+/// and the saturated page of key 1 the load ends open with one entry installed, one omitted and one unit more free
+/// than the writer left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the
+/// load against the page values and the published bytes. Held to published bytes that differ from key 2's in any one
+/// byte, the same load fails by the judge's second rule: the key that nothing excludes is then served other bytes.
 #[test]
 fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other_entry() {
-    let (_, saturated) = saturating(1, [3, 5]);
-    let pages = [CoveragePage::default(), saturated];
+    let (_, saturated) = saturating(ONE);
+    let pages = paged(CoveragePage::default(), saturated);
     let [_, (_, two)] = published();
     let (counts, shown) = loaded_under(&pages);
     assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
@@ -5629,22 +5674,22 @@ fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other
     }
 }
 
-/// Control: the judge fails a load that serves a member of a saturated page. Under page 1 as it stood before the
-/// saturating invalidation, one entry and no saturation, the load omits nothing and serves both keys their exact
-/// bytes, which the judge accepts against the page values the load was handed; held to the saturated value of page 1,
-/// that load fails by the judge's first rule, against the published bytes and against published bytes of key 1 that
-/// differ from the served ones.
+/// Control: the judge fails a load that serves a member of a saturated page. Under the page of key 1 as it stood
+/// before the saturating invalidation, one entry and no saturation, the load omits nothing and serves both keys
+/// their exact bytes, which the judge accepts against the page values the load was handed; held to the saturated
+/// value of that page, that load fails by the judge's first rule, against the published bytes and against published
+/// bytes of key 1 that differ from the served ones.
 #[test]
 fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
-    let (before, saturated) = saturating(1, [3, 5]);
-    let handed = [CoveragePage::default(), before];
+    let (before, saturated) = saturating(ONE);
+    let handed = paged(CoveragePage::default(), before);
     let (counts, shown) = loaded_under(&handed);
     let counted = (counts.installed, counts.omitted, counts.freed);
     assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
     let served = published().map(|(key, bytes)| (key, Some(bytes)));
     assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
     assert_eq!(judged(&shown, &handed, &published()), Ok(()));
-    let saturated = [CoveragePage::default(), saturated];
+    let saturated = paged(CoveragePage::default(), saturated);
     assert_eq!(
         judged(&shown, &saturated, &published()),
         Err("a captured key on a saturated page is served")
@@ -5658,15 +5703,16 @@ fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
     );
 }
 
-/// Control: the judge fails a load that omits an entry nothing excludes. Under a coverage whose page 0 is saturated
-/// too, the load omits both entries and key 2 reads missing, which the judge accepts against the page values the load
-/// was handed; held to a reference in which page 1 alone is saturated, whether page 0 is empty or holds the one entry
-/// of key 4 that it held before its saturating invalidation, that load fails by the judge's second rule.
+/// Control: the judge fails a load that omits an entry nothing excludes. Under a coverage in which the page of key
+/// 2 is saturated too, the load omits both entries and key 2 reads missing, which the judge accepts against the page
+/// values the load was handed; held to a reference in which the page of key 1 alone is saturated, whether the page
+/// of key 2 is empty or holds the one entry of key 7 that it held before its saturating invalidation, that load
+/// fails by the judge's second rule.
 #[test]
 fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
-    let (before, zero) = saturating(0, [4, 6]);
-    let (_, one) = saturating(1, [3, 5]);
-    let handed = [zero, one.clone()];
+    let (before, zero) = saturating(TWO);
+    let (_, one) = saturating(ONE);
+    let handed = paged(zero, one.clone());
     let (counts, shown) = loaded_under(&handed);
     let counted = (counts.installed, counts.omitted, counts.freed);
     assert_eq!(counted, (0, 2, 2), "premise: both entries are omitted");
@@ -5677,7 +5723,7 @@ fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
     );
     assert_eq!(judged(&shown, &handed, &published()), Ok(()));
     for unsaturated in [CoveragePage::default(), before] {
-        let reference = [unsaturated, one.clone()];
+        let reference = paged(unsaturated, one.clone());
         assert_eq!(
             judged(&shown, &reference, &published()),
             Err("a captured key that nothing excludes is missing or is served other bytes"),
@@ -5690,14 +5736,14 @@ fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
 const LATER: u64 = 5;
 
 /// A warm load that is handed a coverage with a saturated page omits the member of that page at a later version as it
-/// omits one at version 0: with the fill of key 1 begun at version [`LATER`], under the empty page 0 and the
-/// saturated page 1 the load ends open with one entry installed, one omitted and one unit more free than the writer
-/// left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load against the
-/// page values and the published bytes.
+/// omits one at version 0: with the fill of key 1 begun at version [`LATER`], under the empty page of key 2 and the
+/// saturated page of key 1 the load ends open with one entry installed, one omitted and one unit more free than the
+/// writer left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load
+/// against the page values and the published bytes.
 #[test]
 fn a_load_handed_a_saturated_coverage_page_omits_its_member_at_a_later_version() {
-    let (_, saturated) = saturating(1, [3, 5]);
-    let pages = [CoveragePage::default(), saturated];
+    let (_, saturated) = saturating(ONE);
+    let pages = paged(CoveragePage::default(), saturated);
     let [_, (_, two)] = published();
     let (counts, shown) = loaded_from(narrow, written_with_key_one_at(LATER), LATER, &pages);
     assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
@@ -5706,13 +5752,13 @@ fn a_load_handed_a_saturated_coverage_page_omits_its_member_at_a_later_version()
 }
 
 /// Control: the judge fails a load that serves a member of a saturated page at a later version. With the fill of key
-/// 1 begun at version [`LATER`], under page 1 as it stood before the saturating invalidation the load omits nothing
-/// and serves both keys their exact bytes, which the judge accepts against the page values the load was handed; held
-/// to the saturated value of page 1, that load fails by the judge's first rule.
+/// 1 begun at version [`LATER`], under the page of key 1 as it stood before the saturating invalidation the load
+/// omits nothing and serves both keys their exact bytes, which the judge accepts against the page values the load
+/// was handed; held to the saturated value of that page, that load fails by the judge's first rule.
 #[test]
 fn a_served_member_of_a_saturated_page_at_a_later_version_fails_the_judge_of_the_page_values() {
-    let (before, saturated) = saturating(1, [3, 5]);
-    let handed = [CoveragePage::default(), before];
+    let (before, saturated) = saturating(ONE);
+    let handed = paged(CoveragePage::default(), before);
     let (counts, shown) = loaded_from(narrow, written_with_key_one_at(LATER), LATER, &handed);
     let counted = (counts.installed, counts.omitted, counts.freed);
     assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
@@ -5720,7 +5766,11 @@ fn a_served_member_of_a_saturated_page_at_a_later_version_fails_the_judge_of_the
     assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
     assert_eq!(judged(&shown, &handed, &published()), Ok(()));
     assert_eq!(
-        judged(&shown, &[CoveragePage::default(), saturated], &published()),
+        judged(
+            &shown,
+            &paged(CoveragePage::default(), saturated),
+            &published()
+        ),
         Err("a captured key on a saturated page is served")
     );
 }
@@ -5759,22 +5809,23 @@ const ROUTED: [fn() -> Storage<TestPlatform>; 9] = [
 ];
 
 /// What a load omits and serves turns on the saturated pages alone, whatever page is saturated and however the slot
-/// reader routes the two captured entries: for each choice of the saturated pages among the two, page 1 alone, page 0
-/// alone, both and neither, and under each of the nine routings of [`ROUTED`], the load installs the entries off the
+/// reader routes the two captured entries: for each choice of the saturated pages among the two that hold a captured
+/// key, the page of key 1 alone, the page of key 2 alone, both and neither, and under each of the nine routings of
+/// [`ROUTED`], the load installs the entries off the
 /// saturated pages, omits and counts the entries on them, leaves one unit free for each omitted entry, and the judge
 /// accepts what it showed against the page values and the published bytes. Asserts as a premise that a slot reader of
 /// the session after the writer's, under each routing's storage, decodes keys 1 and 2 into the destinations the
 /// routing names.
 #[test]
 fn a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_entries() {
-    let (_, zero) = saturating(0, [4, 6]);
-    let (_, one) = saturating(1, [3, 5]);
+    let (_, zero) = saturating(TWO);
+    let (_, one) = saturating(ONE);
     let empty = CoveragePage::default();
     let choices = [
-        [empty.clone(), one.clone()],
-        [zero.clone(), empty.clone()],
-        [zero, one],
-        [empty.clone(), empty],
+        paged(empty.clone(), one.clone()),
+        paged(zero.clone(), empty.clone()),
+        paged(zero, one),
+        paged(empty.clone(), empty),
     ];
     let (_, entries, _) = written(2);
     for (routing, make) in ROUTED.into_iter().enumerate() {
@@ -6099,7 +6150,7 @@ fn a_clean_inspection_is_never_followed_by_a_warm_install_it_misses() {
     }
 }
 
-/// Reaches the install stage over a written set of three, plants a domain head past the slot table so the install's
+/// Reaches the install stage over a written set of three, plants a domain tail past the slot table so the install's
 /// fold indexes past the records under the capture hold, runs `call` on the volume, and returns the capture mutex's
 /// state after it.
 fn capture_after_a_fold_panic(
@@ -6113,7 +6164,7 @@ fn capture_after_a_fold_panic(
             "premise: capture serialization is free and sound before the install"
         );
         let mut access = storage.pool().try_lock_quiet().unwrap();
-        access.tables().domain.head = storage.pool().records().len() as u32 + 5;
+        access.tables().domain.tail = storage.pool().records().len() as u32 + 5;
         access.release();
         call(volume, control);
         storage.pool().capture_lock().map(drop)
@@ -6121,7 +6172,7 @@ fn capture_after_a_fold_panic(
 }
 
 /// Capture serialization's poison rule (`Pool::capture_lock`, "# Errors": "`GateError::Poisoned` if a holder
-/// panicked while holding it"): the warm install's fold panics on a malformed domain head while the tick holds the
+/// panicked while holding it"): the warm install's fold panics on a malformed domain tail while the tick holds the
 /// capture mutex, and capture serialization is terminal after it.
 #[test]
 fn a_panicking_install_fold_poisons_capture_serialization() {
@@ -6161,9 +6212,9 @@ fn a_panicking_install_fold_poisons_capture_serialization_even_during_unwinding(
     assert_eq!(capture, Err(GateError::Poisoned));
 }
 
-/// The install's hold folds each lane's sublist onto the policy list on the thread that ticks; a list head outside the slot records panics that fold under the pool gate, and the panic poisons the gate (`gate.rs`: "A holder that panics poisons the gate on release"), also in a tick made by a destructor while its thread unwinds from another panic: the guard, taken during the unwind, would release open on drop.
+/// The install's hold folds each lane's sublist onto the policy list on the thread that ticks; a list tail outside the slot records panics that fold under the pool gate, and the panic poisons the gate (`gate.rs`: "A holder that panics poisons the gate on release"), also in a tick made by a destructor while its thread unwinds from another panic: the guard, taken during the unwind, would release open on drop.
 #[test]
-fn an_install_fold_over_a_malformed_policy_head_poisons_the_gate_even_during_unwinding() {
+fn an_install_fold_over_a_malformed_policy_tail_poisons_the_gate_even_during_unwinding() {
     struct CallsOnDrop<'c, F: FnMut()> {
         call: F,
         panicked: &'c std::cell::Cell<bool>,
@@ -6180,7 +6231,7 @@ fn an_install_fold_over_a_malformed_policy_head_poisons_the_gate_even_during_unw
             reach(volume, control, Stage::Install);
             let live = storage.live_pool().unwrap();
             let mut access = live.lock().unwrap();
-            access.tables().domain.head = live.records().len() as u32;
+            access.tables().domain.tail = live.records().len() as u32;
             access.release();
             let panicked = std::cell::Cell::new(false);
             let caller = CallsOnDrop {
@@ -6304,14 +6355,8 @@ fn other_encoding_beside_a_withheld_slot_entry(load: &mut SlotLoad) {
 }
 
 fn other_encoding_beside_a_withheld_suffix_entry(load: &mut SlotLoad) {
-    let withheld = super::super::super::recovery::delta::Identity {
-        key: [0; 32],
-        allocation: 0,
-        session: 0,
-        version: 0,
-    };
     load.suffix.other = vec![5];
-    load.suffix.withheld.push(withheld);
+    load.suffix.withheld += 1;
 }
 
 #[test]
@@ -6334,7 +6379,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 22] = [
+    let cases: [Case; 24] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -6436,6 +6481,22 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (0, 0, 0),
         ),
         (
+            "a suffix whose standing records pass the replay's bound",
+            |load| load.suffix.crowded = Some(3),
+            false,
+            LoadRefusal::Entries,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "a suffix whose standing records pass the replay's bound beside damage",
+            |load| (load.suffix.crowded, load.suffix.damage) = (Some(3), holes(&[3])),
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
             "damaged suffix history",
             |load| load.suffix.damage = holes(&[3]),
             false,
@@ -6503,13 +6564,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         (
             "a withheld suffix entry beside a block that its two reads leave unread",
             |load| {
-                let withheld = super::super::super::recovery::delta::Identity {
-                    key: [0; 32],
-                    allocation: 0,
-                    session: 0,
-                    version: 0,
-                };
-                load.suffix.withheld.push(withheld);
+                load.suffix.withheld += 1;
                 (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
             },
             false,
@@ -6967,7 +7022,7 @@ fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_save
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage), 0).unwrap();
             volume.budget = EngineBudget::new(bytes - 1);
             if untrusted {
                 volume.clock = super::super::clock::Clock::new(
@@ -7322,65 +7377,43 @@ fn a_warm_load_s_commit_starts_a_sweep_at_the_load_s_clock_and_a_loaded_sweep_re
     );
 }
 
+/// The hand spares the newest tenth of the members that were published behind a load. Here it clears the marks of the
+/// load's oldest 180 of 200 members and meets the 181st, which no reader has read.
 #[test]
-fn a_load_s_member_of_its_last_step_behind_leased_members_at_the_tail_is_the_selection_s_choice() {
+fn a_load_s_newest_tenth_is_not_spared_and_the_selection_takes_its_oldest_behind_read_members() {
     use super::super::super::budget::WorkBudget;
     use super::super::super::evict::{Commit, OBSERVE_COMMIT};
-    use std::sync::atomic::Ordering::Relaxed;
     thread_local! {
         static CHOSEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     }
     fn note(victim: super::super::super::allocation::AllocationId, _: Option<Commit>) {
         CHOSEN.set(Some(victim.slot_index()));
     }
-    let (store, entries, _) = written(7);
-    let turned = (0..8).any(|_| {
-        relaunch(
-            &store,
-            |storage, reader| decoded(storage, &entries, reader, false),
-            |storage, volume, control| {
-                settle(volume, control);
-                live(storage, volume);
-                let pool = storage.live_pool().unwrap();
-                let mut access = pool.lock().unwrap();
-                let mut members = access.tables().queue().members();
-                access.release();
-                members.reverse();
-                let clock = pool.insert_step.load(Relaxed);
-                let last = |&slot: &usize| pool.steps()[slot].load(Relaxed) == clock;
-                let Some(last) = members.iter().position(last).filter(|at| (1..6).contains(at))
-                else {
-                    return false;
-                };
-                let mut reader = storage.register().unwrap();
-                let leases: Vec<_> = (members[..last].iter())
-                    .map(|&slot| {
-                        let entry = entries.iter().find(|entry| entry.slot() == slot);
-                        lookup(&mut reader, &entry.expect("a member's entry").key, 4).unwrap()
-                    })
-                    .collect();
-                CHOSEN.set(None);
-                OBSERVE_COMMIT.with(|cell| cell.set(Some(note)));
-                let report = storage
-                    .evict_step(&mut WorkBudget::new(1 << 16), |_, _| true)
-                    .unwrap();
-                OBSERVE_COMMIT.with(|cell| cell.set(None));
-                assert_eq!(
-                    (CHOSEN.get(), report.commit),
-                    (Some(members[last]), Some(Commit::History)),
-                    "leases hold the {last} members from the tail, and the selection chooses the unread member \
-                     behind them, which the load linked with its last step; the fixture's volume holds no open \
-                     log, so the commit of a restored key refuses. Tail first: {members:?}, {report:?}"
-                );
-                drop(leases);
-                true
-            },
-        )
-    });
-    assert!(
-        turned,
-        "premise: one of the thread's next eight sessions turns the load's list of seven so that the member of \
-         the load's last step stands between the tail and the head"
+    let (store, entries, aged) = aged();
+    relaunch_in(
+        many,
+        &store,
+        &[],
+        |storage, _| handed(storage, entries.clone()),
+        |storage, volume, control| {
+            settle(volume, control);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            for slot in &aged[..180] {
+                let entry = entries.iter().find(|entry| entry.slot() == *slot);
+                lookup(&mut reader, &entry.expect("a member's entry").key, 4).unwrap();
+            }
+            OBSERVE_COMMIT.with(|cell| cell.set(Some(note)));
+            let report = storage
+                .evict_step(&mut WorkBudget::new(1 << 16), |_, _| true)
+                .unwrap();
+            OBSERVE_COMMIT.with(|cell| cell.set(None));
+            assert_eq!(
+                (CHOSEN.get(), report.commit, report.cleared),
+                (Some(aged[180]), Some(Commit::History), 180),
+                "the fixture's volume holds no open log, so the commit of a restored key refuses: {report:?}"
+            );
+        },
     );
 }
 
@@ -7433,6 +7466,141 @@ fn listed(storage: &Storage<TestPlatform>) -> Vec<usize> {
     access.release();
     members.reverse();
     members
+}
+
+/// 200 entries of [`many`]'s storage, each of another reading, in an order that neither the slots nor the entries have,
+/// and their slots from the oldest on.
+fn aged() -> (Media, Vec<CaptureEntry>, Vec<usize>) {
+    let (store, mut entries, _) = written_in(many, 200);
+    for (at, entry) in entries.iter_mut().enumerate() {
+        entry.allocation = (at as u64 * 37 % 512) << 32 | 1;
+        entry.deadline_ns -= at as u64 * 73 % 200 * 1_000_000;
+    }
+    entries.sort_by_key(CaptureEntry::slot);
+    let mut aged: Vec<_> = (entries.iter())
+        .map(|entry| (entry.deadline_ns, entry.slot()))
+        .collect();
+    aged.sort_unstable();
+    (
+        store,
+        entries,
+        aged.into_iter().map(|(_, slot)| slot).collect(),
+    )
+}
+
+/// The commit leaves the oldest member at the tail and each member the step of its rank, over the lanes and the ticks of
+/// the installs. A capture behind it copies the rows as they were loaded, and a load of those ends in the same order.
+#[test]
+fn a_warm_load_links_its_members_by_reading_and_so_does_the_load_of_what_it_captures() {
+    let (store, entries, aged) = aged();
+    let row = |entry: &CaptureEntry| {
+        (
+            entry.key,
+            entry.allocation,
+            entry.deadline_ns,
+            entry.lifetime_ms,
+        )
+    };
+    let mut rows = entries.clone();
+    for load in 1..=2 {
+        rows = relaunch_in(
+            many,
+            &store,
+            &[],
+            |storage, _| handed(storage, rows),
+            |storage, volume, control| {
+                settle(volume, control);
+                live(storage, volume);
+                assert_eq!(listed(storage), aged, "load {load}: from the tail on");
+                let ranks = steps(storage, aged.iter().copied())
+                    .into_iter()
+                    .map(|(_, step)| step);
+                assert_eq!(ranks.collect::<Vec<_>>(), (1..=200).collect::<Vec<_>>());
+                storage.start_capture(1024, true, 1024).unwrap();
+                drain(storage)
+            },
+        );
+        assert_eq!(
+            rows.iter().map(row).collect::<Vec<_>>(),
+            entries.iter().map(row).collect::<Vec<_>>(),
+            "load {load} writes no row"
+        );
+    }
+}
+
+/// 200 entries of twenty readings, whose slots and places run apart, and their slots by age and by place inside an age.
+fn aged_in_twenty() -> (Media, Vec<CaptureEntry>, Vec<usize>) {
+    use super::super::super::extent::ExtentLocator;
+    let (store, mut entries, _) = written_in(many, 200);
+    for (at, entry) in entries.iter_mut().enumerate() {
+        entry.allocation = (at as u64 * 37 % 512) << 32 | 1;
+        entry.deadline_ns -= at as u64 % 20 * 1_000_000;
+    }
+    let mut wanted: Vec<(u64, u64, usize)> = (entries.iter())
+        .map(|entry| {
+            let place = ExtentLocator::from_bits(entry.extents[0]).start_unit();
+            (entry.deadline_ns, place, entry.slot())
+        })
+        .collect();
+    wanted.sort_unstable();
+    let wanted = wanted.into_iter().map(|(.., slot)| slot).collect();
+    (store, entries, wanted)
+}
+
+/// The older reading leaves the tail first, and the members of one reading leave it by their places, so what the hand
+/// returns adjoins. The parts take several steps, and a step whose worker the system refuses to start ends as another.
+#[test]
+fn a_warm_load_orders_the_members_of_one_age_by_place() {
+    let (store, entries, wanted) = aged_in_twenty();
+    for refused in [false, true] {
+        let list = relaunch_in(
+            many,
+            &store,
+            &[],
+            |storage, _| handed(storage, entries.clone()),
+            |storage, volume, control| {
+                reach(volume, control, Stage::Order);
+                assert_ne!(
+                    listed(storage),
+                    wanted,
+                    "premise: a first step orders some parts"
+                );
+                super::SPAWN_REFUSED.with(|flag| flag.set(refused));
+                while stage(volume) == Some(Stage::Order) {
+                    tick(volume, control);
+                }
+                super::SPAWN_REFUSED.with(|flag| flag.set(false));
+                settle(volume, control);
+                live(storage, volume);
+                listed(storage)
+            },
+        );
+        assert_eq!(list, wanted, "refused {refused}: from the tail on");
+    }
+}
+
+/// A stop asked inside a step is read by the tick behind it: that tick strings no part, and the list is whole.
+#[test]
+fn a_withdrawal_between_two_steps_of_the_order_in_parts_ends_withheld_over_a_whole_list() {
+    let (store, entries, wanted) = aged_in_twenty();
+    relaunch_in(
+        many,
+        &store,
+        &[],
+        |storage, _| handed(storage, entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Order);
+            let before = listed(storage);
+            assert_ne!(before, wanted, "premise: parts are left to order");
+            assert_eq!(storage.withdraw(), State::Withheld);
+            tick(volume, control);
+            assert_eq!(volume.readiness(), State::Withheld);
+            assert_ne!(stage(volume), Some(Stage::Publish));
+            assert_eq!(listed(storage), before);
+            assert_eq!(before.len(), 200, "every member is linked");
+            assert_eq!(writes(control), 0);
+        },
+    );
 }
 
 fn joined_order() -> Vec<u64> {

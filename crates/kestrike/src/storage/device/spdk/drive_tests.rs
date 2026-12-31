@@ -2,11 +2,14 @@
 //! run on one thread, which holds the layer's one script, and the end of an owner's thread is the drop of its
 //! lent driver.
 
+#[path = "drive_tests/siblings_replay.rs"]
+mod siblings_replay;
+
 use std::ptr::NonNull;
 use std::time::Duration;
 
 use super::super::super::disk_tests::{
-    Call, SCRIPT, Scripted, calls, count, facts, scripted_sector,
+    Call, SCRIPT, Scripted, calls, count, facts, post, scripted_sector,
 };
 use super::super::super::limits::NamespaceFacts;
 use super::super::{SCRIPTED_QPAIR, SpdkConfig};
@@ -17,7 +20,7 @@ use crate::failover::record::Binding;
 use crate::failover::records::LabelState;
 use crate::host::ranges::tests::stated;
 use crate::native::{Environment, Readiness, RegistrationId, Unregistered, registration_tests};
-use crate::storage::device::connect::{ConnectError, connect_lent};
+use crate::storage::device::connect::{ConnectError, connect_range};
 use crate::storage::device::disk::{
     CommandToken, Completion, CompletionSink, DmaRange, RefusalReason,
 };
@@ -32,8 +35,8 @@ const DEPTH: u32 = 8;
 const BDF: &str = "0000:00:1e.0";
 /// Half of the scripted drive's 4 GiB, which is one of its two ranges.
 const SLICE: u64 = 1 << 31;
-const DRIVE: &str = "vol-0123456789abcde";
-const NAMES: [&str; 2] = ["vol-0123456789abcde20", "vol-0123456789abcde21"];
+const DRIVE: &str = "vol-0123456789abcd";
+const NAMES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: DEPTH,
     queue_pairs: 4,
@@ -210,6 +213,15 @@ fn sectored(drive: Lender) -> Lender {
     drive
 }
 
+fn evenly(mut drive: Lender) -> Lender {
+    let (limits, per) = (drive.limits, drive.per);
+    let rings = drive.disk.staging().rings();
+    for (range, rings) in drive.ranges.iter_mut().zip(rings.chunks_exact(per)) {
+        range.slots = Slots::over(limits.depth, rings, limits.commands);
+    }
+    sectored(drive)
+}
+
 /// One owner's tenure of `range`: its registration's parts, its pages and its lent driver of the kind
 /// `nvme`, with the data gate open over the pages.
 struct Owner {
@@ -251,6 +263,44 @@ fn seated(
     disk.registered = Some((base, usize::MAX - base));
     disk.medium_withheld = false;
     (disk, pages)
+}
+
+#[test]
+fn a_leased_range_refuses_the_medium_ahead_of_its_authority_and_its_stop_returns_the_lease_and_the_range()
+ {
+    let mut drive = lender("leased");
+    let setup = crate::bind::authority_tests::Setup::new();
+    let env = Box::leak(Box::new(Environment::detached()));
+    let arena = Box::leak(Box::new(registration_tests::new_arena()));
+    let mut registration = registration_tests::ready(env, arena);
+    let seat = drive.lend(0).unwrap();
+    let entry = seat.entry().clone();
+    let leased = Leased::new(seat, &setup.lock, &mut registration);
+    assert_eq!((leased.entry(), registration.devices()), (&entry, 1));
+    let mut disk = leased.into_disk();
+    assert_eq!(disk.pair(), None, "a lease installs no authority");
+    let submits = count(Call::Submit);
+    for write in [true, false] {
+        let refused = submit(&mut disk, &mut [0; PAGE], write, 0, 0);
+        assert!(refused.is_err(), "write {write}: {refused:?}");
+    }
+    assert_eq!(
+        count(Call::Submit),
+        submits,
+        "no command reached the device"
+    );
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let proof = disk
+        .stop_proof()
+        .expect("the drained range proves its stop");
+    assert_eq!(registration.device_stopped(proof), Ok(()));
+    assert_eq!(registration.devices(), 0);
+    drop(disk);
+    assert_eq!(drive.turn(1), Turn::Lending);
+    assert!(
+        drive.lend(0).is_ok(),
+        "the range is free for its next tenure"
+    );
 }
 
 fn submit(
@@ -304,16 +354,27 @@ impl Owner {
     }
 
     fn pick(&mut self, room: usize) -> Vec<(u64, u16)> {
+        self.picked(false, room).1
+    }
+
+    /// One pick into an output of `room`, the reaping pick where `reaping` is true: the reaping pick's answer,
+    /// the count of the entries its polls took (`None` for the ordinary pick), and the terminals delivered.
+    fn picked(&mut self, reaping: bool, room: usize) -> (Option<usize>, Vec<(u64, u16)>) {
         let mut out: Vec<Completion> = Vec::with_capacity(room);
-        self.disk
-            .pick_completions(&mut CompletionSink::new(&mut out, room));
+        let mut sink = CompletionSink::new(&mut out, room);
+        let taken = match reaping {
+            true => Some(self.disk.pick_arrived(&mut sink)),
+            false => {
+                self.disk.pick_completions(&mut sink);
+                None
+            }
+        };
         let raw = |completion: &Completion| match completion.status {
             crate::storage::DeviceStatus::Nvme(raw) => raw,
             other => panic!("the driver reports NVMe status words: {other:?}"),
         };
-        out.iter()
-            .map(|done| (done.token.raw(), raw(done)))
-            .collect()
+        let delivered = out.iter().map(|done| (done.token.raw(), raw(done)));
+        (taken, delivered.collect())
     }
 
     fn phase(&self) -> SeatPhase {
@@ -534,6 +595,58 @@ fn planned_stop(disable: bool) {
         .collect();
     assert_eq!(pairs, [0, 1], "the next tenure takes the drained pairs");
     assert_eq!(sibling.pick(4), [(1, 0)]);
+}
+
+fn served(owner: &mut Owner, why: &str) {
+    assert_eq!(owner.submit(true, 0, 0), Ok(()), "{why}");
+    assert_eq!(owner.disk.ring(), 1, "{why}");
+    let mark = calls().len();
+    assert!(owner.pick(4).is_empty(), "{why}: nothing is posted");
+    assert!(pairs_of(Call::Poll, mark).is_empty(), "{why}");
+    post(SCRIPTED_QPAIR, 1);
+    assert_eq!(owner.pick(4), [(0, 0)], "{why}");
+}
+
+#[test]
+fn a_range_s_first_tenure_reads_its_ring_from_where_the_holder_s_own_driver_left_it() {
+    let (mut disk, entry) = held("ring-holder", 4);
+    let mut page = vec![0u8; PAGE].into_boxed_slice();
+    let base = page.as_mut_ptr().addr();
+    disk.registered = Some((base, usize::MAX - base));
+    let memory = DmaRange::new(NonNull::from(&mut page[..]).cast(), 0, PAGE as u32);
+    let device = DeviceRange::new(0, PAGE as u32).unwrap();
+    let taken = unsafe { disk.submit_read(CommandToken::from_raw(7), device, memory) };
+    assert_eq!(taken, Ok(()));
+    let mut out: Vec<Completion> = Vec::with_capacity(1);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+    assert_eq!(out.len(), 1, "premise: the holder took one completion");
+    let drive = over(disk, CONFIG, &entry, 2);
+    let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.posts = true);
+    let mut first = owner(&mut drive, 0);
+    served(&mut first, "behind the holder's own read");
+}
+
+#[test]
+fn a_range_s_next_tenure_reads_each_ring_from_the_entry_behind_the_last_one_taken() {
+    let mut drive = lender("ring-place");
+    SCRIPT.with_borrow_mut(|script| script.posts = true);
+    let mut first = owner(&mut drive, 0);
+    served(&mut first, "the first tenure");
+    assert_eq!(first.submit(true, 1, 1), Ok(()));
+    assert_eq!(first.disk.quiesce(), QuiesceStatus::Pending);
+    post(SCRIPTED_QPAIR, 1);
+    assert_eq!(first.disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let mut second = owner(&mut drive, 0);
+    served(&mut second, "behind a stop that took one completion");
+    assert_eq!(second.submit(true, 1, 1), Ok(()));
+    drop(second);
+    assert_eq!(drive.turn(1), Turn::Lending);
+    post(SCRIPTED_QPAIR, 1);
+    assert_eq!(drive.turn(2), Turn::Lending);
+    let mut third = owner(&mut drive, 0);
+    served(&mut third, "behind an end that the holder drained");
 }
 
 /// Where an owner's thread ends: with a read held in the cell, with a read or a write at the device, with
@@ -831,7 +944,9 @@ fn failed_write(early: bool) {
         failing.disk.stop_proof().is_none(),
         "a failed write gives no proof"
     );
+    assert_eq!(drive.failed(), None, "ahead of the turn that reads the end");
     assert_eq!(drive.turn(1), Turn::Closing);
+    assert_eq!((drive.failed(), drive.undrained()), (Some(0), None));
     assert_eq!(drive.lend(0).err(), Some(LendRefusal::Closed));
     assert_eq!(
         sibling.submit(true, 0, 0),
@@ -950,13 +1065,19 @@ fn a_disable_that_no_register_read_proves_within_its_bound_keeps_the_process() {
     let mut only = owner(&mut drive, 0);
     SCRIPT.with_borrow_mut(|script| {
         script.status.push_back(WRITE_FAULT);
-        script.registers.extend([(1, 1); 4]);
+        script.registers.extend([(1, 1); 31]);
     });
     assert_eq!(only.submit(true, 0, 0), Ok(()));
     assert_eq!(only.pick(4), [(0, WRITE_FAULT)]);
     assert_eq!(only.disk.quiesce(), QuiesceStatus::Failed(None));
     assert_eq!(drive.turn(0), Turn::Closing, "the disable starts");
-    assert_eq!(drive.turn(1), Turn::Closing, "the registers read enabled");
+    for second in 1..30 {
+        assert_eq!(
+            drive.turn(second * 1_000_000),
+            Turn::Closing,
+            "the registers read enabled at {second} s"
+        );
+    }
     assert_eq!(drive.turn(DRAIN_BOUND_US), Turn::Kept);
     assert_eq!(
         only.disk.quiesce(),
@@ -965,6 +1086,26 @@ fn a_disable_that_no_register_read_proves_within_its_bound_keeps_the_process() {
     );
     assert_eq!(count(Call::Free), 0, "no pair is freed ahead of the proof");
     assert!(drive.detach(&Unregistered::scripted()).is_err());
+}
+
+#[test]
+fn a_loop_that_stood_past_the_disable_s_bound_polls_on_until_the_drive_reads_disabled() {
+    let mut drive = lender("stood");
+    let mut only = owner(&mut drive, 0);
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.push_back(WRITE_FAULT);
+        script.registers.extend([(1, 1); 3]);
+        script.registers.extend([(0, 1); 40]);
+    });
+    assert_eq!(only.submit(true, 0, 0), Ok(()));
+    assert_eq!(only.pick(4), [(0, WRITE_FAULT)]);
+    assert_eq!(only.disk.quiesce(), QuiesceStatus::Failed(None));
+    assert_eq!(drive.turn(0), Turn::Closing, "the disable starts");
+    let turns = |read: u64| DRAIN_BOUND_US + read * 200;
+    for read in 1..=43 {
+        assert_eq!(drive.turn(turns(read)), Turn::Closing, "reading {read}");
+    }
+    assert_eq!(drive.turn(turns(44)), Turn::Stopped);
 }
 
 /// What one owner sees of the drive: the library's failure flag behind a poll, a removal request, a submit
@@ -990,10 +1131,17 @@ fn negative_control_a_loss_that_one_range_keeps_to_itself_is_read() {
 }
 
 /// `private` withdraws the controller's flag behind the cause, as a loss latched by one range alone.
+///
+/// The case runs over both picks, which expand one body: each pick below is the ordinary pick in the first pass
+/// and the reaping pick in the second, whose answer counts the entries its polls took (one for the write whose
+/// poll read the failure flag, one for the write ended with an abort status, none for a pick that made no poll).
 fn loss_reaches(private: bool) {
     use Cause::{Abort, FailureFlag, QueueDeleted, Removal, SubmitGone};
-    for cause in [FailureFlag, Removal, SubmitGone, Abort, QueueDeleted] {
-        let mut drive = lender(&format!("loss-{cause:?}-{private}"));
+    let passes = [false, true].into_iter().flat_map(|reaping| {
+        [FailureFlag, Removal, SubmitGone, Abort, QueueDeleted].map(|cause| (reaping, cause))
+    });
+    for (reaping, cause) in passes {
+        let mut drive = lender(&format!("loss-{cause:?}-{private}-{reaping}"));
         let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
         let word = sibling.disk.loss_word().unwrap();
         assert!(
@@ -1004,15 +1152,20 @@ fn loss_reaches(private: bool) {
             FailureFlag => {
                 assert_eq!(seeing.submit(true, 0, 0), Ok(()));
                 SCRIPT.with_borrow_mut(|script| script.failed.push_back(true));
-                assert!(
-                    seeing.pick(4).is_empty(),
-                    "a poll with the flag set certifies nothing"
+                assert_eq!(
+                    seeing.picked(reaping, 4),
+                    (reaping.then_some(1), vec![]),
+                    "reaping {reaping}: a poll with the flag set certifies nothing"
                 );
             }
             Removal => {
                 SCRIPT.with_borrow_mut(|script| script.requested = true);
                 for _ in 0..super::super::PICKS_PER_REMOVAL_READ {
-                    seeing.pick(1);
+                    assert_eq!(
+                        seeing.picked(reaping, 1),
+                        (reaping.then_some(0), vec![]),
+                        "reaping {reaping}"
+                    );
                 }
             }
             SubmitGone => {
@@ -1023,7 +1176,11 @@ fn loss_reaches(private: bool) {
                 let status = if cause == Abort { ABORTED } else { SQ_DELETED };
                 SCRIPT.with_borrow_mut(|script| script.status.push_back(status));
                 assert_eq!(seeing.submit(true, 0, 0), Ok(()));
-                assert_eq!(seeing.pick(4), [(0, status)]);
+                assert_eq!(
+                    seeing.picked(reaping, 4),
+                    (reaping.then_some(1), vec![(0, status)]),
+                    "reaping {reaping}"
+                );
             }
         }
         assert!(seeing.disk.lost(), "{cause:?}");
@@ -1039,11 +1196,15 @@ fn loss_reaches(private: bool) {
             "{cause:?}: the sibling's loss word reads the flag"
         );
         let from = calls().len();
-        assert!(sibling.pick(0).is_empty());
+        assert_eq!(
+            sibling.picked(reaping, 0),
+            (reaping.then_some(0), vec![]),
+            "{cause:?}, reaping {reaping}"
+        );
         assert_eq!(
             sibling.submit(true, 0, 0),
             Err(RefusalReason::DeviceGone),
-            "{cause:?}: a pick with no room latched the loss"
+            "{cause:?}, reaping {reaping}: a pick with no room latched the loss"
         );
         assert_eq!(
             sibling.disk.controller_event(),
@@ -1102,6 +1263,20 @@ fn a_held_read_refused_for_want_of_a_request_ends_its_own_range_which_drains_and
     assert_eq!(next.submit(true, 0, 0), Ok(()));
     assert_eq!(next.pick(4), [(0, 0)]);
     assert_eq!(controller_calls(), 0);
+}
+
+#[test]
+fn a_lent_range_asks_no_page_of_the_controller_its_holder_keeps() {
+    let (disk, entry) = held("scripted:lent-pages", 4);
+    assert!(disk.statistics_handle().is_some());
+    let drive = over(disk, CONFIG, &entry, 2);
+    let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    let mut lent = owner(&mut drive, 0);
+    assert!(lent.disk.statistics_handle().is_none());
+    lent.disk.service();
+    assert!(!lent.disk.service_waits());
+    let pages = [Call::LogPage, Call::ChangedList, Call::Admin];
+    assert!(!calls().iter().any(|call| pages.contains(call)));
 }
 
 #[test]
@@ -1286,7 +1461,7 @@ fn a_lent_range_connects_under_its_own_entry_and_its_owner_s_stored_record_alone
     ];
     for (admitted, why) in refused {
         let seat = drive.lend(0).unwrap();
-        let connected = connect_lent(setup.host(), &setup.lock, &mut registration, admitted, seat);
+        let connected = connect_range(setup.host(), &setup.lock, &mut registration, admitted, seat);
         let refusal = match connected.map(drop) {
             Err(ConnectError::Attach(refusal)) => Err(refusal),
             Err(_) => panic!("{why:?}: a driver came of the refusal"),
@@ -1299,7 +1474,7 @@ fn a_lent_range_connects_under_its_own_entry_and_its_owner_s_stored_record_alone
     setup.lock.persist_local(&record).unwrap();
     SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
     let seat = drive.lend(0).unwrap();
-    let connected = connect_lent(setup.host(), &setup.lock, &mut registration, &own, seat);
+    let connected = connect_range(setup.host(), &setup.lock, &mut registration, &own, seat);
     let Ok((mut disk, pair, _)) = connected else {
         panic!("the range connects under its own entry");
     };
@@ -1636,6 +1811,7 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
             last: false,
             held: false,
             lost: false,
+            done: false,
         }
     };
     let terms = Terms {
@@ -1657,6 +1833,7 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
         holder: drive,
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
+        ended: None,
         time: &Source::INITIAL,
         stop: &stop,
         now_us: &mut now_us,
@@ -1752,7 +1929,7 @@ fn a_stopped_driver_dropped_beside_its_range_s_next_tenure_gives_its_proof_while
 #[test]
 fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_the_drive() {
     for dropped in [false, true] {
-        let mut drive = lender(&format!("crossed-{dropped}"));
+        let mut drive = evenly(lender(&format!("crossed-{dropped}")));
         let mut stopping = owner(&mut drive, 0);
         let from = calls().len();
         stall();
@@ -1811,6 +1988,60 @@ fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_
 }
 
 #[test]
+fn a_pick_reads_as_not_drained_while_either_pair_s_poll_has_spent_its_budget() {
+    for (writes, reads) in [(5, 2), (2, 5)] {
+        for stalled in [1, 2] {
+            let mut drive = evenly(lender(&format!("spent-{writes}-{stalled}")));
+            let mut owner = owner(&mut drive, 0);
+            let from = calls().len();
+            stall();
+            for token in 0..writes {
+                assert_eq!(owner.submit(true, token, 2 * token), Ok(()));
+            }
+            for token in writes..writes + reads {
+                assert_eq!(owner.submit(false, token, 64 + token), Ok(()));
+            }
+            for _ in 0..stalled {
+                assert!(owner.pick(8).is_empty());
+            }
+            let sent = pairs_of(Call::Submit, from);
+            let on = |pair| sent.iter().filter(|&&sent| sent == pair).count() as u64;
+            assert_eq!(
+                [on(0), on(1)],
+                [writes, reads],
+                "premise: the writes are out on the first pair and the reads on the second"
+            );
+            let order = [stalled % 2, 1 - stalled % 2];
+            let takes = order.map(|pair| [writes, reads][pair].min(4));
+            let from = calls().len();
+            let polls = SCRIPT.with_borrow_mut(|script| {
+                script.finished = takes.map(|takes| takes as usize).into();
+                script.poll_returns.len()
+            });
+            let first = owner.pick(8);
+            let read = owner.disk.drained();
+            let took = SCRIPT.with_borrow(|script| script.poll_returns[polls..].to_vec());
+            let case = format!(
+                "{writes} writes, {reads} reads, pair {} polled first",
+                order[0]
+            );
+            assert_eq!(
+                (pairs_of(Call::Poll, from), took, first.len()),
+                (order.to_vec(), takes.map(|takes| takes as i32).to_vec(), 6),
+                "{case}: premise: one poll takes its budget of four, and the other takes two of the room left"
+            );
+            assert!(!read, "{case}: a completion is still posted");
+            let last = owner.pick(8);
+            assert_eq!(
+                (last.len(), owner.disk.drained()),
+                (1, true),
+                "{case}: the next pick takes the completion that was left"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_callback_of_a_sibling_s_command_inside_a_stop_s_poll_certifies_nothing_for_the_sibling() {
     for dropped in [false, true] {
         let mut drive = lender(&format!("crossed-sibling-{dropped}"));
@@ -1822,7 +2053,7 @@ fn a_callback_of_a_sibling_s_command_inside_a_stop_s_poll_certifies_nothing_for_
         assert_eq!(sibling.submit(true, 2, 6), Ok(()));
         assert_eq!(
             pairs_of(Call::Submit, from),
-            [0, 2, 2],
+            [0, 3, 3],
             "premise: each command is out on the first pair of its own range"
         );
         SCRIPT.with_borrow_mut(|script| {
@@ -2297,6 +2528,10 @@ impl crate::host::owners::Holding for Counted<'_> {
         self.0.turn(now_us)
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.0.turn_beside(now_us)
+    }
+
     fn close(&mut self, now_us: u64) {
         self.0.close(now_us);
     }
@@ -2338,6 +2573,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         last: false,
         held: false,
         lost: false,
+        done: false,
     };
     let body = |start: Start<'_, Seat<Scripted>, ()>| {
         start.pulse.seated();
@@ -2402,6 +2638,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         holder: Counted(drive, &counts),
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
+        ended: None,
         time: &Source::INITIAL,
         stop: &stop,
         now_us: &mut now_us,
@@ -2927,5 +3164,170 @@ fn the_holder_s_own_stop_ends_each_owner_s_commands_on_its_own_pairs_ahead_of_th
             "{at}: the neighbour got each hit it sent ahead of its stop"
         );
         assert!(drive.detach(&Unregistered::scripted()).is_ok(), "{at}");
+    }
+}
+
+#[test]
+fn two_owners_of_a_drive_take_first_pairs_of_two_parities_below_the_count_and_a_stop_drains_both_pairs()
+ {
+    let at = u64::from(crate::storage::AttachShape::second_pair_at(
+        DeviceKind::Nvme,
+    ));
+    let mut drive = lender_of("parity", 1024, 192);
+    SCRIPT.with_borrow_mut(|script| script.entries = Some(1024));
+    let mut owners = [owner(&mut drive, 0), owner(&mut drive, 1)];
+    let read = |owner: &mut Owner, token: u64| {
+        assert_eq!(owner.submit(false, token, 2 * token), Ok(()));
+        stall();
+        assert_eq!(owner.pick(4), []);
+        SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair - SCRIPTED_QPAIR)
+    };
+    for (owner, (first, other)) in owners.iter_mut().zip([(0, 1), (3, 2)]) {
+        for lane in [None, Some((0, 1))] {
+            owner.disk.write_lane(lane);
+            assert_eq!(owner.submit(true, 0, 0), Ok(()));
+            assert_eq!(owner.pick(1), [(0, 0)]);
+            let sent = SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair);
+            assert_eq!(
+                sent - SCRIPTED_QPAIR,
+                first,
+                "a lone write of the fill {lane:?}"
+            );
+        }
+        for token in 0..at {
+            assert_eq!(read(owner, token), first, "{token} reads are out");
+        }
+        assert_eq!(
+            [at, at + 1].map(|token| read(owner, token)),
+            [other; 2],
+            "{at} on the first"
+        );
+        finish();
+        let ended = [owner.pick(1), owner.pick(1)].concat();
+        let of_first = ended.iter().filter(|(token, _)| *token < at).count();
+        assert_eq!(
+            (ended.len(), of_first),
+            (2, 1),
+            "one read of each pair ends"
+        );
+        assert_eq!(
+            [at + 2, at + 3].map(|token| read(owner, token)),
+            [first, other],
+            "the first pair is one short of the count, and then it holds the count again"
+        );
+        let from = calls().len();
+        assert_eq!(owner.disk.quiesce(), QuiesceStatus::Pending);
+        finish();
+        let mut tries = 0;
+        while owner.disk.quiesce() != QuiesceStatus::Stopped {
+            tries += 1;
+            assert!(tries < 100, "the stop drains");
+        }
+        assert_eq!(owner.phase(), SeatPhase::Drained);
+        let polled = pairs_of(Call::Poll, from);
+        assert!(
+            polled.contains(&first) && polled.contains(&other),
+            "the stop polls each pair that holds a command: {polled:?}"
+        );
+    }
+}
+
+#[test]
+fn an_owner_of_a_shared_drive_keeps_what_belongs_together_on_one_pair_past_the_count_and_fills_both()
+ {
+    let at = u64::from(crate::storage::AttachShape::second_pair_at(
+        DeviceKind::Nvme,
+    ));
+    let mut drive = lender_of("shared-table", 1024, 192);
+    SCRIPT.with_borrow_mut(|script| script.entries = Some(1024));
+    let mut owner = owner(&mut drive, 0);
+    let mut token = 0;
+    let mut send = |write, unit, lane| {
+        owner.disk.write_lane(lane);
+        assert_eq!(owner.submit(write, token, unit), Ok(()));
+        stall();
+        assert_eq!(owner.pick(4), []);
+        token += 1;
+        SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair - SCRIPTED_QPAIR)
+    };
+    let (fill, later) = (Some((3, 7)), Some((4, 1)));
+    assert_eq!(send(true, 1_000, fill), 0);
+    for unit in 1..at {
+        assert_eq!(send(false, 2 * unit, None), 0, "{unit} commands are out");
+    }
+    let order = [
+        (false, 500, None, 1, "a read of another object"),
+        (
+            false,
+            3,
+            None,
+            0,
+            "the second read of an object whose first is out",
+        ),
+        (true, 1_001, fill, 0, "the next write of a fill that is out"),
+        (true, 2_000, None, 0, "a write of no fill"),
+        (true, 3_000, later, 1, "the first write of another fill"),
+    ];
+    for (write, unit, lane, pair, why) in order {
+        assert_eq!(send(write, unit, lane), pair, "{at} are out: {why}");
+    }
+    let sent: Vec<usize> = (at + 5..192)
+        .map(|unit| send(false, 4_000 + 2 * unit, None))
+        .collect();
+    assert!(sent.contains(&0) && sent.contains(&1), "{sent:?}");
+    assert_eq!(
+        owner.submit(false, 0, 9_000),
+        Err(RefusalReason::QueueFull),
+        "the table's 192 are out over both pairs"
+    );
+    finish();
+}
+
+#[test]
+fn a_read_past_one_block_and_every_write_take_the_emptier_pair_and_a_tie_goes_to_each_owner_s_first()
+ {
+    let mut drive = lender_of("long", 1024, 192);
+    let mut owners = [owner(&mut drive, 0), owner(&mut drive, 1)];
+    for (owner, (first, other)) in owners.iter_mut().zip([(0, 1), (3, 2)]) {
+        let mut token = 0;
+        let mut send = |write: bool, units: usize| {
+            let len = (units * PAGE) as u32;
+            let memory = DmaRange::new(
+                NonNull::from(&mut owner.pages[..units * PAGE]).cast(),
+                0,
+                len,
+            );
+            let device = DeviceRange::new(token * 100 * PAGE as u64, len).unwrap();
+            let named = CommandToken::from_raw(token);
+            owner.disk.write_lane(write.then_some((token as u32, 1)));
+            // SAFETY: the scripted native layer, whose medium is unset, touches no payload.
+            let taken = unsafe {
+                match write {
+                    true => owner.disk.submit_write(named, device, memory),
+                    false => owner.disk.submit_read(named, device, memory),
+                }
+            };
+            assert_eq!(taken.map_err(|refusal| refusal.reason), Ok(()));
+            stall();
+            assert_eq!(owner.pick(4), []);
+            token += 1;
+            SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair - SCRIPTED_QPAIR)
+        };
+        let order = [
+            (true, 32, first, "a long write beside none"),
+            (true, 32, other, "a long write, 1 and 0"),
+            (true, 1, first, "a write of one block, 1 and 1"),
+            (true, 1, other, "a write of one block, 2 and 1"),
+            (false, 1, first, "a read of one block, 2 and 2"),
+            (false, 1, first, "a read of one block, 3 and 2"),
+            (false, 2, other, "a read of two blocks, 4 and 2"),
+            (false, 32, other, "a long read, 4 and 3"),
+            (false, 32, first, "a long read, 4 and 4"),
+            (false, 1, first, "a read of one block, 5 and 4"),
+        ];
+        for (write, units, pair, why) in order {
+            assert_eq!(send(write, units), pair, "{why}");
+        }
+        finish();
     }
 }

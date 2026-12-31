@@ -93,8 +93,10 @@ thread_local! {
 /// behind the route listings of its route read: every device of the
 /// host, each a JSON object with its interface index, its name and its
 /// alternative names. `ip link show` reads no `if<N>` word as an index, so
-/// the listing names no device.
-const LINKS: [&str; 4] = ["-json", "-details", "link", "show"];
+/// the listing names no device. It is asked without `-details`: the tool
+/// prints each member a restore reads without that flag, and the flag
+/// adds none of them.
+const LINKS: [&str; 3] = ["-json", "link", "show"];
 
 /// `formed_boot_id` returns `true` for the kernel's boot ID form: five
 /// groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits joined by
@@ -174,20 +176,20 @@ impl VfioPosture {
             false => "carries no",
         };
         let cause = format!(
-            "one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
-             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host \
-             has no guest IOMMU, and that parameter is not Y or the command gives no {word}; the \
-             host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
-             The command {carried} {word}"
+            "one of these holds: the mount table cannot be read or fails its check; the IOMMU \
+             class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
+             could not be read; the host has no guest IOMMU, and that parameter is not Y or the \
+             command gives no {word}; the host has a guest IOMMU and the parameter reads Y; the \
+             vfio-pci driver is not loaded. The command {carried} {word}"
         );
         let remedy = format!(
-            "where a mount covers one of those entries or the mount table cannot be read, run \
-             {program} in the host's own mount namespace; otherwise load vfio-pci where it is not \
-             loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-             until every binding of this host is released: on a host with a guest IOMMU whose \
-             parameter reads Y, set it to N; on a host without one, set it to Y and give {word} \
-             only where the host stands on the no-IOMMU allowlist, and bind nothing on any other \
-             such host"
+            "where a mount covers one of those entries or the mount table cannot be read or fails \
+             its check, run {program} in the host's own mount namespace; otherwise load vfio-pci \
+             where it is not loaded; a change of \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of \
+             this host is released: on a host with a guest IOMMU whose parameter reads Y, set it \
+             to N; on a host without one, set it to Y and give {word} only where the host stands \
+             on the no-IOMMU allowlist, and bind nothing on any other such host"
         );
         (cause, remedy)
     }
@@ -375,6 +377,16 @@ pub enum BindError {
     Wc(WcError),
     Identity(IdentityError),
     Eni(EniError),
+    /// A bind that names an ENI could not hold the host's `ip` to the
+    /// closed form's floor ([`Binder::admit_ip`]): the run of `ip -V`
+    /// failed, or its line stands outside the form or names a version
+    /// below the floor. The refusal comes ahead of every other `ip`
+    /// process, every device lock and every driver write. It prints as
+    /// the refusal's name, `Eni(Unverifiable("version"))`, and carries
+    /// the error of the read for its caller: the run's own for a failed
+    /// run, and the form's [`listing::Refusal`] for a line it refuses. The
+    /// bind tool prints that error in the line of the refusal's cause.
+    IpVersion(io::Error),
     /// A bind returns `Changed` when the request resolves to another
     /// controller after either in-use check grants its claim; when the
     /// device is off its kernel driver; when the controller, its driver or
@@ -386,7 +398,10 @@ pub enum BindError {
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
-    /// `vfio-pci` is not loaded, or the VFIO mode contradicts the guest IOMMU or the allowlist.
+    /// The mount table cannot be read or fails its check; the IOMMU class or
+    /// the parameter `enable_unsafe_noiommu_mode` cannot be read or stands
+    /// under a mount; `vfio-pci` is not loaded; or the VFIO mode contradicts
+    /// the guest IOMMU or the allowlist.
     Posture,
     /// The device's IOMMU group holds anything but the device, its member
     /// listing cannot be read, or it is missing under a guest IOMMU. Only a
@@ -524,6 +539,7 @@ impl fmt::Display for BindError {
             Self::Request => f.write_str("Request"),
             Self::Wc(error) => write!(f, "Wc({error})"),
             Self::Eni(error) => write!(f, "Eni({error:?})"),
+            Self::IpVersion(_) => write!(f, "Eni({:?})", EniError::Unverifiable("version")),
             Self::Changed => f.write_str("Changed"),
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),
@@ -592,7 +608,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device at an address that another given owner's record names, unless that record is of an earlier boot and either names the release's own device or the release's own device is shown at that address, except that over a record of format 5 a device whose function has left its address, with none there or with a function of another mark, is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a release leaves a device whose function has left its address, and whatever holds that address, as they are, restores the other devices and removes the record, and over a record of an earlier boot it restores no device and removes the record once the checks of that clear pass; a controller on \
 vfio-pci reports no NVMe serial, so over a record of format 4 release identifies the volume by those facts \
 alone, and over one of format 5 by the record's mark as well";
 
@@ -1419,7 +1435,8 @@ impl<K: Kernel> Binder<K> {
     fn unmarked(&self, lock: &OwnerLock) -> Result<(), BindError> {
         let boot = self.host.shown_instance_and_boot().map(|(_, boot)| boot);
         lock.unmarked_boot(boot.as_deref())
-            .map_err(BindError::Marked)
+            .map_err(BindError::Marked)?;
+        owners_root::unmarked(lock, boot.as_deref())
     }
 
     fn state(&self, bdf: &str) -> DeviceState {
@@ -1599,7 +1616,11 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// `start_ip` overlaps the startup of the `ip` programs a network read
-    /// finishes with the work before that read. A failed start leaves the
+    /// finishes with the work before that read: the IPv6 program, the
+    /// program of the links and the IPv4 rules and the
+    /// address listing start here, and the IPv4 program, which takes one
+    /// command a process, starts its processes at its finish and takes
+    /// from here the deadline its runs share. A failed start leaves the
     /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel, &self.host).ok()
@@ -1670,7 +1691,8 @@ impl<K: Kernel> Binder<K> {
     /// # Errors
     ///
     /// `Names` for names files outside their closed form;
-    /// `Unverifiable("version")` for a host whose `ip` is below the closed
+    /// `IpVersion`, with the error of the read, for a host whose `ip` is
+    /// below the closed
     /// form's floor or whose version cannot be read, ahead of every other
     /// `ip` process ([`Self::admit_ip`]). The resolution's, VFIO and
     /// network-state refusals,
@@ -1684,8 +1706,7 @@ impl<K: Kernel> Binder<K> {
         read: &Cell<Listings>,
     ) -> Result<EniChecked, BindError> {
         names::check(&self.host).map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
-        self.admit_ip()
-            .map_err(|_| BindError::Eni(EniError::Unverifiable("version")))?;
+        self.admit_ip().map_err(BindError::IpVersion)?;
         let ip = self.start_ip();
         let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
         let function = self
@@ -2821,7 +2842,7 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `ip` reads a device word as a name or altname before it reads `if<N>`
     /// as an index, so the word counts only when a link listing, the
-    /// JSON of `ip -json -details link show` read in the binder's closed
+    /// JSON of `ip -json link show` read in the binder's closed
     /// form ([`listing`]), shows one device at the index and no other
     /// device holding the word as its name or among its alternative names
     /// ([`listing::device_at`]). The replay lists the links twice
@@ -3138,10 +3159,9 @@ impl<K: Kernel> Binder<K> {
     /// record of `others` was refused. The refusal changes nothing, and
     /// the record stays as it is. A record that an older build wrote is
     /// released by that build's own checked release, with the full list
-    /// of the other owners. The bind runbook
-    /// (`docs/runbooks/failover/RB-bind-volume.md`) holds no procedure
-    /// for a release. Every other case goes, with the record as it is,
-    /// to the owner that runbook's Escalation row names, and
+    /// of the other owners. Every other case goes, with the record as it
+    /// is, to the owner that the Escalation row of the bind runbook
+    /// (`docs/runbooks/failover/RB-bind-volume.md`) names, and
     /// nothing is restored by hand on the record's word: a record that
     /// does not read can name a PCI address that another device holds
     /// now.

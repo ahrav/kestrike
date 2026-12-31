@@ -181,7 +181,8 @@ impl Load<'_> {
             class: 0,
         };
         let shape = (std::slice::from_ref(&self.given.class), self.limits);
-        let Some(doing) = Stage::of(request, shape, self.given.seed, now_us) else {
+        let late = super::super::instants::given_late();
+        let Some(doing) = Stage::of(request, shape, self.given.seed, now_us, late) else {
             (self.failed).get_or_insert(format!("the class admits no {}", op.word()));
             return;
         };
@@ -361,7 +362,7 @@ pub(crate) fn run(given: &Given) -> Result<(), String> {
         receive_reserve: BATCH,
         batch: BATCH,
     };
-    let valid = (endpoint.validate::<ClientRequest>(packets.config()))
+    let valid = (endpoint.validate::<ClientRequest>(packets.config(), 0))
         .map_err(|error| format!("endpoint: {error:?}"))?;
     let EndpointMemory {
         receive: pool,

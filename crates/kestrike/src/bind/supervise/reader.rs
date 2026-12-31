@@ -19,7 +19,7 @@
 //!   three fields every line carries, in their order, and its kind's own. A part of a line that a write left
 //!   stands on a line that ends in a carriage return (LINES-WHOLE of `record`), whatever its text reads as,
 //!   and is passed over. So are the part behind the last line feed and a line of a kind the reader does not
-//!   read: a `cut` and any kind a later writer adds.
+//!   read.
 //! - END-BY-FORM: every `end` line whose `label=` word matches the labels' form (`label_form` of `record`)
 //!   is the end of its child. A word of [`LABELS`] reads as its label. Any other word of that form reads
 //!   as [`EndLabel::Unknown`], which preserves the word, and its line is the newest end where it is the
@@ -39,9 +39,10 @@
 //!   holds the field's text is a start with no digest, and a line whose field states a digest reads as
 //!   that digest whatever its command line holds. The reader carries no digest from one `start` line to
 //!   another.
-//! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines and the
-//!   `end` line that stand behind it, ahead of the next whole `start` line, whether or not that line reads
-//!   as a child, and name its volume and its incarnation. A child takes no line behind its `end` line.
+//! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines, the
+//!   `line` lines under [`CUSTODY`] and the `end` line that stand behind it, ahead of the next whole `start`
+//!   line, whether or not that line reads as a child, and name its volume and its incarnation. A child
+//!   takes no line behind its `end` line.
 //!   [`read`] takes a line behind a child's `end` line as it takes every line: a `status` or a `line`
 //!   only where it names the newest start, an `end` whatever it names. [`runs`] compares no
 //!   time and no two incarnations, as NEWEST-BY-ORDER states, so the child behind another in the list is
@@ -53,8 +54,10 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
+use super::super::binder::{Trusted, escaped_path, owned};
 use super::super::held_directory::HeldDirectory;
 use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
@@ -66,7 +69,13 @@ use crate::version::{DIGEST, digest};
 const TAIL_BYTES: u64 = 1 << 24;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
-/// A line with this prefix makes the reading report `KeepsCustody` for the rest of the start.
+/// The prefix of a custody line's text. A `line` line with it that names the newest start sets
+/// [`Reading::custody`], and one that a child takes sets [`Run::custody`]. The two readers ask one
+/// predicate of a line and take a start's lines by their own rules, so they differ over records that this
+/// build's writer does not write. Behind a whole `start` line that [`read`] does not take as a start, it
+/// goes on taking lines for the start ahead of it, and [`runs`] ends the child ahead at every whole
+/// `start` line. Behind the `end` line of the newest start, [`read`] takes a custody line of that start
+/// again, and [`runs`] gives a child no line behind its end.
 pub const CUSTODY: &str = "custody ";
 
 /// A `start` line: the child the shell started as `incarnation`.
@@ -139,7 +148,8 @@ pub struct Reading {
     pub start: Option<Started>,
     /// The phase of the newest start's last `status` line, and `None` for a start with none.
     pub phase: Option<Phase>,
-    /// Whether the newest start printed a line under [`CUSTODY`] and no `end` line names that start.
+    /// Whether a `line` line under [`CUSTODY`] names the newest start with no `end` line of that start
+    /// behind it.
     pub custody: bool,
     /// The kept lines of the newest start, oldest first (KEPT-LINES-OF-THE-NEWEST-START).
     pub lines: Vec<Kept>,
@@ -174,6 +184,10 @@ pub struct Run {
     pub last_status_us: Option<u64>,
     /// The time of the child's first `status` line of the phase `Serving`.
     pub serving_us: Option<u64>,
+    /// Whether the child printed a line under [`CUSTODY`]: the record holds such a `line` line of the child
+    /// behind its `start` line and ahead of its end. It stays set behind the child's `end` line, as the
+    /// phase does, so a reader asks `end` for a child that still keeps its custody.
+    pub custody: bool,
     /// The child's `end` line, and `None` while the record holds none behind its start.
     pub end: Option<Finished>,
 }
@@ -282,8 +296,8 @@ pub fn read(record: &[u8]) -> Reading {
                 }
             }
             b"line" if names_start => {
+                reading.custody |= keeps_custody(own);
                 if let Some(text) = own.strip_prefix(b"text=") {
-                    reading.custody |= text.starts_with(CUSTODY.as_bytes());
                     if kept.len() == KEPT_LINES {
                         kept.pop_front();
                     }
@@ -353,6 +367,7 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
                     }
                 }
             }
+            b"line" => run.custody |= keeps_custody(own),
             b"end" => {
                 if let Some(end) = finished(&head, own) {
                     run.end = Some(end);
@@ -403,6 +418,7 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
         first_status_us: None,
         last_status_us: None,
         serving_us: None,
+        custody: false,
         end: None,
     })
 }
@@ -436,6 +452,14 @@ fn phased(own: &[u8]) -> Option<(Phase, Option<Withdrawal>)> {
         }
     };
     words.next().is_none().then_some((phase, withdrawal))
+}
+
+/// Whether `own`, the own fields of a `line` line, are those of a child that keeps its custody: `text=` and
+/// a text that opens with [`CUSTODY`]. [`read`] and [`runs`] both ask it, so the two say the same of one
+/// line. Which lines a start takes is each reader's own rule, and [`CUSTODY`] states where the two differ.
+fn keeps_custody(own: &[u8]) -> bool {
+    let text = own.strip_prefix(b"text=");
+    text.is_some_and(|text| text.starts_with(CUSTODY.as_bytes()))
 }
 
 /// An `end` line from its head and its own fields: its wait status, then a final `label=` word that
@@ -550,7 +574,8 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
     tail(state, bound).map(|tail| read(&tail))
 }
 
-/// The newest child of the record in `state`, a hold of the state directory. `None` for a record with no
+/// The newest child of the record in `state`, a hold of the state directory that `named` names. `None` for
+/// a record with no
 /// child ([`runs`]), and for one whose last whole `start` line reads as no child: the children ahead of
 /// such a line are older than the process it started, and none of them is the newest. The record is the
 /// directory's entry of the record's name, whatever the directory's path names by then, opened and read
@@ -558,14 +583,56 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 /// [`TAIL_BYTES`] at the most, from behind the first line of a tail that begins behind the record's first
 /// byte.
 ///
+/// Behind the open and ahead of any byte read from it, the opened file is held to the rule of a state
+/// directory's record ([`owned`], under the [`Trusted`] of the held directory): root or the directory's
+/// owner owns it, and neither its group nor others can write it. The check reads the opened file's owner
+/// and mode at that look, and no more: it says nothing of an owner or a mode the file had earlier, of
+/// another name the file has, or of who wrote the bytes it holds. The caller signals the process this
+/// record names, so it takes no record that fails the rule at the look. [`recorded`] and [`newest`]
+/// hold no such rule: they read by the path and act on nothing.
+///
 /// # Errors
 ///
-/// As [`newest`].
-pub(super) fn newest_run(state: &HeldDirectory) -> io::Result<Option<Run>> {
+/// As [`newest`]; and `InvalidData` that carries [`Exposed`], with the record's path under `named`, its
+/// owner and its mode, for a record that fails the rule.
+pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
     let record = state.regular(OsStr::new(RECORD_NAME), false)?;
+    let entry = record.metadata()?;
+    if !owned(&entry, Trusted::of_held(state)?) {
+        let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
+        let path = named.join(RECORD_NAME);
+        let exposed = Exposed { path, owner, mode };
+        return Err(io::Error::new(io::ErrorKind::InvalidData, exposed));
+    }
     let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
     Ok(runs.pop().filter(|_| newest))
 }
+
+/// The refusal of [`newest_run`] for a supervisor's record that fails the rule of a state directory's
+/// record: the record's path under the name its caller gave the directory, its owner and its permission
+/// bits. Its line is the tail of a line that names the supervisor's record, as the kill's refusal
+/// prints it. The line is this module's own: the binder's refusal of the same rule names the mappings
+/// record, which this record is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Exposed {
+    pub(super) path: PathBuf,
+    pub(super) owner: u32,
+    pub(super) mode: u32,
+}
+
+impl fmt::Display for Exposed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { path, owner, mode } = self;
+        let path = escaped_path(path);
+        write!(
+            f,
+            "\"{path}\" is user {owner}'s, with mode {mode:04o}: a kill reads a record that root or its \
+             state directory's owner owns and no other user can write"
+        )
+    }
+}
+
+impl std::error::Error for Exposed {}
 
 /// The record's last `bound` bytes at the most. A tail that begins behind the record's first byte is given
 /// from behind its first line feed: its first line is left out, a whole line among them where the tail

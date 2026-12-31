@@ -1,7 +1,7 @@
 //! Loom explores schedules as one owner submits hit chunks and collects sums from one taker: with up to two preemptions in the control of an early result, and with up to four in every other kernel.
 //!
 //! Run with
-//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hit_checks_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release hit_checks_model`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };

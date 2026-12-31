@@ -304,7 +304,7 @@ impl Cycle {
         };
         publish(&self.held(), &record_name("open", ordinal), &line);
         let noted = serde_json::json!({
-            "form": 2,
+            "form": 3,
             "run": self.base().run,
             "cycle": self.base().cycle,
             "ordinal": ordinal,
@@ -317,6 +317,8 @@ impl Cycle {
             "seed": SEED,
             "keys": KEYS,
             "queue": null,
+            "ceiling_ns": 1_000_000,
+            "recovery": null,
         });
         let name = record_name("gated", ordinal);
         publish(&self.held(), &name, &format!("{noted}\n"));
@@ -1096,12 +1098,20 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
         let shown = (true, SUPERSEDED, Some("shown"));
         assert_eq!(verdict(&result), shown, "{named}, {reach:?}");
 
-        for kind in ["tenure", "ready", "took", "end"] {
+        // An entry counts by its presence, whatever it holds: empty, or ending in a cut line. An owner that was killed
+        // ahead of its open record leaves its tenure record, a gated one the record of its last status beside it.
+        let own = ["tenure", "killed", "ready", "took", "end"].map(|kind| (kind, ""));
+        let entries = super::exercise_tests::ENTERED;
+        let entries = entries.map(|kind| [(kind, ""), (kind, "{\"form\":1,\"run\":\"made")]);
+        for (kind, entry) in own.iter().chain(entries.as_flattened()) {
             let (entered, bare) = rerun(reach, place);
-            match kind {
-                "tenure" => {
+            match *kind {
+                "tenure" | "killed" => {
                     let line = super::exercise::tenure_record(entered.base(), bare);
-                    publish(&entered.held(), &record_name(kind, bare), &line);
+                    publish(&entered.held(), &record_name("tenure", bare), &line);
+                    if *kind == "killed" {
+                        publish(&entered.held(), &record_name("status", bare), "");
+                    }
                 }
                 "ready" => {
                     let digest = super::tools::sha256_of(include_bytes!("fixtures/workload.json"));
@@ -1115,24 +1125,27 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
                     let line = super::commands::took_record(bare, BOOT);
                     publish(&entered.held(), &record_name(kind, bare), &line);
                 }
-                _ => entered.end(bare, Ended::Failed),
+                "end" => entered.end(bare, Ended::Failed),
+                kind => publish(&entered.held(), &record_name(kind, bare), entry),
             }
             let (exit, result) = entered.check(Arm::Event, None);
             let left = "a start that left a record of an owner or a stop and no open record";
+            // A record of the recording disk shows a takeover's cycle, which this check refuses wherever it stands.
+            let disk = ["pending", "fence", "overwrite", "readback", "late"].contains(kind);
             match (kind, place) {
-                ("ready" | "took" | "end", 2) => {
+                (kind, place) if disk || (place == 2 && !["tenure", "killed"].contains(kind)) => {
                     assert_eq!(
                         (exit, result),
                         (2, None),
-                        "{left}, {kind}, {named}, {reach:?}"
+                        "{left}, {kind} {entry:?}, {named}, {reach:?}"
                     );
                 }
                 _ => {
-                    assert_eq!(exit, 0, "{kind}, {named}, {reach:?}");
+                    assert_eq!(exit, 0, "{kind} {entry:?}, {named}, {reach:?}");
                     assert_eq!(
                         verdict(&result),
                         FAILED,
-                        "{left}, {kind}, {named}, {reach:?}"
+                        "{left}, {kind} {entry:?}, {named}, {reach:?}"
                     );
                 }
             }

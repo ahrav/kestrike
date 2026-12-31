@@ -265,7 +265,8 @@ const CALLS_CATALOGED: &str = "calls a cataloged attempt";
 #[cfg(test)]
 const NO_PROFILE: &str = "no profile enters the function: no run of roots 1 to 300 of each of \
                           `upload`, `contended`, `cluster-swarm` and `cluster-pressure` \
-                          entered it, by an instrumented worker's function coverage";
+                          entered it, by an instrumented worker's function coverage, with \
+                          `cluster-pressure` at its shape ahead of 2026-12-29";
 
 /// The exchange runs under the pool gate on a free slot's word, which no
 /// other thread writes, so a failure is corruption.
@@ -295,7 +296,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 60] = [
+pub(crate) const DECLINED: [Candidate; 62] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -327,6 +328,13 @@ pub(crate) const DECLINED: [Candidate; 60] = [
     Candidate {
         function: "Storage::reserve_layout",
         file: "storage/reserve.rs",
+        kind: Attempt::TryLock,
+        outcome: "`ReserveError::Gate`",
+        disposition: Disposition::Declined(CALLS_CATALOGED),
+    },
+    Candidate {
+        function: "Storage::claims_tail",
+        file: "storage/tail_page.rs",
         kind: Attempt::TryLock,
         outcome: "`ReserveError::Gate`",
         disposition: Disposition::Declined(CALLS_CATALOGED),
@@ -444,7 +452,8 @@ pub(crate) const DECLINED: [Candidate; 60] = [
             "no profile enters the function: no run of roots 1 to 300 of each of \
              `upload`, `contended`, `cluster-swarm` and `cluster-pressure`, of the \
              `recovery-16k`, `recovery-512` and `recovery-torn` profiles at 1 and 20 \
-             `restarts`, or of `cluster-broad` or `cluster-long` entered it",
+             `restarts`, or of `cluster-broad` or `cluster-long` entered it, with \
+             `cluster-pressure` at its shape ahead of 2026-12-29",
         ),
     },
     Candidate {
@@ -831,6 +840,16 @@ pub(crate) const DECLINED: [Candidate; 60] = [
             "the simulation worker sets `INLINE_RECOVERY` on its thread, so a lane it \
              starts there runs inline and `landed` reads the inline queue; no run of \
              roots 1 to 300 of the four swept profiles entered the function",
+        ),
+    },
+    Candidate {
+        function: "Lister::poll",
+        file: "host/lane.rs",
+        kind: Attempt::TryRecv,
+        outcome: "`Done::Panicked` once the listing thread has ended and the channel is empty",
+        disposition: Disposition::Declined(
+            "the simulation worker sets `INLINE_RECOVERY` on its thread, so a lane it \
+             starts there runs inline and holds no `Lister`",
         ),
     },
     Candidate {

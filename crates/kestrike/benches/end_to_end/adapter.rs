@@ -7,6 +7,12 @@
 //! The driver's thread calls its turn, which takes each open ticket once, without waiting, then
 //! submits again each held request whose time has come, and returns.
 //!
+//! In a run whose settings file names a `page_command` the adapter holds the program's two
+//! children and answers the driver's ask of the volume's statistics page through the child of
+//! the asked bound, on the seam's clock; `page.rs` states the children, the wait of an ask
+//! and the form an answer is held to. With no children it answers none, as the interface's
+//! provided body does.
+//!
 //! Invariants owned by this module:
 //!
 //! - DECIDED ONCE: every request the adapter admitted is handed to the driver once. A slot's
@@ -30,13 +36,36 @@
 //! - NEVER A STALE COUNT: at a phase's bound the port's six counts are handed over only from a
 //!   snapshot whose read of the port stands at or behind the bound's own reading of the clock,
 //!   and each count is missing otherwise.
+//! - THE THREAD IS READ AT A BOUND, AND NO BOUND'S WAIT IS IN A PHASE: the runtime's polling
+//!   thread turns the client's poll, and the adapter's thread turns none of it. At a phase's
+//!   bound the adapter reads that thread's CPU time through the seam, from the thread's own
+//!   clock, once: behind an opening bound's last snapshot and ahead of a closing bound's
+//!   first, so what the thread runs while a bound waits for a read of the port is in no
+//!   phase. THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE: each snapshot of a phase's
+//!   begin opens a span of turns at its own count, so the span stands open at the count that
+//!   the opening line states, and the closing line states the count and the longest turn of
+//!   one snapshot, the bound's first. Where that snapshot counts a turn above the opening
+//!   line's count and states no longest turn, the last turn it counts has not returned from
+//!   its call, and the line states the first snapshot within `port_wait_us` whose last
+//!   counted turn has; where the wait ends first, the closing line states no longest turn. A
+//!   reading the seam did not give is absent from the answer and never a zero.
+//! - AN OPEN IS ANSWERED OR STOPS: in a run with children the adapter returns from the ask of
+//!   the saturation's open behind the end of that edge's command alone: with the command's
+//!   answer in the form, or with no line, which stops the run ahead of the span, since a
+//!   request that a command still running placed later could be served inside the span. No
+//!   answer at the close stops nothing: the span has ended, and the file states that reading
+//!   as unanswered. The adapter holds the command's end and its answer's form and nothing of
+//!   what the command left under way: that a command which ends at status 0 at the open
+//!   leaves no work of the open for the span is the command's duty, which `program.rs` states
+//!   and no code checks.
 
 use std::collections::BTreeMap;
 use std::mem;
 
 use kestrike::native::hosted::{Outcome, Refusal, Ticket};
 
-use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll, Port};
+use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll, Port, Readings};
+use super::page::Children;
 use super::samples::Phase;
 
 /// The cache version every put carries.
@@ -63,8 +92,9 @@ pub(crate) enum Taken<D> {
 }
 
 /// The calls the adapter and the program make of a hosted client, each as the handle answers
-/// it: the clock, a get, a loan with its write and its put, a take, and the counters, each one
-/// call of the handle; the peer rows, which are a reading of those counters; and the host's
+/// it: the clock, a get, a loan with its write and its put, a take, the counters with a span
+/// of turns opened or without, and the polling thread's CPU time, each one call of the handle;
+/// the peer rows, which are a reading of those counters; and the host's
 /// wall clock for the header. The handle and the cases' double implement it. The seam holds no
 /// wait, no cancel and no invalidate.
 pub(crate) trait Hosted {
@@ -88,6 +118,15 @@ pub(crate) trait Hosted {
     fn active(&self) -> Option<bool>;
 
     fn snapshot(&self) -> Snapshot;
+
+    /// [`Hosted::snapshot`] whose read also opens a span of the polling thread's turns at the
+    /// snapshot's own count: from this call on a snapshot states the longest turn among the
+    /// turns counted above that count.
+    fn opening(&self) -> Snapshot;
+
+    /// The CPU time of the runtime's polling thread, in microseconds, cumulative, read at the
+    /// call from that thread's own CPU-time clock; `None` where the read gave none.
+    fn poll_cpu_us(&self) -> Option<u64>;
 }
 
 /// One entry's buffer on loan, written through a call that copies.
@@ -141,6 +180,10 @@ pub(crate) struct Snapshot {
     pub(crate) port_read_us: Option<u64>,
     /// The cumulative count of the polling thread's turns.
     pub(crate) turns: Option<u64>,
+    /// What the runtime states of the longest turn of the span that the last opening snapshot
+    /// began, in microseconds: `None` where the seam gives no such member, `Some(None)` where
+    /// the runtime states none, and else the longest turn among the turns counted in the span.
+    pub(crate) longest_us: Option<Option<u64>>,
 }
 
 /// The adapter's settings, each a value of the settings file.
@@ -156,7 +199,7 @@ pub(crate) struct Tuning {
     /// The time a request known unsent waits ahead of its next submit.
     pub(crate) pause_us: u64,
     /// The longest the adapter waits at a phase's bound for a read of the port that reaches
-    /// the bound.
+    /// the bound, and at a closing bound for the return of the last turn its snapshot counts.
     pub(crate) port_wait_us: u64,
 }
 
@@ -200,6 +243,14 @@ pub(crate) struct Adapter<H> {
     ended: Vec<Decided>,
     /// Each measured phase the driver named at its begin, in order, with its failed puts.
     statuses: Vec<(Phase, Statuses)>,
+    /// The children that answer the driver's asks of the volume's page, in a run that has
+    /// them.
+    children: Option<Children>,
+    /// Why the open of the saturation's span got no answer, where it got none.
+    unopened: Option<&'static str>,
+    /// The count of the polling thread's turns that the last opening bound's answer stated:
+    /// the count at which the span of the phase's longest turn stands open.
+    opened_turns: Option<u64>,
 }
 
 /// Applies `left` to `slot`: keeps the slot in its next state and returns true, or appends the
@@ -236,7 +287,23 @@ impl<H: Hosted> Adapter<H> {
             slots: Vec::new(),
             ended: Vec::new(),
             statuses: Vec::new(),
+            children: None,
+            unopened: None,
+            opened_turns: None,
         }
+    }
+
+    /// The adapter with the run's `children`, which answer the driver's asks of the volume's
+    /// page from here on. They end with the adapter, at the run's end.
+    pub(crate) fn asking(mut self, children: Option<Children>) -> Self {
+        self.children = children;
+        self
+    }
+
+    /// AN OPEN IS ANSWERED OR STOPS: why the open of the saturation's span got no answer, and
+    /// `None` where it was answered or not asked.
+    pub(crate) fn unopened(&self) -> Option<&'static str> {
+        self.unopened
     }
 
     /// Each measured phase the driver named at its begin, in the run's order, with the count
@@ -460,24 +527,93 @@ impl<H: Hosted> Client for Adapter<H> {
     /// six counts as NEVER A STALE COUNT holds them: the clock is read, then snapshots are
     /// taken with no turn between them until one holds a read of the port at or behind that
     /// reading or `port_wait_us` has passed. A snapshot that holds no read of the port ends the
-    /// wait at once.
+    /// wait for the port at once.
+    ///
+    /// THE THREAD IS READ AT A BOUND, AND NO BOUND'S WAIT IS IN A PHASE: the answer takes the
+    /// polling thread's CPU time from that thread's own clock, one read whatever the count of
+    /// the snapshots. An opening bound reads it behind its last snapshot and a closing bound
+    /// ahead of its first, so what the thread runs while a bound waits for a read of the port
+    /// stands in no phase.
+    ///
+    /// THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE: at a begin each snapshot opens a
+    /// span of turns at its own count, and the answer states the count of the last and no
+    /// longest turn. At an end the answer states the count and the longest turn of one
+    /// snapshot: the bound's first, or, where that one counts a turn above the opening
+    /// answer's count and states no longest turn, since the last turn it counts has not
+    /// returned, the first within the same wait whose last counted turn has. The turns that
+    /// later snapshots of the bound count, which wait for the port alone, are in no phase.
+    /// Where the wait ends ahead of the turn's return, the answer states the last snapshot's
+    /// count and no longest turn.
     fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
         if bound == Bound::Begin && phase != Phase::ReadBack {
             self.statuses.push((phase, Statuses::new()));
         }
+        let (opens, opened_turns) = (bound == Bound::Begin, self.opened_turns);
         let at_us = self.hosted.now_us();
+        let closed_cpu_us = (!opens).then(|| self.hosted.poll_cpu_us());
+        let taken = |hosted: &H| match opens {
+            true => hosted.opening(),
+            false => hosted.snapshot(),
+        };
         let stale = |snapshot: &Snapshot| snapshot.port_read_us.is_some_and(|read| read < at_us);
-        let mut snapshot = self.hosted.snapshot();
-        while stale(&snapshot)
+        // The runtime states the longest turn or its absence, a turn stands counted in the
+        // span, and none is stated: the last counted turn is between its report and its return.
+        let under_way = |snapshot: &Snapshot| {
+            let counted = (snapshot.turns).zip(opened_turns);
+            !opens
+                && snapshot.longest_us == Some(None)
+                && counted.is_some_and(|(now, then)| now > then)
+        };
+        // The thread's count and its longest turn as a closing bound states them.
+        let settled = |snapshot: &Snapshot| {
+            (!under_way(snapshot)).then(|| (snapshot.turns, snapshot.longest_us.flatten()))
+        };
+        let mut snapshot = taken(&self.hosted);
+        let mut closed = settled(&snapshot);
+        while (stale(&snapshot) || closed.is_none())
             && self.hosted.now_us().saturating_sub(at_us) < self.tuning.port_wait_us
         {
-            snapshot = self.hosted.snapshot();
+            snapshot = taken(&self.hosted);
+            closed = closed.or_else(|| settled(&snapshot));
+        }
+        if opens {
+            self.opened_turns = snapshot.turns;
         }
         let read = snapshot.port_read_us.is_some_and(|read| read >= at_us);
+        let (turns, longest_us) = match closed.filter(|_| !opens) {
+            Some(closed) => closed,
+            None => (snapshot.turns, None),
+        };
         Counters {
             port: if read { snapshot.port } else { Port::default() },
             handle: snapshot.counters,
-            poll: Poll::Runtime(snapshot.turns),
+            poll: Poll::Runtime(Readings {
+                turns,
+                cpu_us: closed_cpu_us.unwrap_or_else(|| self.hosted.poll_cpu_us()),
+                longest_us,
+            }),
         }
+    }
+
+    /// Answers the driver's ask of the volume's page through the child of `bound`, on the
+    /// seam's clock, and answers `None` in a run with no children. An answer in the form is
+    /// handed over as its lines, at either bound. AN OPEN IS ANSWERED OR STOPS: an open with
+    /// no answer is handed over as no line, which the interface states as a stop, and its
+    /// reason is kept. A close with no answer is handed over as the one line of a reading
+    /// that gave none, of the state `unanswered`, with the reason.
+    fn page(&mut self, bound: Bound) -> Option<Vec<String>> {
+        let (children, hosted) = (self.children.as_mut()?, &self.hosted);
+        let lines = match (children.ask(bound, || hosted.now_us()), bound) {
+            (Ok(lines), _) => lines,
+            (Err(reason), Bound::Begin) => {
+                self.unopened = Some(reason);
+                Vec::new()
+            }
+            (Err(reason), Bound::End) => {
+                let state = "{\"page\":\"close\",\"state\":\"unanswered\"";
+                vec![format!("{state},\"failed\":\"{reason}\"}}")]
+            }
+        };
+        Some(lines)
     }
 }

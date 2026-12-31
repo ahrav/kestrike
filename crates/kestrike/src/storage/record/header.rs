@@ -6,7 +6,6 @@
 //! Chunk crcs cover payload bytes alone, so window and wire crcs derive from them by linearity. The context crc32c is the crc32c of the extent's context, the version, key, allocation, session, cache version, both whole lengths, the index, the verified length and the offset in that order, followed by its payload, combined from the context's crc and the chunk table's crcs. It binds the chunk table to those fields: a header resealed with a changed context field and its old context crc, and otherwise matching the reader's expectation, fails [`HeaderMismatch::ContextCrc`], and each chunk's bytes are bound by its own table entry.
 //! Each extent's verified length is its coverage of the whole payload, all of it for an object of one extent, whose position is [`ExtentPosition::FIRST`]; a fill writes and a read expects each extent's own index, offset and coverage of the whole lengths.
 //! The header crc32c covers the encoded header with its own field read as zero.
-//! Only version 3 is written or accepted; a header with the record magic and any other version fails at [`HeaderMismatch::Version`] whatever its length past the version field.
 //!
 //! Verification checks, in order: the magic and the version are present and match, the other fixed fields are present, the whole lengths against any an earlier extent verified and against an extent at the expected index, whose derived header and payload must fill exactly the extent's units, the verified length against that extent's coverage, the chunk parameters, for a device read the lengths against the record end the read covers and the read's extent count, the header bytes those lengths derive are present, the header crc over them, then the identity through the read predicate (key, allocation, session, cache version, and the session against the reader's), the extent index, the offset and the context crc, and names the first failure.
 //! The crc span follows the header's own lengths only after they matched the extent's unit count and the chunk parameters matched them, so a corrupted length must also produce a matching crc over the moved span to pass.
@@ -19,16 +18,28 @@ use std::ops::Range;
 use super::super::geometry::{OBJECT_LIMIT, extent_count, extent_span};
 use super::super::layout::IO_UNIT;
 use super::crc32c::{Chunks, Crc32c, RunningCrc, register_after};
-use super::layout::{CHUNK_TABLE, CRC_BYTES, RecordLayout, ValidRecordConfig};
+use super::layout::{CHUNK_TABLE, COMPACT_TABLE, CRC_BYTES, RecordLayout, ValidRecordConfig};
 use super::predicate::accepts;
 
 /// Identifies a record header: `"IMGCREC1"` read little-endian.
 pub(super) const HEADER_MAGIC: u64 = u64::from_le_bytes(*b"IMGCREC1");
 
-/// The only header version this code writes or accepts.
+/// The header version this code writes.
 pub(crate) const HEADER_VERSION: u32 = 3;
 
-/// The crc32c register after [`HEADER_VERSION`]'s bytes from the initial register, where the context crc starts: [`seal_header`] writes that version, and `claimed_layout` accepts a header only at that version.
+/// The low 16 bits of a compact header's version word hold `COMPACT_VERSION`. The high 16 bits hold the chunk length in I/O units.
+pub(crate) const COMPACT_VERSION: u32 = 4;
+
+/// A compact header stores its context crc32c at `COMPACT_CONTEXT`, directly before its chunk table.
+const COMPACT_CONTEXT: usize = COMPACT_TABLE - CRC_BYTES;
+
+const _: () = assert!(COMPACT_CONTEXT == CHUNK_LEN && (COMPACT_CONTEXT - KEY).is_multiple_of(8));
+
+const APART_MAX: usize = 128;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+const _: () = assert!(APART_MAX == super::super::kept::KEPT_MAX);
+
 const VERSION_REGISTER: u32 = register_after(!0, &HEADER_VERSION.to_le_bytes());
 
 pub(super) const MAGIC: usize = 0;
@@ -210,23 +221,22 @@ pub(crate) fn encode_header(
     for index in 0..layout.chunk_count() {
         let range = layout.chunks(index, index + 1);
         let chunk_crc = crc.checksum(&payload[range.start as usize..range.end as usize]);
-        put_chunk_crc(header, index, chunk_crc);
+        put_chunk_crc(header, layout, index, chunk_crc);
     }
     Ok(seal_header(crc, layout, identity, position, header))
 }
 
 /// Stores chunk `index`'s crc32c in the chunk table of `header`, a record's first bytes through its header.
-pub(crate) fn put_chunk_crc(header: &mut [u8], index: u32, chunk_crc: u32) {
-    put(
-        header,
-        CHUNK_TABLE + index as usize * CRC_BYTES,
-        &chunk_crc.to_le_bytes(),
-    );
+#[inline]
+pub(crate) fn put_chunk_crc(header: &mut [u8], layout: &RecordLayout, index: u32, chunk_crc: u32) {
+    let at = layout.chunk_table() + index as usize * CRC_BYTES;
+    put(header, at, &chunk_crc.to_le_bytes());
 }
 
 /// The stored CRC32C covers the payload bytes for chunk `index`.
-pub(crate) fn stored_chunk_crc(header: &[u8], index: u32) -> u32 {
-    read_u32(header, CHUNK_TABLE + index as usize * CRC_BYTES)
+#[inline]
+pub(crate) fn stored_chunk_crc(header: &[u8], layout: &RecordLayout, index: u32) -> u32 {
+    read_u32(header, layout.chunk_table() + index as usize * CRC_BYTES)
 }
 
 /// Writes every fixed field of the header of the extent at `position` of a record with `layout` and `identity` into `header`, its first `layout.header_bytes()` bytes, zeroes the chunk-table entries past `chunk_count`, stores the context crc32c over the fields and the table, and stores and returns the header crc32c.
@@ -244,6 +254,9 @@ pub(crate) fn seal_header(
     header: &mut [u8],
 ) -> u32 {
     let header = &mut header[..layout.header_bytes()];
+    if layout.compact() {
+        return seal_compact(crc, layout, identity, position, header);
+    }
     put(header, MAGIC, &HEADER_MAGIC.to_le_bytes());
     put(header, VERSION, &HEADER_VERSION.to_le_bytes());
     put(header, HEADER_CRC, &[0; CRC_BYTES]);
@@ -267,6 +280,38 @@ pub(crate) fn seal_header(
         &context_crc(crc, layout, header).to_le_bytes(),
     );
     // The header crc32c covers the entire header with `HEADER_CRC` set to zero.
+    let header_crc = crc.checksum(header);
+    put(header, HEADER_CRC, &header_crc.to_le_bytes());
+    header_crc
+}
+
+#[inline(never)]
+fn seal_compact(
+    crc: Crc32c,
+    layout: &RecordLayout,
+    identity: &RecordIdentity,
+    position: ExtentPosition,
+    header: &mut [u8],
+) -> u32 {
+    assert_eq!(
+        position,
+        ExtentPosition::FIRST,
+        "a compact header names no extent but the first"
+    );
+    let units = u16::try_from(layout.chunk_len() / IO_UNIT as u32)
+        .expect("a compact layout's chunk length fits its version word");
+    let word = COMPACT_VERSION | u32::from(units) << 16;
+    put(header, MAGIC, &HEADER_MAGIC.to_le_bytes());
+    put(header, VERSION, &word.to_le_bytes());
+    put(header, HEADER_CRC, &[0; CRC_BYTES]);
+    put(header, KEY, &identity.key);
+    put(header, ALLOCATION, &identity.allocation.to_le_bytes());
+    put(header, SESSION, &identity.session.to_le_bytes());
+    put(header, CACHE_VERSION, &identity.version.to_le_bytes());
+    put(header, METADATA_LEN, &layout.metadata_len().to_le_bytes());
+    put(header, BODY_LEN, &layout.body_len().to_le_bytes());
+    let context = compact_context_crc(crc, layout, header);
+    put(header, COMPACT_CONTEXT, &context.to_le_bytes());
     let header_crc = crc.checksum(header);
     put(header, HEADER_CRC, &header_crc.to_le_bytes());
     header_crc
@@ -302,7 +347,7 @@ impl ValidRecordConfig {
         }
         let version = read_u32(start, VERSION);
         if version != HEADER_VERSION {
-            return Err(HeaderMismatch::Version { found: version });
+            return self.claimed_compact(bytes, version, (index, len_units), lengths, None);
         }
         let Some(fixed) = bytes.get(..CHUNK_TABLE) else {
             return Err(truncated);
@@ -339,12 +384,131 @@ impl ValidRecordConfig {
         Ok(layout)
     }
 
+    #[inline]
+    pub(crate) fn claimed_whole(
+        &self,
+        bytes: &[u8],
+        (index, len_units): (u32, u32),
+        lengths: Option<(u32, u32)>,
+    ) -> Result<RecordLayout, HeaderMismatch> {
+        if let Some(start) = bytes.get(..HEADER_CRC) {
+            let found = read_u32(start, VERSION);
+            let ours = u64::from_le_bytes(field(start, MAGIC)) == HEADER_MAGIC;
+            if ours && found & 0xFFFF == COMPACT_VERSION {
+                return Err(HeaderMismatch::Version { found });
+            }
+        }
+        self.claimed_layout(bytes, index, len_units, lengths)
+    }
+
     pub(crate) fn other_format(&self, bytes: &[u8]) -> bool {
         bytes.get(..CHUNK_TABLE).is_some_and(|fixed| {
-            let format = (read_u32(fixed, VERSION), read_u32(fixed, CHUNK_LEN));
-            u64::from_le_bytes(field(fixed, MAGIC)) == HEADER_MAGIC
-                && format != (HEADER_VERSION, self.chunk_len())
+            let ours = match read_u32(fixed, VERSION) {
+                HEADER_VERSION => read_u32(fixed, CHUNK_LEN) == self.chunk_len(),
+                word => Some(word) == self.compact_word(),
+            };
+            u64::from_le_bytes(field(fixed, MAGIC)) == HEADER_MAGIC && !ours
         })
+    }
+
+    /// `compact_word` returns the version word of a compact header under this configuration. It returns `None` when the chunk length exceeds 65,535 I/O units.
+    fn compact_word(&self) -> Option<u32> {
+        let units = u16::try_from(self.chunk_len() / IO_UNIT as u32).ok()?;
+        Some(COMPACT_VERSION | u32::from(units) << 16)
+    }
+
+    /// The compact header at the start of `bytes` describes a record with `len_units` whole I/O units followed by `tail` bytes in a tail-page row.
+    ///
+    /// # Errors
+    ///
+    /// `claimed_apart` returns `Truncated` if `bytes.len() < HEADER_CRC` and `Magic` if the magic field differs from `HEADER_MAGIC`. After those checks, it propagates errors from [`claimed_compact`](Self::claimed_compact), including `Version` for version 3.
+    pub(crate) fn claimed_apart(
+        &self,
+        bytes: &[u8],
+        len_units: u32,
+        tail: u8,
+    ) -> Result<RecordLayout, HeaderMismatch> {
+        let Some(start) = bytes.get(..HEADER_CRC) else {
+            return Err(HeaderMismatch::Truncated {
+                len: bytes.len(),
+                needed: COMPACT_TABLE,
+            });
+        };
+        let magic = u64::from_le_bytes(field(start, MAGIC));
+        if magic != HEADER_MAGIC {
+            return Err(HeaderMismatch::Magic { found: magic });
+        }
+        let version = read_u32(start, VERSION);
+        self.claimed_compact(bytes, version, (0, len_units), None, Some(tail))
+    }
+
+    pub(crate) fn claimed_past(
+        &self,
+        bytes: &[u8],
+        len_units: u32,
+    ) -> Result<RecordLayout, HeaderMismatch> {
+        let whole = u64::from(len_units) * IO_UNIT as u64;
+        let tail = framing(bytes)
+            .and_then(|(_, _, metadata_len, body_len)| self.compact_layout(metadata_len, body_len))
+            .and_then(|layout| layout.record_len().checked_sub(whole))
+            .and_then(|tail| u8::try_from(tail).ok());
+        self.claimed_apart(bytes, len_units, tail.unwrap_or(0))
+    }
+
+    /// A compact header describes a single-extent object. `claimed_compact` returns `Lengths` when the object lengths require a second extent.
+    /// With `apart`, the record ends `apart` bytes after `len_units` whole units. Without it, the record fills exactly `len_units` units.
+    ///
+    /// # Errors
+    ///
+    /// `claimed_compact` returns the first applicable error in order: `Version` for a low 16-bit value other than `COMPACT_VERSION`, `Truncated` for `bytes.len() < COMPACT_TABLE`, `Lengths` for inconsistent extent lengths, and `ChunkParameters` for a chunk length in the high 16 bits that differs from the configured length in I/O units.
+    fn claimed_compact(
+        &self,
+        bytes: &[u8],
+        word: u32,
+        (index, len_units): (u32, u32),
+        lengths: Option<(u32, u32)>,
+        apart: Option<u8>,
+    ) -> Result<RecordLayout, HeaderMismatch> {
+        if word & 0xFFFF != COMPACT_VERSION {
+            return Err(HeaderMismatch::Version { found: word });
+        }
+        let Some(fixed) = bytes.get(..COMPACT_TABLE) else {
+            return Err(HeaderMismatch::Truncated {
+                len: bytes.len(),
+                needed: COMPACT_TABLE,
+            });
+        };
+        let (metadata_len, body_len) = (read_u32(fixed, METADATA_LEN), read_u32(fixed, BODY_LEN));
+        let mismatch = HeaderMismatch::Lengths {
+            metadata_len,
+            body_len,
+        };
+        if lengths.is_some_and(|known| known != (metadata_len, body_len)) {
+            return Err(mismatch);
+        }
+        let len = u64::from(metadata_len) + u64::from(body_len);
+        let one = len <= OBJECT_LIMIT && extent_count(len) == 1 && index == 0;
+        let Some(layout) = (self.compact_layout(metadata_len, body_len)).filter(|_| one) else {
+            return Err(mismatch);
+        };
+        let whole = u64::from(len_units) * IO_UNIT as u64;
+        let shaped = match apart {
+            None => layout.record_units() == u64::from(len_units),
+            Some(tail) => {
+                let kept = len_units > 0 && (1..=APART_MAX).contains(&usize::from(tail));
+                kept && layout.record_len() == whole + u64::from(tail)
+            }
+        };
+        if !shaped {
+            return Err(mismatch);
+        }
+        if Some(word) != self.compact_word() {
+            return Err(HeaderMismatch::ChunkParameters {
+                chunk_len: (word >> 16).saturating_mul(IO_UNIT as u32),
+                chunk_count: layout.chunk_count(),
+            });
+        }
+        Ok(layout)
     }
 }
 
@@ -439,6 +603,9 @@ pub(crate) fn check_header<'a>(
     computed: u32,
 ) -> Result<VerifiedHeader<'a>, HeaderMismatch> {
     let header = derived_header(bytes, layout)?;
+    if layout.compact() {
+        return check_compact(crc, header, layout, expected, computed);
+    }
     let fields = fields(header);
     crc_matches(fields, computed)?;
     let found = header_identity(fields);
@@ -446,6 +613,79 @@ pub(crate) fn check_header<'a>(
         return Err(refusal(&found, &expected.identity, expected.reader));
     }
     sealed(crc, header, layout, expected.position)
+}
+
+/// `header` must contain exactly `layout.header_bytes()` bytes of compact header data.
+fn check_compact<'a>(
+    crc: Crc32c,
+    header: &'a [u8],
+    layout: &RecordLayout,
+    expected: &ExpectedHeader,
+    computed: u32,
+) -> Result<VerifiedHeader<'a>, HeaderMismatch> {
+    crc_matches(header, computed)?;
+    let found = header_identity(header);
+    if !admits(&found, &expected.identity, expected.reader) {
+        return Err(refusal(&found, &expected.identity, expected.reader));
+    }
+    sealed_compact(crc, header, layout, expected.position)
+}
+
+/// A compact header belongs to extent 0 at offset 0. `sealed_compact` checks `expected` against that position, then the context crc.
+fn sealed_compact<'a>(
+    crc: Crc32c,
+    header: &'a [u8],
+    layout: &RecordLayout,
+    expected: ExtentPosition,
+) -> Result<VerifiedHeader<'a>, HeaderMismatch> {
+    if expected.index != 0 {
+        return Err(HeaderMismatch::ExtentIndex {
+            expected: expected.index,
+            found: 0,
+        });
+    }
+    if expected.offset != 0 {
+        return Err(HeaderMismatch::Offset {
+            expected: expected.offset,
+            found: 0,
+        });
+    }
+    let (stored, computed) = (
+        read_u32(header, COMPACT_CONTEXT),
+        compact_context_crc(crc, layout, header),
+    );
+    if stored != computed {
+        return Err(HeaderMismatch::ContextCrc { stored, computed });
+    }
+    Ok(VerifiedHeader {
+        #[cfg(test)]
+        layout: *layout,
+        table: &header[COMPACT_TABLE..],
+    })
+}
+
+/// The compact context CRC32C covers the version word, the fields from the key through `body_len`, then the payload. `compact_context_crc` incorporates the payload by combining the chunk CRCs in table order.
+fn compact_context_crc(crc: Crc32c, layout: &RecordLayout, header: &[u8]) -> u32 {
+    let mut context = crc.start();
+    context.update(&header[VERSION..HEADER_CRC]);
+    context.update_words(words::<{ (COMPACT_CONTEXT - KEY) / 8 }>(header, KEY));
+    let bound = context.finish();
+    let count = layout.chunk_count();
+    let entries = &header[COMPACT_TABLE..COMPACT_TABLE + count as usize * CRC_BYTES];
+    let (checksums, _) = entries.as_chunks::<CRC_BYTES>();
+    let last_len = count.checked_sub(1).map_or(0, |last| {
+        let range = layout.chunks(last, count);
+        range.end - range.start
+    });
+    crc.combine_chunks(
+        bound,
+        &Chunks {
+            checksums,
+            units: u64::from(layout.chunk_len()) / IO_UNIT as u64,
+            last_len,
+            len: layout.payload_len(),
+        },
+    )
 }
 
 /// Whether a reader of session `reader` accepts a record whose header names `found` for the index entry naming `named`: the keys are equal and [`accepts`] holds.
@@ -586,6 +826,29 @@ pub(crate) fn claim_header<'a>(
     bytes: &'a [u8],
 ) -> Result<ClaimedHeader<'a>, HeaderMismatch> {
     // Two `u32` lengths derive at most about 2^21 units, so the cast is exact.
+    let compact = (bytes.get(..HEADER_CRC)).is_some_and(|start| {
+        let word = read_u32(start, VERSION);
+        word != HEADER_VERSION && word & 0xFFFF == COMPACT_VERSION
+    });
+    if compact {
+        let lengths = (bytes.get(..COMPACT_TABLE))
+            .map(|fixed| (read_u32(fixed, METADATA_LEN), read_u32(fixed, BODY_LEN)));
+        let claimed = lengths
+            .and_then(|(metadata_len, body_len)| config.compact_layout(metadata_len, body_len));
+        let units = claimed.map_or(0, |layout| layout.record_units() as u32);
+        let layout = config.claimed_layout(bytes, 0, units, None)?;
+        let header = derived_header(bytes, &layout)?;
+        let identity = header_identity(header);
+        let header_crc = header_crc(crc, header);
+        crc_matches(header, header_crc)?;
+        let verified = sealed_compact(crc, header, &layout, ExtentPosition::FIRST)?;
+        return Ok(ClaimedHeader {
+            layout,
+            identity,
+            header_crc,
+            verified,
+        });
+    }
     let index = bytes
         .get(..CHUNK_TABLE)
         .map_or(0, |fixed| read_u32(fixed, EXTENT_INDEX));

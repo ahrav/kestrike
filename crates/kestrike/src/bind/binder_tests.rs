@@ -9682,7 +9682,12 @@ fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_rel
         asked.ends_with(&[RecordStep::DirectoryOpen, RecordStep::DirectorySync]),
         "{asked:?}"
     );
-    assert_eq!(taken(), Ok(()), "behind the sync that answered");
+    let freed = super::fixture::device_acquired_once_free(&locks, BDF);
+    assert_eq!(
+        freed.map(drop).map_err(|error| error.kind()),
+        Ok(()),
+        "behind the sync that answered"
+    );
 }
 
 /// Rejects a bind that trusts another owner's absent record with no sync of that owner's directory: an unlink
@@ -9767,8 +9772,13 @@ fn a_bind_s_rollback_whose_directory_sync_failed_keeps_its_device_locks_until_a_
 
     let released = binder.release_found(&[]).0;
     assert!(matches!(released, Ok(None)), "{released:?}");
+    let freed = |bdf: &str| {
+        super::fixture::device_acquired_once_free(&locks, bdf)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
     assert_eq!(
-        [taken(BDF), taken(ENI_BDF)],
+        [freed(BDF), freed(ENI_BDF)],
         [Ok(()), Ok(())],
         "behind the release whose sync answered"
     );

@@ -367,16 +367,15 @@ pub(super) enum Mode {
     /// `Replace`, with the publisher's first right installed beside the
     /// anchor and, when `retained`, the right a joined fill's row retains for
     /// its followers.
-    Lease { retained: bool },
+    Lease { retained: bool, paged: bool },
     /// A vacant fingerprint for a restored binding, whose restored install already counted its anchor: an equal one refuses `Present`, and the store installs no right.
     Restored,
 }
 
 impl Mode {
-    /// The anchor store installs one right for the anchor, plus the publisher's right for `Lease` and the row's right when `retained` is true. `Restored` returns zero because the restored install already counted the anchor.
     pub(super) fn rights(self) -> usize {
         match self {
-            Self::Lease { retained } => 2 + usize::from(retained),
+            Self::Lease { retained, paged } => 2 + usize::from(retained) + usize::from(paged),
             Self::Restored => 0,
             #[cfg(test)]
             Self::Insert | Self::Replace => 1,

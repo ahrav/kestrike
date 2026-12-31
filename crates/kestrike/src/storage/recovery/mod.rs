@@ -51,13 +51,13 @@
 //! | `slot-repeat` | Checkpoint slot: slot decode | If a unit arrives twice or out of order and all units in its first landing pass their checks, the decoder accepts the unit from that landing. The slot loads as it would in unit order. If any unit fails a check, the decoder waits for the window's second read (`unit-unread`). | none | recover | `recovery::checkpoint_tests::a_unit_arriving_twice_decodes_once_before_and_after_it_stitches`, `recovery::checkpoint_tests::a_slot_round_trips_in_any_arrival_order` |
 //! | `block-header` | Delta block: block decode | The block's record header fails (`BlockHole::Header` with the mismatch of a `header-` row), and the block is a hole. The attach refuses `Unloadable(StaleWrite)` when the hole is damage, as row `suffix-damage` states. | `block-header` | skip | `recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action`, `recovery::delta_tests::a_block_of_another_lsn_session_or_shard_fails_identity_before_its_payload` |
 //! | `block-chunk` | Delta block: block decode | The payload's chunk crc differs from the header's, or, on an area of the `Sealed` verdict, a sector's write identity differs from the header's (`BlockHole::Chunk`), and the block is a hole. The attach refuses `Unloadable(StaleWrite)` when the hole is damage, as row `suffix-damage` states. | `block-chunk` | skip | `recovery::delta_tests::a_flipped_or_truncated_block_is_a_hole_and_never_another_decode`, `recovery::stored_generation_tests::every_stored_delta_generation_decodes_to_its_records_or_refuses_at_its_version` |
-//! | `block-content` | Delta block: block decode and record assembler | The block decode finds the parts malformed, or the assembler finds that the block does not continue the record or sequence before it (`BlockHole::Content`); the block is a hole and yields nothing. Or a record of a decoded block is not one body of its kind, its body passes the widest body, or its insert names a slot at or past the reader's slot count, an extent outside the payload area or a last record that does not fit (`delta_replay::ranged`), is of a session the reader does not admit, or names the incarnation 0 or an expiry pair that is neither absent nor well-formed (`BlockHole::Content`); the block is a hole at that record, which yields nothing, except that a REPLACE that decoded whole still excludes its old identity where its insert fails that check (FRONTIER in `delta_replay`); the block's earlier records apply as any record before the suffix's first hole does, and its later records are records behind that hole, as row `suffix-dropped` states. The block passed its identity and crc checks, so as its suffix's first hole it is damage at any LSN. Behind an earlier hole it names its own LSN, which starts above that hole, so that hole is damage. In both cases the attach refuses `Unloadable(StaleWrite)`. An insert of more extents than `LoadLimits::extents` passes that check and is a record that applies: `SuffixReport::wide` counts it where it is otherwise live. | `block-content` | skip | `recovery::delta_tests::a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole`, `recovery::delta_replay_tests::an_oversized_or_misshapen_record_is_a_content_hole`, `recovery::delta_replay_tests::a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_hole_is_damage`, `recovery::delta_replay_tests::an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_no_entry`, `recovery::delta_replay_tests::a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole`, `recovery::delta_replay_tests::a_malformed_record_or_an_unopened_continuation_is_a_hole_that_names_the_inserts_it_drops` |
+//! | `block-content` | Delta block: block decode and record assembler | The block decode finds the parts malformed, or the assembler finds that the block does not continue the record or sequence before it (`BlockHole::Content`); the block is a hole and yields nothing. Or a record of a decoded block is not one body of its kind, its body passes the widest body, or its insert names a slot at or past the reader's slot count, an extent outside the payload area or a last record that does not fit (`delta_replay::Fold::fits`), is of a session the reader does not admit, or names the incarnation 0 or an expiry pair that is neither absent nor well-formed (`BlockHole::Content`); the block is a hole at that record, which yields nothing, except that a REPLACE that decoded whole still excludes its old identity where its insert fails that check (FRONTIER in `delta_replay`); the block's earlier records apply as any record before the suffix's first hole does, and its later records are records behind that hole, as row `suffix-dropped` states. The block passed its identity and crc checks, so as its suffix's first hole it is damage at any LSN. Behind an earlier hole it names its own LSN, which starts above that hole, so that hole is damage. In both cases the attach refuses `Unloadable(StaleWrite)`. An insert of more extents than `LoadLimits::extents` passes that check and is a record that applies: `SuffixReport::wide` counts it where it is otherwise live. | `block-content` | skip | `recovery::delta_tests::a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole`, `recovery::delta_replay_tests::an_oversized_or_misshapen_record_is_a_content_hole`, `recovery::delta_replay_tests::a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_hole_is_damage`, `recovery::delta_replay_tests::an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_no_entry`, `recovery::delta_replay_tests::a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole`, `recovery::delta_replay_tests::a_malformed_record_or_an_unopened_continuation_is_a_hole_that_names_the_inserts_it_drops` |
 //! | `block-unread` | Delta block: suffix read | A read error, a byte count different from the unit size, or a mismatch between the block's two reads classifies the block as `BlockHole::Unread`. The replay lists the LSN as unread, and the attach refuses `Unloadable(Unreadable)` when the slot passes the guard or fails only the `Entries` rule of the final set. | `block-unread` | skip | `recovery::delta_tests::a_flipped_or_truncated_block_is_a_hole_and_never_another_decode`, `recovery::delta_replay_tests::a_remove_that_never_reached_the_medium_keeps_its_entry`, `recovery::delta_replay_tests::a_failed_read_at_each_position_of_a_suffix_lists_its_lsn_unread_and_holds_the_load`, `volume::warm::read_tests::a_failed_read_at_each_position_of_a_warm_attach_installs_nothing` |
 //! | `suffix-damage` | Suffix replay | On a read failure, the replay lists the LSN as unread and treats its block as a hole. The replay classifies the suffix's first hole as damage when it lies below the certified end, its block passed its identity and crc checks, or a block of the suffix behind it passed those checks and names a command that starts above the hole (BLOCK-NAMES-COMMAND in `delta`); otherwise the hole is the tail. A record still open at the suffix's end is damage. Damage or an unread LSN blocks installation. The row covers the blocks that a replay reads. | none | refuse | `recovery::delta_replay_tests::a_hole_is_damage_below_the_certified_end_or_before_a_passed_block_and_otherwise_the_tail`, `recovery::delta_replay_tests::a_remove_that_never_reached_the_medium_keeps_its_entry`, `recovery::delta_replay_tests::a_replace_on_another_extent_excludes_the_old_identity_and_installs_the_new_or_neither`, `recovery::delta_replay_tests::a_failed_read_at_each_position_of_a_suffix_lists_its_lsn_unread_and_holds_the_load` |
 //! | `suffix-tail` | Suffix replay | Any other hole ends the suffix's unflushed tail, and the records before it apply. While the suffix is the ancestry's last, or suffixes of its own session alone follow it, a later load applies a record behind the hole only where every block from the hole to that record reads whole. | none | recover | `recovery::delta_replay_tests::a_hole_is_damage_below_the_certified_end_or_before_a_passed_block_and_otherwise_the_tail` |
 //! | `suffix-closed` | Suffix replay | When a suffix from another session follows in the ancestry, replay reads the earlier suffix only below its certified end (`BlockHole::Closed`). Records at or above that end apply at no later load. | `suffix-closed` | recover | `recovery::delta_replay_tests::a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end` |
-//! | `suffix-dropped` | Suffix replay | Each insert behind a suffix's first hole, in a whole record that passes its own checks, is dropped, and the replay names it where that hole is damage. Where the hole is damage, the attach refuses `Unloadable(Unreadable)` when a unit or block went unread and `Unloadable(StaleWrite)` otherwise, as rows `attach-unreadable` and `attach-stale-write` state. | none | skip | `recovery::delta_replay_tests::a_damaged_remove_block_stops_inserts_and_leaves_one_owner_per_unit`, `recovery::delta_replay_tests::a_malformed_record_or_an_unopened_continuation_is_a_hole_that_names_the_inserts_it_drops` |
-//! | `guard-refusal` | Load guard, batch and streamed | The entries break a guard rule: more than `n_max` entries (`Entries`), an entry out of bounds (`Bounds`), a shared key (`Key`) or slot (`Slot`), an extent total past the capacity (`Units`), or overlapping extents (`Overlap`). The warm attach refuses `Units` at its marks where the entries it restores hold more units than the capacity, behind each refusal of the stage and of the conversion. Nothing loads, and the attach refuses `Unloadable` with the rule, or `Unloadable(Unreadable)` for the `Entries` rule of the final set beside a suffix block whose read failed or whose two reads returned other bytes (`SuffixReport::missed` above 0). | `guard-refusal` | refuse | `recovery::capture_tests::load_guard_refuses`, `recovery::load_guard_tests::random_checkpoints_get_the_reference_verdict`, `recovery::checkpoint_tests::an_out_of_bounds_row_outranks_units_wherever_it_lies`, `volume::warm::tests::a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens_it_or_refuses_its_units` |
+//! | `suffix-dropped` | Suffix replay | Each insert behind a suffix's first hole, in a whole record that passes its own checks, is dropped, and the replay counts it where that hole is damage. Where the hole is damage, the attach refuses `Unloadable(Unreadable)` when a unit or block went unread and `Unloadable(StaleWrite)` otherwise, as rows `attach-unreadable` and `attach-stale-write` state. | none | skip | `recovery::delta_replay_tests::a_damaged_remove_block_stops_inserts_and_leaves_one_owner_per_unit`, `recovery::delta_replay_tests::a_malformed_record_or_an_unopened_continuation_is_a_hole_that_names_the_inserts_it_drops` |
+//! | `guard-refusal` | Load guard, batch and streamed, and suffix replay | The entries break a guard rule: more than `n_max` entries (`Entries`), an entry out of bounds (`Bounds`), a shared key (`Key`) or slot (`Slot`), an extent total past the capacity (`Units`), or overlapping extents (`Overlap`). The warm attach refuses `Units` at its marks where the entries it restores hold more units than the capacity, behind each refusal of the stage and of the conversion. Nothing loads, and the attach refuses `Unloadable` with the rule, or `Unloadable(Unreadable)` for the `Entries` rule of the final set beside a suffix block whose read failed or whose two reads returned other bytes (`SuffixReport::missed` above 0). The warm attach also refuses `Entries`, with the cause `Limit`, when the records that stand in the suffixes pass the replay's bound (`SuffixReport::crowded`) and no suffix is damaged; that refusal follows `OtherEncoding`, and the next start is cold when the fallback clears the checkpoint. | `guard-refusal` | refuse | `recovery::capture_tests::load_guard_refuses`, `volume::warm::tests::each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it`, `recovery::load_guard_tests::random_checkpoints_get_the_reference_verdict`, `recovery::checkpoint_tests::an_out_of_bounds_row_outranks_units_wherever_it_lies`, `volume::warm::tests::a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens_it_or_refuses_its_units` |
 //! | `attach-unreadable` | Warm attach: stage | A unit of the slot or a block of its suffix went unread, and the slot passed the guard; or a block of its suffix failed its read or its two reads returned other bytes, and the slot failed only the `Entries` rule of the final set. The attach refuses `Unloadable(Unreadable)` and installs nothing. | `attach-unreadable` | refuse | `volume::warm::read_tests::a_failed_slot_read_counts_as_unread_and_installs_nothing`, `volume::warm::read_tests::a_failed_read_at_each_position_of_a_warm_attach_installs_nothing`, `volume::warm::read_tests::a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable` |
 //! | `attach-stale-write` | Warm attach: stage | The slot loads cold with `StaleWrite`, the suffix history is damaged, or the slot's failed data units left no whole entry. The attach refuses `Unloadable(StaleWrite)` and installs nothing. | `attach-stale-write` | refuse | `volume::warm::tests::a_damaged_load_installs_its_survivors_only_with_its_loss_record`, `volume::warm::read_tests::a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified_to_its_hole` |
 //! | `attach-other-encoding` | Warm attach: suffix replay and stage | When a suffix block at or above its suffix's certified end matches the other block-write encoding for the same shard, session and LSN, warm attach returns `Unloadable(OtherEncoding)` before installing data. The readiness is withheld, the attach writes neither the device nor the shard record, and a host restart over such a block holds with the same checkpoint named. The row covers the blocks that a replay reads. | `attach-other-encoding` | refuse | `volume::warm_encoding_tests::a_warm_load_over_a_suffix_block_of_the_other_encoding_refuses_and_holds_with_nothing_written`, `volume::warm_encoding_tests::a_warm_load_over_a_tail_block_of_neither_encoding_keeps_the_rule_for_a_tail_hole`, `volume::warm_encoding_tests::a_block_of_the_other_encoding_below_the_certified_end_keeps_the_stale_write_refusal`, `volume::warm_encoding_tests::a_host_restart_over_a_suffix_block_of_the_other_encoding_holds_with_the_same_checkpoint_named`, `volume::warm_encoding_tests::a_block_of_the_other_encoding_above_a_hole_at_the_certified_end_refuses_as_the_other_encoding`, `volume::warm::tests::a_block_of_the_other_encoding_refuses_behind_the_guard_s_refusal_and_an_unread_block` |
@@ -69,8 +69,8 @@ mod capture;
 #[cfg(test)]
 pub(crate) use capture::NO_SIDE_CAP;
 pub use capture::{
-    Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutIntact, SideCap,
-    SideMark, Unvisited,
+    Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, Captured, CutIntact,
+    SideCap, SideMark, Unvisited,
 };
 mod capture_policy;
 pub use capture_policy::{CaptureConfig, CapturePolicy};
@@ -83,7 +83,7 @@ pub use load_guard::{
 };
 mod block;
 #[cfg(test)]
-mod capture_membership_tests;
+test_module! { mod capture_membership_tests; }
 #[cfg(test)]
 pub(crate) mod capture_tests;
 #[cfg(test)]
@@ -106,23 +106,31 @@ mod confirm_rule_tests;
 #[cfg(test)]
 mod corruption_tests;
 #[cfg(test)]
-mod damaged_slot_tests;
+test_module! { mod damaged_slot_tests; }
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
+#[cfg(test)]
+pub(crate) mod delta_replay_oracle;
 #[cfg(test)]
 pub(crate) mod delta_replay_tests;
 #[cfg(test)]
 pub(crate) mod delta_tests;
 mod durable;
 #[cfg(test)]
-mod first_landing_tests;
+test_module! { mod first_landing_tests; }
 #[cfg(test)]
-mod guarded_load_cold_tests;
+test_module! { mod guarded_load_cold_tests; }
 pub(crate) mod io_share;
 #[cfg(test)]
 mod io_share_tests;
+#[cfg(test)]
+mod placed_unit_tests;
 pub use io_share::HostShare;
+pub(in crate::storage) use io_share::priced;
 pub(crate) use io_share::{IoClass, IoShare};
+pub(crate) mod held;
+#[cfg(test)]
+mod held_tests;
 mod journal;
 #[cfg(test)]
 pub(crate) mod key_pair_tests;
@@ -130,7 +138,7 @@ pub(crate) mod key_pair_tests;
 pub(crate) mod label_tests;
 mod layout;
 #[cfg(test)]
-mod layout_tests;
+test_module! { mod layout_tests; }
 #[cfg(test)]
 mod load_guard_tests;
 pub(crate) mod look;
@@ -138,9 +146,11 @@ pub(crate) mod look;
 mod partial_command_tests;
 mod persisted;
 #[cfg(test)]
-mod persisted_tests;
+test_module! { mod persisted_tests; }
 #[cfg(test)]
 pub(crate) mod read_mark_tests;
+#[cfg(test)]
+mod reference_fold_tests;
 mod root;
 #[cfg(test)]
 mod root_tests;
@@ -153,20 +163,24 @@ mod sector_kani;
 mod sector_tests;
 mod session;
 #[cfg(test)]
-mod session_move_tests;
+test_module! { mod session_move_tests; }
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
+mod short_removal_tests;
+#[cfg(test)]
 mod slot_counts_tests;
 #[cfg(test)]
-mod stale_root_tests;
+test_module! { mod stale_root_tests; }
 #[cfg(test)]
-mod stored_generation_tests;
+test_module! { mod stored_generation_tests; }
 pub(crate) mod suffix;
 #[cfg(test)]
-mod suffix_margin_tests;
+mod suffix_invalidate_room_tests;
 #[cfg(test)]
-mod suffix_refusal_tests;
+test_module! { mod suffix_margin_tests; }
+#[cfg(test)]
+test_module! { mod suffix_refusal_tests; }
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]
@@ -175,7 +189,8 @@ mod tail_confirm_tests;
 pub(crate) mod unwritten_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{
-    next_session, restart_sessions, session_at, session_on, session_over, upcoming_session,
+    next_session, next_session_on, restart_sessions, session_at, session_on, session_over,
+    upcoming_session,
 };
 
 pub use block::FormatId;

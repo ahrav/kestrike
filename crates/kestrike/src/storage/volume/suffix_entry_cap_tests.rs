@@ -53,9 +53,6 @@
 //!   of 82 records a key in a slot past 40, in its checkpoint or through its suffix, and a successor of 41 slots
 //!   refuses the load, `Slot` for the checkpoint and `StaleWrite` for the suffix.
 //!
-//! The last two histories are known defects of pools of different slot counts on one volume. Each breaks
-//! ONE-SLOT-COUNT of `storage::recovery::suffix`, the deployment's obligation, and its test pins the outcome.
-//!
 //! Those histories read a tenure's stored record from the media as a replay reads it: the rows of the checkpoint
 //! the record names, and the records of the tenure's suffix over the range a replay reads, from the record's cut
 //! to the suffix's recorded end. The reading takes the records of the blocks that landed, below the tenure's
@@ -253,7 +250,7 @@ fn stored(
     let rows = super::super::sim_tests::checkpoint_entries(storage, medium, (shard(), named));
     let inserts = landed.into_iter().filter_map(|record| match record {
         Record::Insert(entry) | Record::Replace { new: entry, .. } => Some(entry),
-        Record::Remove { .. } => None,
+        Record::Remove { .. } | Record::Move(_) | Record::Short { .. } => None,
     });
     let mut holding = (rows.into_iter().chain(inserts)).filter(|entry| entry.key == key(n));
     let entry = holding.next()?;
@@ -414,8 +411,8 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
 ///
 /// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
 /// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
-/// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
-/// verdict; under another the unit write refuses.
+/// helper stages the checkpoint in the block form of the thread's device, so the volume's metadata area holds that
+/// form; under another the unit write refuses.
 pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     (volume, control): (
@@ -426,8 +423,28 @@ pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: 
     (read, own, known): (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
     (session, counter): (u64, u32),
 ) -> Read<ShardRecord> {
-    let shard = shard();
     let entries = drain(storage);
+    let pass = (session, counter, &entries[..]);
+    publish_entries_on(
+        storage,
+        (volume, control),
+        (host, possible),
+        (read, own, known),
+        pass,
+    )
+}
+
+pub(super) fn publish_entries_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
+    storage: &'s Storage<TestPlatform>,
+    (volume, control): (
+        &mut crate::storage::Volume<'s, '_, TestPlatform, D>,
+        &SimControl,
+    ),
+    (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
+    (read, own, known): (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
+    (session, counter, entries): (u64, u32, &[crate::storage::CaptureEntry]),
+) -> Read<ShardRecord> {
+    let shard = shard();
     let proof = storage
         .cut_intact((shard, session), counter)
         .expect("premise: the pass is publishable");
@@ -437,9 +454,12 @@ pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: 
         capture: counter,
     };
     let mut stage = StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         possible,
-        (checkpoint, &entries),
+        (checkpoint, entries),
         &EngineBudget::unlimited(),
     )
     .expect("premise: the checkpoint stages");
@@ -1985,10 +2005,6 @@ fn every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_bl
 
 /// The three tenures use 64, 41, and 41 slots under an entry cap of 41. The second tenure misreads the first
 /// tenure's suffix block and serves 40 checkpoint entries. The third tenure should serve every judged key.
-///
-/// Using different slot counts on one volume violates ONE-SLOT-COUNT of `storage::recovery::suffix`. The third
-/// tenure's load reads the block, whose insert names a slot past its pool of 41, and refuses `StaleWrite`, so the
-/// test expects its retention assertion to fail.
 #[test]
 #[should_panic(expected = "a retained entry outside every damage set was lost on host loss")]
 fn every_key_a_successor_of_fewer_slots_serves_behind_a_misread_suffix_block_is_served_after_host_loss()
@@ -2122,7 +2138,10 @@ fn two_extent_tenure() -> Rows {
         let named = read.value().checkpoint;
         let mut possible = PossiblyNamed::new((shard(), session), layout(), named);
         StagedCheckpoint::new(
-            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            (
+                Crc32c::detect(),
+                crate::storage::volume_fixture::block_write(),
+            ),
             &mut possible,
             (checkpoint, &entries),
             &EngineBudget::unlimited(),
@@ -3871,6 +3890,7 @@ fn judge_held(seen: &OmittedEntry) {
                 fence,
                 saturated: false,
                 entries: encode_entries(&held.collect::<Vec<_>>()),
+                ..CoveragePage::default()
             }
         })
         .collect();

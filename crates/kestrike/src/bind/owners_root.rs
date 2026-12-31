@@ -6,6 +6,13 @@
 //! - ONE-DIRECTORY: two `owner.<k>` of one root record two different ENIs.
 //! - INSIDE-NO-OTHER: an ancestor may have a mappings entry only when the state directory is `owner.<k>` and
 //!   that ancestor is its parent with a controller record.
+//! - ROOT-MARK: the process of a root's owners lays one mark of the boot, in the root. A bind and a release in
+//!   `owner.<k>` judge the marks of the directory above it as they judge their own, under the lock of
+//!   `owner.<k>` and whatever that directory records. A start that lays the root's mark and takes the lock of
+//!   `owner.<k>` behind it reads the record that stands there for as long as the mark does.
+//! - OWN-DIRECTORY: the process of a root's owners and the start that lifts its mark open `owner.<k>` through the root
+//!   they hold and follow no link there. A directory that a link leads to has another name, so a binder that is
+//!   given the link reads no mark of the root.
 //!
 //! [`check`] reads the other directories without their locks, so two concurrent binds in one root can each miss
 //! the other's record.
@@ -16,10 +23,16 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::AUTHORITY_NAME;
 use super::binder::{BindError, BindRequest, OtherRecord, mappings_path};
+use super::boot_mark::{BootMarkRefusal, judged_marks};
+use super::held_directory::HeldDirectory;
 use super::host::Host;
 use super::lock::OwnerLock;
+#[cfg(any(test, kestrike_lab))]
+use super::mappings::MAPPINGS_NAME;
 use super::mappings::{Mappings, MappingsError};
+use crate::failover::record::{LocalRecord, RECORD_BYTES};
 use crate::storage::AttachShape;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +60,32 @@ fn owners(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     (0..AttachShape::NVME_OWNERS).map(|index| root.join(format!("owner.{index}")))
 }
 
+/// `recorded_volumes` returns the volume names in the local records of `root` and of each `owner.<k>` below it.
+///
+/// # Errors
+///
+/// `recorded_volumes` returns `InvalidData` if decoding fails. It skips missing records and propagates other
+/// directory-open and record-read errors.
+pub(crate) fn recorded_volumes(root: &Path) -> io::Result<Vec<String>> {
+    let mut volumes = Vec::new();
+    for directory in std::iter::once(root.to_owned()).chain(owners(root)) {
+        let read = HeldDirectory::open(&directory).and_then(|directory| {
+            let name = OsStr::new(AUTHORITY_NAME);
+            Mappings::read_bytes_in(&directory, name, RECORD_BYTES as u64, |_| true)
+        });
+        match read {
+            Ok(bytes) => {
+                let record = LocalRecord::decode(&bytes);
+                let record = record.map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+                volumes.push(record.binding().volume.clone());
+            }
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(volumes)
+}
+
 fn record(directory: &Path) -> Result<Option<Mappings>, MappingsError> {
     match Mappings::ruled_at(directory) {
         Ok(record) => Ok(Some(record)),
@@ -63,6 +102,67 @@ pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsE
     };
     let drive = record(root)?.filter(|record| record.nvme.is_some());
     Ok(drive.map(|drive| OwnerPlace { root, index, drive }))
+}
+
+/// OWN-DIRECTORY: `own_directory` opens the directory at the last name of `state_dir` below the held `root`.
+///
+/// # Errors
+///
+/// `NotADirectory` for a link, one that leads nowhere among them, and for every other entry that is no directory.
+/// The other errors are those of [`HeldDirectory::subdirectory`].
+pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Result<HeldDirectory> {
+    let (_, name) = HeldDirectory::split(state_dir)?;
+    root.subdirectory(name).map_err(|error| match error.kind() {
+        kind @ io::ErrorKind::NotADirectory => {
+            let other = "a link or another entry that is no directory stands at its name";
+            io::Error::new(kind, other)
+        }
+        _ => error,
+    })
+}
+
+/// `recorded_owners` returns each `k` whose `owner.<k>` below the directory that `root` holds has an entry at the
+/// record's name. The caller reads the entry.
+///
+/// # Errors
+///
+/// An `owner.<k>` that [`own_directory`] does not open and an entry whose metadata does not read return their error
+/// behind the path of that directory.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn recorded_owners(root: &OwnerLock) -> io::Result<Vec<u32>> {
+    let mut recorded = Vec::new();
+    for (owner, state) in (0..).zip(owners(root.state_dir())) {
+        let entry = own_directory(root.directory(), &state)
+            .and_then(|directory| directory.link_metadata(OsStr::new(MAPPINGS_NAME)));
+        match entry {
+            Ok(_) => recorded.push(owner),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let named = format!("{}: {error}", state.display());
+                return Err(io::Error::new(error.kind(), named));
+            }
+        }
+    }
+    Ok(recorded)
+}
+
+/// ROOT-MARK: `unmarked` admits a directory that is no `owner.<k>` with no look above it.
+///
+/// # Errors
+///
+/// `Marked` with [`BootMarkRefusal::Above`], which holds the directory above `owner.<k>` and the refusal of a mark
+/// there that is not stale or does not read, or `Step` where that directory does not open or list.
+pub(super) fn unmarked(lock: &OwnerLock, boot: Option<&str>) -> Result<(), BindError> {
+    let own = lock.state_dir();
+    let Some((above, _)) = own.parent().zip(owner_index(own)) else {
+        return Ok(());
+    };
+    let unopened = |error| BootMarkRefusal::Step("the directory above", error);
+    let root = lock.directory().parent().map_err(unopened);
+    root.and_then(|root| judged_marks(&root, boot).map(drop))
+        .map_err(|refusal| {
+            BindError::Marked(BootMarkRefusal::Above(above.to_owned(), Box::new(refusal)))
+        })
 }
 
 /// # Errors

@@ -4,8 +4,10 @@ use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
 use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
-use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
-use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
+use super::super::device::sim::{Captured, Event, Fault, QuiesceMode, media};
+use super::super::device::{
+    AttachFacts, BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress,
+};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
@@ -14,16 +16,20 @@ use super::super::recovery::{Capture, CaptureEntry, CaptureEpoch, GuardedLoad, S
 use super::super::store::Key;
 use super::super::store_tests::{OWNER, client, record, shard, stored};
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{DEPTH, Device, OneBlock, attach_shaped, step};
+use super::super::volume_fixture::{
+    BUFFER, DEPTH, Device, LONG_READ, LONG_WRITE, MEDIA, OfKind, OneBlock, attach_shaped,
+    attach_under, step,
+};
 use super::AttachError;
 use super::bootstrap_tests::{arena_maintaining, submitted};
 use super::checkpoint::{UnitDone, UnitRefused};
 use super::journal_tests::{poll, prefixed_storage_with, published};
 use super::metadata::JOURNAL;
 use super::placement_tests::{finish, finish_for, tenure_volume, test_layout};
+use crate::bind::DeviceKind;
 use crate::failover::records::{FIRST_SLOT_UNIT, Host, ShardRecord, UNIT_ENTRIES};
 use crate::failover::retire::Target;
-use crate::storage::{EngineBudget, HostShare, IO_UNIT};
+use crate::storage::{EngineBudget, HostShare, IO_UNIT, ServingAuthority};
 
 const JOIN: u32 = 16384;
 const RUN: u32 = JOIN / UNIT_LEN as u32;
@@ -161,6 +167,39 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
         "a run refused Busy records no unit written"
     );
     assert_eq!(slot_writes(&dev, slot), [(slot_start(slot), JOIN)]);
+}
+
+#[test]
+fn a_run_of_checkpoint_units_counts_in_the_rate_that_sets_the_hold_and_its_read_back_does_not() {
+    use super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    for (counted, hold) in [(JOIN, HOLD_NEAR_FULL), (JOIN + 1, HOLD_WRITES)] {
+        let storage = storage(JOIN);
+        let buffers = arena_maintaining(2, JOIN);
+        let mut dev = Device::laid_out(&storage, &buffers, test_layout());
+        published(&storage, &mut dev, 1..=3);
+        let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+        let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+        let slot = stage.slot();
+        dev.control.clear_capture();
+        dev.volume.pace = Pace::at(Some(4 * u64::from(counted)));
+        dev.volume.begin_write_turn(8, 0);
+        dev.volume
+            .stage_unit_run(&possible, &mut stage, (0, RUN))
+            .unwrap();
+        finish(&mut dev);
+        dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+        finish_for(&mut dev, &mut stage);
+        assert_eq!(
+            (
+                submitted(&dev.control, Operation::Write).len(),
+                submitted(&dev.control, Operation::Read).len()
+            ),
+            (1, 1),
+            "premise: one run and one read-back"
+        );
+        dev.volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(dev.volume.pace.hold(), hold, "{counted} bytes a window");
+    }
 }
 
 /// With `write_join` set to 0 and a maintenance buffer of one unit, a two-unit run returns
@@ -897,6 +936,64 @@ fn the_pass_run_is_the_least_of_the_buffer_the_transfer_and_the_share_and_the_ch
     );
 }
 
+/// A share too small for two runs would hold the read-back and the write behind it back for good.
+#[test]
+fn a_rotating_disk_joins_two_runs_where_its_share_admits_both_at_once_and_no_other_kind_joins() {
+    let joined = |kind: fn(&mut AttachFacts), bytes: u64| {
+        let share = HostShare {
+            bytes,
+            interval: 1 << 20,
+            owners: 1,
+        };
+        let storage = prefixed_storage_with(|volume| {
+            volume.metadata_commands = 2;
+            volume.write_join = JOIN;
+            volume.recovery.io = share;
+        });
+        let buffers = arena_maintaining(2, JOIN);
+        let _kind = OfKind::hold(kind);
+        let (mut volume, _) = attach_shaped(&storage, &buffers, DEPTH, JOIN).expect("it attaches");
+        let run = volume.pass_run();
+        (run, volume.joins_runs(), volume.unit_share_holds(2 * run))
+    };
+    let hdd: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Hdd;
+    let ebs: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Ebs;
+    let two = 2 * u64::from(JOIN) + UNIT_LEN as u64;
+    assert_eq!(joined(hdd, two), (RUN, true, true));
+    assert!(
+        !joined(hdd, two - 1).1,
+        "one byte short of two runs and a block"
+    );
+    assert!(!joined(ebs, 1 << 30).1);
+}
+
+/// A pass writes a run and reads it back, so a driver that takes the one length for writes alone holds a run to a
+/// transfer.
+#[test]
+fn the_pass_run_is_longer_than_a_transfer_where_the_driver_takes_such_a_write_and_such_a_read() {
+    let run = |write, read| {
+        let storage = storage(JOIN);
+        let buffers = arena_maintaining(2, 4 * BUFFER);
+        LONG_WRITE.set(write);
+        LONG_READ.set(read);
+        let authority = ServingAuthority::fixture();
+        let attached = attach_under(&storage, &buffers, &media(MEDIA), authority);
+        LONG_WRITE.set(0);
+        LONG_READ.set(0);
+        let (volume, _) = attached.expect("the volume attaches");
+        volume.pass_run()
+    };
+    let transfer = BUFFER / UNIT_LEN as u32;
+    let runs = [
+        run(0, 0),
+        run(4 * BUFFER, 0),
+        run(0, 4 * BUFFER),
+        run(4 * BUFFER, 2 * BUFFER),
+        run(8 * BUFFER, 8 * BUFFER),
+    ];
+    assert_eq!(runs, [1, 1, 1, 2, 4].map(|transfers| transfers * transfer));
+}
+
 #[test]
 fn a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged() {
     for control in [false, true] {
@@ -1435,31 +1532,4 @@ fn an_encode_whose_input_is_above_its_budget_refuses_memory_with_its_reservation
         "each case: the stage's units or its refusal, the kept buffers left, whether the cut came back \
          empty, and whether the set holds a free slot once a returned reservation is released"
     );
-}
-
-fn cut_storage(cut: u32, join: u32) -> Storage<TestPlatform> {
-    prefixed_storage_with(|volume| {
-        volume.metadata_commands = 2;
-        volume.write_join = join;
-        volume.write_cut = cut;
-    })
-}
-
-#[test]
-fn attach_refuses_a_write_cut_off_the_unit_or_above_write_max() {
-    for transfer in [JOIN, JOIN / 2] {
-        for cut in [1, 4095, 6144, transfer + 4096, 2 * JOIN, u32::MAX] {
-            let refused = AttachError::WriteCut {
-                write_cut: cut,
-                write_max: transfer,
-            };
-            let attached = attached_runs(&cut_storage(cut, 0), JOIN, transfer);
-            assert_eq!(attached, Err(refused), "{cut}");
-        }
-        for cut in [0, 4096, transfer] {
-            let attached = attached_runs(&cut_storage(cut, 0), JOIN, transfer);
-            assert!(attached.is_ok(), "{cut}");
-        }
-        assert!(attached_runs(&cut_storage(4096, 4096), JOIN, transfer).is_ok());
-    }
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-decision-and-receipt-successor-rule-verified-an-exit-retains-a-record-that-names-a-standby",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-decision-and-receipt-successor-rule-verified takes the standby into the decision loss::unfenced: the decision returns Retain for a record that names a standby, whatever the owner's evidence and the hold, so it names a replacement only for a record of Shared reach with no standby, no checkpoint, no cut and no ancestry whose owner reads Lost. The decision took the clause with the rule that the zone loop seals an unfenced generation only over a shard record that names no standby. The invariant and the reference predicate of an_exit_follows_only_a_lost_owner_of_an_unserved_shared_record in failover/loss_kani.rs had kept the earlier rule, and the harness failed at its reference assertion against the decision. The reference now reads the record's standby itself and retains such a record, the closing assertion holds a decision other than Retain to a record with no standby, beside the lost owner and the absent checkpoint, and a sixth cover witnesses Retain for an unserved Shared record with a lost owner and a standby. The transition is unchanged: the harness's shard record already names a standby or none. loss::decide, Receipt::succeeds, single_reach and their proofs are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-decision-and-receipt-successor-rule-verified",
+    "reason": "The invariant states the clause in \"with no standby, no checkpoint, no cut and no ancestry\" and in \"a lost owner names none for a record that names a standby\". The harness ran alone on aarch64 under Kani 0.68.0 with the lane's CBMC argument: it held 708 checks with four unreachable and satisfied 6 of 6 covers, where the reference without the clause failed 1 of the 708, its reference assertion, and satisfied 5 of 5 covers. The kani-compare lane found the harness equal with and without the argument over 714 checks. verification/kani/expected.json takes the sixth cover in singles; the harness's count in unreachable and its places in compared and pr stand."
+  }
+}

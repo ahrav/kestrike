@@ -27,7 +27,7 @@ use super::super::bringup::{Custody, DataplaneConfig, StartError};
 use super::super::burst::{Burst, Port};
 use super::super::containment::ControllerSupervisor;
 use super::super::dataplane::{
-    allowed_devices, attach_port, claim, start_port, stations, stop_port,
+    allowed_devices, attach_port_in, claim, start_port, stations, stop_port,
 };
 use super::super::dataplane_tests::{self, mappings};
 use super::super::dma::{DmaPort, NativeDma};
@@ -505,8 +505,9 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                 let mut registration = registration.map_err(Refused::Registration)?;
                 custody.borrow_mut().shown(|bdf| EnaPort::read(env, bdf));
                 let (receive, mut read) = (dataplane.receive, PortReading::Failed);
-                let port = attach_port(
-                    env,
+                let port = attach_port_in(
+                    env.registrations(),
+                    env.probe_log(),
                     &mut registration,
                     &host,
                     &mappings,

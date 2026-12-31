@@ -19,9 +19,12 @@ mod mail;
 mod ring;
 mod runtime;
 pub(crate) mod worker;
+#[cfg(test)]
+mod wrap_tests;
 
 pub(crate) use checker::OWNER_THREAD;
 pub use checker::{BodyChecker, Checker};
 pub use checkers::{BodyCheckers, Checkers};
 pub use job::{Held, Job, Refused, Verdict};
+pub(crate) use mail::Mailbox;
 pub use runtime::{Mail, Runtime, Slot, Std, Word};

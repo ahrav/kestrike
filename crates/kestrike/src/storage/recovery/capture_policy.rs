@@ -60,7 +60,6 @@ pub struct CapturePolicy {
     run_units: u32,
     walk_slots: u32,
     defer_blocks: u64,
-    stated_blocks: u64,
     // the interval of a pass that nothing waits for, 0 where it is the paced one
     spread_unit_ns: u64,
     hurried: bool,
@@ -147,7 +146,6 @@ impl CapturePolicy {
             run_units: 1,
             walk_slots: UNIT_ENTRIES as u32,
             defer_blocks: 0,
-            stated_blocks: 0,
             spread_unit_ns: 0,
             hurried: false,
             stretched: false,
@@ -171,11 +169,6 @@ impl CapturePolicy {
     }
     pub fn deferring(mut self, defer_blocks: u64) -> Self {
         self.defer_blocks = defer_blocks;
-        self
-    }
-    /// `carrying` sets the most journal blocks a second that the volume's stated rates carry. A policy from `new` holds 0, for a volume that states none.
-    pub fn carrying(mut self, stated_blocks: u64) -> Self {
-        self.stated_blocks = stated_blocks;
         self
     }
     /// `spreading` sets the interval between the units of a pass until [`hurry`](Self::hurry), [`press`](Self::press)
@@ -250,10 +243,10 @@ impl CapturePolicy {
         pressed.then_some((self.interval(), self.config.paced_unit_ns))
     }
     pub fn graded(&self) -> bool {
-        self.config.fast_unit_ns.saturating_mul(2) < self.config.paced_unit_ns
+        self.config.fast_unit_ns.saturating_mul(3) < self.config.paced_unit_ns
     }
-    pub fn presses_once(&self) -> bool {
-        self.config.fast_unit_ns < self.config.paced_unit_ns && !self.graded()
+    pub fn presses(&self) -> bool {
+        self.config.fast_unit_ns < self.config.paced_unit_ns
     }
     pub fn pressed(&self) -> bool {
         self.in_flight && self.boosted
@@ -330,11 +323,6 @@ impl CapturePolicy {
     /// The interval between the units of a pass that nothing presses or hurries.
     pub fn paced_unit_ns(&self) -> u64 {
         self.config.paced_unit_ns.max(self.spread_unit_ns)
-    }
-    /// For a graded policy on a volume that states a rate, the fast unit interval and the journal blocks a second that the rate carries.
-    pub fn stepped(&self) -> Option<(u64, u64)> {
-        let stated = self.graded() && self.stated_blocks > 0;
-        stated.then_some((self.config.fast_unit_ns, self.stated_blocks))
     }
     pub fn run_units(&self) -> u32 {
         self.run_units

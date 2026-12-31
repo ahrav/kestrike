@@ -167,7 +167,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             enumeration: self.enumeration,
             alarm: monitors.map(|monitors| monitors.alarm),
             store: (self.baseline.zip(monitors))
-                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline)),
+                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline.outcomes)),
+            store_silent: (self.baseline.zip(monitors))
+                .map(|(baseline, monitors)| monitors.silent.saturating_sub(baseline.silent)),
             recovery: (self.linking.as_ref()).and_then(|linking| linking.linked.recovery),
             captures: self.captures(),
             quarantine: self.quarantine(),
@@ -183,8 +185,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Whether the tenure owes a checkpoint publication, as its entry reports it. It reads true while the capture
     /// holds a publication due, which a suffix step that sampled the log's publication signal raises, as do a
-    /// refused suffix reservation that left the log closed and the open of a cold tenure, whose opened record names
-    /// no checkpoint, and which only a settled Publish clears. Otherwise it reads the publication bit of the last
+    /// refused suffix reservation that left the log closed, the open of a cold tenure, whose opened record names
+    /// no checkpoint, a capture start that found the volume replacing a lost unit, holding its fills for a
+    /// Publish, or taking fills while the units its load left out stay held until one settles, and that start's
+    /// reading of the log ahead where it found a publication due and the set held a
+    /// spare slot, and which only a settled Publish clears. Otherwise it reads the publication bit of the last
     /// suffix step's signal, and unavailable when that step sampled none or none ran. A settled Publish clears the
     /// flag and, where a step sampled a signal, that signal's bit, so the entry then reads no publication owed until
     /// a later step samples the signal again. Where no step sampled one, as behind a cold tenure's first Publish,
@@ -199,6 +204,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    /// `None` before the lane has adopted a completion that carries its monitors.
     pub fn store_pace(&self) -> Option<StorePace> {
         let monitors = self.lane.monitors()?;
         Some(StorePace {

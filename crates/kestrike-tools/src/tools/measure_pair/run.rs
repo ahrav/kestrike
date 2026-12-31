@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
+use crate::tools::measure_raw_pair::raw::Counters;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -71,7 +72,8 @@ impl Request {
 /// Which form of a samples file a run was read from, with what only that form states.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Form {
-    /// A measuring driver's file, form 2, with three things its header states.
+    /// A measuring driver's file, form 2, with three things its header states and the groups
+    /// of page lines around its saturation.
     Driven {
         /// The name of the run that its header states as `run`. The record names it, and no
         /// figure reads it.
@@ -85,10 +87,24 @@ pub(super) enum Form {
         /// and `None` where the header holds no such member. The record states it as the
         /// header does, and no figure and no note reads it.
         caller: Option<String>,
+        /// The group of page lines directly ahead of the saturation's opening line and the
+        /// one directly behind its closing line, each `None` where the file holds none there.
+        pages: Box<[Option<Group>; 2]>,
     },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.
     Gate { slots: u64 },
+}
+
+/// One reading of the volume's statistics page, as a group of page lines of a driver's file
+/// states it: whether the word of its `page` is `close` and not `open`, and the page's
+/// counters, or the state and the reason of a reading that gave none. The stamps of a page
+/// stand on the clock of the owner that read it, and `returned_us` is the time of the
+/// reading's return: no time at which the device refreshed its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Group {
+    pub(super) close: bool,
+    pub(super) page: Result<Counters, (String, String)>,
 }
 
 /// The mark of a line from a driver's file whose writer linked no native install: its header's
@@ -120,6 +136,23 @@ pub(super) struct Phase {
     /// order: the reading ahead of the phase's begin and the one behind its end. `None` for a
     /// file of the earlier form, whose phase lines state no counters.
     pub(super) counters: Option<[Snapshot; 2]>,
+    /// What the phase's two lines state of the thread that turns the client's poll.
+    pub(super) poll: Polled,
+}
+
+/// What a phase's opening and its closing line state of the thread that turns the client's
+/// poll. Each reading is `None` where its line states none: a reading that is missing is
+/// unknown and never 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Polled {
+    /// The cumulative count of the thread's turns at the opening and at the closing line.
+    pub(super) turns: [Option<u64>; 2],
+    /// The thread's cumulative CPU time, in microseconds, at the opening and at the closing
+    /// line.
+    pub(super) cpu_us: [Option<u64>; 2],
+    /// The thread's longest turn of the phase, in microseconds, which a closing line alone
+    /// states.
+    pub(super) longest_us: Option<u64>,
 }
 
 /// The client's counter of GET retries among the counters a phase line names: the count of

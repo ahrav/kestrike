@@ -1,4 +1,4 @@
-//! The driver submits writes above the transfer limit as consecutive parts under the command's one token.
+//! The driver submits writes and reads above the transfer limit as consecutive parts under the command's one token.
 //!
 //! - PARTS-ONE-TERMINAL: a long write has one completion, delivered once the last part the device took has posted
 //!   its end. Until then the device may move bytes of the command's memory, so the caller's buffer and every place
@@ -47,15 +47,60 @@ pub(crate) fn count(len: u32, transfer: u32) -> u32 {
     len.div_ceil(transfer)
 }
 
-/// The bytes of each part but the last, where `len` bytes leave in [`count`] parts of at most `most` bytes each:
-/// the equal share, rounded up to whole [`IO_UNIT`]s. `most` is a positive number of whole units.
+/// A write shorter than this counts on an `st1` volume as an operation of its own, of the 500 it gives a second; an adjoining
+/// write of this length or more joins the one before it.
+const JOINS_FROM: u32 = 32 << 10;
+
+/// The bytes of each part but the last, where `len` bytes leave in [`count`] parts of at most `most` bytes each: the equal
+/// share rounded up to whole [`IO_UNIT`]s, and at least the lesser of `most` and [`JOINS_FROM`]. `most` is a positive number
+/// of whole units.
 ///
-/// EVEN-PARTS: no part of a command above `most` holds less than half of `most`. An `st1` volume joins adjoining
-/// writes of 32 KiB and more, and counts a shorter one as an operation of its own, of the 500 it gives a second.
-/// Parts of a fixed length would leave such an end behind most commands.
+/// EVEN-PARTS: at most the last part of a command holds less than [`JOINS_FROM`], and at a `most` of 65,536 or more no part
+/// does. Parts of a fixed 65,536 bytes would leave such an end behind most commands.
 pub(crate) fn share(len: u32, most: u32) -> u32 {
     len.div_ceil(count(len, most))
         .next_multiple_of(IO_UNIT as u32)
+        .max(most.min(JOINS_FROM))
+}
+
+/// [`fine`](Self::fine) keeps each piece of a split read at least seven eighths of `part`, since an `st1` volume
+/// charges a read of 15 KB as a whole operation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cut {
+    pub(crate) parts: u32,
+    one: Option<u32>,
+}
+
+impl Cut {
+    pub(crate) fn at_most(len: u32, most: u32) -> Self {
+        Self {
+            parts: count(len, most),
+            one: Some(share(len, most)),
+        }
+    }
+
+    pub(crate) fn fine(len: u32, part: u32) -> Self {
+        let (pages, first) = (len / IO_UNIT as u32, part / IO_UNIT as u32);
+        let most = pages.saturating_sub(1) / (first - 1).max(1);
+        Self {
+            parts: count(len, part).min(most).max(1),
+            one: None,
+        }
+    }
+
+    pub(crate) fn within(len: u32, parts: u32, part: u32) -> Self {
+        let one = len.div_ceil(parts).next_multiple_of(IO_UNIT as u32);
+        Self::at_most(len, one.max(part))
+    }
+
+    pub(crate) fn next(self, rest: u32, left: u32) -> u32 {
+        let pages = (rest / IO_UNIT as u32).div_ceil(left) * IO_UNIT as u32;
+        match (self.one, left) {
+            (Some(one), _) => one.min(rest),
+            (None, 1) => rest,
+            (None, _) => pages,
+        }
+    }
 }
 
 pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
@@ -63,49 +108,44 @@ pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
     rest.checked_mul(each)?.checked_add(long.max(each))
 }
 
-/// The length of the parts of a write, by the rate at which the driver sends bytes of such writes.
-///
-/// WIDE-NEAR-FULL-RATE: an `st1` volume lends a store of operations above its steady rate, and the parts of a write
-/// draw on it. A window of [`Pace::WINDOW_NS`] in which the driver sent `limit` bytes a second or more makes the
-/// parts of the writes behind it hold up to twice the kind's length, and a window below it ends that. With no
-/// `limit` the parts keep the kind's length.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Pace {
-    limit: Option<u64>,
-    since: u64,
-    bytes: u64,
-    wide: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shares {
+    pub shared: u32,
+    pub writes: u32,
+    kept: u32,
+    gets: u32,
+    each: u32,
 }
 
-impl Pace {
-    pub(crate) const WINDOW_NS: u64 = 250_000_000;
+impl Shares {
+    const WRITES: u32 = 16;
 
-    pub(crate) const fn at(limit: Option<u64>) -> Self {
-        Self {
-            limit,
-            since: 0,
-            bytes: 0,
-            wide: false,
-        }
+    pub(crate) fn of(commands: u32, (gets, each): (u32, u32), long: u32) -> Option<Self> {
+        let kept = 2 * long;
+        let shared = commands.checked_sub(kept)?;
+        let writes = shared.saturating_sub(gets * each).max(Self::WRITES);
+        (shared >= gets + writes).then_some(Self {
+            shared,
+            writes,
+            kept,
+            gets,
+            each,
+        })
     }
 
-    /// The most bytes of one part of a write that leaves at `now_ns`, where the kind's parts hold `part` bytes.
-    pub(crate) fn most(&mut self, now_ns: u64, part: u32) -> u32 {
-        let Some(limit) = self.limit else {
-            return part;
-        };
-        let elapsed = now_ns.saturating_sub(self.since);
-        if elapsed >= Self::WINDOW_NS {
-            let sent = u128::from(self.bytes) * 1_000_000_000;
-            self.wide = sent >= u128::from(limit) * u128::from(elapsed);
-            (self.since, self.bytes) = (now_ns, 0);
-        }
-        part << u32::from(self.wide)
+    pub(crate) fn of_read(self, (out, free): (u32, u32)) -> u32 {
+        let later = self.gets.saturating_sub(out.div_ceil(self.each) + 1);
+        free.saturating_sub(self.kept + later).clamp(1, self.each)
     }
 
-    /// Counts a write of `len` bytes that the device took.
-    pub(crate) fn sent(&mut self, len: u32) {
-        self.bytes += u64::from(len);
+    pub(crate) fn of_write(self, (out, free): (u32, u32)) -> Option<u32> {
+        let standing = out.div_ceil(self.each);
+        let later = self.gets.saturating_sub(standing);
+        let left = free
+            .checked_sub(self.kept + later)
+            .filter(|&left| left > 0)?;
+        let whole = later.min(standing + 1) * (self.each - 1);
+        Some(left.saturating_sub(whole).clamp(1, self.each))
     }
 }
 

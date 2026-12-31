@@ -613,6 +613,19 @@ pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, Fr
     checked(crc, bytes, truncated)
 }
 
+/// `accepted_put_data` relies on [`parse`] having validated the datagram. Callers supply its header as `head` and the bytes after the header as `rest`. `accepted_put_data` returns `None` if `head` identifies another frame kind or `rest` is shorter than the PUT DATA lead.
+#[inline]
+pub(super) fn accepted_put_data<'b>(
+    head: &'b [u8; HEADER_LEN],
+    rest: &'b [u8],
+) -> Option<Frame<'b>> {
+    let kind = Kind::PutData;
+    let whole = head[KIND_AT] == kind as u8 && rest.len() >= lead_len(kind, head);
+    whole.then_some(Frame { kind, head, rest })
+}
+
+/// The frame of a header that stands apart from the bytes behind it, for a cell's client that takes a DATA frame in pieces.
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn parse_apart<'b>(
     crc: Crc32c,
     head: &'b [u8; HEADER_LEN],
@@ -621,6 +634,67 @@ pub(crate) fn parse_apart<'b>(
     let fold = header_fold(crc, head);
     let kind = canonical(head, rest)?;
     (fold() == be32(head, HEADER_CRC_AT)).then_some(Frame { kind, head, rest })
+}
+
+#[inline(always)]
+pub(super) fn canonical_put_data(crc: Crc32c, bytes: &[u8], truncated: bool) -> Option<Frame<'_>> {
+    let kind = Kind::PutData;
+    let (head, rest) = bytes.split_first_chunk::<HEADER_LEN>()?;
+    if truncated || head[KIND_AT] != kind as u8 {
+        return None;
+    }
+    let fold = header_fold(crc, head);
+    let holds = canonical_as(kind, head, rest) && fold() == be32(head, HEADER_CRC_AT);
+    holds.then_some(Frame { kind, head, rest })
+}
+
+#[inline(always)]
+pub(super) fn following_put_data<'b>(
+    crc: Crc32c,
+    before: &[u8; HEADER_LEN],
+    bytes: &'b [u8],
+) -> Option<Frame<'b>> {
+    let (head, rest) = bytes.split_first_chunk::<HEADER_LEN>()?;
+    if !same_upload(before, head) {
+        return None;
+    }
+    let fold = header_fold(crc, head);
+    let (index, count) = (be32(head, INDEX_AT), be32(head, COUNT_AT));
+    let (datagram, total) = (be32(head, DATAGRAM_AT), be64(head, TOTAL_AT));
+    let body = rest.get(lead_len(Kind::PutData, head)..)?;
+    let holds = datagram as usize == body.len()
+        && index < count
+        && put_range(index, be64(head, OFFSET_AT), datagram, total)
+        && fold() == be32(head, HEADER_CRC_AT);
+    let kind = Kind::PutData;
+    holds.then_some(Frame { kind, head, rest })
+}
+
+const SHARED: [u8; HEADER_LEN] = {
+    let own = [
+        (SEQUENCE_AT, ALLOCATION_AT),
+        (INDEX_AT, COUNT_AT),
+        (OFFSET_AT + 2, GRANT_AT),
+        (HEADER_CRC_AT, EPOCH_AT),
+        (TAG_AT, HEADER_LEN),
+    ];
+    let mut shared = [u8::MAX; HEADER_LEN];
+    let mut field = 0;
+    while field < own.len() {
+        let (mut at, end) = own[field];
+        while at < end {
+            shared[at] = 0;
+            at += 1;
+        }
+        field += 1;
+    }
+    shared
+};
+
+#[inline(always)]
+pub(super) fn same_upload(before: &[u8; HEADER_LEN], head: &[u8; HEADER_LEN]) -> bool {
+    let apart = |at: usize| (before[at] ^ head[at]) & SHARED[at];
+    (0..HEADER_LEN).fold(0, |all, at| all | apart(at)) == 0
 }
 
 #[inline(always)]
@@ -667,16 +741,23 @@ pub(super) fn raw_count_and_flags(bytes: &[u8]) -> Option<(u32, u8)> {
 /// It tests the constraints of the fixed-field checks and of [`check_kind`] in one combined pass, combining each kind's zero fields into one value, so a canonical header costs few branches. It accepts only what those checks accept; `None` sends the datagram to [`checked`], which names the failure.
 #[inline(always)]
 pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
+    let kind = Kind::from_wire(head[KIND_AT])?;
+    canonical_as(kind, head, rest).then_some(kind)
+}
+
+#[inline(always)]
+fn canonical_as(kind: Kind, head: &[u8; HEADER_LEN], rest: &[u8]) -> bool {
     // Read little-endian, each word keeps its fields' bytes in place: a 4-byte field at word offset 0 is the low half, and a word is zero exactly when every field in it is.
     let word = |at: usize| u64::from_le_bytes(array(head, at));
     // The word at 8 holds the version in bytes 0 and 1, the kind in byte 2, the flags in byte 3, the header length in bytes 4 and 5 and the reserved field in bytes 6 and 7.
-    let kind = Kind::from_wire(head[KIND_AT])?;
     let [high, low] = VERSION.to_be_bytes();
     let fixed = u64::from_le_bytes([high, low, 0, 0, 0, HEADER_LEN as u8, 0, 0]);
     let cut = if kind == Kind::Ready { 0xFFFF << 48 } else { 0 };
     let hello = kind == Kind::Hello;
     let datagram = be32(head, DATAGRAM_AT);
-    let body = rest.get(lead_len(kind, head)..)?;
+    let Some(body) = rest.get(lead_len(kind, head)..) else {
+        return false;
+    };
     let common = word(0) == u64::from_le_bytes(MAGIC)
         && word(VERSION_AT) & !(0xFF << 16 | u64::from(PUT_AHEAD) << 24 | cut) == fixed
         && usize::try_from(datagram).is_ok_and(|len| len == body.len())
@@ -688,7 +769,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
         // The status word's bytes 2 and 3 are the reserved field after the status.
         && (word(STATUS_AT) & 0xFFFF_0000 == 0 || kind == Kind::Ready);
     if !common {
-        return None;
+        return false;
     }
     // Each field is read where an arm tests it, so the match carries the kind alone across its arms.
     let status = || be16(head, STATUS_AT);
@@ -811,7 +892,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
         }
     };
     let flag = !flagged || matches!(kind, Kind::PutPrepare | Kind::PutReady | Kind::PutData);
-    (holds && flag).then_some(kind)
+    holds && flag
 }
 
 /// The header fields of `head`, read at their offsets.
@@ -905,11 +986,25 @@ fn lead_len(kind: Kind, head: &[u8; HEADER_LEN]) -> usize {
 /// # Panics
 ///
 /// - If `bytes` ends before the header does.
+#[inline]
 pub(super) fn put_body_at(bytes: &[u8]) -> usize {
     let head = bytes
         .first_chunk()
         .expect("a datagram holds a whole header");
     HEADER_LEN + lead_len(Kind::PutData, head)
+}
+
+/// The header of a PUT DATA datagram that passed [`parse`], from the datagram's own bytes.
+///
+/// # Panics
+///
+/// - If `bytes` ends before the header does.
+#[inline(always)]
+pub(super) fn put_data_header(bytes: &[u8]) -> Header {
+    let head = bytes
+        .first_chunk()
+        .expect("a datagram holds a whole header");
+    decode(Kind::PutData, head)
 }
 
 #[inline(always)]
@@ -1304,14 +1399,21 @@ pub(crate) fn put_pad(offset: u64, count: u32) -> usize {
 /// Whether a PUT DATA frame's index, count, offset and body length are one fragment of a `total`-byte upload under the first fragment the frame names.
 #[inline(always)]
 fn put_fragment(index: u32, count: u32, offset: u64, datagram: u32, total: u64) -> bool {
-    let Some((first, start)) = put_placed(offset) else {
+    let Some((first, _)) = put_placed(offset) else {
         return false;
     };
     if index >= count || u64::from(count) != FragmentGeometry::cut_fragments(first, total) {
         return false;
     }
-    let range = FragmentGeometry::cut_fragment(first, index, total);
-    start == range.start && u64::from(datagram) == range.end - range.start
+    put_range(index, offset, datagram, total)
+}
+
+#[inline(always)]
+fn put_range(index: u32, offset: u64, datagram: u32, total: u64) -> bool {
+    put_placed(offset).is_some_and(|(first, start)| {
+        let range = FragmentGeometry::cut_fragment(first, index, total);
+        start == range.start && u64::from(datagram) == range.end - range.start
+    })
 }
 
 /// Whether a PUT's cumulative `grant` lies between the receipt `base` and the `count`, at most [`MAX_WINDOW`] fragments above the base.
@@ -1411,6 +1513,11 @@ impl<'b> Frame<'b> {
     #[inline(always)]
     pub(super) fn kind(&self) -> Kind {
         self.kind
+    }
+
+    #[inline(always)]
+    pub(super) fn sequence(&self) -> u64 {
+        be64(self.head, SEQUENCE_AT)
     }
 
     /// The datagram's body; its crc is unchecked until [`check_body`](Self::check_body) passes.
@@ -1840,6 +1947,103 @@ fn encode_header(
     out[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&crc.to_be_bytes());
 }
 
+/// What a DATA frame inside a body's run has of its own; every other field of its header is that of the run's [`Leader`].
+#[derive(Clone, Copy)]
+pub(super) struct InRun {
+    pub(super) sequence: u64,
+    pub(super) index: u32,
+    pub(super) offset: u64,
+    pub(super) datagram_len: u32,
+    pub(super) body_crc: u32,
+}
+
+/// The first frame of a body's run, encoded and untagged, from which the frames behind it are written.
+pub(super) struct Leader<'h> {
+    encoded: &'h [u8; HEADER_LEN],
+    #[cfg(target_arch = "aarch64")]
+    own: InRun,
+}
+
+impl<'h> Leader<'h> {
+    pub(super) fn of(encoded: &'h [u8; HEADER_LEN]) -> Self {
+        Self {
+            encoded,
+            #[cfg(target_arch = "aarch64")]
+            own: InRun {
+                sequence: be64(encoded, SEQUENCE_AT),
+                index: be32(encoded, INDEX_AT),
+                offset: be64(encoded, OFFSET_AT),
+                datagram_len: be32(encoded, DATAGRAM_AT),
+                body_crc: be32(encoded, BODY_CRC_AT),
+            },
+        }
+    }
+
+    /// Encodes the run's frame `own` into `out`, whose bytes are then those of [`encode_with_body_crc`] for its whole header.
+    #[inline]
+    pub(super) fn encode_behind(&self, crc: Crc32c, own: &InRun, out: &mut [u8; HEADER_LEN]) {
+        *out = *self.encoded;
+        let mut put = |at: usize, word: [u8; 8]| out[at..at + 8].copy_from_slice(&word);
+        put(SEQUENCE_AT, own.sequence.to_be_bytes());
+        put(
+            INDEX_AT,
+            pair(
+                own.index.to_be_bytes(),
+                be32(self.encoded, COUNT_AT).to_be_bytes(),
+            ),
+        );
+        put(OFFSET_AT, own.offset.to_be_bytes());
+        put(DATAGRAM_AT, pair(own.datagram_len.to_be_bytes(), [0; 4]));
+        put(HEADER_CRC_AT, pair([0; 4], own.body_crc.to_be_bytes()));
+        #[cfg(target_arch = "aarch64")]
+        let checksum = if crc.folds_lanes() {
+            // SAFETY: the mechanism folds lanes only after detection confirmed the CRC and AES extensions on this CPU.
+            unsafe { self.checksum_behind(own) }
+        } else {
+            crc.checksum_words(words::<{ AUTHENTICATED_LEN / 8 }>(
+                &out[..AUTHENTICATED_LEN],
+            ))
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let checksum = crc.checksum_words(words::<{ AUTHENTICATED_LEN / 8 }>(
+            &out[..AUTHENTICATED_LEN],
+        ));
+        out[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&checksum.to_be_bytes());
+    }
+
+    /// The header crc of the run's frame `own`, from the leader's and the fields in which the two differ, so that no word just written is read back.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    #[target_feature(enable = "crc,aes")]
+    fn checksum_behind(&self, own: &InRun) -> u32 {
+        const LAST: usize = AUTHENTICATED_LEN / 16 - 1;
+        const { assert!(AUTHENTICATED_LEN.is_multiple_of(16) && HEADER_CRC_AT / 16 == LAST) };
+        const {
+            assert!(
+                SEQUENCE_AT.is_multiple_of(16)
+                    && INDEX_AT.is_multiple_of(16)
+                    && OFFSET_AT == INDEX_AT + 8
+            )
+        };
+        const { assert!(DATAGRAM_AT.is_multiple_of(16) && BODY_CRC_AT == HEADER_CRC_AT + 4) };
+        let first = &self.own;
+        // A field of four bytes at an even word's start fills the low half of the word as memory holds it.
+        let half = |a: u32, b: u32| u64::from((a ^ b).swap_bytes());
+        let sequence = (own.sequence ^ first.sequence).swap_bytes();
+        let offset = (own.offset ^ first.offset).swap_bytes();
+        let changes = [
+            (LAST - SEQUENCE_AT / 16, [sequence, 0]),
+            (LAST - INDEX_AT / 16, [half(own.index, first.index), offset]),
+            (
+                LAST - DATAGRAM_AT / 16,
+                [half(own.datagram_len, first.datagram_len), 0],
+            ),
+            (0, [half(own.body_crc, first.body_crc) << 32, 0]),
+        ];
+        Crc32c::checksum_changed(be32(self.encoded, HEADER_CRC_AT), changes)
+    }
+}
+
 /// The MAC input for the encoded header uses the `payload` slices passed to [`encode`] as its covered body.
 ///
 /// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA or PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
@@ -1916,12 +2120,23 @@ impl HeaderTagInput<'_> {
     /// The header tag's domain block encodes the owner endpoint, direction and peer session epoch, with [`HEADER_TAG_LABEL`] in byte 13.
     #[inline(always)]
     pub fn domain(&self) -> [u8; 16] {
-        let mut block = [0; 16];
-        block[..4].copy_from_slice(&self.endpoint.to_be_bytes());
-        block[4] = self.direction as u8;
-        block[5..13].copy_from_slice(&self.header[EPOCH_AT..EPOCH_AT + 8]);
-        block[13] = HEADER_TAG_LABEL;
-        block
+        let epoch = u64::from_le_bytes(array(self.header, EPOCH_AT));
+        let start = u64::from(self.endpoint.swap_bytes()) | (self.direction as u64) << 32;
+        let low = start | epoch << 40;
+        let high = epoch >> 24 | u64::from(HEADER_TAG_LABEL) << 40;
+        (u128::from(high) << 64 | u128::from(low)).to_le_bytes()
+    }
+
+    /// Whether `first` is the first block of [`blocks`](Self::blocks), compared with the header where it lies.
+    #[inline(always)]
+    pub(super) fn starts_as(&self, first: &[u8; 64]) -> bool {
+        let word = |at: usize| u128::from_ne_bytes(array(first, at));
+        let header = |at: usize| u128::from_ne_bytes(array(self.header, VERSION_AT + at));
+        let domain = u128::from_ne_bytes(self.domain());
+        (word(0) == domain)
+            & (word(16) == header(0))
+            & (word(32) == header(16))
+            & (word(48) == header(32))
     }
 
     /// The first MAC input block holds the domain block followed by header bytes `[8, 56)`. The second concatenates header bytes `[56, 72)`, `[88, 96)`, `[104, 112)`, `[164, 168)` and `[176, 192)`.

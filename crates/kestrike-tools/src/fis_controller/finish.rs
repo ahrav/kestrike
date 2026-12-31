@@ -1,19 +1,33 @@
 //! [`Episode::finish`] ends the case and judges the lane receipt. [`Episode::complete`] runs the
 //! watch and then [`Episode::finish`].
 //!
-//! The last `receipt: ` line in the case log names the receipt file. `read_receipt` opens it once
-//! with `O_NONBLOCK` and reads through that descriptor only if it refers to a regular file. A path
+//! The last `receipt: ` line in the case log names the receipt file. The scan and `read_receipt`
+//! each open their file through the crate's opener, `ownership::open_regular`, which waits for
+//! no writer of a FIFO and gives a file only where its descriptor names a regular file, so a
+//! FIFO in the log's place holds no scan and names no receipt. The scan reads within
+//! [`CASE_LOG_BYTES`], and a longer log names no receipt. A receipt's path
 //! that names a FIFO, a device or a directory yields no readable receipt, as a missing file does,
 //! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
-//! read takes the whole file: the lane writes the receipt with the run's authority. Invalid UTF-8
+//! read stops at the host module's budget of a receipt, and a longer file is no readable receipt:
+//! the lane writes the receipt with the run's authority, and the budget guards the controller's
+//! memory. The scan of the log keeps one line at a time, and of it no more than the prefix
+//! `receipt: `, [`RECEIPT_PATH_BYTES`] bytes of path and one byte more. Invalid UTF-8
 //! sequences, including surrogate encodings, make the receipt unreadable. The JSON reader refuses
 //! a leading byte order mark, so a receipt that starts with one is unreadable. Under `O_NONBLOCK`
 //! the open fails at once for a file under another process's write lease, and that file yields no
 //! readable receipt.
+//!
+//! An uncredited receipt gives a verdict only as the receipt of this launch: ahead of every
+//! verdict from it, [`other_launch`] holds its `profile`, `role`, `episode` and `revision` to the
+//! launch's identity, and a receipt that names another is inconclusive and disproves nothing. A
+//! receipt that records the launch's first three names and no `revision`, as a role saves it
+//! where it ends ahead of its read of the host's facts, is inconclusive too, and its reason
+//! carries the receipt's own first failure. That reason goes to the section through `fail` of
+//! the section, which keeps a failure that stands, of whatever verdict. A
+//! credited receipt goes to the judge, which compares the four itself.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,20 +42,28 @@ use super::seconds::{Seconds, whole_float};
 use super::section::Verdict;
 use super::whole::pure;
 use crate::fixtures::close;
+use crate::hardware_host::RECEIPT_BYTES;
 use crate::hardware_lane::HELD;
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
-use crate::python::{hexdigest, str_of, truthy};
+use crate::python::{equal, hexdigest, repr, str_of, truthy};
 use crate::text::{Text, text};
 
 const RECEIPT_LINE: &str = "receipt: ";
 
 const FAILED_LINE: &str = "test result: FAILED";
 
+/// The members of a receipt's section that name its launch, in the order of the judge's reasons:
+/// `NAMED` of `hardware_lane/judge.rs`, which that module keeps to itself.
+const NAMED: [&str; 4] = ["profile", "role", "episode", "revision"];
+
 struct Reading {
     /// `lane_receipt_sha256` and the judge's input both come from these bytes.
     data: Vec<u8>,
+    /// The section's [`NAMED`] members in that order, null for one the section lacks.
+    names: [Value; 4],
     credited: bool,
     failed: bool,
     /// An entry holds `exit` and no `summary`. The lane records a case's exit, then appends its
@@ -239,6 +261,32 @@ impl<C: Case> Episode<'_, C> {
             return Ok(Proof::Due);
         };
         if !reading.credited {
+            if let Some((name, other)) = other_launch(&reading.names, self.launch_identity.as_ref())
+            {
+                // The lane writes `revision` behind its read of the host's facts. A role that ends
+                // ahead of that read saves a receipt with the launch's three other names, no
+                // revision and its fault as the first failure, so the reason carries that
+                // failure. A receipt that names another launch keeps its sentence alone: its
+                // failure is another run's.
+                //
+                // This reason goes to the section through `Episode::fail`, which keeps a failure
+                // that stands, of whatever verdict. The lane's own role stores its revision
+                // ahead of its readiness, so a whole run over it has recorded a failure ahead
+                // of this finish where the role ends so early: the readiness window's, or the
+                // run's own interruption or fault. The section keeps that failure and names
+                // the receipt under `lane_receipt`, in which the role's own failure is read.
+                // Another lane program that `--lane` names can ready and then save such a
+                // receipt; the finish then runs with no failure standing, and the reason is
+                // the section's first failure.
+                let unrevised = name == "revision" && reading.names[3] == Value::Null;
+                let own = reading.first_failure.as_ref();
+                let reason = match own.filter(|first| unrevised && truthy(first)) {
+                    Some(first) => text!(other, "; the receipt's first failure: ", str_of(first)),
+                    None => other,
+                };
+                self.fail(record, inconclusive, reason, None)?;
+                return Ok(Proof::Due);
+            }
             if reading.failed {
                 let reason = "the case's lane receipt is uncredited and its test failed";
                 self.disprove(record, Text::from(reason))?;
@@ -382,19 +430,55 @@ fn past(_: super::error::Error) -> Failure {
     Failure::Overflow(Text::from("a wait's seconds pass the largest float"))
 }
 
-/// The text behind the last receipt line of the log at `log`. `close` takes the log's file once the
-/// scan has ended; a failed open, scan or close gives none.
+/// The most bytes of a case log that the scan for its receipt line reads. The case log is the
+/// lane's own two streams for one role: its verdict line, its `receipt: ` line and a custody
+/// line for each group it holds. The verdict line carries the role's first failure, a text the
+/// receipt holds as well, and the receipt is read within [`RECEIPT_BYTES`], so a log within the
+/// same number holds every verdict line of a receipt the controller reads. The number is a
+/// guard of the scan's time and no model of a run.
+///
+/// A log past the budget names no receipt, whatever its lines hold, so its case ends by
+/// `the case wrote no readable lane receipt`, the controller's one sentence for a case with no
+/// reading: a case log that does not open or is no regular file, one with no receipt line,
+/// one longer than this budget, and a receipt that cannot be read.
+const CASE_LOG_BYTES: usize = RECEIPT_BYTES;
+
+/// The text behind the last receipt line of the log at `log`. The log is opened through
+/// [`opened`], without a wait for a FIFO's writer and only as a regular file, and scanned through a
+/// read that stops one byte past [`CASE_LOG_BYTES`]: a scan that took that byte read a log past
+/// its budget, of which no prefix is read as the log, and gives none. `close` takes
+/// the log's file once the scan has ended; a failed open, an entry that is no regular file, a
+/// failed scan or a failed close gives none.
 fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Option<Text> {
-    let mut log = BufReader::new(File::open(log).ok()?);
+    let file = opened(log).ok()?;
+    let past = u64::try_from(CASE_LOG_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut log = BufReader::new(file.take(past));
     let mut line = Vec::new();
     let scanned = last_receipt(&mut log, &mut line);
+    let log = log.into_inner();
+    let within = log.limit() > 0;
     close(log.into_inner()).ok()?;
-    scanned.ok()?
+    scanned.ok()?.filter(|_| within)
 }
 
-/// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time.
+/// The most bytes of a receipt's path behind [`RECEIPT_LINE`] that the scan takes as a path. Of
+/// a line the scan keeps the prefix, that many bytes of path and one byte more, as
+/// [`last_receipt`] states. The kernel takes a path of at most 4,095 bytes: its `PATH_MAX` of
+/// 4,096 counts the path's terminating byte. So the constant admits one byte more than the
+/// kernel takes. One limit stands with it: [`read_receipt`] opens a path's pure form, which can
+/// be shorter than the printed path, and the scan takes no printed path that is longer, even
+/// where its pure form would be short enough for the kernel. The lane prints no such path.
+const RECEIPT_PATH_BYTES: usize = 4096;
+
+/// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time, at most one
+/// byte more than [`RECEIPT_LINE`] and [`RECEIPT_PATH_BYTES`] bytes of path: the scan's memory
+/// does not follow a line's length. A receipt line whose path is longer names no receipt, and is
+/// the log's last receipt line where it stands last.
 fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<Text>> {
     line.clear();
+    let kept = RECEIPT_LINE.len() + RECEIPT_PATH_BYTES + 1;
     let mut receipt = None;
     loop {
         let filled = match log.fill_buf() {
@@ -405,11 +489,13 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
         let ended = filled.is_empty();
         let cut = filled.iter().position(|byte| matches!(byte, b'\n' | b'\r'));
         let taken = cut.unwrap_or(filled.len());
-        line.extend_from_slice(&filled[..taken]);
+        let room = kept.saturating_sub(line.len());
+        line.extend_from_slice(&filled[..taken.min(room)]);
         log.consume(cut.map_or(taken, |cut| cut + 1));
         if cut.is_some() || ended {
             if let Some(path) = line.strip_prefix(RECEIPT_LINE.as_bytes()) {
-                receipt = Some(Text::from(String::from_utf8_lossy(path).into_owned()));
+                let named = path.len() <= RECEIPT_PATH_BYTES;
+                receipt = named.then(|| Text::from(String::from_utf8_lossy(path).into_owned()));
             }
             line.clear();
         }
@@ -528,10 +614,12 @@ fn read_receipt(
     let (unread, killed) = (holds(&unread), holds(&declared));
     let lined = |entry: &Object| matches!(entry.get("summary"), Some(Value::Array(lines)) if !lines.is_empty());
     let passed = !cases.is_empty() && !holds(&|entry| !lined(entry));
+    let names = NAMED.map(|name| hardware.get(name).cloned().unwrap_or(Value::Null));
     let first_failure = hardware.remove("first_failure");
     let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
         data,
+        names,
         credited,
         failed,
         unread,
@@ -555,12 +643,16 @@ fn unread(entry: &Object) -> bool {
 /// under the `episode`, the `profile` and the `role` of `hardware`, the receipt's section,
 /// each a text in both;
 /// an object with the member `unrecorded`, where the send succeeded and that append reported
-/// an error; and null, where the lane runs with no observer log. That exit
-/// is the lane's own act and no death the test caused, whether or not the lane read the case's
-/// result. An entry with no `killed` member is none: the lane withheld its kill, or sent none.
+/// an error; and null, where the lane runs with no observer log and its kill found the leader
+/// running. That exit
+/// is read as the lane's own act and as no death the test caused, whether or not the lane read
+/// the case's result: a leader that another SIGKILL ended between the lane's last read of its
+/// status and the lane's send is not told from one that the lane's kill ended. An entry with no
+/// `killed` member is none: the lane withheld its kill, or sent none.
 /// Nor is a `killed` that holds the member `ended`, the status of a leader that had ended at
-/// the lane's last read ahead of its send: that leader did not end by the lane's kill. A lane
-/// with no observer log stores a null and so no such word, and this reading does not reach it.
+/// the lane's last read ahead of its send: that leader did not end by the lane's kill. The
+/// event and the object with the member `unrecorded` hold the member beside their own,
+/// and a lane with no observer log stores an object that holds it alone, in the null's place.
 /// The reading compares the receipt with itself and does not show that the lane sent the
 /// signal.
 fn killed_as_declared(entry: &Object, hardware: &Object) -> bool {
@@ -588,22 +680,74 @@ fn killed_as_declared(entry: &Object, hardware: &Object) -> bool {
     entry.get("exit") == Some(&sent) && stored
 }
 
-/// `regular_closed` opens `path` with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns without
-/// waiting for a writer and a terminal's open leaves the process's controlling terminal as it
-/// was, and passes the opened file to `read_checked`.
+/// The reason a receipt whose section names `names` is not the receipt of the launch `launch`,
+/// behind the name it is about, and none where it is: the first of [`NAMED`] that the section
+/// records otherwise than the
+/// launch's identity by Python's `!=`, a member that either lacks reading as null, in the words
+/// of the judge's reason for it behind the controller's own opening. It is the comparison of
+/// `launched` in `hardware_lane/judge.rs`, which runs only inside a whole judgment against the
+/// manifest. A reason about a name says that each name ahead of it in [`NAMED`] is the launch's.
+fn other_launch(names: &[Value; 4], launch: Option<&Value>) -> Option<(&'static str, Text)> {
+    let launched = |name: &str| match launch {
+        Some(Value::Object(identity)) => identity.get(name).unwrap_or(&Value::Null),
+        _ => &Value::Null,
+    };
+    let differs = |(name, recorded): (&'static str, &Value)| {
+        let expected = launched(name);
+        (!equal(recorded, expected)).then(|| {
+            let reason = text!(
+                "the case's lane receipt names ",
+                name,
+                " ",
+                repr(recorded),
+                ", not the launched ",
+                repr(expected)
+            );
+            (name, reason)
+        })
+    };
+    NAMED.into_iter().zip(names).find_map(differs)
+}
+
+/// `regular_closed` opens `path` through [`opened`] and passes the opened file to
+/// `read_checked` with the budget of a receipt, [`RECEIPT_BYTES`].
 fn regular_closed(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)?;
-    read_checked(file, close)
+    read_checked(opened(path)?, RECEIPT_BYTES, close)
+}
+
+/// The regular file at `path`, open for reading, through the crate's opener, [`open_regular`]:
+/// the open of a FIFO waits for no writer, a terminal's open leaves the process's controlling
+/// terminal as it was, and the opener gives no file of an entry that is no regular file, which
+/// it does not open where its lookup of the path finds that, and closes where the opened
+/// descriptor shows it. So a caller's close takes a regular file alone.
+///
+/// # Errors
+///
+/// `ENOENT` for a path the opener finds absent, an error of the kind `InvalidInput` for an
+/// entry that is no regular file, and the opener's own error else.
+fn opened(path: &Path) -> io::Result<File> {
+    match open_regular(path) {
+        Ok(Opened::File(file)) => Ok(file),
+        Ok(Opened::Absent) => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        Ok(Opened::Other) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        )),
+        Err(error) => Err(error.into_error()),
+    }
 }
 
 /// `read_checked` checks the type of `file`'s descriptor before reading and rejects nonregular
-/// files with [`io::ErrorKind::InvalidInput`]. It reads a regular file whole through that
-/// descriptor. `close` takes the file after a failed type check or a completed read attempt. A
-/// `close` error overrides the check or read result.
-fn read_checked(mut file: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
+/// files with [`io::ErrorKind::InvalidInput`]. It reads a regular file through that descriptor,
+/// by a read that stops one byte past `most`, and rejects a file of more than `most` bytes with
+/// [`io::ErrorKind::InvalidData`]: no part of such a file is returned. `close` takes the file
+/// after a failed type check or a completed read attempt. A `close` error overrides the check
+/// or read result.
+fn read_checked(
+    file: File,
+    most: usize,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let read = file.metadata().and_then(|metadata| {
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -611,8 +755,13 @@ fn read_checked(mut file: File, close: impl FnOnce(File) -> io::Result<()>) -> i
                 "not a regular file",
             ));
         }
+        let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map(|_| bytes)
+        (&file).take(past).read_to_end(&mut bytes)?;
+        match bytes.len() > most {
+            true => Err(io::Error::new(io::ErrorKind::InvalidData, "too long")),
+            false => Ok(bytes),
+        }
     });
     close(file)?;
     read

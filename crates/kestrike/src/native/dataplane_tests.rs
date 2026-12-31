@@ -527,7 +527,7 @@ fn stations_come_from_the_inventory() {
     );
 }
 
-/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins, and it states a port's allowance counters as the read gave them: the five counts, or `None` for a read that gave none.
+/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and, last, the native build pins: a start asks the card for no count.
 #[test]
 fn the_startup_report_records_every_setting() {
     let report = StartupReport {
@@ -551,6 +551,7 @@ fn the_startup_report_records_every_setting() {
             rx_offloads: 6,
             tx_offloads: 0x8006,
             rx_ring: 1024,
+            rx_wanted: 1024,
             tx_ring: 256,
             segments: 3,
             data_room: 9344,
@@ -565,7 +566,6 @@ fn the_startup_report_records_every_setting() {
         instance: "i-0123456789abcdef0".into(),
         eni: "eni-0123".into(),
         bdf: "0000:00:06.0".into(),
-        allowances: Some([0; 5]),
         configuration: None,
     };
     let text = report.to_string();
@@ -583,19 +583,27 @@ fn the_startup_report_records_every_setting() {
         "wc kernel 6.1.0-wc config aa patch wc-1 vfio_pci /lib/modules/6.1.0-wc/extra/vfio-pci.ko 4C1D bb",
         "mac 0a:11:22:33:44:55",
         "mappings 1",
-        "allowances Some([0, 0, 0, 0, 0])",
         &format!("native {}", spdk_sys::PINS),
     ] {
         assert!(text.contains(needle), "{needle} in {text}");
     }
-    let unread = StartupReport {
-        allowances: None,
+    let last = text.lines().last();
+    let pins = format!("native {}", spdk_sys::PINS);
+    assert_eq!(last, Some(&*pins), "a start reads no count of the card");
+    assert_eq!(report.short_ring(), None, "the ring is the one it wanted");
+    let bounded = StartupReport {
+        port: PortReport {
+            rx_ring: 512,
+            ..report.port
+        },
         ..report.clone()
-    }
-    .to_string();
-    assert!(
-        unread.ends_with("\nallowances None"),
-        "a read that gave no count states none: {unread}"
+    };
+    assert_eq!(
+        bounded.short_ring().as_deref(),
+        Some(
+            "the network function 0000:00:06.0 grants a receive ring of 512 frames where the plan asks for 1024: \
+             frames that arrive behind a full ring are lost, and their senders send them again"
+        )
     );
     let budget = HostBudget {
         enis: 2,

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-join-pass-publication-named-cut-membership-model",
+  "kind": "contract-change",
+  "changed": "quint/joins.qnt gains the module passPublication, a joint step over instances of quint/capture.qnt, quint/suffix.qnt and quint/prefix.qnt, and verification/obligations.json gains the record join-pass-publication-named-cut-membership-model. The join family gains the projection pass-publication with seven cases: the safety case, four reach cases and two mutants. No source model changes for it; the change of quint/preserve.qnt and of the projection coveragePreserve stands in the row on join-coverage-ack-recovered-membership-model.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "join-pass-publication-named-cut-membership-model",
+    "reason": "Its invariant states NamedCutGivesOneMembership for one capture pass, from its start to the settlement of its Publish, with host loss enabled while the capturing tenure serves and a turn remains. The search is bounded, and no step of the module is tied to the code."
+  }
+}

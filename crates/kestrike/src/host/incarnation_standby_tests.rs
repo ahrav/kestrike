@@ -79,6 +79,10 @@ impl Store for Noting<'_> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// What one call of [`begin`] left for a host of the takeover fixtures.
@@ -1849,10 +1853,16 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         if kept {
             world.registry.borrow_mut().budget = Some(0);
         }
+        // The fixture's own record, written out: the warm volume's shard record names its owner at generation 3
+        // and `E = 4`, and the fence of the owner's pair changes none of the three.
         let role = match unnamed {
             true => Role::Unnamed,
             false => Role::Standby {
-                target: Target::of(&shard_now(&world.store)),
+                target: Target {
+                    generation: ShardGeneration::new(3).expect("a generation"),
+                    owner: crate::failover::restart::tests::host(),
+                    attempts: 4,
+                },
             },
         };
         let drive = Drive {
@@ -2689,6 +2699,7 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
                     media: Some(stage.media.clone()),
                     standby: true,
                     unenrolled: false,
+                    unformatted: None,
                 };
                 let client = Client::open(store.clone(), MemLog::default()).unwrap();
                 let gates = (&HostGate::qualified(), StandbyGate::qualified());

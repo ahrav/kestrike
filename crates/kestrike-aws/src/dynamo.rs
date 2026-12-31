@@ -111,9 +111,6 @@ pub struct Table<W, C = SystemClock> {
     writes: u64,
     faults: Faults,
     opened: Instant,
-    /// `asked` stores the `write_asked` start that anchors the next `Ask::Rest` deadline. A silent `Ask::Short`
-    /// and a throttled `Ask::Short` or `Ask::Full` establish a new anchor, and a throttled `Ask::Rest` keeps the
-    /// saved anchor if present, otherwise using its own start.
     asked: Option<Instant>,
     calls: Calls,
 }
@@ -178,10 +175,13 @@ pub enum OpenError {
     /// `DescribeTable` returned a 4xx or 5xx with this string `__type`,
     /// including any `#` namespace.
     Code(String),
-    /// The reply is not a 4xx or 5xx with a well-formed string `__type`, and
-    /// it fails `open`'s checks: HTTP 200, a JSON object without `__type`
-    /// or another action's result member, a `Table` keyed by one `HASH` key
-    /// `pk` of type `S` with no `Replicas`, and a nonzero UUID at `TableId`.
+    /// `DescribeTable` returned this non-200 status. A 4xx or 5xx reply with
+    /// a well-formed string `__type` yields `Code` instead.
+    Status(u16),
+    /// The reply is an HTTP 200 that fails one of `open`'s checks: a JSON
+    /// object without `__type` or another action's result member, a `Table`
+    /// keyed by one `HASH` key `pk` of type `S` with no `Replicas`, and a
+    /// nonzero UUID at `TableId`.
     Reply,
     /// The operating system's entropy failed to supply a write-ID nonce.
     Entropy(EntropyError),
@@ -192,6 +192,9 @@ impl fmt::Display for OpenError {
         match self {
             Self::Call(fault) => write!(f, "DescribeTable call failed: {fault:?}"),
             Self::Code(code) => write!(f, "DescribeTable returned {code:?}"),
+            Self::Status(status) => {
+                write!(f, "DescribeTable answered HTTP {status} with no code")
+            }
             Self::Reply => f.write_str("DescribeTable reply is unusable"),
             Self::Entropy(error) => write!(f, "write-ID nonce draw failed: {error:?}"),
         }
@@ -232,7 +235,23 @@ enum Failure {
     Code(String),
     /// A 5xx reply's error code.
     Server(String),
+    /// A non-200 reply's status. A 4xx or 5xx reply with a well-formed
+    /// string `__type` is `Code` or `Server` instead.
+    Status(u16),
     Unparsed,
+}
+
+impl Failure {
+    /// Whether `Table::open` sends `DescribeTable` a second time after its
+    /// first call ended with this failure.
+    fn asks_again(&self) -> bool {
+        match self {
+            Self::Call(_) | Self::Server(_) => true,
+            Self::Status(status) => (500..=599).contains(status),
+            Self::Code(code) => classify(code) == Outcome::Throttled,
+            Self::Unparsed => false,
+        }
+    }
 }
 
 /// A call that ends at `Stage::Credentials` or `Stage::Connect` maps to `Fault::Unsent` because both stages
@@ -247,7 +266,7 @@ impl From<Failure> for Fault {
                 Stage::Credentials | Stage::Connect => Fault::Unsent,
                 Stage::Exchange => Fault::Transport,
             },
-            Failure::Server(_) | Failure::Unparsed => Fault::Transport,
+            Failure::Server(_) | Failure::Status(_) | Failure::Unparsed => Fault::Transport,
         }
     }
 }
@@ -257,6 +276,7 @@ impl From<Failure> for OpenError {
         match failure {
             Failure::Call(fault) => OpenError::Call(fault),
             Failure::Code(code) | Failure::Server(code) => OpenError::Code(code),
+            Failure::Status(status) => OpenError::Status(status),
             Failure::Unparsed => OpenError::Reply,
         }
     }
@@ -267,12 +287,19 @@ impl<W: Wire, C: Clock> Table<W, C> {
     /// a recreated, restored or repointed table, the holder opens a new
     /// `Table`.
     ///
+    /// `open` sends `DescribeTable` at most twice. It sends the second
+    /// request when the first call ends before a complete reply, with a 5xx
+    /// reply, or with a 4xx reply whose code `classify` maps to
+    /// `Outcome::Throttled`. If the second call succeeds, `open` continues
+    /// with its reply.
+    ///
     /// # Errors
     ///
     /// `open` returns `OpenError::Call` when the call ends before a reply,
-    /// `OpenError::Code` for a coded 4xx or 5xx reply, `OpenError::Reply`
-    /// for any other unusable reply, key schema, replica list or `TableId`,
-    /// and `OpenError::Entropy` when the nonce draw fails.
+    /// `OpenError::Code` for a coded 4xx or 5xx reply, `OpenError::Status`
+    /// for any other non-200 reply, `OpenError::Reply` for an HTTP 200 reply
+    /// that fails a check of its body, key schema, replica list or
+    /// `TableId`, and `OpenError::Entropy` when the nonce draw fails.
     pub fn open(client: Client<W, C>, name: &str) -> Result<Self, OpenError> {
         Self::open_with(client, name, boot_nonce)
     }
@@ -288,13 +315,11 @@ impl<W: Wire, C: Clock> Table<W, C> {
         draw: impl FnOnce() -> Result<[u8; 16], EntropyError>,
     ) -> Result<Self, OpenError> {
         let request = json!({ "TableName": name });
-        let reply = crate::client::once_more(
-            || call(&mut client, "DescribeTable", "Table", &request),
-            |failure| match failure {
-                Failure::Call(fault) => Some(*fault),
-                _ => None,
-            },
-        )?;
+        let mut describe = || call(&mut client, "DescribeTable", "Table", &request);
+        let reply = match describe() {
+            Err(failure) if failure.asks_again() => describe(),
+            ended => ended,
+        }?;
         let namespace = reply
             .get("Table")
             .filter(|table| keyed_by_pk(table) && single_region(table))
@@ -381,9 +406,6 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
     /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
     /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started.
-    ///
-    /// A call whose last write the service answers with a throttling code saves its own start unless `Ask::Rest`
-    /// consumed a saved start, in which case the call restores that start.
     fn write_asked(
         &mut self,
         writes: &[(String, &Write)],
@@ -459,6 +481,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 
     fn call_bytes(&self) -> usize {
         CALL_BYTES
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        Some(micros(self.client.deadline()))
     }
 }
 
@@ -685,16 +711,20 @@ fn parsed(reply: &Reply, member: &str) -> Result<Map<String, Value>, Failure> {
 
 /// A body that parses whole as a JSON object is a success at HTTP 200
 /// without `__type`, and a coded failure at 4xx or 5xx with a well-formed
-/// string `__type`. Every other reply is unparsed.
+/// string `__type`.
 fn answer(reply: &Reply) -> Result<Map<String, Value>, Failure> {
+    let uncoded = || match reply.status {
+        200 => Failure::Unparsed,
+        status => Failure::Status(status),
+    };
     let Ok(Value::Object(mut object)) = serde_json::from_slice::<Value>(&reply.body) else {
-        return Err(Failure::Unparsed);
+        return Err(uncoded());
     };
     match (reply.status, object.remove("__type")) {
         (200, None) => Ok(object),
         (400..=499, Some(Value::String(code))) if well_formed(&code) => Err(Failure::Code(code)),
         (500..=599, Some(Value::String(code))) if well_formed(&code) => Err(Failure::Server(code)),
-        _ => Err(Failure::Unparsed),
+        _ => Err(uncoded()),
     }
 }
 

@@ -43,6 +43,7 @@ fn offered(each: usize, rest_us: u64, seconds: u64) -> Offered {
             return;
         }
         let from = *from.get_or_insert(rounds);
+        volume.blank_behind(&plan.layout(), round.now);
         if rounds > from && (rounds - from).is_multiple_of(SECOND) {
             seen.published.push(std::mem::take(&mut current));
             if seen.published.len() as u64 == seconds {
@@ -90,8 +91,8 @@ fn offered(each: usize, rest_us: u64, seconds: u64) -> Offered {
 
 #[test]
 fn an_owner_whose_large_places_are_held_publishes_1_000_a_second_beside_offers_repeated_at_once() {
-    let _memory = super::holding_mib(830);
-    for each in [32, 64, 132] {
+    super::on_threads([32, 64, 132], |each| {
+        let _memory = super::holding_mib(470);
         let seen = offered(each, 0, 1);
         assert!(
             seen.published.iter().all(|published| *published >= 1_000),
@@ -99,7 +100,7 @@ fn an_owner_whose_large_places_are_held_publishes_1_000_a_second_beside_offers_r
             seen.published,
             seen.refused
         );
-    }
+    });
 }
 
 /// One client holds its 16 large places with uploads of the largest body and offers a 17th with `deadline_us`
@@ -221,20 +222,18 @@ fn an_offer_above_the_large_places_is_refused_30_ms_behind_its_begin_or_30_ms_ah
     }
 }
 
-/// One client holds its 16 large places, offers 32 large uploads more, and 10 ms later offers 84 small ones, while the
-/// device answers no write. The 132 are the slots of its session and 4 above its 128 PUT places.
 #[test]
 fn large_offers_that_wait_leave_a_client_s_small_puts_their_places() {
     const LARGE: usize = HELD + 32;
-    const SMALL: usize = 84;
     let (_, config, plan, volume) = classed(Classed::Hdd, CLASSED_KEYS);
     let put = plan.owner.put;
-    assert_eq!((put.peer_puts, put.peer_small_puts), (128, 112), "premise");
-    SLOTS.set(Some((LARGE + SMALL) as u32));
+    assert_eq!(put.peer_puts - put.peer_small_puts, HELD as u32, "premise");
+    let offered_small = put.peer_puts as usize + 4 - LARGE;
+    SLOTS.set(Some((LARGE + offered_small) as u32));
     SOURCES.set(Some(1_024));
     let (object, little) = (vec![0x5A_u8; LARGEST], vec![0x5A_u8; 1_000]);
     let mut large: Vec<(Upload, bool)> = vec![(None, false); LARGE];
-    let mut small: Vec<(Upload, Option<UploadOutcome>)> = vec![(None, None); SMALL];
+    let mut small: Vec<(Upload, Option<UploadOutcome>)> = vec![(None, None); offered_small];
     let (mut offered, mut admitted) = (None::<u64>, None::<usize>);
     let script = &mut |round: &mut Round<'_, '_>| {
         let client = &mut round.clients[0];
@@ -268,10 +267,10 @@ fn large_offers_that_wait_leave_a_client_s_small_puts_their_places() {
     SOURCES.set(None);
     assert_eq!(exit, Exit::Stopped);
     let ends: Vec<_> = small.iter().filter_map(|(_, end)| *end).collect();
-    assert_eq!(ends, [UploadOutcome::Published; SMALL]);
+    assert_eq!(ends, vec![UploadOutcome::Published; offered_small]);
     assert_eq!(
         admitted,
-        Some(SMALL),
+        Some(offered_small),
         "the small PUTs that sent their body while the device was silent"
     );
 }

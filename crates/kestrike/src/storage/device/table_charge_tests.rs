@@ -15,7 +15,8 @@ use super::sim_tests::LEN;
 use super::{
     AttachFacts, BufferArena, BufferConfig, CommandTable, CommandToken, CompletionSink,
     DeviceGeometry, DeviceRange, Disk, DmaRange, LossWord, PoolKind, PoolSpec, QuiesceStatus,
-    ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    ReportError, ReservationCommand, ReservationLimits, SingleReach, StatisticsHandle,
+    SubmitRefusal,
 };
 use crate::instrument;
 use std::cell::Cell;
@@ -281,6 +282,9 @@ impl<D> Spent<D> {
     }
 }
 
+// The lint holds the wrapper to the trait's methods: one that the trait provides and this impl leaves out would
+// answer through its default, past the wrapper's check, and clippy refuses the impl for it.
+#[deny(clippy::missing_trait_methods)]
 // SAFETY: until it is spent, `Spent` forwards every call to the wrapped driver with the caller's arguments
 // unchanged, so that driver's contract holds. Once spent it unwinds ahead of every call of the wrapped driver,
 // its picks and its `quiesce` among them, so it does not stay usable behind an unwind as I10 and I12 ask. The
@@ -325,6 +329,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         self.live("long_write");
         self.0.long_write()
     }
+    fn long_read(&self) -> u32 {
+        self.live("long_read");
+        self.0.long_read()
+    }
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.live("reservation_limits");
         self.0.reservation_limits()
@@ -351,6 +359,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         self.live("pick_completions");
         self.0.pick_completions(sink);
     }
+    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
+        self.live("pick_arrived");
+        self.0.pick_arrived(sink)
+    }
     fn drained(&self) -> bool {
         self.live("drained");
         self.0.drained()
@@ -366,6 +378,14 @@ unsafe impl<D: Disk> Disk for Spent<D> {
     fn service(&mut self) {
         self.live("service");
         self.0.service();
+    }
+    fn service_waits(&self) -> bool {
+        self.live("service_waits");
+        self.0.service_waits()
+    }
+    fn statistics_handle(&self) -> Option<StatisticsHandle> {
+        self.live("statistics_handle");
+        self.0.statistics_handle()
     }
     fn ring(&mut self) -> u32 {
         self.live("ring");
@@ -406,31 +426,9 @@ fn the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
 /// bytes the plan allocated, so the whole of the table's metadata stands ahead of the move; the table holds
 /// both reservation buffers, and returns them to the arena as it drops, as a plan does that drops unassembled.
 /// An assembly that read its driver again,
-/// or that allocated the records, the free list or the completion scratch, fails here. The wrapper defines each
-/// method the `Disk` trait declares, by the two sources' texts, so no call of the spent driver passes the
-/// wrapper's check through a default of the trait.
+/// or that allocated the records, the free list or the completion scratch, fails here.
 #[test]
 fn the_table_s_assembly_calls_no_method_of_its_driver_and_allocates_nothing() {
-    // The names of the `fn` and `unsafe fn` items that open a line four blanks deep between the one `open` line
-    // and the next line that holds a closing brace alone.
-    let methods = |source: &'static str, open: &str| {
-        assert_eq!(source.matches(open).count(), 1, "{open:?}");
-        let from = source.find(open).unwrap() + open.len();
-        let block = &source[from..from + source[from..].find("\n}\n").unwrap()];
-        let items = block.lines().filter_map(|line| line.strip_prefix("    "));
-        let items = items.map(|item| item.strip_prefix("unsafe ").unwrap_or(item));
-        let named = items.filter_map(|item| item.strip_prefix("fn "));
-        let names = named.filter_map(|rest| rest.split_once('('));
-        let mut names: Vec<&str> = names.map(|(name, _)| name).collect();
-        names.sort_unstable();
-        names
-    };
-    let declared = methods(include_str!("disk.rs"), "\npub unsafe trait Disk {\n");
-    let wrapped = "\nunsafe impl<D: Disk> Disk for Spent<D> {\n";
-    let wrapped = methods(include_str!("table_charge_tests.rs"), wrapped);
-    let defaulted = declared.contains(&"write_lane");
-    assert!(defaulted, "premise: the trait is read to its last method");
-    assert_eq!(wrapped, declared, "the wrapper's methods, then the trait's");
     let arena = arena();
     let unassembled = Spent(Reserving::default(), false);
     let plan = CommandTable::<Spent<Reserving>>::planned(

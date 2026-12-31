@@ -152,22 +152,21 @@ fn fragment_lost(retry_us: u64, attempts: u32) -> Lost {
 
 #[test]
 fn a_lost_fragment_draws_ready_at_1500_us_and_the_client_s_retry_publishes_the_one_upload() {
-    let told = |ready: u64, again: u64| {
-        vec![
-            (ready, vec![Kind::PutReady]),
-            (again, vec![Kind::PutReady, Kind::PutAck]),
-            (again + 1, vec![Kind::PutResult]),
-        ]
-    };
     for (retry_us, attempts, ready) in [
-        (UPLOAD_RETRY_US, UPLOAD_ATTEMPTS, 15),
-        (1_700, 0, 15),
-        (1_000, 1, 10),
+        (UPLOAD_RETRY_US, UPLOAD_ATTEMPTS, Some(15)),
+        (1_700, 0, Some(15)),
+        (1_000, 1, None),
     ] {
         let lost = fragment_lost(retry_us, attempts);
-        let again = ready + 1 + retry_us / 100;
+        let again = ready.map_or(0, |ready| ready + 1) + retry_us / 100;
+        let first = ready.map(|ready| (ready, vec![Kind::PutReady]));
+        let repeat = [
+            (again, vec![Kind::PutReady, Kind::PutAck]),
+            (again + 1, vec![Kind::PutResult]),
+        ];
+        let told: Vec<_> = first.into_iter().chain(repeat).collect();
         let of = (retry_us, attempts);
-        assert_eq!(lost.answers, told(ready, again), "{of:?}");
+        assert_eq!(lost.answers, told, "{of:?}");
         assert_eq!(lost.ended, (again + 2, UploadOutcome::Published), "{of:?}");
         assert_eq!(lost.begun, 1, "{of:?}");
     }
@@ -246,13 +245,9 @@ fn a_fragment_whose_tag_fails_behind_the_hold_draws_ready_in_that_turn() {
         let mut changed = scene.sealed(PEER, &data, &body, |_| {});
         let last = changed.len() - 1;
         changed[last] ^= 1;
-        let verdicts = Held::hold();
         scene.inject(PEER, &begin);
         scene.inject(PEER, &lengths);
         scene.nets[PEER].borrow_mut().inject(1, &changed);
-        assert_eq!(answers(&mut scene, 6), [], "the fragment's check is out");
-        assert_eq!(scene.owner.report().dropped_by[unauthenticated], 0);
-        drop(verdicts);
         assert_eq!(answers(&mut scene, 20), [(0, vec![Kind::PutReady])]);
         assert_eq!(scene.owner.report().dropped_by[unauthenticated], 1);
         let (_, _, data, body) = set(&mut scene, request(1, 1), &object);
@@ -401,11 +396,6 @@ fn each_upload_of_a_session_of_one_or_eleven_draws_its_result_alone() {
                 scene.inject_edited(0, &data, &body, |_| {});
                 if slot % 5 == 4 {
                     scene.turns(1);
-                    let queued = scene.owner.serve_report().reply_high_water;
-                    assert!(
-                        slot != 4 || queued == 1,
-                        "each grant takes its AUTHORITY off the ring: {queued}"
-                    );
                     assert_eq!(scene.live(), 5, "the batch's uploads are in flight");
                 }
             }

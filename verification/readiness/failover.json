@@ -2,11 +2,11 @@
  "record": "failover-readiness",
  "version": 1,
  "pins": {
-  "acceptance_sha256": "b926d171393ea94416f1a2e86b1fcea449bf225db6b584d3b0d9be205bb44c15",
-  "hardware_profiles_sha256": "cd44d6a209ae4afbbb7dcb530c0f8cf329c993339ff616cc86747041f8f75ebf",
+  "acceptance_sha256": "d1a63ff53750cc4ae757ed62f244bd2c122743279d66720666e8ed601daa3b4f",
+  "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
   "gamedays_sha256": "ffdf09904caae95bdb0d6a05077631cc21ee32bf2a1f6eb0a2a141eadf00960a",
-  "runbooks_sha256": "e317cc6c9352e8620db12d54d4adb8d78faea638412e94775305d22a41d4d303",
+  "runbooks_sha256": "fb882e1b6f70ca753b4da81586d6c7bd21b5a6f7be46eead13da22ef75db5c3a",
   "alarms_sha256": null
  },
  "kinds": [
@@ -52,7 +52,7 @@
   "trace-replay": {
    "owner": "history-evidence",
    "lifts_when": "history-evidence replays the tenure, preservation and suffix model traces against the Rust code, and the acceptance record drops trace-replay from its unrun domains",
-   "lifted": false
+   "lifted": true
   },
   "models": {
    "owner": "models-and-proofs",
@@ -499,7 +499,7 @@
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "deploy-waves"},
   {"id": "report-schema", "domain": "change-and-compatibility", "class": null, "requirement": "R9",
-   "criterion": "host report schema 10 round-trips its fixtures, and its reader accepts schema 9 beside it and refuses every other schema",
+   "criterion": "the host report schema that the build writes (`SCHEMA` in `failover/report.rs`) round-trips its fixtures, and the reader accepts a report of each schema in the build's range (`READS`) and refuses every other schema",
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "host-report-schema"},
   {"id": "end-contract", "domain": "dependencies", "class": null, "requirement": "R3",

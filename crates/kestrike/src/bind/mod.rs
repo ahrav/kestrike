@@ -231,7 +231,13 @@
 //!   at or below is evidence only where the base is the root of a mount,
 //!   the table names that mount by its ID as the whole file system of the
 //!   base's kind, and `Host::shown` passes the path from that mount's
-//!   place.
+//!   place. A `proc` mounted with `subset=pid` is no whole `proc`: its root
+//!   holds the task directories and the links `self` and `thread-self`
+//!   and no other entry, and its record has the type and the root of the
+//!   whole one and names the option among its superblock options. Under a
+//!   `proc` record that names `subset=` there, `Host::shown` passes no
+//!   path below `/proc`, one the mount shows as one it lacks, so an entry
+//!   absent under the option is not read as absent from the kernel.
 //!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
@@ -477,6 +483,8 @@ mod owners_root_tests;
 #[cfg(test)]
 mod peer_station_tests;
 #[cfg(test)]
+mod proc_subset_tests;
+#[cfg(test)]
 mod proxy_lookup_tests;
 #[cfg(test)]
 mod reading_label_tests;
@@ -531,6 +539,8 @@ mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
+mod rule_attachment_tests;
+#[cfg(test)]
 mod ruled_read_tests;
 #[cfg(test)]
 mod ruled_record_tests;
@@ -542,7 +552,8 @@ mod starts;
 #[cfg(test)]
 mod starts_tests;
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
-// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
+// lab build of the owner binary, whose word `supervise` runs it, whose word `status` reads its record and
+// whose four words of the exercise read that record, end its child and run a bind command.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
@@ -622,7 +633,7 @@ pub use held_directory::{HeldDirectory, reaches_held};
 pub(crate) use held_memory::ScratchStart;
 pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
 #[cfg(test)]
-pub(crate) use held_memory::{KILLED_AT, step as removal_step};
+pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -666,9 +677,14 @@ pub use owner_budgets::{
     BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, PORT_HEAP, PROBE_HEAP,
     Seat, Seating, Short, node_of, share,
 };
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use owners_root::recorded_owners;
+pub(crate) use owners_root::recorded_volumes;
 pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
+#[cfg(test)]
+pub(crate) use replay_control::ahead_of;
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
@@ -725,7 +741,11 @@ fn supervised_agent(
     ),
 ) -> Result<crate::host::agent::Agent, crate::host::agent::Unbuilt> {
     #[cfg(kestrike_lab)]
-    let gate = crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment));
+    let gate = {
+        // The supervisor opens no device: its child asks the host for itself ahead of its own.
+        let here = crate::host::BuiltHere::no_device();
+        crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment, here))
+    };
     #[cfg(not(kestrike_lab))]
     let gate = {
         let _ = assignment;

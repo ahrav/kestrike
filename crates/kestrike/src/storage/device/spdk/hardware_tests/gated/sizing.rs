@@ -40,8 +40,9 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
-    /// `refilling` adds a stream's `refills` to the tenure's fills, so the layout and the storage hold them as
-    /// they hold the pattern's own. `None` where the count passes `u64`.
+    /// `refilling` adds the tenure's `refills` to its fills, a stream's or one round of `reuse` behind `late`,
+    /// so the layout and the storage hold them as they hold the pattern's own. `None` where the count passes
+    /// `u64`.
     pub(crate) fn refilling(self, refills: u64) -> Option<Self> {
         let fills = self.fills.checked_add(refills)?;
         Some(Self { fills, ..self })
@@ -294,7 +295,6 @@ pub(crate) fn storage(
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
     super::super::cell::binding::joined(&mut volume, values.write_join)?;
-    volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
     (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;

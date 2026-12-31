@@ -131,6 +131,7 @@ use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
+use crate::failover::restart;
 use crate::failover::rollout::grade::{
     admitted_entries, ended_exit, ended_in_progress, in_progress, target, transfer_entries,
 };
@@ -148,11 +149,12 @@ use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Exit, Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     Moves, Plan, Step, Survey, admitted, created, displaced, evidenced, inert, need_of,
-    next_generation, owner_hold, pending,
+    next_generation, owner_hold, pending, takes_over,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::host::plan::ROLL_US;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
 
@@ -752,6 +754,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     true => records.and_then(owner_hold),
                     false => None,
                 };
+                let completable = records.map(|records| {
+                    restart::record_fits(&records.record, &records.active.layout).is_ok()
+                });
+                let fencing = records.is_some_and(|records| {
+                    let standby = records.record.standby.and_then(|host| {
+                        let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
+                        at.ok().map(|at| &view.hosts[at])
+                    });
+                    standby.is_some_and(|standby| takes_over(&self.bounds, standby, records, true))
+                });
                 Some(ShardFact {
                     shard: seen.shard,
                     record: records.map(|records| &records.record),
@@ -765,6 +777,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     },
                     enrolled,
                     capped: row.state == ShardState::Protected && row.closed.is_some(),
+                    completable,
+                    fencing,
                 })
             })
             .collect();
@@ -784,6 +798,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             && !super::tests::deploy::planted(super::tests::deploy::Plant::UnreportedUnread);
         View {
             now_us,
+            roll_us: ROLL_US.saturating_add(self.bounds.config().report_period_us),
             zone: self.bounds.config().zone,
             directory: view.directory.version(),
             hosts,

@@ -19,7 +19,7 @@ use crate::storage::record::header_bytes;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
 use crate::storage::{
-    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, IO_UNIT, PoolKind, ReceiveError,
+    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, IO_UNIT, Part, PoolKind, ReceiveError,
     WorkBudget, WritableFill,
 };
 
@@ -205,7 +205,8 @@ pub(crate) struct Place {
 }
 
 struct Lies {
-    at: NonNull<u8>,
+    packet: NonNull<u8>,
+    lead: usize,
     len: usize,
 }
 
@@ -213,7 +214,13 @@ struct Lies {
 unsafe impl Held for Lies {
     fn bytes(&self) -> &[u8] {
         // SAFETY: The range must lie within a buffer whose handle outlives the `Lies` instance.
-        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+        unsafe { std::slice::from_raw_parts(self.packet.as_ptr().add(self.lead), self.len) }
+    }
+
+    fn ahead(&self, lead: u32) -> Option<NonNull<u8>> {
+        let back = self.lead.checked_sub(lead as usize)?;
+        // SAFETY: `packet` starts `self.lead` bytes before the range in the same buffer, and `back` is at most `self.lead`.
+        Some(unsafe { self.packet.add(back) })
     }
 }
 
@@ -244,13 +251,15 @@ impl Buffers<'_> {
         place: Place,
     ) -> Option<(Lies, Job<Place>)> {
         let from = AT - BODY_AT;
-        let header = self.bytes(buffer, from, HEADER_LEN)?.first_chunk()?;
-        let bytes = self.bytes(buffer, at, len)?;
+        let lead = at.checked_sub(from)?;
+        let packet = self.bytes(buffer, from, lead.checked_add(len)?)?;
         let lies = Lies {
-            at: NonNull::from(bytes).cast(),
-            len: bytes.len(),
+            packet: NonNull::from(packet).cast(),
+            lead,
+            len,
         };
-        let job = Job::new(place, PEER, EPOCH, ENDPOINT, header, &lies);
+        let lead = u32::try_from(lead).ok()?;
+        let job = Job::new(place, PEER, EPOCH, ENDPOINT, lead, &lies)?;
         Some((lies, job))
     }
 
@@ -985,10 +994,12 @@ impl Arrival {
             let (Some(bytes), Some(stated)) = read else {
                 return true;
             };
-            let taken = match done == 0 && room == len {
-                true => fill.receive_verified(volume, bytes, stated, io),
-                false => fill.receive(volume, bytes, io),
+            let part = Part {
+                checksum: stated,
+                taken: done,
+                behind: len - done - room,
             };
+            let taken = fill.receive_verified(volume, bytes, part, io);
             let Ok(taken) = taken else {
                 return failed(&taken);
             };
