@@ -216,10 +216,11 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 /// holds where the umask governs the directory's mode: a default access list of its parent sets
 /// the group's bits in the umask's place, and a refusal behind a fresh build names the directory
 /// whose mode and whose parent's list to read. Neither cures the refusal of a directory of this
-/// user or of root whose owner reads as the overflow id: that takes another value of
-/// `kernel.overflowuid` or, where this user alone reads so, a run as another account. The other
-/// texts name a root that does not resolve, a directory whose status cannot be read, and a
-/// resolved root that resolves to another path behind the walk.
+/// user or of root whose owner reads as the overflow id: that takes a run in which the owner
+/// reads as another id, by a user namespace that maps it, by another value of
+/// `kernel.overflowuid` where it is mapped, or, where this user alone reads so, by another
+/// account. The other texts name a root that does not resolve, a directory whose status cannot be
+/// read, and a resolved root that resolves to another path behind the walk.
 fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, real_user(), &mut |_| {})
 }
@@ -834,10 +835,14 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
     });
     let slash_refused = Some(Path::new("/"));
     // The row that needs the host's overflow id comes last and reads it there, so a host that
-    // hides the file fails at that row, behind every other.
+    // hides the file fails at that row, behind every other. It parses the text by itself, so a
+    // reader that finds no id does not pass over the row.
     let unmapped = std::iter::once_with(|| {
-        let id = fs::read_to_string("/proc/sys/kernel/overflowuid")
-            .expect("the row of the overflow id reads the host's");
+        let path = Path::new("/proc/sys/kernel/overflowuid");
+        let file = crate::select::regular(path).ok().flatten();
+        let file = file.expect("the row of the overflow id reads the host's");
+        assert!(on_procfs(&file), "{} stands off procfs", path.display());
+        let id = io::read_to_string(io::Read::take(file, 16)).unwrap();
         (
             "scratch",
             id.trim_end().parse().unwrap(),
