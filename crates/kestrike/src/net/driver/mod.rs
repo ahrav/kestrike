@@ -279,6 +279,9 @@ pub struct Driver<'m, D> {
     deferral_reads: u64,
     #[cfg(test)]
     questions: u64,
+    /// The frames the endpoints' polls counted as unrouted so far, [`PollReport::unrouted`] summed over every turn, for a case to hold a frame its client dropped at the shard routes.
+    #[cfg(test)]
+    unrouted: u64,
     late_results: u64,
     failed_polls: u64,
     last_failure: Option<Option<i32>>,
@@ -445,6 +448,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             deferral_reads: 0,
             #[cfg(test)]
             questions: 0,
+            #[cfg(test)]
+            unrouted: 0,
             late_results: 0,
             failed_polls: 0,
             last_failure: None,
@@ -538,6 +543,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             gets,
             occupied,
             stepped,
+            #[cfg(test)]
+            unrouted,
             ..
         } = self;
         for at in 0..clients.len() {
@@ -548,6 +555,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 endpoint: at,
             };
             let report = clients[at].poll_into(now_us, &mut entries);
+            #[cfg(test)]
+            {
+                *unrouted += u64::from(report.unrouted);
+            }
             #[cfg(test)]
             let handed = !planted(Plant::TouchedUnread) && !planted(Plant::RestedUndrained);
             #[cfg(not(test))]
@@ -1030,6 +1041,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     #[cfg(test)]
     pub(super) fn questions(&self) -> u64 {
         self.questions
+    }
+
+    /// The frames the endpoints' polls counted as unrouted so far.
+    #[cfg(test)]
+    pub(super) fn unrouted(&self) -> u64 {
+        self.unrouted
     }
 
     /// The engine client of endpoint 0, for a test's reading of its session and its requests.
