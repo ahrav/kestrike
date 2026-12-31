@@ -569,7 +569,7 @@ impl Shaped {
         }
     }
 
-    /// Buffers of the arena's maintenance pool, each of `shape.buffer_bytes`.
+    /// Buffers of the arena's maintenance pool, each of `AttachShape::maintenance_bytes`.
     pub fn maintenance_buffers(&self) -> u32 {
         self.shape.maintenance()
     }
@@ -1370,7 +1370,6 @@ impl AttachShape {
         }
     }
 
-    /// Returns the maximum number of journal blocks one owner can seal per second.
     pub(crate) const fn sealed_blocks(
         kind: DeviceKind,
         (operations, bytes): (Option<u64>, Option<u64>),
@@ -1464,7 +1463,6 @@ impl AttachShape {
     /// One journal block holds the records of 22 fills that each evict an object.
     const FILLS_A_BLOCK: u64 = 22;
 
-    /// One owner can seal at most `OWNER_BLOCKS` journal blocks per second.
     pub(crate) const OWNER_BLOCKS: u64 = 7_300;
 
     pub(crate) const REGION_SHARE: u64 = 64;
@@ -1618,10 +1616,7 @@ impl AttachShape {
         most.min(write_buffers / 2).min(free / SLOTS_A_PUT)
     }
 
-    /// The maintenance buffers an arena holds for this shape, each of `buffer_bytes`: one for each read a warm
-    /// load keeps outstanding at the most, [`READ_DEPTH`] of them or the table's slots where those are fewer,
-    /// and no fewer than the metadata commands, each of which holds a buffer. The count is the shape's alone,
-    /// so every arena built for one shape holds one maintenance pool.
+    /// `maintenance()` returns the number of maintenance buffers per arena for this shape.
     pub fn maintenance(&self) -> u32 {
         (READ_DEPTH as u32)
             .min(u32::from(self.table_depth))

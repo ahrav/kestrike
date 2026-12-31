@@ -1853,10 +1853,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          the volume or at the owner's thread. There the slots of all sessions hold {} puts beside their gets, \
          {each} for each of two clients, while the owner keeps {places} places for the puts of each. From {} \
          operations and {} bytes a second on, one command for each put that the owner's thread takes, they hold \
-         {} where `object_bytes` is {} or less, which one fragment carries with its metadata: {full} for each \
-         of two clients. A volume under {} slots has fewer small places than that: it holds as many puts as its \
-         clients have small places, and {} at the least. With a larger `object_bytes` they hold {} at every such \
-         rate, since a put of a large body takes the thread for several small ones.",
+         at most {} where `object_bytes` is {} or less, which one fragment carries with its metadata: {full} \
+         for each of two clients. A volume under {} slots has fewer small places than that: it holds as many puts as its \
+         clients have small places, and {} at the least. A client holds the whole puts of an even share of that \
+         count and no more than its own places, so all of them can hold fewer. With a larger \
+         `object_bytes` they hold {} at every such rate, since a put of a large body takes the thread for several small ones.",
         grouped(operations),
         grouped(bytes),
         each * clients,
@@ -1869,8 +1870,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         each * clients
     ));
     page.states(&format!(
-        "Where the file states {} operations and {} bytes a second or more, they hold {} in all with an \
-         `object_bytes` of {} or less and {} with a larger one, whatever size the bodies then have",
+        "Where the file states {} operations and {} bytes a second or more, they hold at most {} in all with \
+         an `object_bytes` of {} or less and at most {} with a larger one, whatever size the bodies then have",
         grouped(full_operations),
         grouped(full_bytes),
         full * clients,
@@ -5345,8 +5346,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         [7_300, 3_300, 4_800, 5_818]
     );
     page.states(
-        "One owner's thread seals up to 7,300 blocks a second. The plan holds a region to that rate, or to the \
-         journal's rate of the volume where that is less: 3,300 on `ebs` with no rate stated, 4,800 on `nvme` and \
+        "The plan reckons that one owner's thread seals up to 7,300 blocks a second, from the run below. The \
+         start's line holds a region to that estimate, or to the journal's rate of the volume where that is less: 3,300 on `ebs` with no rate stated, 4,800 on `nvme` and \
          5,818 on `hdd`. So 262,147 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and \
          65,539 blocks up to 3,676,157.",
     );

@@ -194,8 +194,8 @@ publication behind the fill.
 
 On a fast volume of the kind `ebs` the setting also decides how many small
 puts the clients hold open. Where the file states 172,856 operations and
-1,416,036,352 bytes a second or more, they hold 128 in all with an
-`object_bytes` of 8,128 or less and 64 with a larger one, whatever size the
+1,416,036,352 bytes a second or more, they hold at most 128 in all with an
+`object_bytes` of 8,128 or less and at most 64 with a larger one, whatever size the
 bodies then have ([Under a stated rate](#under-a-stated-rate)). In runs on a
 simulated volume of 256,000 operations a second, three a row, 1, 2, 4 and 16
 clients published at least 173,648 puts of 1,000 bytes a second with the
@@ -2421,10 +2421,12 @@ a put past a count only waits, at the volume or at the owner's thread. There
 the slots of all sessions hold 64 puts beside their gets, 32 for each of two
 clients, while the owner keeps 128 places for the puts of each. From 172,856
 operations and 1,416,036,352 bytes a second on, one command for each put that
-the owner's thread takes, they hold 128 where `object_bytes` is 8,128 or less,
+the owner's thread takes, they hold at most 128 where `object_bytes` is 8,128 or less,
 which one fragment carries with its metadata: 64 for each of two clients. A
 volume under 360,448 slots has fewer small places than that: it holds as many
-puts as its clients have small places, and 64 at the least. With a larger
+puts as its clients have small places, and 64 at the least. A client holds the
+whole puts of an even share of that count and no more than its own places, so all
+of them can hold fewer. With a larger
 `object_bytes` they hold 64 at every such rate, since a put of a large body
 takes the thread for several small ones. In runs on a simulated volume of
 256,000 operations a second whose writes took 120 microseconds and 4.1 more a
@@ -2798,8 +2800,9 @@ operations and 4,194,304,000 bytes a second the plan counts:
 | 14,500,000 | 1,850 | 7,402 |
 | 15,000,000 | 1,789 | 7,156 |
 
-One owner's thread seals up to 7,300 blocks a second. The plan holds a region
-to that rate, or to the journal's rate of the volume where that is less: 3,300
+The plan reckons that one owner's thread seals up to 7,300 blocks a second, from
+the run below. The start's line holds a region
+to that estimate, or to the journal's rate of the volume where that is less: 3,300
 on `ebs` with no rate stated, 4,800 on `nvme` and 5,818 on `hdd`. So 262,147
 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
 65,539 blocks up to 3,676,157. On `nvme` 262,147 blocks carry its 4,800 up to
