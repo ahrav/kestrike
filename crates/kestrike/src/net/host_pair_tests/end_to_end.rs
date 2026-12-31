@@ -53,7 +53,10 @@
 //!   and the ids of the targets file's rows, and fails with both lists where they are not
 //!   the same set. The comparison judges the rows of the record alone and notes a line of
 //!   another target on its error stream, which the case keeps in a file, so a sealed target
-//!   that the record has no row for would otherwise be judged by nothing.
+//!   that the record has no row for would otherwise be judged by nothing. A row of either
+//!   file that holds no text under that member fails the case there as well, by the file and
+//!   the row's index: left out of its list, such a row would leave the two lists the same
+//!   set over files whose rows are not.
 //! - INPUTS HELD: the record, the workload file and the targets file are each a regular file
 //!   of at most [`FILE_BYTES`] bytes, read through one function ahead of the first child: a
 //!   file of another kind and a longer one fail the case by the path, and a link is followed.
@@ -326,6 +329,26 @@ fn read(path: &str) -> Result<(Vec<u8>, String), String> {
     Ok((bytes, digest))
 }
 
+/// ROWS HELD: the text under `key` of each row of the list `list` of `file`, the JSON value
+/// of the file at `path`, in the file's order.
+///
+/// # Errors
+///
+/// The path, the list and the index of the first row that holds no text under `key`.
+fn names<'f>(
+    path: &str,
+    file: &'f serde_json::Value,
+    list: &str,
+    key: &str,
+) -> Result<Vec<&'f str>, String> {
+    let rows = file[list].as_array().into_iter().flatten().enumerate();
+    let name = |(at, row): (usize, &'f serde_json::Value)| {
+        let unnamed = || format!("{path}: {list}[{at}] holds no text {key}");
+        row[key].as_str().ok_or_else(unnamed)
+    };
+    rows.map(name).collect()
+}
+
 /// One run of the case over `inputs`, the values of [`INPUTS`] in their order, with `shares`
 /// as the three children's shares; `relay` takes each line of a child's standard output. The
 /// calls stand in the run's order: the first read of the three files, the program, the pair
@@ -371,14 +394,12 @@ fn held(
     let sealed = json(targets, &bytes)?;
     // INPUTS HELD: the SHA-256 of each file's first read, for the read behind the comparison.
     let first = [(workload, played), (record, noted), (targets, drawn)];
-    let rows = sealed["targets"].as_array().into_iter().flatten();
-    let ids: Vec<&str> = rows.filter_map(|row| row["id"].as_str()).collect();
+    let ids = names(targets, &sealed, "targets", "id")?;
     if ids.is_empty() {
         return Err(format!("{targets}: the targets file holds no row").into());
     }
     // ROWS HELD: the two lists are compared as sets, ahead of the first child.
-    let rows = recorded["rows"].as_array().into_iter().flatten();
-    let listed: Vec<&str> = rows.filter_map(|row| row["target"].as_str()).collect();
+    let listed = names(record, &recorded, "rows", "target")?;
     let lacks = |list: &[&str], other: &[&str]| other.iter().any(|name| !list.contains(name));
     if lacks(&listed, &ids) || lacks(&ids, &listed) {
         let listed = format!("the record's rows name {listed:?}");
@@ -772,7 +793,10 @@ fn a_failed_comparison_and_a_row_the_pair_program_left_out_fail_the_case_behind_
 
 /// ROWS HELD: the recorded baseline against a targets file of one row more, whose line the
 /// pair program prints and the comparison passes over, and against one of one row fewer, each
-/// fail ahead of the first child by a sentence that names both lists.
+/// fail ahead of the first child by a sentence that names both lists. An empty object behind
+/// the two rows of the targets file, and then one behind the two rows of the record, each
+/// fail there as well, by the file and the row's index: the lists of the rows' names are the
+/// same set in both scenes, and a build that leaves such a row out of its list passes them.
 #[test]
 fn a_record_whose_rows_are_not_the_targets_file_s_rows_fails_and_starts_no_child() {
     let more = r#"{"kind": "io2-served", "targets": [
@@ -802,6 +826,31 @@ fn a_record_whose_rows_are_not_the_targets_file_s_rows_fails_and_starts_no_child
         assert_eq!(
             (said(ended), relayed.len(), started.as_str()),
             (differ, 0, "")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let (baseline, targets) = (recorded!("baseline.json"), recorded!("targets.json"));
+    let unnamed = [
+        (
+            "targets.json: targets[2] holds no text id",
+            baseline.to_owned(),
+            targets.replacen("3000000}", "3000000},\n  {}", 1),
+        ),
+        (
+            "baseline.json: rows[2] holds no text target",
+            baseline.replacen("2750000}]", "2750000}, {}]", 1),
+            targets.to_owned(),
+        ),
+    ];
+    for (row, record, sealed) in unnamed {
+        let files = (record.as_str(), sealed.as_str());
+        assert_ne!(files, (baseline, targets), "premise: a file gained the row");
+        let held = (Some(files.0), WORKLOAD, files.1);
+        let (dir, ended, relayed, started) = ran(bodies, held, ("none", WIDE));
+        let unnamed = format!("{}/{row}", dir.display());
+        assert_eq!(
+            (said(ended), relayed.len(), started.as_str()),
+            (unnamed, 0, "")
         );
         fs::remove_dir_all(dir).unwrap();
     }
