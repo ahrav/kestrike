@@ -45,7 +45,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 18] = [
+const FILES: [&str; 20] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -64,6 +64,8 @@ const FILES: [&str; 18] = [
     "verification/pairs/model.pict",
     "verification/pairs/rows.tsv",
     "quint/session.qnt",
+    "tla/suffixAttempt/suffixCase.tla",
+    "tla/suffixClosed/suffixClosed.tla",
 ];
 
 pub(super) struct Checkout {
@@ -242,9 +244,8 @@ fn an_untracked_file_under_each_built_path_is_refused_by_its_status_entry() {
 fn an_ignored_file_under_each_built_directory_is_refused_by_its_status_entry() {
     for file in directory_files() {
         let checkout = committed();
-        let extra = file
-            .replace("lib.rs", "extra.rs")
-            .replace("session.qnt", "extra.rs");
+        let (directory, _) = file.rsplit_once('/').expect("the file has a directory");
+        let extra = format!("{directory}/extra.rs");
         checkout.write(".gitignore", "extra.rs\n");
         checkout.write(&extra, "\n");
         assert_eq!(
@@ -898,7 +899,7 @@ fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writ
         &COMPILED[..],
         &WRITER[..],
         &EMBEDDED[..],
-        &[MODELS],
+        &[MODELS, "tla/suffixAttempt", "tla/suffixClosed"],
     ]
     .concat();
     assert_eq!(BUILT.to_vec(), listed);
@@ -1273,9 +1274,8 @@ fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase
         let checkout = committed();
         let head = checkout.head();
         checkout.git(&["config", "core.ignoreCase", "true"]);
-        let other = file
-            .replace("/lib.rs", "/Lib.rs")
-            .replace("/session.qnt", "/Session.qnt");
+        let (directory, name) = file.rsplit_once('/').expect("the file has a directory");
+        let other = format!("{directory}/{}{}", name[..1].to_uppercase(), &name[1..]);
         assert_ne!(&other, file);
         checkout.write(&other, "one\n");
         assert_eq!(checkout.status(), "", "{file}");
