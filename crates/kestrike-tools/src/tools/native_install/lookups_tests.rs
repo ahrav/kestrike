@@ -1,7 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
 use std::path::Path;
 
 use super::{lacking, lookups};
@@ -9,13 +7,11 @@ use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 use crate::tools::native_install::USAGE;
 
-/// A stand-in program `name` of `directory`: a shell text at mode 0700.
+/// A stand-in program `name` of `directory`: a shell text at mode 0700, written by the crate's
+/// writer process, so that no thread of this process holds the file open for writing when a
+/// case starts it.
 fn program(directory: &Path, name: &str, text: &str) {
-    let mut options = OpenOptions::new();
-    let opened = options.write(true).create(true).truncate(true).mode(0o700);
-    let mut file = opened.open(directory.join(name)).unwrap();
-    file.write_all(format!("#!/bin/sh\n{text}").as_bytes())
-        .unwrap();
+    crate::stand_in::executable_private(&directory.join(name), &format!("#!/bin/sh\n{text}"));
 }
 
 /// A compiler that appends one line to `$LOG` for each start, its name, its words and the

@@ -1199,15 +1199,13 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
 /// for itself. It exits 1 for a start whose words hold `-DREFUSED` and, asked whether a package
 /// exists, where a file `unknown` stands beside `bin`; every other start exits 0.
 fn lookup_stand_in(bin: &Path, name: &str) {
-    let path = bin.join(name);
     let text = "#!/bin/sh\ncat > /dev/null\n\
                 env | sed 's/=.*//' | grep -v -x -e OLDPWD -e PWD -e SHLVL -e _ | sort | tr '\\n' ' ' \
                 >> \"$(dirname \"$0\")/../starts\"\n\
                 echo >> \"$(dirname \"$0\")/../starts\"\n\
                 case \" $* \" in *' -DREFUSED '*) exit 1 ;; esac\n\
                 [ \"$1\" != --exists ] || [ ! -e \"$(dirname \"$0\")/../unknown\" ]\n";
-    fs::write(&path, text).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::stand_in::executable_private(&bin.join(name), text);
 }
 
 /// `lookups` starts each probe under the kept variables of its own environment alone, as
