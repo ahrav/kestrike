@@ -52,6 +52,7 @@ frozen_paths:
   - crates/kestrike/src/net/takeover_history_tests/store_fault.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads.rs
   - crates/kestrike/src/storage/cache/coverage.rs
+  - crates/kestrike/src/storage/cache/coverage/crash_tests.rs
   - crates/kestrike/src/storage/capture_replay_tests.rs
   - crates/kestrike/src/storage/checkpoint.rs
   - crates/kestrike/src/storage/device/pool.rs
@@ -69,6 +70,7 @@ frozen_paths:
   - crates/kestrike/src/storage/recovery/delta_replay_tests.rs
   - crates/kestrike/src/storage/recovery/delta_tests.rs
   - crates/kestrike/src/storage/recovery/suffix.rs
+  - crates/kestrike/src/storage/recovery_judge_tests.rs
   - crates/kestrike/src/storage/release.rs
   - crates/kestrike/src/storage/store/client.rs
   - crates/kestrike/src/storage/store/watermark.rs
