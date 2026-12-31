@@ -9,8 +9,8 @@ use super::super::super::pass_rules::unanswered;
 use super::*;
 
 /// A connection that keeps the owner's device from the send of an act whose reply its caller hooks: the invalidation
-/// that `mutate` leaves taken.
-struct Stalling<'s, C>(C, Option<&'s AtomicBool>);
+/// that `mutate` leaves taken. Beside [`Stall::Acked`] it hands on an acknowledgment in the place of that act's reply.
+struct Stalling<'s, C>(C, Option<(&'s AtomicBool, Stall)>);
 
 impl<C: Call> Call for Stalling<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
@@ -18,10 +18,19 @@ impl<C: Call> Call for Stalling<'_, C> {
     }
 
     fn called(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
-        if let Some(stall) = self.1 {
-            stall.store(true, Ordering::Release);
+        if let Some((stalls, _)) = self.1 {
+            stalls.store(true, Ordering::Release);
         }
-        self.0.called(request, sent)
+        let mut reply = self.0.called(request, sent);
+        if let (Ok(reply), Some((_, Stall::Acked))) = (&mut reply, self.1) {
+            assert_eq!(
+                reply.replied,
+                Replied::Error,
+                "the held lane writes no page"
+            );
+            reply.replied = Replied::Acked;
+        }
+        reply
     }
 }
 
@@ -31,6 +40,8 @@ impl<C: Call> Call for Stalling<'_, C> {
 enum Stall {
     /// Until the owner's record states the invalidation as taken, with its removal unwritten.
     Passes,
+    /// As `Passes`, and the connection hands on an acknowledgment of the invalidation.
+    Acked,
     /// To the end of the tenure. The command's limit passes ahead of the ask that follows the first answer that states
     /// the invalidation.
     Stays,
@@ -54,7 +65,7 @@ fn mutate(client: &Client<'_>, stall: Option<Stall>) -> (i32, String) {
     let (answered, passed) = (Cell::new(false), Cell::new(false));
     let mut clock = || {
         match stall {
-            Some(Stall::Passes) if stated() => {
+            Some(Stall::Passes | Stall::Acked) if stated() => {
                 client.stall.store(false, Ordering::Release);
             }
             Some(Stall::Unread) if stated() => passed.set(true),
@@ -85,7 +96,7 @@ fn mutate(client: &Client<'_>, stall: Option<Stall>) -> (i32, String) {
     };
     let timing: Timing<'_> = (&mut clock, &mut pause);
     let connect = |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
-        let stalls = stall.map(|_| client.stall);
+        let stalls = stall.map(|stall| (client.stall, stall));
         commands::remote(exercise, pattern, opening).map(|call| Stalling(call, stalls))
     };
     let mut out = Vec::new();
@@ -335,14 +346,19 @@ fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
 }
 
 /// A `mutate` ends with exit 0 where its limit passes behind an answer that states the invalidation as taken, whether
-/// or not a later ask waits then, and in no other row: an ask that failed with time left and no answer inside the limit
-/// each end it above 0 with no line.
+/// or not a later ask waits then, and in no other row: an ask that failed with time left, no answer inside the limit,
+/// and an acknowledgment, which disproves the event, each end it above 0 with no line.
 #[test]
-fn a_mutate_whose_last_ask_failed_or_whose_answer_came_behind_its_limit_exits_above_0_with_no_line()
-{
-    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::held::a_mutate_whose_last_ask_failed_or_whose_answer_came_behind_its_limit_exits_above_0_with_no_line";
+fn a_mutate_whose_last_ask_failed_or_whose_invalidation_was_acknowledged_exits_above_0_with_no_line()
+ {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::held::a_mutate_whose_last_ask_failed_or_whose_invalidation_was_acknowledged_exits_above_0_with_no_line";
     crate::exact_child::run(id, CHILD, || {
-        for (stall, exit) in [(Stall::Waits, 0), (Stall::Unread, 1), (Stall::Fails, 1)] {
+        for (stall, exit) in [
+            (Stall::Waits, 0),
+            (Stall::Unread, 1),
+            (Stall::Fails, 1),
+            (Stall::Acked, 1),
+        ] {
             let (cycle, given) = (Cycle::new(), leaving(Stage::PublishSubmitted));
             let arena = shape().arena(TestPlatform::heap(4096));
             let (mut rig, _) = rig(&arena);

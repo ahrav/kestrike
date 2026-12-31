@@ -19,7 +19,7 @@ use std::os::unix::fs::MetadataExt;
 use serde_json::Value;
 
 use super::super::cell::binding::Host;
-use super::super::cell::channel::Call;
+use super::super::cell::channel::{Call, Replied};
 use super::super::cell::commands::{self, Var, last_open, own_euid, stated_as};
 use super::super::cell::exercise::{Exercise, acted, opening as opened, reserved};
 use super::super::cell::inputs::{Launch, Reader};
@@ -305,8 +305,8 @@ pub(super) fn mutation(
 /// It exits 2 ahead of its first act as [`Holding::of`] and [`mutation`] refuse and for a ledger that cannot be
 /// opened. It exits 1 where the record does not show the pass at the armed instant, where an act is not acknowledged
 /// or its row cannot be written, where the acts are not owed at the limit, where an ask fails or none is answered inside
-/// the limit, where the last record that it read inside the limit does not show the invalidation taken, and where the
-/// line cannot be written. Where that record shows it taken and not
+/// the limit, where the last record that it read inside the limit does not show the invalidation taken, where the owner
+/// acknowledges that invalidation, and where the line cannot be written. Where that record shows it taken and not
 /// persisted at the limit, the command prints the record and exits 0.
 pub(super) fn mutating<C: Call>(
     exercise: &Exercise,
@@ -364,6 +364,11 @@ fn mutated<C: Call>(
             None => return Err(met(reply.err().unwrap_or_default())),
         };
         let (key, last) = (act.key, held.last);
+        if reply.is_ok_and(|reply| reply.replied == Replied::Acked) {
+            return Err(met(format!(
+                "the owner acknowledged the invalidation of key {key}, which the held lane was to leave taken"
+            )));
+        }
         if shows(&stood).is_none() {
             return Err(met(format!(
                 "the record of start {last} shows no invalidation of key {key} taken"
