@@ -4076,13 +4076,13 @@ fn a_refused_get_resent_after_the_share_frees_replays_its_refusal() {
             (vec![], 1),
             "the GET waits behind the draining record"
         );
-        let refused = scene.get(0, request(0, 2), 5);
-        scene.inject(0, &refused);
-        scene.polls(4);
-        assert_eq!(
-            answers(&mut scene),
-            [(Kind::Error, Some(Status::RequestPressure))]
-        );
+        for third in [false, false, true] {
+            let repeat = scene.get(0, request(0, 2), 5);
+            scene.inject(0, &repeat);
+            scene.polls(4);
+            let refused = (Kind::Error, Some(Status::RequestPressure));
+            assert_eq!(answers(&mut scene), vec![refused; usize::from(third)]);
+        }
         let refused = scene.owner.serve_report().refused_pressure;
         assert_eq!(
             (refused.peer, refused.busy),

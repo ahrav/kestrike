@@ -618,10 +618,11 @@ pub(super) fn apply<C: Chunk + Hold + for<'a> Retained<'a>>(
                 // the GET at the refusal, so its next GET takes the next
                 // generation.
                 GetOutcome::Refused(_) => world.generations[lane] += 1,
-                // The repeat's RequestPressure refusal settles the waiting GET, so the client's next GET takes the next generation.
+                // The third repeat's RequestPressure refusal settles the waiting GET, so the client's next GET takes the next generation.
                 GetOutcome::Waiting => {
-                    let repeated = core.get(admitted(lane), &request, now);
-                    assert_eq!(repeated, GetOutcome::Refused(Status::RequestPressure));
+                    let repeated = [(); 3].map(|()| core.get(admitted(lane), &request, now));
+                    let ended = GetOutcome::Refused(Status::RequestPressure);
+                    assert_eq!(repeated, [GetOutcome::Waiting, GetOutcome::Waiting, ended]);
                     world.generations[lane] += 1;
                 }
                 GetOutcome::Duplicate | GetOutcome::Replayed | GetOutcome::Dropped => {}

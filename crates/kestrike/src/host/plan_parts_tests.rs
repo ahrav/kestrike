@@ -498,7 +498,8 @@ fn release(nets: &[Rc<RefCell<Net<'_>>>], mode: TxRelease) {
 /// fourth command of one read fails its check just before. For the first 200 rounds the network card keeps the bytes of
 /// that read's first three commands, and its second look and its last four commands stay at the device.
 fn full_house(config: &Config, broken: Option<u64>) -> FullHouse {
-    const HELD: u64 = 30;
+    // The third repeat of the GET past the places, 21 ms behind its send in round 20, reaches the owner ahead of the silence.
+    const HELD: u64 = 250;
     const EACH: usize = 64;
     let plan = planned(config).expect("the configuration plans");
     SLOTS.set(Some(EACH as u32 + 1));

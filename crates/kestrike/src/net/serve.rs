@@ -16,7 +16,7 @@
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for waits as the next item states or is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
-//! - When [`ServeCore::release_drained`] releases a draining GET record, the admission conditions in effect at release govern whether a waiting GET can proceed. If the client repeats the GET while it waits, the owner refuses the repeat with `RequestPressure`.
+//! - A fresh GET without a place waits for one while a GET of its peer reads or drains. The peer's wire slots bound its waiting GETs, and the client's repeats bound the time: the first [`JOINED_REPEATS`] of them join the wait, which keeps its place in the line and its deadline, and at the next one the owner takes the waiting GET out and refuses the repeat with `RequestPressure`. When [`ServeCore::release_drained`] releases a draining GET record, the admission conditions in effect at release govern whether a waiting GET can proceed.
 //! - Unsent sum: each unended request contributes its admitted wire-byte bound to `unsent` until manifest binding. Binding replaces the bound with the DATA wire bytes awaiting first send from `next`. Before binding, `unsent_short` includes the contribution when the bound is at most `FULL_FRAME`. After binding, `unsent_short` includes the contribution if the manifest counts at most one fragment. A request admitted with a two-fragment bound therefore enters `unsent_short` at binding if its manifest counts one fragment. Staging a first send deducts its wire bytes from the applicable sums; settling an unsent frame restores them. Ending a request removes its remaining contribution. For shaped egress, [`ServeCore::admit_bytes`] requires the new bound and the backlog ahead of it to drain `DEADLINE_MARGIN_US` ahead of the deadline. For bounds at or below `FULL_FRAME`, admission counts `unsent_short` plus, of the longer-read backlog, at most one `FULL_FRAME` and one more for each [`SHORT_AHEAD`] short requests with a fragment awaiting its first send, because one longer frame stages ahead of the short-request pass and one behind each [`SHORT_AHEAD`] frames of it. For larger bounds, admission counts all of `unsent`. While DATA awaits a client grant, its wire bytes count toward the applicable sums, so a request whose client grants no fragment keeps its share of them until the request ends, at the latest at its deadline. Admission counts expired requests until [`ServeCore::tick`] ends them.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request. An answer and its peer's request frames share the peer's pacing tokens by a turn that the core keeps for the peer. A request frame that finds no token behind an answer, the last of the two kinds to take one, is owed the peer's next one: the answer that reaches that token first stands aside, unsent, and the poll's reply rounds end where they come back to it, so a request frame that the poll's request round reaches behind it takes the token. In a poll of replies alone ([`ServeCore::poll_replies`]) the answer stands aside as well and the turn stays owed, so the frame takes the token in the next poll that has a request round. The answer stands aside once for each owed turn, so a turn that no frame takes holds no answer back: where the poll's request round reaches no frame of the peer behind it, with none ready or with the batch or the shaper ending the round first, the answer or a request frame takes the token in a later poll, whichever that poll stages first, and the frame is owed again only where a later request round reaches it with no token behind an answer. A frame that the round does not reach in the polls in which an answer stands aside can therefore get no token while the answers take them. The turn goes back with a frame outside the prefix of the batch that `send` reports as taken: an answer there puts the turn back as it stood ahead of its staging, so an answer that never left earns no request frame a turn, while a debt behind an answer that took a token stands, and a reply of another kind there leaves the turn as it stands; a request frame there that staged behind the token of an answer that left, or on an owed turn, is owed the next token, and the next poll stages requests first and comes to that frame behind at most one visit of each ready request ahead of its slot and, on a shaped core, at most [`SHORT_AHEAD`] frames of short reads behind each frame of a longer one. A frame inside that prefix counts as sent, also where it never reached the link. A reply of another kind takes no part in the turn: it takes its token in its ring's order, ahead of an answer queued behind it, and leaves the turn as it stands, so a frame that was owed stays owed, and a request frame that finds no token behind such a reply is owed the next one where the last of the peer's answers and request frames to take a token was an answer. A request frame that finds no token behind another request frame is owed nothing, so in the polls that stage replies first a transfer that its pacer limits holds no answer of its peer back for its length. Two limits bound the turn. It is one token deep: where a poll finds several tokens of the peer, the answers of its ring or the frames of one request visit can take several before the other kind is reached, and the two take the tokens one by one only where each poll finds one. And an answer has no turn of its own: a poll that stages requests first gives the peer's token to a request frame ahead of a queued answer, and a transfer whose refills fall in such polls holds its peer's answers back.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
@@ -349,6 +349,9 @@ impl Retained<'_> for Box<[u8]> {
     }
 }
 
+/// The repeats of a waiting GET that join its wait. A client's ladder waits 3, 6 and 12 ms ahead of its first three repeats, so the third, which ends the wait, comes 21 ms behind the send.
+const JOINED_REPEATS: u8 = 2;
+
 /// A GET as the core weighs it.
 #[derive(Debug, Clone, Copy)]
 struct Ask {
@@ -356,6 +359,16 @@ struct Ask {
     request: u64,
     fingerprint: Fingerprint,
     deadline_us: u64,
+    /// The GET's repeats that joined its wait.
+    joined: u8,
+}
+
+impl Ask {
+    /// Whether `ask` is a repeat of this GET.
+    fn repeated_by(&self, ask: &Self) -> bool {
+        (self.request, self.session.epoch) == (ask.request, ask.session.epoch)
+            && self.fingerprint == ask.fingerprint
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1369,6 +1382,7 @@ impl ServeCore {
             request: header.request,
             fingerprint,
             deadline_us,
+            joined: 0,
         };
         if u32::from(id.slot()) >= session.caps.slots {
             return self.refuse(&ask, Status::InvalidRequest);
@@ -1414,7 +1428,7 @@ impl ServeCore {
             Err(Refusal::Stale) => return GetOutcome::Dropped,
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
-                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask, now_us) {
+                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask) {
                     return GetOutcome::Waiting;
                 }
                 match refused {
@@ -1468,8 +1482,11 @@ impl ServeCore {
     }
 
     fn has_place(&self, peer: PeerId) -> bool {
-        (self.peer_gets.get(usize::from(peer.0)))
-            .is_some_and(|gets| gets.live < self.get_places || self.common_held < self.common_gets)
+        (self.peer_gets.get(usize::from(peer.0))).is_some_and(|gets| self.is_open(gets))
+    }
+
+    fn is_open(&self, gets: &PeerGets) -> bool {
+        gets.live < self.get_places || self.common_held < self.common_gets
     }
 
     #[inline]
@@ -1584,13 +1601,17 @@ impl ServeCore {
         gets
     }
 
-    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool {
+    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask) -> bool {
         let peer = ask.session.peer;
         let wire = RequestId::from_wire(ask.request);
         let Some(at) = self.cell(peer, wire.slot()) else {
             return false;
         };
-        if let Some(kept) = self.waiting[at] {
+        if let Some(kept) = &mut self.waiting[at] {
+            if kept.joined < JOINED_REPEATS && kept.repeated_by(ask) {
+                kept.joined += 1;
+                return true;
+            }
             let kept = RequestId::from_wire(kept.request).generation();
             if kept > wire.generation() {
                 return false;
@@ -1600,11 +1621,6 @@ impl ServeCore {
                 return false;
             }
         }
-        while let Some((kept, _)) =
-            (self.first_waiting(peer)).filter(|(_, ask)| ask.deadline_us <= now_us)
-        {
-            self.take_waiting(kept);
-        }
         debug_assert_eq!(
             self.peer_gets[usize::from(peer.0)],
             self.walked(requests, peer),
@@ -1612,7 +1628,8 @@ impl ServeCore {
             peer.0
         );
         let gets = &mut self.peer_gets[usize::from(peer.0)];
-        if gets.waiting >= gets.ending {
+        // With every GET of the peer parked behind a fill, no end of a read frees a place.
+        if gets.ending == 0 {
             return false;
         }
         gets.waiting += 1;
@@ -1629,18 +1646,24 @@ impl ServeCore {
         Some((at, self.waiting[at].as_ref()?))
     }
 
-    /// Among eligible GETs, `next_waiting` prefers `peer`'s GETs, then the earliest deadline, then the lowest cell index.
+    /// Of the peers that a place is open to, `next_waiting` takes a GET of the one that holds the fewest GET records, then the earliest deadline, then the lowest cell index. A GET of `peer` past its deadline comes ahead of them.
     fn next_waiting(&self, peer: PeerId, now_us: u64) -> Option<(usize, Ask)> {
-        let placed = |peer: &PeerId| self.gets < self.read_backed && self.has_place(*peer);
-        let own = self
+        let ended = self
             .first_waiting(peer)
-            .filter(|(_, ask)| ask.deadline_us <= now_us || placed(&peer));
-        let next = own.or_else(|| {
-            let peers = (0..self.peer_gets.len() as u16).map(PeerId);
-            let others = peers
-                .filter(placed)
-                .filter_map(|peer| self.first_waiting(peer));
-            others.min_by_key(|&(at, ask)| (ask.deadline_us, at))
+            .filter(|(_, ask)| ask.deadline_us <= now_us);
+        let next = ended.or_else(|| {
+            if self.gets >= self.read_backed {
+                return None;
+            }
+            // The counts alone pick the peers, so a freed place loads the waiting GETs of none but those that hold the fewest.
+            let waits = |gets: &PeerGets| gets.waiting != 0 && self.is_open(gets);
+            let open = self.peer_gets.iter().filter(|gets| waits(gets));
+            let fewest = open.map(|gets| gets.live).min()?;
+            let peers = (0..).map(PeerId).zip(&self.peer_gets);
+            peers
+                .filter(|(_, gets)| gets.live == fewest && waits(gets))
+                .filter_map(|(peer, _)| self.first_waiting(peer))
+                .min_by_key(|&(at, ask)| (ask.deadline_us, at))
         });
         next.map(|(at, ask)| (at, *ask))
     }
@@ -2714,6 +2737,17 @@ impl ServeCore {
         now_us: u64,
     ) -> bool {
         if !std::mem::take(&mut self.offered) {
+            return false;
+        }
+        // A finished hit keeps its place unless a waiting GET has a deadline ahead of `now_us`.
+        for peer in (0..self.peer_gets.len() as u16).map(PeerId) {
+            while let Some((at, ask)) = self.first_waiting(peer)
+                && ask.deadline_us <= now_us
+            {
+                self.take_waiting(at);
+            }
+        }
+        if self.waiters == 0 {
             return false;
         }
         let (own, met) = (self.get_places, std::cell::Cell::new(false));

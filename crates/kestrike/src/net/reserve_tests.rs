@@ -492,9 +492,11 @@ fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
         scene.inject(1, &third);
         scene.polls(2);
         assert_eq!(scene.owner.serve_report().waited, 1, "both GETs still read");
-        let third = scene.get(1, request(2, 1), 1);
-        scene.inject(1, &third);
-        scene.polls(2);
+        for _ in 0..3 {
+            let repeat = scene.get(1, third.request, 1);
+            scene.inject(1, &repeat);
+            scene.polls(2);
+        }
         let errors: Vec<_> = (scene.sent(1).iter())
             .filter(|reply| reply.kind == Kind::Error && reply.request == third.request)
             .filter_map(|reply| Status::from_wire(reply.status))
@@ -508,7 +510,7 @@ fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
                 errors
             ),
             (2, 1, 0, vec![Status::RequestPressure]),
-            "the third GET is refused at the peer's two GET places while a slot of its share is free"
+            "the third repeat of the third GET is refused at the peer's two GET places while a slot of its share is free"
         );
         scene.begin(1, request(2, 2), 5);
         let put = scene.owner.put_report();

@@ -94,11 +94,15 @@ fn refused(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
 }
 
 #[track_caller]
-fn refused_at_its_repeat(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
+fn refused_at_its_third_repeat(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
     assert_eq!(answers(scene, peer, get), []);
+    for _ in 0..2 {
+        let again = scene.get(peer, get.request, HELD);
+        assert_eq!(answers(scene, peer, &again), []);
+    }
     stated(scene, Causes::default());
-    let again = scene.get(peer, get.request, HELD);
-    refused(scene, peer, &again);
+    let third = scene.get(peer, get.request, HELD);
+    refused(scene, peer, &third);
 }
 
 #[test]
@@ -125,7 +129,7 @@ fn a_get_past_its_client_s_get_places_counts_as_peer() {
     scene_with(config, &PRINCIPALS, |mut scene| {
         admitted(&mut scene, 1, &[0, 1], HELD);
         let third = scene.get(1, request(2, 1), HELD);
-        refused_at_its_repeat(&mut scene, 1, &third);
+        refused_at_its_third_repeat(&mut scene, 1, &third);
         let causes = Causes {
             peer: 1,
             ..Causes::default()
@@ -149,7 +153,7 @@ fn a_get_that_finds_the_request_table_full_counts_as_table() {
         let third = scene.get(0, request(0, 3), HELD);
         assert_eq!(answers(&mut scene, 0, &third), []);
         let past = scene.get(0, request(1, 3), HELD);
-        refused_at_its_repeat(&mut scene, 0, &past);
+        refused_at_its_third_repeat(&mut scene, 0, &past);
         let causes = Causes {
             table: 1,
             ..Causes::default()
@@ -164,7 +168,7 @@ fn a_get_past_the_gets_that_reads_back_counts_as_reads() {
         admitted(&mut scene, 0, &[0, 1, 2], HELD);
         admitted(&mut scene, 1, &[0], HELD);
         let fifth = scene.get(1, request(1, 1), HELD);
-        refused_at_its_repeat(&mut scene, 1, &fifth);
+        refused_at_its_third_repeat(&mut scene, 1, &fifth);
         let causes = Causes {
             reads: 1,
             ..Causes::default()

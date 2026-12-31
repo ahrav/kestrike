@@ -82,10 +82,12 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
 
         let census = scene.owner.census();
         let peer = scene.get(0, request(1, 1 << 20), 1);
-        let repeat = scene.get(0, request(1, 1 << 20), 1);
+        let repeats = [(); 3].map(|()| scene.get(0, request(1, 1 << 20), 1));
         let table = scene.get(1, request(1, 1), 1);
         scene.inject(0, &peer);
-        scene.inject(0, &repeat);
+        for repeat in &repeats {
+            scene.inject(0, repeat);
+        }
         scene.inject(1, &table);
         scene.polls(1);
         let one_turn = scene.owner.serve_report();
@@ -97,7 +99,7 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
         assert_eq!(
             (pressure(&one_turn), one_turn.waited),
             ((0, 1, 1), quiet.waited + 1),
-            "peer 0's GET waits behind its draining record, and the owner refuses its repeat for the peer's share"
+            "peer 0's GET waits behind its draining record, and the owner refuses its third repeat for the peer's share"
         );
         assert_eq!(one_turn.refused_of(Status::RequestPressure), 2);
         assert_eq!(one_turn.requests, quiet.requests);
@@ -703,10 +705,12 @@ fn refusal_history(refuse: bool) -> (History, (u64, u64, u64)) {
         saturate(&mut scene);
         if refuse {
             let peer = scene.get(0, request(1, 1 << 20), 1);
-            let repeat = scene.get(0, request(1, 1 << 20), 1);
+            let repeats = [(); 3].map(|()| scene.get(0, request(1, 1 << 20), 1));
             let table = scene.get(1, request(1, 1), 1);
             scene.inject(0, &peer);
-            scene.inject(0, &repeat);
+            for repeat in &repeats {
+                scene.inject(0, repeat);
+            }
             scene.inject(1, &table);
         }
         scene.polls(1);
