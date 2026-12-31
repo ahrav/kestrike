@@ -7749,9 +7749,11 @@ this repository and
 `fetch the destination with pruning so that its remote-tracking refs bound the range`
 in another.
 COUNT is the line's range where that alone passes the bound, and otherwise
-the push's commits up to and with that line. A push of 200 commits is scanned:
-200 scans take about 50 s at the 0.251 s
-that one scan of this repository's `main` took on an aarch64 worker. Each
+the push's commits up to and with that line.
+A push of 200 commits is scanned: 200 scans take about 7 minutes at the 2.18 s
+that one scan of this repository's `main` took on an aarch64 host of 16
+processors, the scan's `git grep` on one thread.
+Each
 refusal ends the push as a failed read of the plan does: the later ref lines
 of the same push are not planned, and no scan and no check starts. The
 reference hook, the script pre-push-checks.py of the repository's history at
