@@ -549,7 +549,12 @@ configuration, and no command ends by that signal.
   document, and the command is refused for that.
 
   Every other outcome exits 2 with one
-  line on standard error: a refused command line, with the usage; a
+  line on standard error: a refused command line, with the usage, whose
+  line names the first word the command refused, by the usage's name for
+  it and its place, as
+  ``expected `--candidate` behind the value of `--config`, where the command line ends``
+  or ``expected 64 lowercase hexadecimal digits behind `--sha256` ``, opens
+  with `expected` and copies no word of the command line; a
   configuration file that fails its read, behind its path; and behind
   `candidate <path>: `, `failed a check of the directory file: ...` for a
   candidate that fails one, its zone included,

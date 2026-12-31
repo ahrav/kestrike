@@ -1,0 +1,40 @@
+# 2026-12-31. The directory edit reads the `expected` line of a refused command line
+
+Behind a count of exactly 1 for `expected`, the directory edit of
+`docs/runbooks/failover/README.md` has the operator print the line of
+`$refusal` that opens with `kestrike-reconciler: expected `, by one
+search held to the line's start and to that whole opening, and read it.
+With any other count no line of the file is printed, and the rest of
+`$refusal` stays unread and is removed, as before. This extends the
+entry of 2026-12-26 in `docs/DECISIONS.md` that opens "The directory
+edit of `docs/runbooks/failover/README.md` counts, beside the lines of
+`check` and `install` that open with `kestrike-reconciler: candidate`";
+no word of that entry changes, and exit 2 with all three counts at 0
+keeps the rule of the withheld diagnostic. The decision was made in
+place of the repository's owner, with the change that makes a refused
+command line of `check` or `install` name the first word it refuses.
+
+Reason. The executable judges its command line ahead of every read of a
+file (`parse` in `crates/kestrike-reconciler/src/cli.rs`), so a line that
+opens with `expected` holds no text of a file. From this build on such a
+line of `check` or `install` is built from the usage's own words, the
+flag's name and its place, and copies no word of the command line; an
+earlier build's line is one fixed sentence for the whole command. The
+line now says which word to correct. Unread, it left the operator to
+find the slip by eye against the usage, under the directory lock and a
+deadline.
+
+No line that this build prints for a refused file opens so: behind the
+program's name each such line opens with the path of the configuration
+as the command line gives it, or with `candidate`, `file`,
+`report file`, `state directory` or `the state directory`, and a case of
+the crate (`each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line`
+in `crates/kestrike-reconciler/tests/refusal_words.rs`) holds every
+refusal of a file that it plants, through each of the five words that
+load the files, to another opening.
+
+Limit. The count tells a refused command line from a refused file by the
+line's opening alone. A `{config}` written as a relative path whose
+first word is `expected` prints a line with that opening, with the path
+and the loader's fixed text for a relative path behind it; the procedure
+writes `{config}` as an absolute path.
