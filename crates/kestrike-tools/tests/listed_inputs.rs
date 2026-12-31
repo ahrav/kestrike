@@ -8,9 +8,9 @@
 //!
 //! Of the adapter's directory, [`ADAPTER`], the cases read the name of each file at every depth and hold
 //! those names to the paths of the list, both ways; [`adapter_held`] states what passes. Of a listed file of
-//! that directory they read each line for a path under `fixture/`, and nothing else of its text. They leave
-//! out what the adapter's files name: those files name the cache library, which the list leaves out, so
-//! [`scan`] is not turned on them.
+//! that directory they read each line for the texts `fixture` and `_tests`, and nothing else of its text. They
+//! leave out what the adapter's files name: those files name the cache library, which the list leaves out,
+//! so [`scan`] is not turned on them.
 //!
 //! [`scan`] states what a file passes. Of the names that reach other code it judges each `use`, each path
 //! written with `::`, each module's declaration, each `extern crate`, the word `super` in a root and the
@@ -59,9 +59,6 @@ const TOOLS: [&str; 3] = ["measure_drive", "measure_pair", "measure_raw_pair"];
 
 /// The directory of the hosted adapter, from the top of the checkout.
 const ADAPTER: &str = "crates/kestrike/benches/end_to_end";
-
-/// The text that a path under the fixture directory of the adapter opens with, from [`ADAPTER`].
-const FIXTURE: &str = "fixture/";
 
 /// The one file, under `tools/` of [`SOURCES`], whose `use` opens with the name of another crate, and that
 /// name. No other file's `use` opens with it, and this file's `use` opens with no other crate.
@@ -1032,24 +1029,24 @@ fn a_use_with_no_end_is_read_once() {
 
 /// Whether `file`, a path below [`ADAPTER`], is a test file: one whose name ends in `_tests.rs`, at any depth,
 /// or one under the directory's own `fixture/`. A test file needs no row, and no row names one.
-fn test_file(file: &str) -> bool {
-    file.ends_with("_tests.rs") || file.starts_with(FIXTURE)
+fn adapter_test_file(file: &str) -> bool {
+    file.ends_with("_tests.rs") || file.starts_with("fixture/")
 }
 
-/// The files that stand under [`ADAPTER`] of the tree at `top`, at every depth, each by its path below that
-/// directory. An entry that is no directory is a file: a link counts as a file by its own name, and a linked
-/// directory is not walked.
+/// The files that stand under [`ADAPTER`] of the tree at `top`, at every depth, each by its path from the
+/// top. An entry that is no directory is a file: a link counts as a file by its own name, and a linked
+/// directory below [`ADAPTER`] is not walked.
 fn standing(top: &Path) -> BTreeSet<String> {
     let mut files = BTreeSet::new();
-    let mut directories = vec![String::new()];
+    let mut directories = vec![ADAPTER.to_owned()];
     while let Some(directory) = directories.pop() {
-        let entries = fs::read_dir(top.join(ADAPTER).join(&directory));
+        let entries = fs::read_dir(top.join(&directory));
         for entry in entries.expect("the directory lists") {
             let entry = entry.expect("an entry reads");
             let name = entry.file_name().into_string().expect("a UTF-8 name");
-            let path = format!("{directory}{name}");
+            let path = format!("{directory}/{name}");
             if entry.file_type().expect("the entry's type reads").is_dir() {
-                directories.push(format!("{path}/"));
+                directories.push(path);
             } else {
                 files.insert(path);
             }
@@ -1062,37 +1059,48 @@ fn standing(top: &Path) -> BTreeSet<String> {
 /// the paths, each behind its path from the top. The directory and the list are held to each other by
 /// their paths, and no row's digest is read:
 ///
-/// 1. each file that stands under the directory, at any depth, and is no [`test_file`] has a row;
-/// 2. each row below the directory names a file that stands there and is no [`test_file`];
-/// 3. no line of a file with such a row holds the text `fixture/`: a fixture that a listed file reads would
-///    pass as a test file, with no row.
+/// 1. each file that stands under the directory, at any depth, and is no [`adapter_test_file`] has a row;
+/// 2. each row below the directory names a file that stands there and is no [`adapter_test_file`];
+/// 3. no line of a file with such a row holds the text `fixture`, and none holds the text `_tests` unless
+///    the line directly ahead of it is `#[cfg(test)]`: a test file that a listed file reads, or declares as
+///    a module of every build, would pass as a test file, with no row.
 ///
-/// The third rule searches each line as text. A comment that names the fixture's directory is turned down as
-/// well, which is meant: the rule errs toward a refusal. It does not find a path that the file puts together
-/// from parts, so a pass does not show that no listed file reaches the fixture.
+/// The third rule searches each line as text. A comment that names a fixture or a test file is turned down
+/// as well, and so is a module of a test file under a `cfg` of another form, `cfg(all(test, ..))` among
+/// them, which is meant: the rule errs toward a refusal. It does not find a path that the file puts together
+/// from parts or a declaration that a macro writes, so a pass does not show that no listed file reaches a
+/// test file.
 ///
-/// A row is one below the directory where its path opens with [`ADAPTER`] and a `/`, as written: a row that
-/// reaches the directory by another spelling leaves its file without a row.
+/// A row is one below the directory where its path opens with [`ADAPTER`] and a `/`, as written. The cases
+/// read no other spelling of the directory: the tool `workload-inputs` refuses a row whose path holds an
+/// empty part, `.` or `..`.
 fn adapter_held(top: &Path, listed: &BTreeSet<String>) -> Vec<String> {
-    let files = standing(top);
-    let standing: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let standing = standing(top);
     let directory = format!("{ADAPTER}/");
-    let below = listed.iter().filter_map(|row| row.strip_prefix(&directory));
-    let rows: BTreeSet<&str> = below.collect();
     let mut refusals = Vec::new();
-    for file in standing.union(&rows) {
-        let mut refuse = |what: &str| refusals.push(format!("{ADAPTER}/{file}: {what}"));
-        match (standing.contains(file), rows.contains(file)) {
-            (true, false) if test_file(file) => {}
+    for path in standing.union(listed) {
+        let Some(file) = path.strip_prefix(&directory) else {
+            continue;
+        };
+        let mut refuse = |what: &str| refusals.push(format!("{path}: {what}"));
+        match (standing.contains(path), listed.contains(path)) {
+            (true, false) if adapter_test_file(file) => {}
             (true, false) => refuse("the list lacks the file"),
             (false, _) => refuse("the list names the file, which does not stand"),
-            (true, true) if test_file(file) => refuse("the list names a test file"),
+            (true, true) if adapter_test_file(file) => refuse("the list names a test file"),
             (true, true) => {
-                let text = fs::read(top.join(ADAPTER).join(file)).expect("the listed file reads");
-                let text = String::from_utf8_lossy(&text);
-                let lines = text.lines().enumerate();
-                for (at, _) in lines.filter(|(_, line)| line.contains(FIXTURE)) {
-                    refuse(&format!("line {} names a path under {FIXTURE}", at + 1));
+                let text = fs::read(top.join(path)).expect("the listed file reads");
+                let mut gated = false;
+                for (at, line) in String::from_utf8_lossy(&text).lines().enumerate() {
+                    let line_no = at + 1;
+                    if line.contains("fixture") {
+                        refuse(&format!("line {line_no} holds the text fixture"));
+                    }
+                    if line.contains("_tests") && !gated {
+                        let what = "holds the text _tests behind no line #[cfg(test)]";
+                        refuse(&format!("line {line_no} {what}"));
+                    }
+                    gated = line.trim() == "#[cfg(test)]";
                 }
             }
         }
@@ -1121,10 +1129,10 @@ fn rows(files: &[&str]) -> BTreeSet<String> {
 
 /// Each file that stands under the adapter's directory of the checkout, at any depth, and is no test file
 /// has a row in the list of the checkout's workload file; each row below the directory names a file that
-/// stands there and is no test file; and no file with such a row names a path under `fixture/`. A case that
-/// walks the three tool directories alone passes a measuring file that is added here with no row, and a case
-/// that compares the count of the directory's files with the count of its rows passes a file that takes the
-/// place of another.
+/// stands there and is no test file; and no line of a file with such a row holds the text `fixture`, or the
+/// text `_tests` behind no `#[cfg(test)]`. A case that walks the three tool directories alone passes a
+/// measuring file that is added here with no row, and a case that compares the count of the directory's
+/// files with the count of its rows passes a file that takes the place of another.
 #[test]
 fn the_adapter_s_directory_and_the_list_name_the_same_measuring_files() {
     let top = top();
@@ -1137,8 +1145,10 @@ fn the_adapter_s_directory_and_the_list_name_the_same_measuring_files() {
 }
 
 /// A measuring file with no row is refused in the directory and in a directory below it, where a walk of
-/// the directory's own entries alone passes the second. The test files beside the two, by their names at
-/// both depths and under `fixture/`, need no row.
+/// the directory's own entries alone passes the second. The test files beside them, by their names at both
+/// depths and under `fixture/`, need no row. A file under a `fixture/` of a directory below, one whose name
+/// opens with `fixture` and one in a directory whose name ends in `_tests` are no test files, where a rule
+/// that looks for either text anywhere in the path passes them.
 #[test]
 fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_and_below_it() {
     let files = [
@@ -1148,14 +1158,21 @@ fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_an
         "mod_tests.rs",
         "deeper/page_tests.rs",
         "fixture/plan",
+        "deeper/fixture/plan",
+        "fixtures.rs",
+        "deeper_tests/page.rs",
     ];
     let tree = planted(&files.map(|file| (file, "")));
+    let lacked = [
+        "deeper/fixture/plan",
+        "deeper/page.rs",
+        "deeper_tests/page.rs",
+        "fixtures.rs",
+        "page.rs",
+    ];
     assert_eq!(
         adapter_held(&tree.0, &rows(&["mod.rs"])),
-        [
-            format!("{ADAPTER}/deeper/page.rs: the list lacks the file"),
-            format!("{ADAPTER}/page.rs: the list lacks the file"),
-        ]
+        lacked.map(|file| format!("{ADAPTER}/{file}: the list lacks the file"))
     );
 }
 
@@ -1188,19 +1205,41 @@ fn a_row_of_a_test_file_is_refused_by_its_name_and_under_fixture() {
     );
 }
 
-/// A listed file that names a path under `fixture/` is refused at each line that names one, in a literal and
-/// in a comment, where a comparison of the paths alone passes the file and the fixture it reads passes as a
-/// test file.
+/// A listed file that names a path under `fixture/` is refused at each line that holds the text `fixture`,
+/// in a literal, in a comment and in the declaration of a module, where a comparison of the paths alone
+/// passes the file and the fixture it reads passes as a test file.
 #[test]
 fn a_listed_file_that_names_a_path_under_fixture_is_refused() {
     let text = "const PLAN: &str = include_str!(\"fixture/plan\");\nmod page;\n\
-                // The tape of the cases is fixture/tape.\n";
+                // The tape of the cases is fixture/tape.\nmod fixture;\n";
     let tree = planted(&[("mod.rs", text), ("fixture/plan", "")]);
     assert_eq!(
         adapter_held(&tree.0, &rows(&["mod.rs"])),
-        [
-            format!("{ADAPTER}/mod.rs: line 1 names a path under fixture/"),
-            format!("{ADAPTER}/mod.rs: line 3 names a path under fixture/"),
-        ]
+        [1, 3, 4].map(|line| format!("{ADAPTER}/mod.rs: line {line} holds the text fixture"))
+    );
+}
+
+/// A listed file that names a test file is refused at each line that holds the text `_tests` and stands
+/// directly behind no `#[cfg(test)]`: a module with no `cfg`, and one under a `cfg` that holds without
+/// `test`. The module directly behind `#[cfg(test)]` passes. A look at the names of the files alone passes
+/// all three, and each test file passes with no row.
+#[test]
+fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
+    let text = "#[cfg(test)]\nmod page_tests;\nmod double_tests;\n\
+                #[cfg(any(test, unix))]\nmod hosted_tests;\n";
+    let files = [
+        ("mod.rs", text),
+        ("page_tests.rs", ""),
+        ("double_tests.rs", ""),
+        ("hosted_tests.rs", ""),
+    ];
+    let tree = planted(&files);
+    assert_eq!(
+        adapter_held(&tree.0, &rows(&["mod.rs"])),
+        [3, 5].map(|line| {
+            format!(
+                "{ADAPTER}/mod.rs: line {line} holds the text _tests behind no line #[cfg(test)]"
+            )
+        })
     );
 }
