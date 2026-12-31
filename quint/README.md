@@ -17700,14 +17700,26 @@ Abstractions:
   polling side that took no step for a while, which the free scheduler
   covers.
 - `leave` is the end of the polling side's thread, whatever its release
-  returned. A stop whose polling thread unwound outside a turn and did not
-  park runs neither section and resumes the thread's panic: the model has
-  that end as a schedule with no `settle` behind `leave`, in which a caller
-  that waits returns at its own deadline. Behind an unwind outside a turn
-  that leaves the network function in reach, the thread contains the shell
-  and parks for good, and the stop returns contained with no join: the
-  model has that end as `contain` and then `hold`, which stands there for
-  the thread's own park, with no `leave`.
+  returned. Behind a polling thread that unwound outside a turn, a stop is
+  decided by a containment's notice and not by the thread's park. With no
+  notice told, the stop joins the thread, runs neither section and resumes
+  the thread's panic: the model has that end as a schedule with no `settle`
+  behind `leave`, in which a caller that waits returns at its own deadline.
+  With a notice told, the stop returns contained with no join and no
+  release, whether the thread then parks or leaves: the model has those
+  ends as `contain` and then `hold`, and as `contain` and then `leave`,
+  each with no `settle`. Such an unwind has two sources of a notice of its
+  own. A port that the thread still held started asks the supervisor to
+  contain from its drop where its stop stays unproven, and behind a
+  supervisor that returns the thread goes on with its unwind. The thread
+  itself, behind its caught unwind, contains the shell and parks where its
+  network function is in reach and its rig holds no starter's hold, as the
+  public start's rig holds none; `hold` stands there for the thread's own
+  park. Where the rig holds a starter's hold, as the client program's does,
+  the thread arms that hold, tells no notice and resumes its panic. A stop
+  that joins a thread that returned is `settle`, which over a release with
+  no proven stop contains the shell itself and keeps that release in its
+  report.
 - The model checks no liveness. That a polling side stalled in a recovery of
   the port or in a watched step of the release, from the registration's undo
   to the environment's finish, is contained is that watchdog's deadline,

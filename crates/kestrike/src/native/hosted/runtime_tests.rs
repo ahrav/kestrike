@@ -5948,7 +5948,7 @@ fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configur
     );
 }
 
-/// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has. The hook holds its panic until the start has returned to this thread: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
+/// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once the polling thread has reached the armed hook, which notes that ahead of its panic, so the thread's unwind can still be under way. The hook holds its panic until the start has returned to this thread: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
 fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let hit = Arc::new(AtomicBool::new(false));
     let noted = Arc::clone(&hit);

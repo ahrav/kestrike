@@ -1576,10 +1576,15 @@ impl<P: Platform> Stages<P> for Native {
 ///
 /// `supervisor` is asked to contain by the port, by each recovery of the
 /// transport and by the teardown watchdog. The port asks on the calling
-/// thread, and the release waits for a watchdog that asked, so a release
-/// held behind an unproven stop returns only once `contain` returns, and
-/// one held behind an expired watchdog only once `contain` has returned
-/// or unwound: under a supervisor that parks, the call does not
+/// thread, and the release waits for a watchdog that asked. So where the
+/// release's own stop of the port asks, the release returns only if that
+/// `contain` returns: one that unwinds leaves the release by the unwind.
+/// A port that reaches the release lost, as where the body stopped it and
+/// caught its supervisor's panic, is asked for nothing again: the release
+/// holds at the port's stop as unproven, whatever that earlier `contain`
+/// did. A release held behind an expired watchdog returns only once
+/// `contain` has returned or unwound on the watchdog's thread. Under a
+/// supervisor that parks, a call whose release asks or waits so does not
 /// return. Not every held release asks: a body that took the proof of the
 /// port it handed back holds the release with nothing asked, and so does a
 /// start that claimed no function, attached no port and could not prove
