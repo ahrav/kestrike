@@ -1887,26 +1887,40 @@ fn a_sustained_run_is_held_to_the_time_that_is_left_behind_the_drives_locks() {
 #[test]
 fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
     bounded(|most| {
+        // The point's fio outlasts the overwrites' time and ends 11 s ahead of its own bound: a
+        // default point of 12 s that sleeps 31 s, or, where the overwrites' time is longer, a
+        // point of that many seconds that sleeps 19 s more.
+        let (length, sleep) = match most < 31 {
+            true => (String::new(), 31),
+            false => (format!(" --seconds {most}"), most + 19),
+        };
         let mut cell = Cell::new("measure-raw-settled-end");
         cell.host.overwrites = Limits {
             runs_least: 5,
             most: Duration::from_secs(most),
         };
-        let outlasts = format!("[ \"$count\" = 8 ] && sleep {}\n", most + 1);
+        let outlasts = format!("[ \"$count\" = 8 ] && sleep {sleep}\n");
         cell.write("behavior", &outlasts);
         let line = format!(
-            "{} --condition sustained --span 4194304 --cpus 0-1 --limit-s 3600 {POINT} --seconds \
-             {most}",
+            "{} --condition sustained --span 4194304 --cpus 0-1 --limit-s 3600 {POINT}{length}",
             cell.drive(0)
         );
+        let begun = Instant::now();
         let ran = cell.run(Word::Point, &line);
-        let record = cell.record();
-        let step = items(of(&record, "condition.steps")).get(2);
-        if step.is_none_or(|step| *of(step, "settled") != Value::Bool(true)) {
+        let took = begun.elapsed();
+        if cell.starts() < 8 {
+            let refusal = ran.expect_err("a command whose point started no fio");
+            assert!(
+                took >= Duration::from_secs(most) && refusal.starts_with("a drive has not settled"),
+                "{refusal:?} behind {took:?} is no time of {most} s that the overwrites ran out of"
+            );
             return false;
         }
-        ran.expect("the point runs a second past the time of the overwrites");
-        assert_eq!(*of(&record, "condition.steps.2.step"), text("overwrite"));
+        ran.expect("the point runs past the time of the overwrites");
+        let record = cell.record();
+        let step = of(&record, "condition.steps.2");
+        assert_eq!(*of(step, "step"), text("overwrite"));
+        assert_eq!(*of(step, "settled"), Value::Bool(true));
         assert_eq!(cell.starts(), 8);
         assert_eq!(items(of(&record, "rungs")).len(), 1);
         true
