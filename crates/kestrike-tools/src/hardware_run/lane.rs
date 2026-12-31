@@ -479,6 +479,25 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// skips a stream when opening, seeking or reading fails, and one whose name holds no regular
     /// file: its open waits on no FIFO.
     ///
+    /// No part of a line longer than a turn's read is an observation. Where the chunk a turn
+    /// reads is of the full budget of a transcript and holds no line feed, `relay` moves the
+    /// offset past the chunk. A turn reads the byte ahead of its offset with its chunk: where
+    /// that byte is no line feed, the offset stands inside a line whose start an earlier turn
+    /// passed, and `relay` moves past the bytes up to that line's line feed and reads none of
+    /// them as a line. Behind a turn that moved past whole lines the byte is a line feed, so
+    /// the offset alone says where the relay stands.
+    ///
+    /// That byte is one of the budget's count, so behind a stream's start a turn's new bytes
+    /// are the budget less one: a line of exactly the budget's count of bytes with its line
+    /// feed is relayed at a stream's start and passed over behind it. The lane's cases write
+    /// no observation of that length; no rule here holds an observation's detail to one. A
+    /// line that holds no line feed yet is read again from its start at each turn until its
+    /// line feed comes or it fills a turn's new bytes. The turn that reads a passed line's
+    /// line feed relays the observations behind it in the same call, and the lane relays once
+    /// more when the case has ended. An observation stays unrelayed where that last turn does
+    /// not reach the line feed of the long line ahead of it; the read of that transcript
+    /// behind the case fails the role, since the stream is longer than the budget.
+    ///
     /// # Errors
     ///
     /// `relay` returns [`Error::Observer`] on the first append failure, with the offset already past
@@ -492,16 +511,34 @@ impl<'a, C: Clocks> Lane<'a, C> {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         for (stream, offset) in relayed.iter_mut() {
-            let Some(data) = past(stream, *offset) else {
+            let budget = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
+            let Some(data) = past(stream, offset.saturating_sub(1), budget) else {
                 continue;
             };
-            let complete = data
-                .iter()
-                .rposition(|&byte| byte == b'\n')
-                .map_or(&data[..0], |last| &data[..=last]);
-            let length = u64::try_from(complete.len()).unwrap_or(u64::MAX);
-            *offset = offset.saturating_add(length);
-            let text = Text::from(String::from_utf8_lossy(complete).into_owned());
+            let moved = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+            let full = data.len() >= TRANSCRIPT_BYTES;
+            let (ahead, read) = match (*offset, data.split_first()) {
+                (0, _) => (b'\n', &data[..]),
+                (_, Some((ahead, read))) => (*ahead, read),
+                (_, None) => continue,
+            };
+            let inside = match (ahead, read.iter().position(|&byte| byte == b'\n')) {
+                (b'\n', _) => 0,
+                (_, Some(end)) => end + 1,
+                (_, None) => {
+                    *offset = offset.saturating_add(moved(read.len()));
+                    continue;
+                }
+            };
+            let lines = &read[inside..];
+            let last = lines.iter().rposition(|&byte| byte == b'\n');
+            let whole = last.map_or(0, |last| last + 1);
+            let passed = match whole {
+                0 if full && inside == 0 => lines.len(),
+                whole => whole,
+            };
+            *offset = offset.saturating_add(moved(inside + passed));
+            let text = Text::from(String::from_utf8_lossy(&lines[..whole]).into_owned());
             for line in text.splitlines() {
                 let Some(observed) = line
                     .to_str()
@@ -563,20 +600,21 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
         ))))
 }
 
-/// The bytes of `stream` from `offset` on, at most [`TRANSCRIPT_BYTES`] of them, or none where
+/// The bytes of `stream` from `offset` on, at most `most` of them, or none where
 /// its open, its seek or its read fails or its name holds no regular file. The open goes through
 /// [`open_regular`], which does not wait for a FIFO's writer and gives the file only where its
-/// descriptor names a regular file. A stream that holds more behind the offset than the budget
-/// gives the rest at the relay's next turns, from the offset its caller moves. [`Lane::relay`]
-/// moves that offset past whole lines alone, so a line longer than the budget holds its stream's
-/// relay at the line's start until the case ends; the read of that transcript behind the case
-/// then fails the role.
-fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
+/// descriptor names a regular file. A stream that holds more behind the offset than `most`
+/// gives the rest at its caller's next turns, from the offset the caller moves, and a stream
+/// shorter than the offset gives no byte. The relay and the readiness search of
+/// `hardware_run/supervise.rs` each read a case's streams through it, from an offset of their
+/// own. [`Lane::relay`] reads [`TRANSCRIPT_BYTES`] at a turn and moves its offset past whole
+/// lines, and past a chunk of the full budget that holds no line feed. The search reads one
+/// byte past what the budget leaves behind its place.
+pub(super) fn past(stream: &Path, offset: u64, most: u64) -> Option<Vec<u8>> {
     let Ok(Opened::File(mut file)) = open_regular(stream) else {
         return None;
     };
     file.seek(SeekFrom::Start(offset)).ok()?;
-    let most = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
     let mut data = Vec::new();
     file.take(most).read_to_end(&mut data).ok()?;
     Some(data)

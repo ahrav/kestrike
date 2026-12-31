@@ -6,14 +6,14 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::custody::{boot_id, pure};
+use super::custody::{MARKER_BYTES, boot_id, pure};
 use super::observer::nesting;
 use crate::fis_controller::SystemError;
-use crate::fixtures::{close, drained};
+use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::text::{Text, text};
 
@@ -233,9 +233,22 @@ pub(super) fn too_deep(value: &Value) -> bool {
 }
 
 /// The text `case` of the sentinel at `path`, or none where the sentinel cannot be read, is no regular
-/// file, is no UTF-8 or no JSON, is no object, or holds a `case` of another type.
+/// file, is longer than [`MARKER_BYTES`], is no UTF-8 or no JSON, is no object, or holds a `case` of
+/// another type. The read stops one byte past the bound on the sentinel's own descriptor: a case
+/// that runs as the lane's user can write a file of any length at the name of its supervisor's
+/// sentinel, and the sweep reads it while it holds the host's reservation.
 fn sentinel_case(path: &Path) -> Option<Text> {
-    let bytes = drained(opened(path, OpenOptions::new().read(true)).ok()?, close).ok()?;
+    let file = opened(path, OpenOptions::new().read(true)).ok()?;
+    let past = u64::try_from(MARKER_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    let read = (&file).take(past).read_to_end(&mut bytes);
+    let closed = close(file);
+    read.and(closed).ok()?;
+    if bytes.len() > MARKER_BYTES {
+        return None;
+    }
     let Value::Object(record) = json::parse(&String::from_utf8(bytes).ok()?).ok()? else {
         return None;
     };

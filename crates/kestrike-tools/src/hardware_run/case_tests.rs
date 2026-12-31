@@ -132,7 +132,10 @@ impl Bench {
             .expect("the scratch path is UTF-8")
     }
 
+    /// Writes `text` to the bench's file `name`, behind a look at the soft file-size limit, so
+    /// a limit below the text's length fails the calling case alone.
     pub(crate) fn set(&self, name: &str, text: &str) {
+        crate::hit_gate::test_support::fitting(&self.at(name), text.len());
         fs::write(self.at(name), text).expect("the file is written");
     }
 
@@ -2261,8 +2264,7 @@ fn a_transcript_past_the_budget_fails_the_case_and_no_part_of_it_is_read() {
     let (out, err) = (bench.at("out"), bench.at("err"));
     let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
     let hole = OpenOptions::new().write(true).open(&out);
-    let sized = hole.and_then(|hole| hole.set_len(past));
-    sized.expect("the hole is made");
+    crate::hit_gate::test_support::sparse(&hole.expect("the transcript opens"), past);
     handed(&mut execution, &out, &err);
     let ended = execution.after_case(&case, &id, &mut entry, Some(0), &out, &err, false);
     assert!(ended.is_ok());

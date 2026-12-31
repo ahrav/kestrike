@@ -10231,7 +10231,7 @@ fn the_survey_gives_one_result_for_every_count_of_workers() {
             };
             let text = format!("// {workers} workers, source {at}\n{held}");
             written(&crate_dir, &[(&format!("d{at:02}/f.rs"), &text)]);
-            pending.push((super::Sha256::digest(text.as_bytes()).into(), text));
+            pending.push((super::Sha256::digest(text.as_bytes()).into(), Some(text)));
         }
         let read = |path: &str| read_decoded(&root, path);
         let found = super::surveyed(&root, &root, &read, workers).expect("the walk completes");
