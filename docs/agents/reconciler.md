@@ -6306,8 +6306,13 @@ kept since part 1, the run makes the two commands on
 the new host and then releases both locks.
 
 An upgrade, or a way back, on a host whose unit runs goes in this order. Make
-the enable's checks under the lock ahead of either change, and stay under the
-lock through the start or the restart.
+the enable's checks under the unit's lock ahead of either change. Where both
+builds read one format of the configuration file, stay under that lock through
+the restart. Where they read different formats, release it (`exec 8<&-`) ahead
+of the second block below: that block takes the lock itself and keeps it through
+the start, and a lock of yours in another shell would end it with nothing
+stopped. Make the enable's checks once more while that block's question stands,
+under its lock, and answer `yes` only where they permit the act.
 Keep the file that runs at a path that no unit starts, under the digest of
 the status reader entry's running-file record: the install removes its
 name, and the process holds the file only until it ends. Copy it from
