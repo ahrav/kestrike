@@ -9591,10 +9591,11 @@ for nothing. A change of this rule or of its entry in `docs/DECISIONS.md` takes
 the same two words. A frozen path keeps its own route beside this review.
 The successor gives the second word where the workflow reviewer wrote the change
 or was known to be away before he was asked. Once he was asked, the successor
-takes over only behind an ordinary failure that the build lead has recorded, such
-as a lost host. A review that a provider's safety stop ended stays stopped: nobody
-sends it again, rewords it or hands it to another agent, and it counts as no word.
-The change waits, and so it does while nobody knows how the request ended.
+takes over only where the build lead has recorded that the request ended in a
+plain fault: a throttle, a server error or a cut stream. A review that a
+provider's safety stop ended stays stopped: nobody sends it again, rewords it or
+hands it to another agent, and it counts as no word. The change waits, and so it
+does while nobody knows how the request ended.
 GitHub holds a rule of its own beside it. `.github/CODEOWNERS` lists a code
 owner for `.github/`, and a ruleset on `main` requires one approving review of
 each pull request and the code owner's review of a change under `.github/`. For
