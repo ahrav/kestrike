@@ -929,22 +929,23 @@ starts between the writer and itself by the same records. Four more readers read
 owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
 tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
 ahead of its launch and an owner ahead of its tenure, refuses an entry of an earlier start that holds no
-`cell-open`, unless the accepted open of a later start answers it. It counts seven kinds so: `cell-endings`,
-the fixture owner's `cell-hold`, and the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`,
-`cell-readback` and `cell-late`. The writer of each leaves an entry only behind its start's accepted open and behind
-that open's record, and the record the lookup would answer with is gone. The refusal names the entry of
+`cell-open`, unless the accepted open of a later start answers it. It counts eight kinds so: `cell-endings`,
+the fixture owner's `cell-hold`, the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`,
+`cell-readback` and `cell-late`, and `cell-ready`. The writer of each leaves an entry only behind the record
+of its start's open, and the writer of each but `cell-ready` only behind an accepted open,
+and the record the lookup would answer with is gone. The refusal names the entry of
 the latest such start. The lookup lists these entries and then the open records. Where a start's open
-record is missing and no entry of the seven stands for it, the lookup passes the start over, also where a
-gated ready entry shows that its open was accepted; on such a directory an older start or none answers,
+record is missing and no entry of the eight stands for it, the lookup passes the start over;
+on such a directory an older start or none answers,
 and the callers act on that answer: the stream check admits the start, the watch arms and the crash
 commands see no interruption. A result from such a directory is no evidence of a predecessor, a stream or
 a hold. A start that left a tenure,
 took, loaded, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
 leave each with no accepted open, or ahead of its open record. A ready entry is evidence that the open
-was accepted, since a gated
-owner writes it behind its accepted open alone, and not that a request was served. It is the lookup's
-open point: the crash cases' fixture lays a ready record ahead of an open, and three of those cases hold
-the lookup to pass it. And a successor's
+record of its start was published, since a gated
+owner writes it behind its accepted open alone and the cell's own owner behind the open record of its
+announcement, a refused one as well, and not that a request was served. With no open record of its start
+it refuses the lookup as the other seven do, also where the record that is gone read refused. And a successor's
 restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
 cases" states. And `returned_start`, for the start it launched that left no `cell-returned`, reads the list
 of the cell's admission of an owner: it exits 1 only where no entry stands at the name of that start's

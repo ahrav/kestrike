@@ -569,10 +569,10 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
 }
 
 /// The kinds of record that [`earlier`] counts beside the open records: the endings record, the fixture owner's
-/// hold record and the recording disk's records, which it takes from [`DISK`]. [`earlier`] states for each why an
-/// entry of it stands behind the publication of its start's accepted open record.
+/// hold record, the recording disk's records, which it takes from [`DISK`], and the ready record. [`earlier`]
+/// states for each why an entry of it stands behind the publication of its start's open record.
 fn witnesses() -> impl Iterator<Item = &'static str> {
-    ["endings", "hold"].into_iter().chain(DISK)
+    ["endings", "hold"].into_iter().chain(DISK).chain(["ready"])
 }
 
 /// `earlier` finds the start that `ordinal` stands behind: the latest start below it whose open record reads warm
@@ -584,27 +584,34 @@ fn witnesses() -> impl Iterator<Item = &'static str> {
 ///
 /// A start whose open record is gone leaves the lookup nothing to read, and an older start or none would answer
 /// for it. The records of [`witnesses`] tell such a start: an entry of each is one that its writer leaves only
-/// behind the start's accepted open and behind the publication of the open record. The endings record: a gated
+/// behind the publication of the start's open record, and each but the ready record only behind an accepted
+/// open. The endings record: a gated
 /// owner creates it at the first fill or invalidation it ends, behind its open record's publication, and no
 /// other command writes one. The recording disk's records, the kinds of [`DISK`]: the disk leaves each for what
 /// an ask began, the closing record of a stream among them, or, as its late record, at the hand-back of a tenure in
 /// which it took an ask, and its worker hands it an ask only where it reads
 /// the start's accepted open record in the directory (`due` of `takeover/worker.rs`). The hold record: the
 /// fixture owner alone writes it, at a state of a fill that it serves, and it serves only behind its
-/// announcement, which publishes the open record (`tended` of `cell/commands.rs`). So the lookup lists these
+/// announcement, which publishes the open record (`tended` of `cell/commands.rs`). The ready record: a gated
+/// owner starts its writer on the turn that reads the publication of its accepted open record as made
+/// (`Readying::start` of `commands.rs`), and the cell's own owner publishes it behind the open record of its
+/// announcement, a refused one as well (`announced_row` of `cell/commands.rs`). So the lookup lists these
 /// records beside the open records, by their names alone, and refuses the latest entry of a start below
 /// `ordinal` that holds no open record, where that start is later than the start the lookup would answer, or
 /// where it would answer none. An entry beside an open record of its start, and one of a start below the start
 /// the lookup answers, refuse nothing. A kind that joins [`DISK`] joins the lookup with it, so its writer keeps
-/// that order.
+/// that order. A ready entry with no open record of its start shows that the start's open record is gone, and
+/// not what that record read. Where it read refused, which the cell's own owner alone leaves beside a ready
+/// record, the lookup refuses a directory on which the standing record would have been passed over.
 ///
 /// A start that left no open record and none of these is passed over, whatever other record of its owner
 /// stands: a kind whose writer can leave an entry ahead of the start's accepted open, or ahead of that open's
-/// record, is not counted. A tenure, took, loaded, successor or gated record is what an owner leaves that was
+/// record, is not counted, but for the ready record, which no owner leaves ahead of its start's open record
+/// and no gated owner behind a refused open. A tenure, took, loaded, successor or gated record is what an owner
+/// leaves that was
 /// cut ahead of its open, and a status, an end or a returned record stands behind a refused open as well. An
 /// instant record can stand ahead of the open record: a turn of the gated owner runs the instant's hook ahead of
-/// handing the accepted open to its record's writer. A gated owner writes a ready record behind its accepted open
-/// alone, and the crash cases' fixture lays one ahead of any open, so the lookup passes it. Where the open record
+/// handing the accepted open to its record's writer. Where the open record
 /// and every counted record of a start are gone, an older start or none answers, and the callers act on that answer:
 /// the stream check admits the start, the watch arms and the crash commands see no interruption. A result from
 /// such a directory is no evidence of a predecessor, a stream or a hold.

@@ -5957,6 +5957,27 @@ fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_
     }
 }
 
+/// An armed gated start 1 opened and ran a stream of two rounds, and its owner stopped. The directory then lost
+/// the start's open, tenure, endings and end records: its ready record and its armed record of two rounds
+/// stand. A gated owner writes its ready record behind the publication of its accepted open alone, so the entry
+/// shows by its name a tenure that the next start stands behind, and the open record that the lookup would
+/// answer with is gone. So the next start is refused ahead of its launch by the entry's name under each of its
+/// four words. A lookup that passed a ready entry over would find no earlier start and admit all four, a
+/// stream of three rounds among them.
+#[test]
+fn a_start_is_refused_ahead_of_its_launch_where_a_ready_entry_stands_with_no_open_record_of_its_start()
+ {
+    use super::super::cell::exercise::{composing, record_name};
+    let _words = composing(Composition::Cache { named: None });
+    let cycle = streamed();
+    for kind in ["open", "tenure", "endings", "end"] {
+        std::fs::remove_file(cycle.state.join(record_name(kind, 1))).unwrap();
+    }
+    let unopened = "cell-ready.1 stands with no open record of its start";
+    let refused = [(); 4].map(|()| Err(unopened.to_owned()));
+    assert_eq!(ahead_of(&cycle), refused);
+}
+
 /// Controls on cycles whose open records stand. The whole history of the armed start, its open record beside
 /// its owner's four other records, holds the next start to the stream of two rounds, as before. So does a
 /// later start whose open reads refused beside its tenure and end records: a refused open that stands is

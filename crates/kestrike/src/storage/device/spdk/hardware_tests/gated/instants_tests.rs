@@ -914,7 +914,7 @@ fn an_open_record_that_leaves_its_name_between_the_listing_and_its_read_refuses_
 }
 
 /// The kinds of record that the lookup counts beside the open records, by hand.
-const COUNTED: [&str; 7] = [
+const COUNTED: [&str; 8] = [
     "endings",
     "hold",
     "pending",
@@ -922,6 +922,7 @@ const COUNTED: [&str; 7] = [
     "overwrite",
     "readback",
     "late",
+    "ready",
 ];
 
 /// `standing` runs the tenure of a start 1 that opens cold and returns its state directory's setup with the text
@@ -948,14 +949,16 @@ fn unopened<T>(kind: &str, start: u64) -> Result<T, String> {
     Err(format!("{name} stands with no open record of its start"))
 }
 
-/// An entry of a counted kind shows an accepted open of its start, whatever it holds: the lookup reads its name.
+/// An entry of a counted kind shows a published open record of its start, whatever it holds: the lookup reads its
+/// name.
 /// With no open record of that start it refuses the lookup where the start lies above the one that would answer,
 /// and where no open answers at all. Beside the open record of its own start, and below the start that answers,
 /// it refuses nothing. A lookup that left one kind out would answer start 1 above that kind's entry, and one
 /// that refused every such entry would refuse the entry below the answering open. Of the entries of two kinds at
 /// two lost starts the lookup names the later start's, and of two at one lost start the kind that it lists first.
 /// A lookup that kept the first kind's start would answer the open between the two starts, and one that took the
-/// later kind on a tie would name the hold entry.
+/// later kind on a tie would name the hold entry. The ready entry is listed last: beside a late entry of the
+/// recording disk at one lost start the lookup names the late entry.
 #[test]
 fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start_that_would_answer_and_not_below_it()
  {
@@ -1014,6 +1017,15 @@ fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start
     );
     leaves(record_name("endings", 2));
     leaves(record_name("hold", 2));
+    lays("ready", 2);
+    lays("late", 2);
+    assert_eq!(
+        found(&dir, &base, 3),
+        unopened("late", 2),
+        "a ready entry and a late entry at the one lost start 2"
+    );
+    leaves(record_name("ready", 2));
+    leaves(record_name("late", 2));
     assert_eq!(
         (found(&dir, &base, 4), found(&bare.state, &none, 2)),
         (Ok(Some(1)), Ok(None)),

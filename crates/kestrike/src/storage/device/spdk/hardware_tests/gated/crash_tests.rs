@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::super::cell::channel::{Call, Replied, Reply, SOCKET};
 use super::super::cell::commands::{self, Seen, last_open, own_euid, readied, taken};
 use super::super::cell::exercise::{
-    Ended, Exercise, end_record, record_name, start_record, tenure_record,
+    Ended, Exercise, end_record, opening, record_name, start_record, tenure_record,
 };
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Book, Header, LEDGER, Ledger, Line};
@@ -101,15 +101,15 @@ impl Cycle {
         &self.exercise.base
     }
 
-    /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
-    /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
+    /// The records a gated start and its owner's command write ahead of the open of the tenure of `ordinal`: the
+    /// start and tenure records, the armed record of a start that was given an instant, and the record of a
+    /// takeover's form. It lays no ready record: [`ready_behind_open`] lays that for a start that opens.
     pub(super) fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
-        readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
@@ -142,6 +142,16 @@ impl Cycle {
 
 /// What a case does to the device of a serving tenure: it runs at each service of the owner's rig.
 pub(super) type Device = Box<dyn FnMut(&SimControl)>;
+
+/// `ready_behind_open` lays the ready record of start `ordinal` where that start's open record stands and reads
+/// warm or cold, and nothing elsewhere: a gated owner writes its ready record behind the publication of its
+/// accepted open alone, so a start that entered and did not open holds none.
+pub(super) fn ready_behind_open(base: &Base, ordinal: u64) {
+    let open = opening(&base.state, ordinal, base).ok().flatten();
+    if open.is_some_and(|(opening, _)| opening.open != Opened::Refused) {
+        readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
+    }
+}
 
 pub(super) fn untouched() -> Device {
     Box::new(|_| {})
@@ -258,6 +268,7 @@ pub(super) fn tenure_as<T: Send>(
     let refills = given.refills(&cycle.acts).unwrap();
     let requested = AtomicBool::new(false);
     let open = cycle.dir().join(record_name("open", ordinal));
+    let base = cycle.base();
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let requested = Raised(&requested);
@@ -265,6 +276,7 @@ pub(super) fn tenure_as<T: Send>(
             while !open.exists() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            ready_behind_open(base, ordinal);
             let done = commands(&kill);
             if kill.load(Ordering::Acquire) {
                 std::mem::forget(requested);
@@ -7232,14 +7244,20 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
             state::publish(dir, &end, ended.as_bytes()).unwrap();
             let unplaced = check_with(exercise, None, 3);
             std::fs::remove_file(dir.join(&end)).unwrap();
-            // The same where the open record of start 1 has left the directory: no start stands behind
-            // start 2 then either.
-            let open = dir.join(record_name("open", 1));
-            let mut away = dir.as_os_str().to_owned();
-            away.push(".open");
-            std::fs::rename(&open, &away).unwrap();
+            // The same where the open record of start 1 has left the directory, and its ready record with it:
+            // no start stands behind start 2 then either.
+            let lost = ["open", "ready"].map(|kind| {
+                let mut away = dir.as_os_str().to_owned();
+                away.push(format!(".{kind}"));
+                (dir.join(record_name(kind, 1)), away)
+            });
+            for (stood, away) in &lost {
+                std::fs::rename(stood, away).unwrap();
+            }
             let unopened_start = check_with(exercise, None, 3);
-            std::fs::rename(&away, &open).unwrap();
+            for (stood, away) in &lost {
+                std::fs::rename(away, stood).unwrap();
+            }
             let unplaced = [unplaced, unopened_start];
             // A standing failure beside the recorded miss stays as it reads.
             let stale = check_reading((exercise, acts), Standing::Covered, || ());
@@ -8177,6 +8195,7 @@ fn the_interruptions_of_a_distant_last_start_are_read_from_the_open_records_that
             for kind in ["gated", "open"] {
                 carried(dir, kind, (1, far));
             }
+            ready_behind_open(base, far);
             let admitted = last_open(exercise, &exercise.snapshot().unwrap());
             let (last, opening) = admitted.expect("the records of the distant start are admitted");
             let all = Interrupted::all(dir, base, (last, &opening)).unwrap();

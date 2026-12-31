@@ -28,7 +28,7 @@ use super::crash::{
     Handed, Interrupted, Reads, Reused, Stream, admitted, checking, filled, judged, late_marked,
     reusing, reusing_with, ruled, unreached, voided,
 };
-use super::crash_tests::{Cycle, WORKLOAD, check, fill, tagged};
+use super::crash_tests::{Cycle, WORKLOAD, check, fill, ready_behind_open, tagged};
 use super::instant_tests::heard;
 use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
@@ -241,6 +241,7 @@ where
     let refills = given.refills(&cycle.acts).unwrap();
     let requested = AtomicBool::new(false);
     let open = cycle.dir().join(record_name("open", ordinal));
+    let base = cycle.base();
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _requested = Raised(&requested);
@@ -248,6 +249,7 @@ where
             while !open.exists() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            ready_behind_open(base, ordinal);
             commands(&kill)
         });
         let run = Run {
@@ -1845,7 +1847,8 @@ fn scripted(
 const MS: Duration = Duration::from_millis(1);
 
 /// The open record of start `ordinal` as its owner's command writes it behind an accepted open, under `session`:
-/// `settle` takes an owner's record under the session of that open alone.
+/// `settle` takes an owner's record under the session of that open alone. The start's ready record follows it,
+/// as that owner writes one behind the open record.
 fn opened(cycle: &Cycle, ordinal: u64, session: u64) {
     use super::super::cell::exercise::open_record;
     use super::super::cell::owner::OpenRecord;
@@ -1863,6 +1866,7 @@ fn opened(cycle: &Cycle, ordinal: u64, session: u64) {
     };
     let open = open_record(cycle.base(), ordinal, &opened);
     state::publish(cycle.dir(), &record_name("open", ordinal), open.as_bytes()).unwrap();
+    ready_behind_open(cycle.base(), ordinal);
 }
 
 #[test]
