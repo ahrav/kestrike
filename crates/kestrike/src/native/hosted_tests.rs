@@ -3190,6 +3190,9 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         (3_592_u64 * 16_384, 1_024_u64 * 16_384),
         (58_851_328, 16_777_216)
     );
+    let alone = |budget| sized((144, 2_056), 6_664, budget).hosted(&credential());
+    let least = [134_217_728, 268_435_456].map(|budget| alone(budget).validate().is_ok());
+    assert_eq!(least, [false, true], "the start of an owner's one client");
     for stated in [
         "on a driver that keeps 192 commands, 96 of them a client's gets. A client",
         "buffers, whatever the owner offers. So `--slots 80` takes 2,560, which",
@@ -3197,6 +3200,8 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         "not an 81st slot: 58,851,328 bytes of receive buffers where the pools above",
         "hold 16,777,216. Such a start charges more than the `--engine-bytes` of the",
         "unit holds, and 134217728 holds it. A client that keeps `--slots 2` under",
+        "`--pool packet-receive:6664x16384`, 109,182,976 bytes. That start charges more",
+        "than 134217728 holds, and `--engine-bytes 268435456` holds it. An owner",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
