@@ -576,8 +576,8 @@ anything under 16 commands at the full rate. These are times seen in raw command
 acknowledged ahead of its block's write, so there a crash can take records that are older by that wait. The
 write and the read-back of a checkpoint unit take a command place of their own beside the journal's, and they draw on
 the same share of the recovery's I/O (UNIT-BESIDE-JOURNAL in `crates/kestrike/src/storage/volume/metadata.rs`). In
-kills of an owner on an `io2` volume under a form in which such a read-back held the journal's place, and took 5
-to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound.
+kills of an owner on an `io2` volume under a form in which such a read-back held the journal's place, and took [measured, record held by the campaign]
+to [held] milliseconds, the oldest acknowledged PUT lost was [held] milliseconds old, which is no bound.
 On an EBS volume of which the owner's configuration states no rate, or one alone, one journal command carries one block and at most
 8 blocks are not yet durable, the open one counted. So a record that is not durable waits for up to eight writes, its
 own block's among them: about 8 milliseconds where each write takes 1 millisecond, and 7.98 in a search at that write

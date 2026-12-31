@@ -255,25 +255,25 @@ hit took these times:
 
 | Objects | Tables in pages of 4 KiB | In pages of 2 MiB |
 | --- | --- | --- |
-| 600,000 | 0.40 us | 0.38 us |
-| 9,600,000 | 0.55 us | not read |
-| 38,400,000 | 0.63 us | 0.49 us |
-| 85,721,088 | 0.66 us | 0.51 us |
+| 600,000 | [measured, record held by the campaign] us | [held] us |
+| 9,600,000 | [held] us | not read |
+| 38,400,000 | [held] us | [held] us |
+| 85,721,088 | [held] us | [held] us |
 
 The start's line `bytes in 2 MiB pages:` says which of the two an owner has. A
-maintenance call that gives an evicted object's slot back took 0.9 to 1.0 us at
+maintenance call that gives an evicted object's slot back took [held] us at
 600,000, 38,400,000 and 85,721,088 objects, in pages of 2 MiB and with four times
 the least work a turn; it was not read at 9,600,000.
 
 A checkpoint pass takes longer the more slots the owner holds. On one local
 drive, an owner alone took uploads of 1,000 bytes as fast as it could, each of
-which evicted one object, over 15.1 million slots. A pass took 7.3 to 8.1 s, the
-longest of 19,000,000 uploads took 26 ms and none was sent again. The least room
-left in the journal's region of 262,147 blocks was 47,125 in one life and 31,486
+which evicted one object, over 15.1 million slots. A pass took [held] s, the
+longest of 19,000,000 uploads took [held] ms and none was sent again. The least room
+left in the journal's region of 262,147 blocks was [held] in one life and [held]
 in another. A pass begins with half of that region left, 131,073 blocks, and
 while the journal presses it goes at 533 MB a second, writes and read-backs
-together. The owner published 301,507 uploads a second there. Inside the last
-0.84 s of a pass the 99th percentile of hits at half read 109.7 us, for 98.4 of a
+together. The owner published [held] uploads a second there. Inside the last
+[held] s of a pass the 99th percentile of hits at half read [held] us, for [held] of a
 build whose pressed pass went at 400 MB, too short a time to judge by. Read on 31
 December 2026.
 
@@ -1153,8 +1153,8 @@ a client no place.
 
 A client process has one polling thread, and that thread bounds what the
 process reads. In one run on an i9g.48xlarge, beside one owner on a local drive,
-it carried 16,938 bodies of 241,011 bytes a second where 17,000 were asked, 32.7
-gigabits, and 14,653 where 20,000 were. A service that asks for more than the
+it carried [held] bodies of 241,011 bytes a second where 17,000 were asked, [held]
+gigabits, and [held] where 20,000 were. A service that asks for more than the
 first runs a second client process, with a network function of its own.
 
 **What a client may have open.** Of two or more clients each has gets of its
@@ -1445,9 +1445,9 @@ The owner reads the count once for a put, as its second 32,768 bytes begin, and
 counts the commands that other puts in eight have still to send. Beside 17 or
 more, or with fewer than eight slots free, the put leaves in four. On one `io2`
 volume of 256,000 operations, at nine tenths of its rate with one put in twenty
-requests of four sizes, the 99th percentile of a put was 548 microseconds with
-every large put in four and 480 with every one in eight. With puts alone at that
-rate, on a second such volume, it was 703 in four and 1,253 in eight: eight fill
+requests of four sizes, the 99th percentile of a put was [held] microseconds with
+every large put in four and [held] with every one in eight. With puts alone at that
+rate, on a second such volume, it was [held] in four and [held] in eight: eight fill
 the write slots, so the count of open writes decides. A put in eight that this
 count chose was not read. One run each, by builds that cut every large put alike.
 
@@ -1673,23 +1673,23 @@ the certified end a PUT waits and then ends refused, with none of its bytes
 sent but those ahead of READY, and the caller sends it again.
 
 **On a volume of 16,000 operations a second with a standby, plan at most
-11,000 PUTs a second.** A standby's host is attached to the volume beside the
+[held] PUTs a second.** A standby's host is attached to the volume beside the
 owner's. One operation a body is then the most and no plan. One `io2` volume
 of that rate was read three times on one day, full and evicting, with PUTs of
 8,076, 8,192, 15,743 and 241,011 bytes in equal parts by count and the second
-host attached and idle. Sent all that it takes, the owner wrote 1,085, 1,106
-and 1,118 MB/s, where a bare program that sends each large body in four pieces
-and each small body alone wrote 2,185 and 2,179. The owner carried nine tenths
-of that program's rate in none of the three. Some 15,900 PUTs a second, evenly
-spaced, were carried for 96 s, and with a queue standing the owner gave out
-11,500 to 13,600 a second. The client of these readings sent the three larger
+host attached and idle. Sent all that it takes, the owner wrote [held]
+and [held] MB/s, where a bare program that sends each large body in four pieces
+and each small body alone wrote [held]. The owner carried nine tenths
+of that program's rate in none of the three. Some [held] PUTs a second, evenly
+spaced, were carried for [held] s, and with a queue standing the owner gave out
+[held] a second. The client of these readings sent the three larger
 sizes behind the owner's answer to each, where the product's client sends
-their first fragments ahead of it, so the product may stand lower. The 11,000
-are 0.7 of the stated operations: an inference from these readings, and none
+their first fragments ahead of it, so the product may stand lower. The [held]
+are [held] of the stated operations: an inference from these readings, and none
 of them ran at it. The hits, the
 journal's blocks and the passes take from the same operations, and no burst
 was read. With one host attached, a bare program whose writes the volume joins
-wrote 3,594 MB/s for the 1,771 to 1,783 of the one above; it was not read with
+wrote [held] MB/s for the [held] of the one above; it was not read with
 two. No volume stated between 16,000 and 256,000 operations was read with two
 hosts.
 
@@ -1778,7 +1778,7 @@ below (`part_count` in `crates/kestrike/src/storage/extent/parts.rs`), and its
 start names the count on its error stream. A drive takes writes in two halves
 that alternate every 1 GiB, and the fewer places its owners write in, the more
 often all of them stand in one half: on one drive, raw writes in three places
-read a 99th percentile of 11.7 ms where eight places read 95 microseconds. So
+read a 99th percentile of [held] ms where eight places read [held] microseconds. So
 give an owner of a shared drive 48 GiB of payload where the tail of its uploads
 matters.
 
@@ -2062,10 +2062,10 @@ of an i9g instance:
 
 | What the drive serves | Owners | What limits the row at that count |
 | --- | --- | --- |
-| Hits of 1,000 and of 4,096 bytes | 4 | The drive's own command time: 147.5 of 155 us in the mean at nine tenths of the raw drive's rate |
+| Hits of 1,000 and of 4,096 bytes | 4 | The drive's own command time: [held] us in the mean at nine tenths of the raw drive's rate |
 | Hits of four sizes from 8,076 to 241,011 bytes | 2 | The drive |
-| Fills of the same four sizes, alone or 5 in 100 beside hits | 3 | The owner's own work beside a body's fragments: 6.5 us where the bar leaves 3.9. The 99th percentile misses the bar at every count |
-| Fills of 1,000 bytes | 8 | The owner's thread: 4 to 5 us a fill. The 90th and the 99th percentile miss the bar |
+| Fills of the same four sizes, alone or 5 in 100 beside hits | 3 | The owner's own work beside a body's fragments: [held] us where the bar leaves [held]. The 99th percentile misses the bar at every count |
+| Fills of 1,000 bytes | 8 | The owner's thread: [held] us a fill. The 90th and the 99th percentile miss the bar |
 
 For small hits take no odd count above one: with five owners three of them
 waited longer for the drive than the other two. The counts rest on trials of
@@ -2144,18 +2144,18 @@ tree take for each owner of one `nvme` drive:
   `crates/kestrike/src/storage/extent/parts.rs`). The plan admits each. Give each
   owner that fills hard the larger range: on one full drive of an i9g.24xlarge,
   at nine tenths of the fills that the drive takes, three owners of 40 GiB that
-  wrote at one place each had the drive stand still 33 times in 80 s, for up to
-  9.6 ms each time, and every owner's fills waited; with two owners of 60 GiB at
-  eight places each it stood still once. Each is one run. A later reading set
+  wrote at one place each had the drive stand still [held] times in 80 s, for up to
+  [held] ms each time, and every owner's fills waited; with two owners of 60 GiB at
+  eight places each it stood still [held]. Each is one run. A later reading set
   three owners of 40 GiB at four places each beside the same owners at one, on a
   full drive at the same share of its fills, two runs of 80 s each. The drive
-  stood still for more than 2 ms 7 and 3 times with four places, and 31 and 26
+  stood still for more than 2 ms [held] times with four places, and [held]
   times with one. One run of each kind also met one long wait of the drive, of
-  2.3 s and of 1.8 s, which does not hang on the places. In the runs without it a
-  fill's 99th percentile was 69.1 us with four places and 274 us with one. Owners
+  [held] s and of [held] s, which does not hang on the places. In the runs without it a
+  fill's 99th percentile was [held] us with four places and [held] us with one. Owners
   of 12 to 24 GiB, at two places each, were not read. At half of the drive's
   fills, three owners of 40 GiB at one place each on a new drive of an
-  i9g.48xlarge had it stand still twice in 50 s, for 1 to 2 ms. A lower rate was
+  i9g.48xlarge had it stand still [held] in 50 s, for [held] ms. A lower rate was
   not read.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
@@ -2476,27 +2476,27 @@ checkpoint pass leaves in 4, and a write of either above 65,536 bytes and up to
 262,144 leaves in up to 8 where it is alone. The 4 further commands of the one
 write in 8 stand in the room of the reads, of which at most 5 leave in 8 parts
 at once. Raw writes of four sizes beside raw reads ended 99 of 100 within
-1.73 ms in 8 pieces and within 2.01 in 4, at half of the rate of an `st1`
-volume. Alone at nine tenths of it they took 15.2 ms in 8 and 3.3 in 4, so a
+[held] ms in 8 pieces and within [held] in 4, at half of the rate of an `st1`
+volume. Alone at nine tenths of it they took [held] ms in 8 and [held] in 4, so a
 write beside another keeps its 4. Small puts join in runs of up to 262,144 bytes,
 and each run is one of the 29 from its first put on. With 29 open, a put
 whose place adjoins a run that still waits at the owner joins it, and every
 other put waits for the end of a write. On one `st1` volume of 12,800 GiB,
-90 of 100 raw reads of 241,011 bytes ended within 7.24 ms in 8 pieces and
-within 9.66 ms in 4, at half of its rate and at nine tenths. The pieces of
+90 of 100 raw reads of 241,011 bytes ended within [held] ms in 8 pieces and
+within [held] ms in 4, at half of its rate and at nine tenths. The pieces of
 a read adjoin. That volume carried its rate in 8 pieces of some 30 KB. In
 16 of 15 KB it did not, since it counts each such piece as an operation
 of its own. A volume that joins no pieces counts up to 8 operations for a
-large get. With gets in 8 parts an owner on that volume stood within 2 in
+large get. With gets in 8 parts an owner on that volume stood within [held] in
 100 of raw at the 90th percentile, at half of its rate and at nine tenths.
 The longer parts go first: on that volume when it was full, with gets asked
-without a limit, an owner carried 40.4 MB/s with the longer parts first
-and 17.9 with the shorter ones first, where raw carried 41.9. A large get
+without a limit, an owner carried [held] MB/s with the longer parts first
+and [held] with the shorter ones first, where raw carried [held]. A large get
 that finds 5 other reads at the device leaves as one command. With gets and
-puts asked without a limit, an owner on that volume then carried 42.2 MB/s,
-and 41.0 MB/s with every large get in 8 parts, where raw carried 42.6. With
+puts asked without a limit, an owner on that volume then carried [held] MB/s,
+and [held] MB/s with every large get in 8 parts, where raw carried [held]. With
 3 in the place of 5 the gets at nine tenths stayed in whole commands: 90
-of 100 ended within 23.8 ms, where they end within 7.1. A warm start reads
+of 100 ended within [held] ms, where they end within [held]. A warm start reads
 its checkpoint and its journal in up to 4 parts a command.
 
 A shorter queue pair cuts its reads and the writes of fills into the
@@ -2509,12 +2509,12 @@ more, and one command for each further get. So with no get at the device 7
 large writes leave in 4 parts each, and the next 4 as one command. At most
 16 writes stand open. A queue pair of 41 entries or fewer cuts none. On
 one `st1` volume of 12,800 GiB behind 64 entries, at half of its rate,
-99 of 100 fills ended within 4.05 ms with their large writes in parts and
-within 5.67 ms with each write as one command, where raw writes in 4 parts
-ended within 3.59 ms. The gets of a mix beside them ended as before. Uncut
+99 of 100 fills ended within [held] ms with their large writes in parts and
+within [held] ms with each write as one command, where raw writes in 4 parts
+ended within [held] ms. The gets of a mix beside them ended as before. Uncut
 gets wait as long as one command of their length: in one pair of a trial
 on such a volume, at nine tenths of its rate, 90 of 100 gets of four sizes
-ended within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms. The
+ended within [held] ms, where raw reads in 4 parts ended within [held] ms. The
 owner's start prints `read_part_bytes=` and `write_part_bytes=`.
 
 On a simulated rotating disk that bounds an owner's rate, objects of one
@@ -3499,7 +3499,7 @@ behind such a write:
   million, some 29 million on the drive, and four times as many over the longer
   region. A region of 262,144 blocks was read as
   well: 14.5 million objects had no fill refused up to the drive's rate, with
-  15,263 blocks free at the least. A start reads up to 1,074 MB of it back
+  [held] blocks free at the least. A start reads up to 1,074 MB of it back
   at the drive's pace, and in 5.4 s under a part of 200 MB a second where
   owners divide the drive. These are times
   seen on drives, one run each, and no bound.
