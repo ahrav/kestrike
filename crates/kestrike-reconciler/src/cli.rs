@@ -54,10 +54,72 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n       kestrike-reconciler help | --help | -h\n       kestrike-reconciler version | --version | -V\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
+
+/// What each command does, what it reads and whether it writes: one line for each line of [`USAGE`], in the
+/// usage's order, which [`help`] prints behind that line.
+const DOES: [&str; 12] = [
+    "reads the configuration, the directory file and the status key file; writes: makes the state directory \
+     where none stands and records the empty watermark in it, once for a directory",
+    "reads the files `init` reads, then each tick the directory file, the store table and the zone's EC2 \
+     listings; writes the status files and the watermark into the state directory and no store record, until \
+     SIGTERM or SIGINT",
+    "reads the files `init` reads and the zone's volume listing once, and prints each volume's verdict; writes \
+     nothing",
+    "reads one watermark file and prints its marks; writes nothing",
+    "reads the configuration, the candidate, the directory file in place and, behind `--prior`, the kept copy \
+     and the state directory's status document, and prints what the candidate changes; writes nothing",
+    "reads what `check` reads; writes: puts the candidate in the directory file's place under the lock file and \
+     keeps a copy of the file it replaces",
+    "reads its own executable and prints the formats the build declares; writes nothing",
+    "reads the files `init` reads and the state directory's sealed status, and prints the zone's part or one \
+     field; writes nothing",
+    "reads the files `init` reads and one host report file, and prints the report; writes nothing",
+    "asks the service manager for the unit's main process, reads the file it executes, the unit's file and each \
+     kept file, and prints a digest of each; writes nothing and starts none of them",
+    "prints this text; writes nothing",
+    "prints the build's revision and the formats it reads and writes; `--version` and `-V` answer at any place \
+     of a command line; writes nothing",
+];
+
+/// Each exit status in one clause, under the sentence that the line on standard error names the condition.
+/// 126 is the status of the CPU check that runs ahead of the program's first instruction.
+const EXITS: &str = "exit status; behind every status but 0 the line on standard error names the condition:\n  \
+                     0    the command did its work; `run` stopped on SIGTERM or SIGINT\n  \
+                     1    a start failed ahead of its work, `run` could not open the store table or read its \
+                     clock, `sealed`, `report` or `running-file` could not read or refused what it was asked \
+                     for, or standard output refused a report whose work stands\n  \
+                     2    the command line, the configuration, a file it names or a candidate failed a check\n  \
+                     3    `run`: the store client withdrew under its alarm\n  \
+                     4    `init`, `run`: the state directory failed a check or is locked; `init` found a \
+                     watermark or another entry, `run` found no watermark, could not load it or could not publish a status\n  \
+                     5    `verdict`: the read of the zone's volumes was incomplete\n  \
+                     6    `install`: another process holds the lock\n  \
+                     7    `install`: the candidate's bytes are not those that `--sha256` names\n  \
+                     9    `install`: a step up to the placing failed, and the configured name holds what it \
+                     held\n  \
+                     10   `install`: the new file is in place and could not be confirmed\n  \
+                     126  ahead of every command: the host's CPU lacks a feature that the build requires\n";
+
+/// The help: behind each line of [`USAGE`] the line of [`DOES`] for its command, then [`EXITS`], then the
+/// guide's path.
+pub fn help() -> String {
+    let mut text = String::new();
+    for (usage, does) in USAGE.lines().zip(DOES) {
+        text.push_str(usage);
+        text.push_str("\n           ");
+        text.push_str(does);
+        text.push('\n');
+    }
+    text.push_str(EXITS);
+    text.push_str("guide: ");
+    text.push_str(GUIDE);
+    text.push_str(" (in the source repository)\n");
+    text
+}
 
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
@@ -89,23 +151,15 @@ pub fn reported(text: &[u8], code: u8, stands: fmt::Arguments<'_>) -> u8 {
 pub enum Command {
     /// Validates the configuration and the files it names, creates the state directory when absent, and records
     /// the empty watermark once.
-    Init {
-        config: PathBuf,
-    },
+    Init { config: PathBuf },
     /// Surveys the zone and publishes its status each tick until a stop request, a withdrawn store client, or a
     /// state directory or store table that fails to open.
-    Run {
-        config: PathBuf,
-    },
+    Run { config: PathBuf },
     /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume. It opens
     /// neither the state directory nor the store table.
-    Verdict {
-        config: PathBuf,
-    },
+    Verdict { config: PathBuf },
     /// `marks` prints the format version and each mark from the watermark file at `file`.
-    Marks {
-        file: PathBuf,
-    },
+    Marks { file: PathBuf },
     Check {
         config: PathBuf,
         candidate: PathBuf,
@@ -119,6 +173,7 @@ pub enum Command {
         directory: PathBuf,
         words: Words,
     },
+    /// Prints the help ([`help`]) on standard output. It reads no file and writes nothing else.
     Help,
     /// Prints the format set this program's build declares, under the SHA-256 of the regular file at
     /// `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started, this program's
@@ -137,16 +192,11 @@ pub enum Command {
     },
     /// Prints the host report in `file`, authenticated under the key the configuration's directory file holds for
     /// the report's writer. It opens no state directory and writes nothing.
-    Report {
-        config: PathBuf,
-        file: PathBuf,
-    },
+    Report { config: PathBuf, file: PathBuf },
     /// Prints which file the unit's main process executes at the word's read and the SHA-256 of each executable
     /// the deployment can start: the file at the unit's path and each file of `kept`, in the command line's
     /// order (`running_file`). It starts no file that it names and writes nothing.
-    RunningFile {
-        kept: Vec<PathBuf>,
-    },
+    RunningFile { kept: Vec<PathBuf> },
 }
 
 /// The line of a flag that takes a value and stands as the last word.
@@ -393,8 +443,9 @@ fn running_file(mut args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
-/// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
+/// `parse` names unknown commands and reports that `help`, `--help` and `-h` must appear alone and that
+/// `format-set` takes no argument. For empty input it reports that a command is expected, and for malformed
+/// `init`, `run`, or `verdict` arguments the expected
 /// `--config <file>`. For `check` and `install` it reports the first word it refuses, by the usage's own words
 /// (NO-WORD-COPIED). For `sealed` it reports the expected words or a `--field`
 /// name that names no field, for `report` the expected `--config <file> <report file>`, and for `running-file`
@@ -406,7 +457,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         return Err("an argument holds a control character".to_owned());
     }
     let Some(command) = args.first() else {
-        return Err("expected `--config <file>` after the command".to_owned());
+        return Err("expected a command as the first word, where the command line ends".to_owned());
     };
     let make: fn(PathBuf) -> Command = match command.as_str() {
         "init" => |config| Command::Init { config },
@@ -422,7 +473,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 _ => Err("expected `<file>` after marks".to_owned()),
             };
         }
-        "--help" | "-h" => {
+        "--help" | "-h" | "help" => {
             return match &args[1..] {
                 [] => Ok(Command::Help),
                 _ => Err(format!("expected no argument after `{command}`")),

@@ -155,12 +155,7 @@ fn main() -> ExitCode {
 }
 
 fn help() -> u8 {
-    let text = format!(
-        "{}guide: {} (in the source repository)\n",
-        cli::USAGE,
-        cli::GUIDE
-    );
-    let written = cli::print(text.as_bytes());
+    let written = cli::print(cli::help().as_bytes());
     match written {
         Ok(()) => cli::EXIT_OK,
         Err(error) => {

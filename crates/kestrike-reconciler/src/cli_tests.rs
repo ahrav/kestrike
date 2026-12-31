@@ -426,6 +426,27 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
     }
 }
 
+/// `help` is a word as `--help` and `-h` are: alone it parses as the help, and a word behind one of the
+/// three is refused in a line that names which of the three it stands behind. A command line with no word
+/// is refused for the missing command, in a line that opens with `expected`; a word that stands where a
+/// command's own words are expected is that command's refusal and no help.
+#[test]
+fn help_is_a_word_alone_and_a_line_with_no_word_expects_a_command() {
+    for word in ["help", "--help", "-h"] {
+        assert_eq!(parse(&[word.to_owned()]), Ok(Command::Help), "{word}");
+        let followed = parse(&[word.to_owned(), "/etc/kestrike".to_owned()]);
+        let refused = format!("expected no argument after `{word}`");
+        assert_eq!(followed, Err(refused), "{word}");
+    }
+    assert_eq!(
+        parse(&[]),
+        Err("expected a command as the first word, where the command line ends".to_owned())
+    );
+    let behind = parse(&["init".to_owned(), "help".to_owned()]);
+    let refused = "expected `--config <file>` after the command".to_owned();
+    assert_eq!(behind, Err(refused));
+}
+
 #[test]
 fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
     let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";

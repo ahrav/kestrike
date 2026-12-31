@@ -1342,22 +1342,81 @@ mod init {
         kestrike-reconciler format-set\n       \
         kestrike-reconciler sealed --config <file> [--field <name>]\n       \
         kestrike-reconciler report --config <file> <report file>\n       \
-        kestrike-reconciler running-file [--kept <file>]...\n";
+        kestrike-reconciler running-file [--kept <file>]...\n       \
+        kestrike-reconciler help | --help | -h\n       \
+        kestrike-reconciler version | --version | -V\n";
 
+    /// What the help prints behind each usage line, in the usage's order: what the command does, what it
+    /// reads and whether it writes.
+    const DOES: [&str; 12] = [
+        "reads the configuration, the directory file and the status key file; writes: makes the state directory \
+         where none stands and records the empty watermark in it, once for a directory",
+        "reads the files `init` reads, then each tick the directory file, the store table and the zone's EC2 \
+         listings; writes the status files and the watermark into the state directory and no store record, \
+         until SIGTERM or SIGINT",
+        "reads the files `init` reads and the zone's volume listing once, and prints each volume's verdict; \
+         writes nothing",
+        "reads one watermark file and prints its marks; writes nothing",
+        "reads the configuration, the candidate, the directory file in place and, behind `--prior`, the kept \
+         copy and the state directory's status document, and prints what the candidate changes; writes nothing",
+        "reads what `check` reads; writes: puts the candidate in the directory file's place under the lock file \
+         and keeps a copy of the file it replaces",
+        "reads its own executable and prints the formats the build declares; writes nothing",
+        "reads the files `init` reads and the state directory's sealed status, and prints the zone's part or one \
+         field; writes nothing",
+        "reads the files `init` reads and one host report file, and prints the report; writes nothing",
+        "asks the service manager for the unit's main process, reads the file it executes, the unit's file and \
+         each kept file, and prints a digest of each; writes nothing and starts none of them",
+        "prints this text; writes nothing",
+        "prints the build's revision and the formats it reads and writes; `--version` and `-V` answer at any \
+         place of a command line; writes nothing",
+    ];
+
+    /// The help's lines on the exit statuses: one clause for each of the program's ten and for the CPU check's.
+    const EXITS: &str = "exit status; behind every status but 0 the line on standard error names the condition:\n  \
+        0    the command did its work; `run` stopped on SIGTERM or SIGINT\n  \
+        1    a start failed ahead of its work, `run` could not open the store table or read its clock, `sealed`, \
+        `report` or `running-file` could not read or refused what it was asked for, or standard output refused \
+        a report whose work stands\n  \
+        2    the command line, the configuration, a file it names or a candidate failed a check\n  \
+        3    `run`: the store client withdrew under its alarm\n  \
+        4    `init`, `run`: the state directory failed a check or is locked; `init` found a watermark or another \
+        entry, `run` found no watermark, could not load it or could not publish a status\n  \
+        5    `verdict`: the read of the zone's volumes was incomplete\n  \
+        6    `install`: another process holds the lock\n  \
+        7    `install`: the candidate's bytes are not those that `--sha256` names\n  \
+        9    `install`: a step up to the placing failed, and the configured name holds what it held\n  \
+        10   `install`: the new file is in place and could not be confirmed\n  \
+        126  ahead of every command: the host's CPU lacks a feature that the build requires\n";
+
+    /// `--help`, `-h` and `help` print the help on standard output and exit 0: behind each usage line the
+    /// line that says what the command does, reads and writes, then each exit status in one clause, then the
+    /// guide's path. The usage names every word the program takes, and one line of the help opens with
+    /// the `install` command, the line the directory edit counts. A word behind one of the three is refused.
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
         let guide = "docs/agents/reconciler.md";
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(root.join(guide).is_file(), "{guide}");
-        for word in ["--help", "-h"] {
+        assert_eq!(USAGE.lines().count(), DOES.len());
+        let commands: String = (USAGE.lines().zip(DOES))
+            .map(|(usage, does)| format!("{usage}\n           {does}\n"))
+            .collect();
+        let help = format!("{commands}{EXITS}guide: {guide} (in the source repository)\n");
+        for word in ["--help", "-h", "--version", "-V", "version", "help"] {
+            let named = USAGE.split_whitespace().filter(|named| *named == word);
+            assert_eq!(named.count(), 1, "{word}");
+        }
+        let installs = help.lines().filter(|line| {
+            line.trim_start()
+                .starts_with("kestrike-reconciler install ")
+        });
+        assert_eq!(installs.count(), 1);
+        for word in ["--help", "-h", "help"] {
             let output = binary(&[word.as_ref()]);
             assert_eq!(output.status.code(), Some(0), "{word}: {output:?}");
             assert!(output.stderr.is_empty(), "{word}: {output:?}");
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                format!("{USAGE}guide: {guide} (in the source repository)\n"),
-                "{word}"
-            );
+            assert_eq!(String::from_utf8_lossy(&output.stdout), help, "{word}");
             let followed = binary(&[word.as_ref(), "init".as_ref()]);
             assert_eq!(followed.status.code(), Some(2), "{word} init");
             assert!(followed.stdout.is_empty(), "{word} init: {followed:?}");
@@ -1369,9 +1428,24 @@ mod init {
         }
     }
 
+    /// A start with no word says that a command is missing, in a line that opens with `expected`, prints
+    /// the usage behind it and ends 2 with nothing on standard output.
+    #[test]
+    fn a_start_with_no_word_says_that_a_command_is_missing() {
+        let output = binary(&[]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "kestrike-reconciler: expected a command as the first word, where the command line ends\n{USAGE}"
+            )
+        );
+    }
+
     #[test]
     fn help_exits_1_and_names_the_help_text_where_standard_output_refuses_it() {
-        for word in ["--help", "-h"] {
+        for word in ["--help", "-h", "help"] {
             let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
                 .arg(word)
                 .stdout(full())
@@ -1730,7 +1804,9 @@ mod format_set {
              kestrike-reconciler format-set\n       \
              kestrike-reconciler sealed --config <file> [--field <name>]\n       \
              kestrike-reconciler report --config <file> <report file>\n       \
-             kestrike-reconciler running-file [--kept <file>]...\n"
+             kestrike-reconciler running-file [--kept <file>]...\n       \
+             kestrike-reconciler help | --help | -h\n       \
+             kestrike-reconciler version | --version | -V\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
