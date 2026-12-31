@@ -152,7 +152,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 68 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 69 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -371,6 +371,10 @@ mod cases {
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
+        (
+            OTHER_SEEDS,
+            traces_of_sixteen_other_seeds_replay_against_the_grace_words,
+        ),
         #[cfg(protocol_contract)]
         (contract::NAME, contract::every_form_parses),
     ];
@@ -460,12 +464,15 @@ mod cases {
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
 
+    /// The long-run lane selects `OTHER_SEEDS` with `--ignored`.
+    const OTHER_SEEDS: &str = "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words";
+
     /// The cases of [`CASES`] a run reports ignored unless `--ignored` or
     /// `--include-ignored` selects them, as libtest treats an ignore
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 24] = [
+    pub(super) const IGNORED: [&str; 25] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -490,6 +497,7 @@ mod cases {
         ATTACHED_CUTS,
         ATTACHED_REPLACEMENTS,
         COLLISION,
+        OTHER_SEEDS,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -6253,6 +6261,18 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     #[ignore = "the fingerprint-collision scenario on 16 roots, each with a run behind a warm restart, and root 1 with the keys apart; the long-run lane runs it with --ignored"]
     fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
         for line in crate::net::world_tests::boundary::tests::collision_lines()? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// The pinned Quint makes one trace of the grace model under each of sixteen seeds that no committed trace
+    /// records, and each replays against the `grace` module; one of them then fails under a driver whose unpin
+    /// runs nothing. The case starts the trace writer and `quint` as child processes and reads of the host
+    /// `KESTRIKE_REPLAY_TOOLS`, `PATH`, `TMPDIR` and `HOME`, which select those tools and the scratch place.
+    #[ignore = "sixteen traces of the grace model under seeds no committed trace records, made with the pinned Quint and replayed; the long-run lane runs it with --ignored"]
+    fn traces_of_sixteen_other_seeds_replay_against_the_grace_words() -> Result<(), String> {
+        for line in crate::storage::grace_replay_tests::traces_of_other_seeds()? {
             println!("{line}");
         }
         Ok(())

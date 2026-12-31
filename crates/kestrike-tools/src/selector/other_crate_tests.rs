@@ -490,6 +490,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// sorted, so the names stand here in any order, each once.
 const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row",
+    "classify_atomics::judge_tests::each_shape_rule_refuses_with_its_own_code",
     "hardware_run::run_files::a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused",
     "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",
     "hardware_run::run_files::a_whole_run_s_receipt_judged_alone_keeps_its_credit_beside_a_later_refusal_s_end_event",
@@ -717,6 +718,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "running_file::tests::a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_cause_and_no_reply",
     "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone",
     "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line",
+    "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

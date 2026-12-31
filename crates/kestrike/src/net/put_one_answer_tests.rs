@@ -152,22 +152,21 @@ fn fragment_lost(retry_us: u64, attempts: u32) -> Lost {
 
 #[test]
 fn a_lost_fragment_draws_ready_at_1500_us_and_the_client_s_retry_publishes_the_one_upload() {
-    let told = |ready: u64, again: u64| {
-        vec![
-            (ready, vec![Kind::PutReady]),
-            (again, vec![Kind::PutReady, Kind::PutAck]),
-            (again + 1, vec![Kind::PutResult]),
-        ]
-    };
     for (retry_us, attempts, ready) in [
-        (UPLOAD_RETRY_US, UPLOAD_ATTEMPTS, 15),
-        (1_700, 0, 15),
-        (1_000, 1, 10),
+        (UPLOAD_RETRY_US, UPLOAD_ATTEMPTS, Some(15)),
+        (1_700, 0, Some(15)),
+        (1_000, 1, None),
     ] {
         let lost = fragment_lost(retry_us, attempts);
-        let again = ready + 1 + retry_us / 100;
+        let again = ready.map_or(0, |ready| ready + 1) + retry_us / 100;
+        let first = ready.map(|ready| (ready, vec![Kind::PutReady]));
+        let repeat = [
+            (again, vec![Kind::PutReady, Kind::PutAck]),
+            (again + 1, vec![Kind::PutResult]),
+        ];
+        let told: Vec<_> = first.into_iter().chain(repeat).collect();
         let of = (retry_us, attempts);
-        assert_eq!(lost.answers, told(ready, again), "{of:?}");
+        assert_eq!(lost.answers, told, "{of:?}");
         assert_eq!(lost.ended, (again + 2, UploadOutcome::Published), "{of:?}");
         assert_eq!(lost.begun, 1, "{of:?}");
     }
