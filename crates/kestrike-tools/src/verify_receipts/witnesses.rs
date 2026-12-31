@@ -13,7 +13,7 @@ use super::lane::{Arch, LaneRoot};
 use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
-use crate::control_text::{Root, in_checkout, lexed, placed_root, source_root, spliced};
+use crate::control_text::{Root, lexed, placed_root, root_in_checkout, source_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -198,7 +198,7 @@ impl LibtestRoot {
 /// directory for a listing that fails, the entry for one the build script refuses or whose
 /// status lookup fails, and the root itself where an outer attribute stands on its include
 /// and where its package holds no regular file `build.rs` at its top. It returns the fault
-/// of [`in_checkout`] with the root's path for a root that resolves outside the checkout at
+/// of [`root_in_checkout`] with the root's path for a root that resolves outside the checkout at
 /// `top`; the root is read by its path first, so a fault of the root's own read or of a
 /// sibling it includes comes ahead of that refusal.
 pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
@@ -246,7 +246,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
     };
     // The root is held to the checkout, and each walk from it holds the module files it
     // opens to the same top.
-    in_checkout(&source, top)?;
+    root_in_checkout(&source, top)?;
     let root = Root {
         within: Some(top.to_owned()),
         ..text

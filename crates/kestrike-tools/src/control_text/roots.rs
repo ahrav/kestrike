@@ -93,7 +93,7 @@ fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
     ((named.dev(), named.ino()) == (entry.dev(), entry.ino())).then_some(spelled)
 }
 
-/// The two sentences of [`included`] that name the directory a file is held to.
+/// The two sentences of [`contained`] that name the directory a file is held to.
 struct Held {
     /// For a directory whose name no longer names the directory held for it.
     #[cfg_attr(
@@ -124,39 +124,54 @@ const CHECKOUT: Held = Held {
 /// the kernel spells both paths. A directory the caller spells otherwise than the kernel does,
 /// as in a case-folding directory, therefore contains its files. If another directory replaces
 /// the held one at `under`, `included` rejects files from the replacement. `under` is the
-/// package of a root for a sibling file the root includes, and the checkout's top for a root
-/// or a module file that a lookup selects ([`in_checkout`]); `words` gives the sentences that
-/// name it.
+/// package of a root for a sibling file the root includes; `words` gives the sentences that
+/// name it. The check itself is [`contained`]'s, which a lookup asks for a root and a module
+/// file with its checkout's top ([`in_checkout`]).
 ///
 /// # Errors
 ///
 /// The system's error for a file that is absent and for a hold, a status or an open that
-/// fails, and the reader's words for an entry that is no regular file, an entry with no
-/// link left, a resolved name that names another entry than the one held, a directory whose
-/// held entry its name no longer names, and a file that resolves outside that directory.
+/// fails, and the errors of [`contained`].
 #[cfg(target_os = "linux")]
 fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io::Result<File> {
     let within = held(under)?;
     let held = held(path)?;
     step();
     let entry = held.metadata()?;
+    contained(&held, &entry, &within, words)?;
+    // Dropping `within` frees a descriptor slot for `readable`.
+    drop(within);
+    readable(held, &entry)
+}
+
+/// Whether the kernel spells `file`, an open entry whose status is `entry`, inside the
+/// directory it spells for `within`, which the caller holds: the one containment check, of
+/// a sibling file in its package and of a root and a module file in their checkout. It
+/// opens nothing: the entry is the one `file` holds, whatever its path names by now.
+///
+/// # Errors
+///
+/// The system's error for a status that fails, and the reader's words for an entry that is
+/// no regular file, an entry with no link left, a resolved name that names another entry
+/// than the one held, a directory whose held entry its name no longer names, and a file
+/// that resolves outside that directory.
+#[cfg(target_os = "linux")]
+fn contained(file: &File, entry: &Metadata, within: &File, words: &Held) -> io::Result<()> {
     if !entry.is_file() {
         return Err(io::Error::other("the entry is no regular file"));
     }
     if entry.nlink() == 0 {
         return Err(io::Error::other("the entry has no link left"));
     }
-    let resolved = spelled(&held, &entry).ok_or_else(|| {
+    let resolved = spelled(file, entry).ok_or_else(|| {
         io::Error::other("the resolved name names another entry than the one held")
     })?;
     let spelling =
-        spelled(&within, &within.metadata()?).ok_or_else(|| io::Error::other(words.renamed))?;
+        spelled(within, &within.metadata()?).ok_or_else(|| io::Error::other(words.renamed))?;
     if !resolved.starts_with(spelling) {
         return Err(io::Error::other(words.outside));
     }
-    // Dropping `within` frees a descriptor slot for `readable`.
-    drop(within);
-    readable(held, &entry)
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -173,21 +188,52 @@ fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io:
     Ok(file)
 }
 
-/// The regular file at `path`, a root or a module file that a lookup selects, held to the
-/// checkout at `top` by the containment check of [`included`]: the kernel spells the file
-/// inside the directory it spells for `top`, through whatever links either path holds. A
-/// sibling file that a root includes is not asked here: the splice holds it to its root's
-/// package, and the package is not held to the checkout.
+/// The checkout's hold on `file`, the entry that a lookup has open for the root or the
+/// module file at `path`: the containment check of [`contained`] with the checkout's `top`,
+/// through whatever links either path holds. The check is of the descriptor the lookup
+/// reads through and opens no entry at `path` anew, so the file it holds to the checkout is
+/// the file the lookup reads; a holder of declarations asks it once for a file. A sibling
+/// file that a root includes is not asked here: the
+/// splice holds it to its root's package, and the package is not held to the checkout.
 ///
 /// # Errors
 ///
-/// `InvalidData` with `path` and the reason of [`included`]: a lookup takes no root and no
-/// module file that resolves outside its checkout.
-pub(crate) fn in_checkout(path: &Path, top: &Path) -> Result<File, PathError> {
-    included(path, top, &CHECKOUT, || {}).map_err(|reason| {
-        let words = format!("a lookup holds each file it selects to its checkout: {reason}");
-        PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
-    })
+/// `InvalidData` with `path` and the reason of [`contained`], or of a hold of `top` that
+/// fails: a lookup takes no root and no module file that resolves outside its checkout.
+pub(super) fn in_checkout(file: &File, path: &Path, top: &Path) -> Result<(), PathError> {
+    in_top(file, path, top).map_err(|reason| unheld(path, &reason))
+}
+
+#[cfg(target_os = "linux")]
+fn in_top(file: &File, _: &Path, top: &Path) -> io::Result<()> {
+    let within = held(top)?;
+    contained(file, &file.metadata()?, &within, &CHECKOUT)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn in_top(_: &File, path: &Path, top: &Path) -> io::Result<()> {
+    if path.canonicalize()?.starts_with(top.canonicalize()?) {
+        return Ok(());
+    }
+    Err(io::Error::other(CHECKOUT.outside))
+}
+
+/// The refusal of a root or a module file at `path` that its checkout does not hold.
+fn unheld(path: &Path, reason: &io::Error) -> PathError {
+    let words = format!("a lookup holds each file it selects to its checkout: {reason}");
+    PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
+}
+
+/// [`in_checkout`] for the root at `path`, which its reader has read by that path: the
+/// entry is held here for the check alone.
+///
+/// # Errors
+///
+/// The errors of [`in_checkout`], and `InvalidData` with `path` for a hold of the root
+/// that fails.
+pub(crate) fn root_in_checkout(path: &Path, top: &Path) -> Result<(), PathError> {
+    let root = held(path).map_err(|reason| unheld(path, &reason))?;
+    in_checkout(&root, path, top)
 }
 
 fn sibling(path: &Path, under: &Path, read: &mut u64) -> io::Result<String> {

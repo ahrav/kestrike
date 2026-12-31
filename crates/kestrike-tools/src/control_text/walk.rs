@@ -1,6 +1,6 @@
 //! A lookup follows every direct declaration, so one test id can reach the same file twice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -22,7 +22,8 @@ use super::generated::too_large;
 #[cfg(doc)]
 use super::roots::lexed;
 use super::roots::{
-    LIMIT, Root, in_checkout, open_source_with, placed_root, source_root, spliced_text, target_root,
+    LIMIT, Root, in_checkout, open_source_with, placed_root, root_in_checkout, source_root,
+    spliced_text, target_root,
 };
 
 /// Where a lookup starts in the package it reads.
@@ -105,7 +106,9 @@ pub(crate) enum Input {
 /// module file that resolve outside the checkout at `top` ([`in_checkout`]), and, with the
 /// file that holds the declarations, for a module on the way that the build of `gate`
 /// declares twice. The root is read by its path first, so a fault of the root's own read or
-/// of a sibling it includes comes ahead of the refusal of a root outside the checkout.
+/// of a sibling it includes comes ahead of the refusal of a root outside the checkout, and
+/// the holder of `declared` asks for a root and for a module file that its checkout holds
+/// once ([`Declared::held_once`]): its sources stand still while it lives.
 /// `FileTooLarge` with the file of a scope text whose read for its declarations, or whose
 /// index of a name's declarations, takes the holder of `declared` past its ceiling. The
 /// errors of [`placed_root`] and of [`spliced`] for the
@@ -171,7 +174,7 @@ pub(super) fn scopes_from(
     };
     // The root is held to the checkout, and the walk holds each module file it opens on
     // the way to it.
-    in_checkout(&source, top)?;
+    declared.held_once(&source, || root_in_checkout(&source, top))?;
     first.within = Some(top.to_owned());
     let first = Input::Root(first, directory, source);
     let mut names: Vec<_> = test.split("::").collect();
@@ -319,6 +322,9 @@ pub(crate) struct Declared {
     held: u64,
     /// The most bytes the holder retains, for a holder that is bound.
     ceiling: Option<u64>,
+    /// Each root and each module file that a lookup of this holder has held to its
+    /// checkout ([`Self::held_once`]).
+    contained: HashSet<PathBuf>,
 }
 
 impl Declared {
@@ -347,6 +353,26 @@ impl Declared {
             return Err(too_large(file, words));
         }
         self.held = held;
+        Ok(())
+    }
+
+    /// Holds the root or the module file at `path` to its checkout by `check`, once for
+    /// this holder. A holder's sources stand still while it lives, as its one read of a
+    /// sibling file already takes, so a file that the checkout holds is asked once, and a
+    /// refused one each time.
+    ///
+    /// # Errors
+    ///
+    /// The error of `check`.
+    fn held_once(
+        &mut self,
+        path: &Path,
+        check: impl FnOnce() -> Result<(), PathError>,
+    ) -> Result<(), PathError> {
+        if !self.contained.contains(path) {
+            check()?;
+            self.contained.insert(path.to_owned());
+        }
         Ok(())
     }
 
@@ -475,21 +501,25 @@ fn counted(total: &mut u64, bytes: usize, path: &Path) -> Result<(), PathError> 
     Err(too_large(path, words))
 }
 
-/// The file a walk reads a module from: `file`, the regular file it opened at `target`, or,
-/// for a walk that holds its checkout's top as `within`, the file that [`in_checkout`] holds
-/// to that top, opened once `file` is closed.
+/// The file a walk reads a module from: `file`, the regular file it opened at `target`,
+/// which a walk that holds its checkout's top as `within` holds to that top by the
+/// descriptor itself ([`in_checkout`]), once for the holder of `declared`
+/// ([`Declared::held_once`]).
 ///
 /// # Errors
 ///
 /// The error of [`in_checkout`] for a module file that resolves outside the checkout: one
 /// that a `#[path]` attribute names, and one at its default place that is a link.
-fn module_file(file: File, target: &Path, within: Option<&Path>) -> Result<File, PathError> {
-    let Some(top) = within else {
-        return Ok(file);
-    };
-    // The check opens the file itself, so the first descriptor is closed ahead of it.
-    drop(file);
-    in_checkout(target, top)
+fn module_file(
+    file: File,
+    target: &Path,
+    within: Option<&Path>,
+    declared: &mut Declared,
+) -> Result<File, PathError> {
+    if let Some(top) = within {
+        declared.held_once(target, || in_checkout(&file, target, top))?;
+    }
+    Ok(file)
 }
 
 /// Counts one more declaration of one module that a walk's build holds, at the place `twin`
@@ -680,7 +710,7 @@ fn walked(
                     compiled_once(&mut compiled, twin, on_the_way)?;
                     continue;
                 };
-                let file = module_file(file, &target, within.as_deref())?;
+                let file = module_file(file, &target, within.as_deref(), declared)?;
                 let text = spliced_text(file, &target)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
@@ -712,7 +742,7 @@ fn walked(
                         continue;
                     }
                 };
-                let file = module_file(file, &target, within.as_deref())?;
+                let file = module_file(file, &target, within.as_deref(), declared)?;
                 let text = spliced_text(file, &target)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)

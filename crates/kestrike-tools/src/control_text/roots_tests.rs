@@ -1096,9 +1096,9 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
 }
 
 /// A walk reads a module file that it holds to its checkout where four descriptor slots
-/// are free, the count that the read of one source takes: it closes the descriptor of its own
-/// open ahead of the check's opens. Running the test in a child process preserves the parent's
-/// descriptor limit.
+/// are free, the walk's own count for the read of one source: the check is of the descriptor
+/// the walk holds and opens the checkout's top alone beside it. Running the test in a child
+/// process preserves the parent's descriptor limit.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_module_file_held_to_the_checkout_is_read_where_four_descriptor_slots_are_free() {

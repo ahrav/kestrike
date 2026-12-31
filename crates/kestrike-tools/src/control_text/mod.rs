@@ -113,7 +113,7 @@ pub(crate) use generated::{attributed, spliced, starts_item};
 pub(crate) use items::live_text;
 pub(crate) use items::{body_opens_inner, listed_name};
 pub use reader::Reader;
-pub(crate) use roots::{Root, Siblings, in_checkout, lexed, placed_root, source_root};
+pub(crate) use roots::{Root, Siblings, lexed, placed_root, root_in_checkout, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};
 pub use walk::{Gate, Start};
 
