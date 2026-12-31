@@ -901,20 +901,44 @@ fn git(case: &Path, args: &[String]) -> u64 {
         // `origin` moves `origin/verified`, kept in `git.fetched`.
         [
             "fetch",
-            "--quiet",
             "--no-tags",
             "origin",
             "refs/heads/verified:refs/remotes/origin/verified",
         ] => {
-            if case.join("git.fetch.fail").exists() {
+            if let Ok(failure) = fs::read_to_string(case.join("git.fetch.fail")) {
                 log(
                     case,
                     &json!({"event": "fetch-failed", "command": "git", "t": now_ms()}),
                 );
+                if failure == "lock" {
+                    eprintln!("From origin");
+                    eprintln!("error: cannot lock ref 'refs/remotes/origin/verified'");
+                    eprintln!(
+                        " ! [new branch] verified -> origin/verified (unable to update local ref)"
+                    );
+                    eprintln!("Auto packing the repository for optimum performance.");
+                    eprintln!("error: task 'gc' failed");
+                    return 1;
+                }
                 eprintln!("fatal: unable to access the remote");
+                eprintln!("Auto packing the repository for optimum performance.");
                 return 128;
             }
-            fs::write(case.join("git.fetched"), head(case)).expect("the fetched head");
+            let remote = head(case);
+            let tracking = case.join("git.fetched");
+            if let Ok(refused) = fs::read_to_string(case.join("git.rewind"))
+                && let Ok(local) = fs::read_to_string(&tracking)
+                && refused == format!("{local} {remote}")
+            {
+                log(
+                    case,
+                    &json!({"event": "rewind-refused", "command": "git", "t": now_ms()}),
+                );
+                eprintln!(" ! [rejected] verified -> origin/verified (non-fast-forward)");
+                eprintln!("Auto packing the repository for optimum performance.");
+                return 1;
+            }
+            fs::write(tracking, remote).expect("the fetched head");
         }
         ["fetch", ..] => {
             eprintln!("fatal: the fake fetches only verified from origin");
