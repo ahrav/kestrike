@@ -10,9 +10,11 @@ its name, modulo the count of shards (`shard_cases` of
 has 600 minutes, its step 640 and its job 665.
 
 Reason: the 600 minutes no longer hold two shards on every host. On
-hosts of 64 cores two shards ended at 75 percent of the deadline; on a
-16-core host, by the CI guide's reckoning, and on the host of a forecast
-they reach or pass it; and a registry that grows passes it sooner. The
+hosts of 64 cores two shards ended at 75 percent of the deadline. On a
+16-core host the CI guide's reckoning puts the longer shard at 99
+percent of it. On the host of a forecast shard 0 passes it by either of
+the forecast's two figures and shard 1 by the second. A registry that
+grows passes it sooner. The
 whole run: the registry of 3,870 cases at `a856559db33e` ran on 30
 December 2026, two shards beside each other on one host of 64 cores, on
 two such hosts, and the longer shard took 447 and 440 minutes. The
@@ -41,7 +43,8 @@ Rejected:
   four shards would meet the deadline again soon.
 - A longer limit. The entries of 2026-12-28 and 2026-12-29 raised it
   from 360 minutes to 410 and then to 600. Within two days of each the
-  registry outgrew 410 and, by the readings above, reaches or passes
+  registry outgrew 410 and, by the forecast above, passes 600. On a
+  16-core host, by the reckoning above, it stands at 99 percent of
   600. A limit that holds 881 minutes is more than half a
   day a shard.
 - A split by measured seconds. The rule reads a case's name and the
@@ -57,7 +60,8 @@ Rejected:
 
 Limits. The forecast is one run on one host, with 650 cases measured
 and the rest forecast, and the figure for 16 cores is reckoned. No run
-in eight shards has been made. The
+in eight shards stands behind the figures for eight shards. The first
+run in eight shards on a host ended with one shard red. The
 figures for four shards are sums of the table and no measurement. A
 stored run in two shards earns credit at the commit it was made at
 alone, as every stored run does: the judge holds a run to the tools

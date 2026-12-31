@@ -423,8 +423,11 @@ last byte of the SHA-256 of its name modulo eight.
 The count of eight comes from what two shards take against the shard
 deadline. On hosts of 64 cores the registry of 3,870 cases at `a856559db33e`
 ran whole in two shards, and the longer one ended at 75 percent of the
-deadline. On a 16-core host, by the CI guide's reckoning, and on the host of
-a forecast two shards reach or pass it, and a registry that grows passes it
+deadline. On a 16-core host the CI guide's reckoning puts the longer one at
+about 595 minutes, 99 percent of the deadline, and no shard of that registry
+has run there. On the host of a forecast shard 0 passes the deadline by
+either of the forecast's two figures and shard 1 by the second. A registry
+that grows passes it
 sooner. The forecast is one run of two shards beside each other on one
 x86-64 host at `795d8e46fdd5`, whose registry holds 3,885 cases. The run
 measured 650 cases, and the rest are forecast from earlier runs. Against the
@@ -433,7 +436,8 @@ and to 881 and 788 minutes with the ratios measured so far applied to the
 cases still to run. By the same table the eight shards hold 490, 498, 477,
 457, 505, 546, 471 and 441 cases and take 166, 155, 123, 136, 195, 175, 162
 and 127 minutes, and 246, 200, 168, 189, 235, 225, 231 and 173 minutes with
-the ratios. No run in eight shards has been measured.
+the ratios. No run in eight shards stands behind these figures. The first
+run in eight shards on a host ended with one shard red.
 [The CI guide](../docs/agents/ci.md) holds the earlier runs behind the
 deadline.
 
