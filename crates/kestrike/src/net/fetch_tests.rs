@@ -3791,6 +3791,27 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     let _ = core.take(&mut successor.requests, id);
 }
 
+/// The board's number rises to `u64::MAX` and no further. The attachment that takes the last number pairs its core as any other does, and the next attachment stops: its number would come round toward the numbers that earlier cores and leases may still hold.
+#[test]
+#[should_panic(expected = "a release board numbers at most u64::MAX attachments")]
+fn a_board_at_its_last_number_attaches_no_further_namespace() {
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    releases.start_board_at(u64::MAX - 1);
+    let Fetcher {
+        mut core,
+        mut requests,
+    } = client(&releases, 2, 2, 4);
+    assert_eq!(
+        releases.board(),
+        u64::MAX,
+        "the attachment took the last number"
+    );
+    // The pairing check passes for the namespace attached under the last number.
+    core.tick(&mut requests, 0);
+    drop(requests);
+    let _ = client(&releases, 2, 2, 4);
+}
+
 #[test]
 fn every_namespace_taking_method_refuses_another_namespace() {
     let pool = pool8();

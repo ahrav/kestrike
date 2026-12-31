@@ -1,0 +1,60 @@
+# 2026-12-31. A release board's attachment number never comes round
+
+`Releases::attach` of `crates/kestrike/src/net/fetch.rs` raises the
+board's attachment number by a checked addition. A board whose number
+stands at `u64::MAX` attaches no further namespace: the attachment
+panics, in every profile. Until now the addition was plain. A build
+with overflow checks, as the dev and test profiles are, already
+panicked there; the release profile, which sets no overflow checks,
+wrapped the number to 0.
+
+The check holds one invariant: a method of a core reads and indexes
+the requests of the namespace it was built for, and of no other. A
+fetch core and an upload core keep the number they were built at, and
+their pairing checks pass where the board's address and that number
+both agree. A fragment lease keeps the number too, and
+`Releases::release` credits a request only for a lease of the board's
+present number. A core or a lease can outlive its namespace. A number
+that came round to the one such a core holds would let its pairing
+check pass for a later namespace on the board, and each method behind
+the check would index that namespace's requests by the kept core's
+slots.
+
+Reason: the two forms were a check in the code, or the bound stated in
+words where the number is raised, as the bound of `rx_drawn` is stated
+in `crates/kestrike/src/net/datagram.rs`. The choice goes by what the
+path costs and what the check protects. An attachment runs once for
+each namespace built, so the check lands on no path of a frame, a
+completion or a tick, and it needs no measure. What it protects is a
+check that every namespace-taking method relies on. The bound of
+`rx_drawn` protects a count's meaning, and a check of it would run for
+each received frame. So the number is checked and that count is not.
+
+A refusal through a new variant of `FetchCoreError` was weighed and
+not taken. It would add an item to the engine client's public errors,
+an arm to the hosted wording and a row to the typed-outcome register,
+for a state no run reaches: 2^64 attachments on one board, which at one
+attachment a nanosecond take over five hundred years. A panic is the
+form the pairing checks themselves take, and it gives the release
+profile the stop the dev profile already had.
+
+No path of the product reaches the bound, and no number or counter
+that a hosted caller reads changes.
+
+The case `a_board_at_its_last_number_attaches_no_further_namespace` of
+`crates/kestrike/src/net/fetch_tests.rs` attaches a namespace under
+`u64::MAX`, runs a method of its core, and requires the next
+attachment to stop with the check's words. It rejects a wrapping
+addition, under which the next attachment succeeds, and the plain
+addition, which stops with the overflow check's words in a test build
+and wraps in a release build. The test-only `Releases::start_board_at`
+sets the number, beside `start_wire_at`.
+
+The row of `verification/models/links.json` that anchors
+`Releases::attach` for the action `CAttach` of `tla/Identity.tla`
+records the item's new digest. The pairing stands: the function still
+numbers the next namespace and marks the board in use. The model's
+action is enabled only below its last core, so the code now stops
+where the model takes no step.
+
+This replaces no decision.

@@ -87,6 +87,10 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     /// # Errors
     ///
     /// `BoardInUse` when another live namespace holds `releases`, `Board` when it numbers fewer slots than `table`, or `Budget`; `budget` is unchanged on every error.
+    ///
+    /// # Panics
+    ///
+    /// Where `releases` already numbered `u64::MAX` attachments: the board's attachment number never comes round.
     pub fn new(
         table: RequestTable<R>,
         releases: &'p Releases,

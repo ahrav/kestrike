@@ -823,7 +823,7 @@
       "model": "tla/Identity.tla", "kind": "action", "name": "CAttach",
       "anchors": [
         {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "impl<R: ClientRecord> Drop for ClientNamespace<'_, R>", "digest": "f1d5594e6272a0b16227edb7d44e57de2d52718ed87427722364f8e8aed6e26f"},
-        {"path": "crates/kestrike/src/net/fetch.rs", "quote": "pub(super) fn attach(&self)", "digest": "094f213e274f1e7f245cfef1098670a19cc872dfc45853254f7a6b3b502aea69"}
+        {"path": "crates/kestrike/src/net/fetch.rs", "quote": "pub(super) fn attach(&self)", "digest": "514d7d38663f1b6e628c37bbb1641f3fad29d5f02c251e357452dfb6a50e85b5"}
       ],
       "note": "Dropping the client namespace closes every live request on the board through `Releases::close`, cited on `CClose`'s row, which turns each request's handed leases not yet credited into orphans, and detaches it; the successor namespace's `attach` raises the board core, and its table restarts handle generations."
     },
