@@ -1826,12 +1826,15 @@ impl Coverage {
         }
     }
 
-    /// `absorb_accepted` requires a `value` whose entries [`entries_on`] accepts for page `page`, below `B`.
+    /// `absorb_accepted` requires a `value` whose entries [`entries_on`] accepts for page `page`, below `B`, and which
+    /// holds none where it reads saturated.
     fn absorb_accepted(&mut self, page: u16, value: &CoveragePage) {
         debug_assert!(
             usize::from(page) < self.saturated.len()
-                && entries_on(&value.entries, page, self.pages),
-            "page {page}'s value was accepted by checked or built from an accepted value"
+                && entries_on(&value.entries, page, self.pages)
+                && !(value.saturated && !value.entries.is_empty()),
+            "page {page}'s value was accepted by checked or built from an accepted value, and holds no entry where it \
+             reads saturated"
         );
         self.absorb_valid(page, value);
     }
