@@ -2084,38 +2084,13 @@ impl Core {
 
     /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone.
     fn cut(&mut self, seed: u64) -> Cut {
+        for at in 0..self.pending.len() {
+            self.gather(at);
+        }
         let report = match self.cache.as_ref().map(Cache::setting) {
             Some(setting) if setting.delivery != Delivery::Covered => Report::Lying,
             _ => Report::Honest,
         };
-        let before = self.land_at_cut(seed);
-        let guard = self.store.borrow();
-        let media: &[u8] = &guard;
-        let mut sectors: Vec<u64> = (before.iter())
-            .flat_map(|(start, old)| {
-                let (start, at) = (*start, self.span(*start, old.len()).start);
-                (0..old.len() / SECTOR)
-                    .filter(move |index| {
-                        media[at + index * SECTOR..][..SECTOR] != old[index * SECTOR..][..SECTOR]
-                    })
-                    .map(move |index| (start + index * SECTOR) as u64)
-            })
-            .collect();
-        drop(guard);
-        sectors.sort_unstable();
-        sectors.dedup();
-        self.drop_all();
-        self.quiesce = QuiesceMode::Reset;
-        self.log(Event::Cut { seed, report });
-        Cut { sectors, report }
-    }
-
-    /// `land_at_cut` applies the media changes for `seed` and returns each caught write's start offset paired with its
-    /// pre-cut bytes.
-    fn land_at_cut(&mut self, seed: u64) -> Vec<(usize, Vec<u8>)> {
-        for at in 0..self.pending.len() {
-            self.gather(at);
-        }
         let mut waiting: Vec<&Command> = (self.pending.iter())
             .filter(|command| {
                 command.op == Operation::Write && command.progress == Progress::Waiting
@@ -2148,13 +2123,10 @@ impl Core {
                 lands: Lands::Uncovered { preimage, kept },
             }))
             .collect();
-        let before = {
+        let before: Vec<Vec<u8>> = {
             let media = self.store.borrow();
             (caught.iter())
-                .map(|write| {
-                    let old = media[self.span(write.start, write.len)].to_vec();
-                    (write.start, old)
-                })
+                .map(|write| media[self.span(write.start, write.len)].to_vec())
                 .collect()
         };
         let mut settled = BTreeSet::new();
@@ -2163,7 +2135,26 @@ impl Core {
             // SAFETY: each waiting write in `caught` stays pending throughout its `cut_write` call.
             unsafe { self.cut_write(write, seed, &mut settled) };
         }
-        before
+        let guard = self.store.borrow();
+        let media: &[u8] = &guard;
+        let mut sectors: Vec<u64> = (caught.iter().zip(&before))
+            .flat_map(|(write, old)| {
+                let start = write.start;
+                let at = self.span(start, write.len).start;
+                (0..write.len / SECTOR)
+                    .filter(move |index| {
+                        media[at + index * SECTOR..][..SECTOR] != old[index * SECTOR..][..SECTOR]
+                    })
+                    .map(move |index| (start + index * SECTOR) as u64)
+            })
+            .collect();
+        drop(guard);
+        sectors.sort_unstable();
+        sectors.dedup();
+        self.drop_all();
+        self.quiesce = QuiesceMode::Reset;
+        self.log(Event::Cut { seed, report });
+        Cut { sectors, report }
     }
 
     /// # Safety
@@ -3663,24 +3654,6 @@ impl SimControl {
 
     pub(crate) fn cut(&self, seed: u64) -> Cut {
         self.0.borrow_mut().cut(seed)
-    }
-
-    /// `as_cut` lands the pending writes as [`cut`](Self::cut) does for `seed`, calls `read` on the medium and restores the
-    /// bytes. Every command stays pending.
-    ///
-    /// # Panics
-    ///
-    /// When the device has a write cache, whose journal a cut empties.
-    pub(crate) fn as_cut<R>(&self, seed: u64, read: impl FnOnce(&[u8]) -> R) -> R {
-        let mut core = self.0.borrow_mut();
-        assert!(core.cache.is_none(), "a cut empties the write cache");
-        let before = core.land_at_cut(seed);
-        let result = read(&core.store.borrow());
-        for (start, old) in &before {
-            let span = core.span(*start, old.len());
-            core.store.borrow_mut()[span].copy_from_slice(old);
-        }
-        result
     }
 
     /// # Panics
