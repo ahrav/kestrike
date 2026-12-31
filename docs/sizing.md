@@ -1432,7 +1432,8 @@ afford eight, a put of such a record that finds at most 16 other write commands
 open leaves in eight: commands of 32,768 bytes, each in a write slot of its own.
 The owner reads the count once for a put, as its second 32,768 bytes begin, and
 counts the commands that other puts in eight have still to send. Beside 17 or
-more, or with fewer than eight slots free, the put leaves in four. On one `io2`
+more, or with fewer than eight slots free, and while the volume is not full, the
+put leaves in four. On one `io2`
 volume of 256,000 operations, at nine tenths of its rate with one put in twenty
 requests of four sizes, the 99th percentile of a put was 548 microseconds with
 every large put in four and 480 with every one in eight. With puts alone at that
@@ -1451,8 +1452,13 @@ milliseconds at 241,011 bytes and from 2.26 to 2.03 at 8,192, and rose from 2.15
 to 2.73 at 15,743 and from 2.13 to 2.68 at 8,076: a short write waits behind
 longer ones. At half and at nine tenths of the rate next to no put leaves so and no
 percentile moved. A client's part of the write slots counts commands, so one that
-sends large bodies then holds 241,664 bytes in a slot for 65,536. No device has
-read any of this.
+sends large bodies then holds 241,664 bytes in a slot for 65,536.
+
+A trial on one `io2` volume of 256,000 operations, the queue always full, one start
+of 60 seconds a form, read 1.69 write commands a put for 2.82 and 1.59 waits for a
+slot for 4.21, at the same 60,700 puts a second. The 99th percentile at 15,743
+bytes was 1.99 milliseconds for 2.32, so the rise that the simulation gives there
+did not show.
 
 An owner whose file states more than 2,980,000,000 bytes a second checks the
 bodies of its uploads and of its hits on one thread beside its own, bound to

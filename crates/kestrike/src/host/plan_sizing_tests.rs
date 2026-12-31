@@ -1467,7 +1467,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(u64::from(shape.buffer_bytes / few.parts))
     ));
     page.states(&format!(
-        "Beside {} or more, or with fewer than eight slots free, the put leaves in four.",
+        "Beside {} or more, or with fewer than eight slots free, and while the volume is not full, the put leaves in \
+         four.",
         few.others + 1
     ));
     let of = few.whole_of.expect("the row of ebs states it");
@@ -1476,6 +1477,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         fast.open_writes / of,
         fast.open_writes
     ));
+    page.states(
+        "A trial on one `io2` volume of 256,000 operations, the queue always full, one start of 60 seconds a form, read \
+         1.69 write commands a put for 2.82 and 1.59 waits for a slot for 4.21, at the same 60,700 puts a second.",
+    );
     let lone = AttachShape::facts(DeviceKind::Hdd).few_writes;
     let lone = lone.expect("the row of hdd states it");
     assert_eq!((lone.others, lone.parts), (0, 8));

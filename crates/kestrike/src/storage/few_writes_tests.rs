@@ -516,6 +516,39 @@ fn a_body_goes_in_one_command_beside_at_most_one_free_place_in_thirteen() {
     }
 }
 
+/// The parts that a body in eight has still to send count as open. Of 52 places its eight leave four or five free beside
+/// 40 or 39 open writes, where 12 or 13 read as free.
+#[test]
+fn a_body_goes_in_one_command_where_the_parts_that_another_owes_fill_the_volume() {
+    for (others, form) in [(39, &FOUR[..]), (40, &ONE)] {
+        let row = format!("beside {others} open writes and eight owed parts");
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.bound_open_writes(52);
+        let mut owing = Body::lent(&storage, &arena, 1);
+        owing.offer(&mut dev, 40_960);
+        let open = small_writes_open(&storage, &mut dev, 3..others + 3);
+        assert_eq!(
+            dev.volume.write_room(),
+            52 - u32::from(others),
+            "{row}: premise"
+        );
+        let body = Body::whole(&storage, &arena, &mut dev, 2);
+        assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
+        owing.offer(&mut dev, LEN);
+        assert_eq!(owing.spans(&storage, &dev.control), EIGHT, "{row}: premise");
+        settle(&mut dev.volume, &dev.control);
+        for body in [&owing, &body] {
+            assert!(
+                body.stands_whole(&storage, &dev),
+                "{row}: body {}",
+                body.name
+            );
+        }
+        drop(open);
+    }
+}
+
 /// A body that arrives with every place taken waits for one place and leaves whole at the first that comes free.
 #[test]
 fn a_body_that_finds_no_free_place_leaves_whole_at_the_first_one() {
