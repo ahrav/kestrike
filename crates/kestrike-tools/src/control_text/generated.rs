@@ -34,7 +34,7 @@ use crate::classes::compiled;
 use crate::ownership::PathError;
 use crate::rust_text::code;
 
-use super::declarations::{blanks, nested, outermost};
+use super::declarations::{blank, blanks, nested, outermost};
 use super::roots::{ALIASING, LIMIT};
 
 /// One module of a listed directory: `id` is the module's name, `root` the path of its source
@@ -284,9 +284,14 @@ pub(crate) fn attributed(before: &str) -> bool {
     ahead_of_brackets(before).is_some_and(|head| head.ends_with('#'))
 }
 
-/// An `include!` in each spelling of the standard library's paths.
-static INCLUDED: LazyLock<regex::Regex> =
-    LazyLock::new(|| compiled(r"(?:(?:::\s*)?(?:core|std)\s*::\s*|::\s*)?\binclude\s*!"));
+/// An `include!` in each spelling of the standard library's paths, with the lexer's blanks
+/// between its tokens: U+200E or U+200F ahead of the `!` or inside the path parts no call.
+static INCLUDED: LazyLock<regex::Regex> = LazyLock::new(|| {
+    let gap = blank();
+    compiled(&format!(
+        r"(?:(?:::{gap}*)?(?:core|std){gap}*::{gap}*|::{gap}*)?\binclude{gap}*!"
+    ))
+});
 
 /// Whether a scope's masked `code` holds an `include!` where an item may start, at its outer depth.
 /// Where a splice has read the scope, that is a call it left as written. The file can hold an item

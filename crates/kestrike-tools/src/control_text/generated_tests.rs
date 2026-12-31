@@ -10,7 +10,9 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{GENERATED, KEYWORDS, LIMIT, Module, list_within, spliced, spliced_with};
+use super::{
+    GENERATED, KEYWORDS, LIMIT, Module, includes_item, list_within, spliced, spliced_with,
+};
 use crate::control_text::declarations::nested;
 use crate::control_text::roots::read_source;
 use crate::control_text::{Reader, Start};
@@ -1166,4 +1168,50 @@ fn an_including_file_that_another_package_s_root_reaches_is_refused() {
     let mut reader = Reader::new(&top.0);
     let tool = reader.declares_test_from("named::alpha::tests::holds", name, Start::Library);
     assert!(tool.unwrap());
+}
+
+/// An include is a call to the lexer across any of its white space: U+200E or U+200F between
+/// the name and its `!`, or inside the path ahead of the name, parts nothing, and the
+/// compiler includes the file. Such a call where an item may start can give its scope an
+/// item that no reader sees, so a build that holds one in the scope where a test is missing
+/// can hold the test, as with a space in those places. A pattern that reads the blanks of
+/// `\s` takes the name and its sign for no call: the build reads as one that lacks the test,
+/// and another build's text answers for the lane. A longer name is no include.
+#[test]
+fn an_include_whose_tokens_a_direction_mark_parts_is_an_include() {
+    use crate::control_text::walk::constant_gate;
+
+    let k = OsStr::new("k");
+    for (call, taken) in [
+        ("include!(\"part.rs\");\n", true),
+        ("include !(\"part.rs\");\n", false),
+        ("include\u{200e}!(\"part.rs\");\n", false),
+        ("include\u{200f} !(\"part.rs\");\n", false),
+        ("::core::\u{200f}include!(\"part.rs\");\n", false),
+        ("::core\u{200e}::include\u{200f} !(\"part.rs\");\n", false),
+        ("std\u{200e}::\u{200f}include!(\"part.rs\");\n", false),
+    ] {
+        assert!(includes_item(call), "{call}");
+        // The splice's own pattern takes the first call alone, and refuses its root.
+        if taken {
+            continue;
+        }
+        let top = Scratch::new("generated-include-mark");
+        let files = [
+            ("crates/k/src/lib.rs", call),
+            ("crates/k/src/part.rs", "#[test]\nfn t() {}\n"),
+        ];
+        written(&top.0, &files);
+        let mut reader = Reader::new(&top.0);
+        assert!(!reader.declares_test_from("t", k, Start::Library).unwrap());
+        let unread = reader.unread_in("t", k, Start::Library, "", &mut constant_gate);
+        assert!(unread.unwrap(), "{call}");
+    }
+    for other in [
+        "included!(\"part.rs\");\n",
+        "const TEXT: &str = include_str!(\"part.rs\");\n",
+        "fn include() {}\n",
+    ] {
+        assert!(!includes_item(other), "{other}");
+    }
 }
