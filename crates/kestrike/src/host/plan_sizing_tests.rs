@@ -805,6 +805,49 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ceiling_ns / shared * unit_entries),
         ceiling_ns / 1_000_000_000
     ));
+    let slot_ns = AttachShape::pass_slot_ns;
+    assert_eq!(slot_ns(DeviceKind::Ebs), slot_ns(DeviceKind::Hdd));
+    page.states(&format!(
+        "The plan reckons a pass with its walk over the keys as well, {} nanoseconds a key on an EBS volume and on a \
+         rotating disk and {} on an NVMe device",
+        grouped(slot_ns(DeviceKind::Ebs)),
+        grouped(slot_ns(DeviceKind::Nvme))
+    ));
+    // The least count of keys whose pass takes more than the ceiling, by halving.
+    let reaches = |kind, share: u64| {
+        let lasts = |keys| super::super::pass_ns(keys, super::super::unit_ns(share), slot_ns(kind));
+        let (mut within, mut past) = (1, 1 << 32);
+        while past - within > 1 {
+            let keys = within + (past - within) / 2;
+            match lasts(keys) > ceiling_ns {
+                true => past = keys,
+                false => within = keys,
+            }
+        }
+        grouped(past)
+    };
+    let paced = |kind| reaches(kind, AttachShape::pass_share(kind).0);
+    let pressed = |kind, bytes| reaches(kind, AttachShape::pressed_share(kind, bytes));
+    // A pressed pass on `ebs` takes an eighth of the stated bytes where that is more than its own share.
+    let share = AttachShape::pressed_share(DeviceKind::Ebs, None);
+    let (slow, fast) = (8 * share, 4_194_304_000);
+    let stated = |bytes| AttachShape::pressed_share(DeviceKind::Ebs, Some(bytes));
+    assert_eq!((stated(slow), stated(slow + 8)), (share, share + 1));
+    page.states(&format!(
+        "| `ebs`, {} stated bytes a second or fewer, or none | {} | {} | | `ebs`, {} stated bytes a second | {} | {} | \
+         | `nvme` | {} | {} | | `hdd` | {} | {} | | `hdd`, a pass that nothing waits for | {} | |",
+        grouped(slow),
+        paced(DeviceKind::Ebs),
+        pressed(DeviceKind::Ebs, None),
+        grouped(fast),
+        paced(DeviceKind::Ebs),
+        pressed(DeviceKind::Ebs, Some(fast)),
+        paced(DeviceKind::Nvme),
+        pressed(DeviceKind::Nvme, None),
+        paced(DeviceKind::Hdd),
+        pressed(DeviceKind::Hdd, None),
+        reaches(DeviceKind::Hdd, spread)
+    ));
     let wide = standing_within(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;
@@ -4083,8 +4126,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     assert!(4_892 <= cut(20));
     page.states(&format!(
-        "passes run back to back where each lets in more than a quarter of the region's blocks, above {} blocks \
-         a second over a region of 65,536 and {} over one of 262,144",
+        "passes run back to back where each lets in more than a quarter of the region's blocks. A pass of just \
+         {ceiling} seconds does so above {} blocks a second over the {} of a volume that an earlier build laid out, {} \
+         over a region of 65,536 and {} over one of 262,144, and a longer pass at fewer",
+        delta / slots / ceiling,
+        grouped(delta),
         65_536 / slots / ceiling,
         grouped(262_144 / slots / ceiling)
     ));
