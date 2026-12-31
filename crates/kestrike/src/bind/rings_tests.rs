@@ -1122,6 +1122,82 @@ fn a_number_another_file_took_behind_its_link_s_read_is_a_ring_that_left_it() {
     );
 }
 
+/// A ring that a pass saw at a number and read no table of is a sign of a
+/// move at every pass that finds it so. The ring here holds the namespace
+/// registered and stands at one of two numbers, with another file at the
+/// other. Behind each read of its number's link as a ring's, ahead of the
+/// open of the number's record, the ring leaves for the other number and
+/// the file takes the number it left: the record the reader opens is the
+/// file's, which shows no table at every read, and the number's link
+/// names no ring behind those reads. At the next read of a link the ring
+/// stands at a number again and leaves it the same way. Every pass sees
+/// the ring and reads no table of it, so the passes go on to their bound
+/// of sixteen and the reading refuses under the rings' passes label. A
+/// reading that took such a number for a sign the first time alone would
+/// settle on two passes that name the same numbers and answer without the
+/// namespace, which the ring holds throughout.
+#[test]
+fn a_ring_that_leaves_its_number_behind_each_read_of_its_link_refuses_under_the_passes_label() {
+    exact_child::run(
+        "bind::rings_tests::a_ring_that_leaves_its_number_behind_each_read_of_its_link_refuses_under_the_passes_label",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+            fixture.file("var/log", "");
+            let log = fixture.root.join("var/log");
+            let table = fixture.host.proc.join("4242/fd");
+            let info = fixture.host.proc.join("4242/fdinfo");
+            symlink(&log, table.join("9")).unwrap();
+            fs::write(info.join("9"), FILE_INFO).unwrap();
+            let reading = || (fixture.host).registered_through(|name| name == "nvme1n1", false);
+            assert_eq!(
+                reading(),
+                Ok(vec!["nvme1n1".to_owned()]),
+                "premise: the ring is read while it stands at its number"
+            );
+            // The ring at the number `ring` and the other file at `file`.
+            let stand = |ring: &str, file: &str| {
+                for number in [ring, file] {
+                    fs::remove_file(table.join(number)).unwrap();
+                }
+                symlink("anon_inode:[io_uring]", table.join(ring)).unwrap();
+                symlink(&log, table.join(file)).unwrap();
+                fs::write(info.join(ring), ring_info(&["nvme1n1"])).unwrap();
+                fs::write(info.join(file), FILE_INFO).unwrap();
+            };
+            let (mut at, mut other) = ("5", "9");
+            let mut left = 0;
+            let answer = watched(reading, |open| {
+                if open != info.join(at) {
+                    return;
+                }
+                stand(other, at);
+                std::mem::swap(&mut at, &mut other);
+                left += 1;
+            });
+            assert!(
+                left >= 2,
+                "premise: the ring left its number behind its link's read, {left} times"
+            );
+            assert_eq!(
+                fs::read_to_string(info.join(at)).unwrap(),
+                ring_info(&["nvme1n1"]),
+                "premise: the ring holds the namespace under its last number"
+            );
+            assert_eq!(
+                answer,
+                Err(Unanswered::Passes),
+                "a ring that left its number behind its link's read in every pass, {left} times"
+            );
+            assert_eq!(
+                printed(ring_label(Unanswered::Passes)),
+                "kestrike-bind: identity: unverifiable what=rings-passes"
+            );
+        },
+    );
+}
+
 /// Runs `body` under the listener of [`listened_behind_opens`], which
 /// answers reads of a piece of `record`, a ring's record by its path as
 /// the kernel shows it, with an interrupt in the kernel's place, as a
