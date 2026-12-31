@@ -38,6 +38,7 @@ use super::samples::text_list;
 use super::{Day, Error, READ_BYTES, Registry, cited_tests, policy_gaps};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
+use crate::control_text::cfg_value;
 use crate::json::{self, Value};
 use crate::python;
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Tokens};
@@ -148,7 +149,13 @@ pub(super) fn findings(top: &Path, day: Option<Day>) -> (Vec<Text>, Vec<Text>) {
     for rule in RULES {
         match rule(&loaded) {
             Ok(found) => problems.extend(found),
-            Err(error) => problems.push(problem_of(&error)),
+            Err(error) => {
+                // Four rules read the placement sources, and each returns the fault of a failed read.
+                let fault = problem_of(&error);
+                if !problems.contains(&fault) {
+                    problems.push(fault);
+                }
+            }
         }
     }
     let gaps = gaps(&loaded.registry, day, &mut problems);
@@ -2078,7 +2085,10 @@ const MACRO_MOD: &str =
 const BODY_MOD: &str = " holds a mod in a body or a block, a module this check does not read";
 const OTHER_WRAPPER: &str =
     " names test_module! other than to define it or to call it in the form this check reads";
-const BORDER: &str = " holds a #[path] that leads into net from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory";
+const BORDER: [&str; 2] = [
+    " holds a #[path] that leads into ",
+    " from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory",
+];
 const ROOT_MACRO: &str = " defines a root macro in a form this check does not read, or gives one another name, so a module that test_module! hands on can stand under a #[path]";
 const ROOT_NAME: &str = " names unit_test!, which the crate's mod.rs and its trees alone define, so a module that test_module! hands on can stand under a #[path]";
 
@@ -2118,24 +2128,36 @@ fn stray(tokens: &Tokens, text: &str, lines: &[Line]) -> Option<&'static str> {
     })
 }
 
-/// `crosses` is true where a `path` value in `file` of the crate's sources, whose items are `lines`, leads into
-/// `net` from outside it, or into the sources' own directory, where a `mod net` reads from `net`; the crate's
-/// `lib.rs` alone names `mod.rs` there, in no build. Where it is false for each source, each file of `net` that
-/// a `path` loads stands on a way from `net/mod.rs`: from every other directory a plain `mod` leads further
-/// down alone.
-fn crosses(source: &Path, file: &str, lines: &[Line]) -> Result<bool, Error> {
-    let within = |file: &str| Path::new(file).starts_with("net");
-    let leads = |line: &Line, joins: &str| {
-        let values = line.paths.iter().flatten();
-        let mut targets = values.filter_map(|value| resolved(joins, value));
-        targets.any(|target| {
-            let top = if line.file { beside(&target) } else { &target }.is_empty();
-            let root = file == "lib.rs" && line.attributes == ["cfg(any())", "path=\"mod.rs\""];
-            within(&target) && !within(file) || top && !root
-        })
-    };
-    let mut scopes = scopes_in(source, file, true, lines)?.into_iter();
-    Ok(scopes.any(|(_, lines, joins, _)| lines.iter().any(|line| leads(line, &joins))))
+/// `tree_of` gives the directory of the innermost tree that holds `file`, a path below the crate's sources: one
+/// of [`CENSUSED`], or a tree of `cell_unit`, which stands in `storage`.
+fn tree_of(file: &str) -> Option<String> {
+    let inner = CELL_UNIT.iter().map(|tree| tree.directory());
+    let mut trees = inner.chain(CENSUSED.map(str::to_owned));
+    trees.find(|tree| Path::new(file).starts_with(tree))
+}
+
+/// `crosses` gives each tree of [`tree_of`] into which a `path` value in `file` of the crate's sources, whose
+/// items are `lines`, leads from outside it, and `net` for a value that leads into the sources' own directory,
+/// where a `mod net` reads from `net`; the crate's `lib.rs` alone names `mod.rs` there, in no build. A test's
+/// name opens with the tree that declares its module, and the lists give the test's target by that name, so a
+/// file mounted from another tree would be judged by the lists of the wrong one. Where no source crosses, each
+/// file of `net` that a `path` loads stands on a way from `net/mod.rs`: from every other directory a plain
+/// `mod` leads further down alone.
+fn crosses(source: &Path, file: &str, lines: &[Line]) -> Result<BTreeSet<String>, Error> {
+    let own = tree_of(file);
+    let mut found = BTreeSet::new();
+    for (_, lines, joins, _) in scopes_in(source, file, true, lines)? {
+        for line in lines {
+            let values = line.paths.iter().flatten();
+            for target in values.filter_map(|value| resolved(&joins, value)) {
+                let top = if line.file { beside(&target) } else { &target }.is_empty();
+                let root = file == "lib.rs" && line.attributes == ["cfg(any())", "path=\"mod.rs\""];
+                let entered = tree_of(&target).filter(|tree| own.as_ref() != Some(tree));
+                found.extend(entered.or_else(|| (top && !root).then(|| "net".to_owned())));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// `unwalked` returns the refusal of the first source below `source` that takes the crate past the walk of
@@ -2225,7 +2247,7 @@ fn other_unit_test(path: &Path, text: &str, lines: &[Line]) -> Result<Option<Tex
 }
 
 /// `unread_modules` returns a problem for each source of the cache crate that declares a module where the check
-/// reads none: by a token that [`stray`] finds, by a `path` that [`crosses`] the border of `net`, or through a
+/// reads none: by a token that [`stray`] finds, by a `path` that [`crosses`] the border of a tree, or through a
 /// `unit_test!` or a root macro of another form ([`other_unit_test`], [`other_root_macro`]). As [`unwalked`]
 /// does, it judges a tree that holds [`WRAPPER`]'s one definition.
 fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
@@ -2245,14 +2267,17 @@ fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 let lines = lines(&tokens, &text, None, true);
                 let file = path.strip_prefix(&source).unwrap_or(&path);
                 let file = file.to_string_lossy();
-                let border = crosses(&source, &file, &lines)?.then_some(BORDER);
+                let [ahead, behind] = BORDER;
+                let border = crosses(&source, &file, &lines)?.into_iter();
+                found.extend(
+                    border.map(|tree| text!(SOURCE, "/", file.as_ref(), ahead, tree, behind)),
+                );
                 let root = ROOTS.split(' ').find(|root| *root == file);
                 let root = root.and_then(|_| other_root_macro(&tokens, &text));
                 if file == "mod.rs" {
                     found.extend(other_unit_test(&path, &text, &lines)?);
                 }
-                let others = border.into_iter().chain(root);
-                let words = stray(&tokens, &text, &lines).into_iter().chain(others);
+                let words = stray(&tokens, &text, &lines).into_iter().chain(root);
                 found.extend(words.map(|words| text!(SOURCE, "/", file.as_ref(), words)));
             }
         }
@@ -6087,6 +6112,10 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// the reader returns no path for it. A string of the keyops driver takes its
 /// command where it is the value of the constant [`REPLAY`], written `const REPLAY_TEST: &str =`
 /// at the file's top level. Every other path is [`Reach::Unread`].
+///
+/// A string of the driver is searched by its value, each escape and each continued line taken by
+/// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
+/// judged as a name of its own.
 fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let mut names = Vec::new();
     let mut open = None;
@@ -6133,6 +6162,13 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let driver = rust_source(&path)?;
     let tokens = tokens_of(&path, &driver)?;
     let top_level = siblings(&tokens, None);
+    if let Some(call) = joined(tokens.entries(), &driver) {
+        return Err(fault(format!(
+            "{}: line {}: a concat! joins literals to a text that this check does not read",
+            path.display(),
+            call.line()
+        )));
+    }
     let declaration = ["const", REPLAY, ":", "&", "str", "="];
     for entry in tokens.entries() {
         let Token::Literal {
@@ -6150,7 +6186,11 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                     .map(|(_, before)| word(&driver, before))
                     .eq(declaration)
             });
-        for found in PLACED_TEST.captures_iter(&driver[content.clone()]) {
+        // The marks of a byte or a C string stand ahead of its quote. A literal that has no value as a
+        // string is searched as it is written.
+        let value = cfg_value(word(&driver, entry).trim_start_matches(['b', 'c']));
+        let value = value.unwrap_or_else(|| driver[content.clone()].to_owned());
+        for found in PLACED_TEST.captures_iter(&value) {
             names.push(ScriptName {
                 file: KEYOPS_DRIVER,
                 name: Text::from(&found[1]),
@@ -6165,6 +6205,31 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
         }
     }
     Ok(names)
+}
+
+/// `joined` returns the name of the first `concat!` among `all`, the tokens of `text`, whose arguments
+/// hold a quoted literal at any depth.
+fn joined<'a>(all: &'a [Entry], text: &str) -> Option<&'a Entry> {
+    let quoted = |entry: &Entry| {
+        matches!(
+            entry.kind(),
+            Token::Literal {
+                content: Some(_),
+                ..
+            }
+        )
+    };
+    let mut calls = all.windows(3).enumerate().filter(|(_, call)| {
+        unraw(word(text, &call[0])) == "concat"
+            && word(text, &call[1]) == "!"
+            && matches!(call[2].kind(), Token::Group { .. })
+    });
+    let call = calls.find(|(at, call)| {
+        let end = call[2].range().end;
+        let mut inside = all[at + 3..].iter();
+        inside.any(|entry| entry.range().start < end && quoted(entry))
+    });
+    call.map(|(_, call)| &call[0])
 }
 
 fn texts(value: Option<&Value>) -> Option<Vec<Text>> {

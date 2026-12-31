@@ -5039,6 +5039,71 @@ fn a_path_of_storage_one_segment_deep_is_held_to_the_target_that_builds_it() {
     }
 }
 
+/// The driver's strings are searched by the values that Rust gives them: a name written with an
+/// escape, over a line that a backslash continues or in a byte string is the name that its plain
+/// spelling gives, with the same one refusal.
+#[test]
+fn a_name_in_a_string_of_the_keyops_driver_is_read_by_the_string_s_value() {
+    const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
+    let moved = "the test storage::hit_tests::a_case_no_source_defines of storage that a lane runs in the library's target by name builds in storage_unit";
+    for literal in [
+        r#""storage::hit_tests::a_case_no_source_defines""#,
+        r#""\u{73}torage::hit_tests::a_case_no_source_defines""#,
+        r#""storage::\x68it_tests::a_case_no_source_defines""#,
+        "\"storage::hit_tests::\\\n        a_case_no_source_defines\"",
+        r#"b"storage\x3a:hit_tests::a_case_no_source_defines""#,
+        r##"r#"storage::hit_tests::a_case_no_source_defines"#"##,
+    ] {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        append_to(
+            &scratch.scratch.0.join(DRIVER),
+            &format!("const EXTRA: &str = {literal};\n"),
+        );
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [moved],
+            "{literal}"
+        );
+    }
+}
+
+/// A `concat!` of literals in the driver is the reader's fault, at its line: its pieces would be judged
+/// as names of their own. One that joins no quoted literal stands.
+#[test]
+fn a_concat_of_literals_in_the_keyops_driver_is_a_fault() {
+    const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
+    let found = |call: &str| {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        let driver = scratch.scratch.0.join(DRIVER);
+        let line = 1 + fs::read_to_string(&driver)
+            .expect("the driver reads")
+            .lines()
+            .count();
+        append_to(&driver, &format!("const EXTRA: &str = {call};\n"));
+        let judged = super::storage_unit_cited(&scratch.loaded());
+        let words = judged.map_or_else(
+            |error| shown(&[super::problem_of(&error)]),
+            |problems| shown(&problems),
+        );
+        let place = format!("{}: line {line}: ", driver.display());
+        Vec::from_iter(words.iter().map(|words| words.replace(&place, "")))
+    };
+    for call in [
+        r#"concat!("storage::hit_tests::", "a_case_no_source_defines")"#,
+        r#"::core::concat!("storage::hit_tests::", stringify!(a_case_no_source_defines))"#,
+        r#"concat!(concat!("storage::hit_"), 1)"#,
+    ] {
+        assert_eq!(
+            found(call),
+            ["unexpected a concat! joins literals to a text that this check does not read"],
+            "{call}"
+        );
+    }
+    assert_eq!(found("concat!(1, 2)"), [""; 0]);
+}
+
 #[test]
 fn a_moved_test_the_catalog_adds_to_the_asan_entry_s_library_tests_is_a_problem() {
     let scratch = Top::new();
@@ -5371,6 +5436,37 @@ fn a_record_that_repeats_a_member_is_the_rule_s_fault() {
             format!("unexpected {}: repeated member {member}", path.display())
         );
     }
+}
+
+/// The rules of `failover_unit`, `host`, `storage_unit` and `cell_unit` each read the barrier scan's
+/// record, and each returns the fault of a record that repeats a member. The check prints it once.
+#[test]
+fn a_fault_that_several_rules_return_is_one_line_of_the_check() {
+    let scratch = Top::new();
+    own_copy(&scratch, "verification/barriers");
+    let path = scratch
+        .scratch
+        .0
+        .join("verification/barriers/expected.json");
+    let text = fs::read_to_string(&path).expect("the record reads");
+    fs::write(&path, text.replacen('{', "{\"callers\": null, ", 1)).expect("the record is written");
+    let fault = format!("unexpected {}: repeated member callers", path.display());
+    let loaded = scratch.loaded();
+    let returning = super::RULES
+        .iter()
+        .filter_map(|rule| rule(&loaded).err())
+        .filter(|error| super::problem_of(error).to_string() == fault);
+    assert_eq!(returning.count(), 4);
+    let mut err = Vec::new();
+    let (code, _) = checked(&scratch.scratch.0, &mut err);
+    let err = String::from_utf8(err).expect("UTF-8");
+    let named = err
+        .lines()
+        .filter(|line| line.contains("repeated member callers"));
+    assert_eq!(
+        (code, named.collect::<Vec<_>>()),
+        (2, vec![&*format!("select-tests: {fault}")])
+    );
 }
 
 /// A record of the workspace job cites a test whose name starts with `storage::` and that no list
@@ -11719,6 +11815,86 @@ fn a_path_into_net_from_outside_or_into_src_itself_is_a_problem() {
             "ownership.rs loads a source that is no .rs file below the crate's src, which can define test_module! a second time where this check does not read it"
         )
     );
+}
+
+/// A `#[path]` that enters one of the trees whose lists place tests by name hands the file's tests to the other
+/// tree's lists, whichever way it goes: into a tree from beside the trees, from one tree into another, into a
+/// tree of `cell_unit` from `storage` around it, and out of such a tree into `storage`. A value that stays in
+/// its own tree, also where it climbs, is no crossing.
+#[test]
+fn a_path_into_another_tree_than_its_file_s_own_is_a_problem() {
+    const CELL: &str = "storage/device/spdk/hardware_tests/cell";
+    const GATED: &str = "storage/device/spdk/hardware_tests/gated";
+    let batch = CELL.replace("cell", "batch");
+    let cell_file = format!("{CELL}/part.rs");
+    let deeper = format!("{CELL}/part/mod.rs");
+    let crossing = [
+        ("beside/mod.rs", "../host/far.rs", "host"),
+        ("host/part.rs", "../failover/far.rs", "failover"),
+        ("failover/part.rs", "../host/far.rs", "host"),
+        ("failover/part/mod.rs", "../../storage/far.rs", "storage"),
+        (
+            "storage/part.rs",
+            "device/spdk/hardware_tests/cell/far.rs",
+            CELL,
+        ),
+        (
+            "storage/part.rs",
+            "device/spdk/hardware_tests/batch/far.rs",
+            &*batch,
+        ),
+        (&*cell_file, "../gated/far.rs", GATED),
+        (&*cell_file, "../far.rs", "storage"),
+    ];
+    let staying = [
+        ("host/part.rs", "far.rs"),
+        ("failover/part/mod.rs", "../aside/far.rs"),
+        ("storage/part.rs", "device/spdk/hardware_tests/far.rs"),
+        (&*deeper, "../far.rs"),
+        ("host/part.rs", "../beside/far.rs"),
+    ];
+    let found = |file: &str, value: &str| {
+        let loads = format!("#[cfg(test)]\n#[path = \"{value}\"]\nmod far;\n");
+        second_mounts(&[(file, &loads)])
+    };
+    for (file, value, tree) in crossing {
+        assert_eq!(
+            found(file, value),
+            [format!(
+                "crates/kestrike/src/{file} holds a #[path] that leads into {tree} from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory"
+            )],
+            "{file}: {value}"
+        );
+    }
+    for (file, value) in staying {
+        assert_eq!(found(file, value), [""; 0], "{file}: {value}");
+    }
+}
+
+/// `report/sha256_tests.rs` of `failover` keeps its tests in the library's target. Mounted from `host/mod.rs`
+/// under another name, its cases read as tests of `host`, which `failover_unit` builds, and neither tree's own
+/// rule reads the mount: the rule on modules refuses it.
+#[test]
+fn a_keeper_of_failover_that_host_mounts_is_a_problem() {
+    let scratch = Top::new();
+    let source = with_module(&scratch, "failover").with_file_name("");
+    let root = "crates/kestrike/src/mod.rs";
+    fs::copy(top().join(root), scratch.scratch.0.join(root)).expect("the root is copied");
+    let rules: [super::Rule; 3] = [
+        super::host_cited,
+        super::failover_unit_cited,
+        super::unread_modules,
+    ];
+    let found = || rules.map(|judge| rule(&scratch, judge));
+    assert_eq!(found(), [[""; 0]; 3]);
+    let keeper = "failover/report/sha256_tests.rs";
+    assert!(source.join(keeper).is_file());
+    append_to(
+        &source.join("host/mod.rs"),
+        &format!("\n#[cfg(test)]\n#[path = \"../{keeper}\"]\nmod again_tests;\n"),
+    );
+    let entered = "crates/kestrike/src/host/mod.rs holds a #[path] that leads into failover from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory";
+    assert_eq!(found(), [vec![], vec![], vec![entered.to_owned()]]);
 }
 
 /// The wrapping macro hands its `mod` to the `unit_test!` in scope, and that to a root macro. The first root's
