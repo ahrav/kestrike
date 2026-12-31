@@ -1282,11 +1282,13 @@ that parent. Check the combined change too. Require the reserved tree
 and ordered heads. Every change must add or edit a regular UTF-8 text
 file in this list, with mode `100644` and at most 1 MiB per version.
 
-- `README.md` or `docs/sizing.md`
+- The root `README.md`
 - A Markdown file directly under `docs/decisions/`
-- A Rust or JSON file under `crates/kestrike-tools/tests/`
 
-Take the full gate for a deletion, rename, binary, change of mode,
+Check for readers in the suites the short gate would defer. If any
+depend on a changed file, take the full gate. For example, kernel tests
+read `docs/sizing.md` and files under `crates/kestrike-tools/tests/`.
+Also take the full gate for a deletion, rename, binary, change of mode,
 manual resolution, frozen path, gate or proof rule, or any change to
 storage, recovery or consensus. A hold stops publication on either path.
 
@@ -1308,11 +1310,14 @@ both verdicts when it covers every short command with the same inputs.
 Measure a separate short run for its elapsed time. A missing result gives
 no pass. Before switching, the build lead checks the records, resolves
 every discrepancy and adds coverage for any missed fault. After such a
-change, compare the new profile for another 24 hours. Check that
-the [simulation publisher](sim-hosts.md#prepare-the-publisher) runs the
-version that fetches `verified` or is stopped pending installation.
-Record each campaign's tested pin. New builds, benchmarks and releases
-use verified commits. A change of profile or scope requires a fresh
+change, compare the new profile for another 24 hours.
+
+Before the switch, land the change that makes the
+[simulation publisher](sim-hosts.md#prepare-the-publisher) fetch
+`refs/heads/verified`. Confirm that the installed program fetches that
+branch and stops on a failed fetch. If the publisher is stopped, keep it
+stopped until the operator installs and checks that version. Record each
+campaign's tested pin. A change of profile or scope requires a fresh
 comparison before the affected batches can use the short gate.
 
 #### Publishing and catching up
@@ -1323,11 +1328,20 @@ before the push. Without that reservation run the full gate first.
 Reconcile the queue with the first-parent history of `main` before every
 [locked push](#publishing-a-batch) and after any restart or lost reply.
 On readback of a short landing, start the full gate immediately on the
-reserved tip and base, even if a later batch has landed.
+reserved tip and base, even if a later batch has landed. Count each
+batch once against the limit on concurrent batches from reservation
+through its full result. The limit of three pending results can only
+reduce the number of available places.
 
 Stop all ordinary pushes at three landed batches awaiting a full result,
 any red full result or an uncertain publication. A lost worker still
-counts as pending. On failure the driver sets a shared hold and tells
+counts as pending. Hold publication, record the loss and assign another
+worker to the same reservation in the shared queue. Restart the full
+gate on the same base, tip, tree, heads, profile and inputs. Accept
+only the replacement worker's complete record. A known failure cannot
+be treated as a worker loss.
+
+On failure the driver sets a shared hold and tells
 the build lead. Apply [the lane evidence rules](#lane-evidence-and-flaky-tests).
 For a repair, the build lead and hold owner must record the failure,
 the exact repair and its full pass before releasing that repair alone
