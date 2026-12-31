@@ -5902,7 +5902,9 @@ that reaches the command from its read of `HEAD`'s commit on, which stands
 ahead of every read of the checkout's files: a run that a signal
 interrupts there is an incomplete one, but for a signal that
 ends a Git child of an opening read or of a scratch copy, or that the
-admission's census takes, which is exit 2; where its closing
+admission's census takes, which is exit 2; a signal of a terminal that also
+ends the Git of the comparison of a plan's copy leaves the run an incomplete
+one, at exit 3, whose receipt says so; where its closing
 comparison of the checkout then
 fails, as under a signal that also ends that comparison's Git, it is exit
 3 still and writes no receipt. Ahead of that point a signal ends the
@@ -8264,14 +8266,17 @@ the removal then takes the files behind it and can fail at the mount itself, so
 the worktree can stay behind in part. Behind a removal that Git made the tool
 removes nothing further. The tool asks the same ahead of each check
 it starts in the worktree, of a tip or of a base, where nothing at one of the two
-names stops the check as well, and it then holds the worktree to the commit: its
-`HEAD`, and each file that the commit lists, with the bytes that the commit stores.
+names stops the check as well, and on Linux it then holds the worktree to the
+commit: its `HEAD`, and each file that the commit lists, with the bytes that the
+commit stores. On another host the contract check starts with no such comparison.
 It asks the first question once more behind that comparison. Where an
 earlier check left another commit or changed one of those files, or one of them
 cannot be compared, the check does not run, and it is one of the push's failures,
 as `COMMAND: its worktree holds FILE otherwise than REV lists it by now`. So does a
 file that the checkout converts, by an attribute of its path or by a setting of
 your own such as `core.autocrlf`: the comparison starts no filter of Git's to tell.
+A tracked file of more than 1 GiB is past what the comparison reads, so no check runs
+over it either, and the line says that the worktree cannot be compared.
 A file that
 the commit does not list stops no check, and a file that a check changed and put
 back is not seen.

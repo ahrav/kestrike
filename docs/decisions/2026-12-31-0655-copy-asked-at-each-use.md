@@ -72,11 +72,13 @@ The copy also stays behind a reading of Cargo's configuration whose output was
 not read to its end: one past the bound, one that failed and one whose reader
 gave nothing. Reason: the output's end is what shows that no process holds it.
 A signal that arrives in the wait for that end, behind the kill at the limit,
-ends the reading as that signal. The mutant's file takes its mode ahead of its
-name, and its staging name keeps within the 255 bytes of a name.
+ends the reading as that signal. The mutant's file takes its mode behind its
+bytes and ahead of its name, and its staging name keeps within the 255 bytes of
+a name and is never the file's own.
 
 What a caller sees: a sound tree is judged as before, but for one whose
-checkout converts a file. A check of the hook whose worktree an earlier check
+checkout converts a file and one with a tracked file of more than 1 GiB, which
+the comparison does not read. A check of the hook whose worktree an earlier check
 changed does not run and fails the push, and so does a base's. A row whose
 plan's copy or whose Loom copy left the commit ends at exit 2 with no receipt.
 The reason why a worktree stays is one line, whatever the entry's name holds.
@@ -109,7 +111,8 @@ of `pointer_sides_tests.rs`,
 `a_signal_in_the_wait_behind_the_kill_ends_the_read_as_that_signal` of
 `merged_tests.rs`,
 `an_entry_s_name_leaves_the_reason_one_line` of `worktree_tests.rs`,
-`a_name_of_the_most_bytes_is_written_through_a_sibling_of_no_more` and
+`a_name_of_the_most_bytes_is_written_through_a_sibling_of_no_more`,
+`a_drawn_name_that_is_the_target_s_own_is_drawn_again` and
 `a_stated_mode_stands_on_the_sibling_ahead_of_the_rename` of `write_tests.rs`,
 and
 `no_check_starts_in_a_worktree_that_an_earlier_check_left_at_other_files_or_another_commit`,
