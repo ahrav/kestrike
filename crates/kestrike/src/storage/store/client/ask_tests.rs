@@ -285,7 +285,7 @@ fn a_page_write_beside_a_silent_ask_keeps_its_answer_and_is_sent_once() {
     let paged = store.0.borrow().requests(&page_key());
     arm(&asking, [Arm::Hold]);
     let next = CoveragePage {
-        fence: page.value().fence + 1,
+        fence: page.value().fence + (1 << 32),
         ..page.value().clone()
     };
     let (pages, led) = client.replace_beside([(&page, next.clone())], |client| {

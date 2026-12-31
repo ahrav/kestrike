@@ -56,8 +56,8 @@ pub(crate) enum Hold {
     Origin,
     Local(Local),
     Page(StoreError),
-    /// Page 0 holds a fence that is neither a session's nor a seal, or fails the form check of a coverage page. A page
-    /// of the older page format that holds an entry or reads saturated, in a shard of more than one page, fails it:
+    /// Page 0 fails the form check of a coverage page. A page of the older page format that holds an entry or reads
+    /// saturated, in a shard of more than one page, fails it:
     /// the keys it blocks lie where that format placed them, and the check places keys by the format this build
     /// writes.
     Malformed,
@@ -186,9 +186,6 @@ impl Fresh {
         let seal = seals(fence, record.generation.get());
         if !seal && fence >> 32 >= record.generation.get() {
             return Err(Hold::Fenced(fence));
-        }
-        if !seal && !Session::is_activated(fence) {
-            return Err(Hold::Malformed);
         }
         let limits = Limits {
             intervals: self.intervals,

@@ -791,15 +791,16 @@ impl Tracked for CoveragePage {
         matches!(key, Key::Page(..))
     }
 
-    /// A page decodes back exactly when its entry count fits the encoding's `u32` length field, so the client
-    /// encodes a page that names `key` once. A page that names another format than the one this build writes
-    /// returns `Version` (PAGE-WRITES).
+    /// A page decodes back exactly when its entry count fits the encoding's `u32` length field and its fence keeps
+    /// PAGE-FENCE ([`Session::is_page_fence`](crate::storage::Session::is_page_fence)), so the client encodes a page
+    /// that names `key` once, and returns `Field` for one of any other fence. A page that names another format than
+    /// the one this build writes returns `Version` (PAGE-WRITES).
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         if self.format != PageFormat::Hashed {
             return Err(CodecError::Version);
         }
         u32::try_from(self.entries.len()).map_err(|_| CodecError::Length)?;
-        self.names(key)
+        (self.names(key) && crate::storage::Session::is_page_fence(self.fence))
             .then(|| self.encode())
             .ok_or(CodecError::Field)
     }

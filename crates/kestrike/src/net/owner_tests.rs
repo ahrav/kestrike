@@ -10590,7 +10590,7 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
     });
 }
 
-/// The store shows the held entry's page saturated beside an entry under a fence one below the tenure's session, to
+/// The store shows the held entry's page saturated beside an entry under the seal of the tenure's generation, to
 /// model a lost fence write, and rejects the entry's page write for its size. The fencing reads the page again through
 /// a client that holds no mark of it and answers the regression ahead of the form check. The call returns that
 /// regression as the withdrawal, leaves the authority withdrawn for the regression with peer 0's session ended, drops
@@ -10610,7 +10610,7 @@ fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_th
         let fenced = store.0.borrow().current(&page).cloned().unwrap();
         let versions = Interval::new(CacheVersion(5), CacheVersion(9)).unwrap();
         let planted = CoveragePage {
-            fence: scene.owner.tenure().get() - 1,
+            fence: scene.owner.tenure().get() >> 32 << 32,
             saturated: true,
             entries: encode_entries(&[(key(1), versions)]),
             ..CoveragePage::default()

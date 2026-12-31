@@ -2454,7 +2454,7 @@ fn a_latch_over_an_outlived_receipt_holds_it_over_a_page_0_that_reads_unjudged_a
     let (cell, _, exit, _) = outlived_exit_at(released(), Some(false), true);
     let key = Key::Page(shard(1), 0);
     let mut page: CoveragePage = stored(cell.store(), key);
-    page.fence |= 1;
+    page.fence = (cell.shard(1).generation.get() + 2) << 32;
     let expect = cell.store().0.borrow().current(&key).unwrap().version;
     let value = page.encoded(&key).unwrap();
     let written = (cell.store().clone()).write(&key, &Write::Exact { expect, value });

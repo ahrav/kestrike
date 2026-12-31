@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-page-fence-that-names-no-tenure-does-not-decode",
+  "kind": "contract-change",
+  "changed": "The decoder of a stored coverage page and the store client's encoding of one refuse a fence whose epoch is not zero and that is no activated session (Session::is_page_fence of crates/kestrike/src/storage/recovery/session.rs), with the codec's Field, where both took any fence. Six records change their invariant with it. recovery-records-v2-codec-and-successors gains the clause on the page's fence. standby-designation-names-one-enrolled-host: such a fence at page 0 gives record_standby the read's codec error, where it gave Conflict; no standby is written in either case. owner-view-deposition-takes-the-exit-the-authority-names loses the clause on the view behind such a fence, since the re-read that meets it withdraws with the codec's error and names the authority no fence, and states what the Deposed arm emits, which the code did before this change as well: Withdraw(Flipped) while the authority is neither withdrawn nor closed. reconciler-status-built-from-the-survey-and-authority-free: standby_ready returns the store's error over a page 0 whose stamp does not decode, where it answered Unjudged. alarm-catalog-controls-and-reference-evaluator: over such a page 0 the attach record step alarms on the store's codec error, where it waited on the owner, and a seal two generations on stands as the stamp that still waits. a-coverage-re-read-below-the-known-version-withdraws-the-tenure: its plant takes the fence of an earlier tenure, where it took one below the tenure's session, which no page holds behind the change; the answer it states is the same.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-records-v2-codec-and-successors"
+  }
+}

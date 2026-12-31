@@ -669,7 +669,7 @@ fn a_named_standby_s_bare_slot_beside_an_unfenced_owner_gives_its_unit_to_the_ot
     let (mut cell, standby, _) = reserved_standby(1, true);
     release_named(&mut cell, 1, standby);
     let generation = cell.shard(1).generation.get();
-    super::unfenced::stamp(&cell, (generation << 32) | 3);
+    super::unfenced::stamp(&cell, (generation << 32) | 4);
     let (_, outcomes) = cell.tick();
     let record = |outcome: &&crate::failover::zone_loop::actuate::Outcome| matches!(outcome.step, Step::RecordAttach { host, .. } if host == standby);
     let waited: Vec<Verdict> = (outcomes.iter().filter(record))

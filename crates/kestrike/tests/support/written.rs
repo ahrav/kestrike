@@ -275,7 +275,7 @@ pub fn judged_receipt() -> Receipt {
 
 pub fn page() -> CoveragePage {
     CoveragePage {
-        fence: 9,
+        fence: (3 << 32) | 18,
         saturated: false,
         entries: (0..40).collect(),
         ..CoveragePage::default()

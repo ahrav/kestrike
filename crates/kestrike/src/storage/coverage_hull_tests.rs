@@ -39,6 +39,7 @@ use super::store::sim::{Arm, Shared};
 use super::store_tests::{client, page, record};
 use super::{CacheVersion, session_at};
 use crate::failover::records::{CoveragePage, ShardRecord};
+use crate::net::ownership::session_of;
 
 /// The interval bound of the scenario: a key keeps at most this many intervals on a page.
 const BOUND: usize = 3;
@@ -269,7 +270,7 @@ fn past_the_page_bytes_the_page_is_saturated() {
         ..record()
     };
     let mut value = CoveragePage {
-        fence: 7,
+        fence: session_of(2, 2),
         ..CoveragePage::default()
     };
     let mut fencing = Fencing::new(&shard, &session_at(3, 0), BOUND)
@@ -286,7 +287,7 @@ fn past_the_page_bytes_the_page_is_saturated() {
         fencing.hold(entry);
     }
     assert!(
-        value.saturated && value.entries.is_empty() && value.fence == 7,
+        value.saturated && value.entries.is_empty() && value.fence == session_of(2, 2),
         "past the page bytes the page is saturated, with no entry and its fence kept: {value:?}"
     );
     let blocked = blocked_set(&value);

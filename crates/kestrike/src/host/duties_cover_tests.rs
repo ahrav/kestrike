@@ -21,7 +21,7 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Read, Refusal, Store, Unavailable, Write};
-use crate::storage::store_tests::{client as store_client, page as stored, shard};
+use crate::storage::store_tests::{client as store_client, page as stored, plant_page, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CacheVersion, WorkBudget};
 
@@ -390,8 +390,9 @@ fn a_size_rejection_saturates_and_a_failed_condition_rereads_before_any_acknowle
 
 /// Serves a tenure whose page 0 the store replaces with one fenced at `fence(own)`, above the tenure's session, with
 /// one INVALIDATE held on it. The turn that adopts the page's re-read returns `exit`, the incarnation's exit, with
-/// the held entry dropped unacknowledged and the authority withdrawn on the planted fence.
-fn a_newer_fence_ends_the_tenure(fence: impl Fn(u64) -> u64, exit: &Exit) {
+/// the held entry dropped unacknowledged. Where the planted page `decodes`, the authority withdraws on its fence;
+/// where the page's decoder refuses it, the re-read ends in the codec's error and names the authority no cause.
+fn a_newer_fence_ends_the_tenure(fence: impl Fn(u64) -> u64, decodes: bool, exit: &Exit) {
     staged(|mut stage| {
         let (mut duties, _) = page_duties(&stage);
         let store = stage.store.clone();
@@ -402,14 +403,13 @@ fn a_newer_fence_ends_the_tenure(fence: impl Fn(u64) -> u64, exit: &Exit) {
             |owner, now| {
                 if duties.open == Open::Opened && !held {
                     let pages = pages(owner);
-                    let mut client = store_client(&store);
-                    let read: Read<CoveragePage> = client.read(Key::Page(shard(), 0)).unwrap();
-                    planted = fence(read.value().fence);
+                    let page = stored(&store, 0);
+                    planted = fence(page.fence);
                     let newer = CoveragePage {
                         fence: planted,
-                        ..read.value().clone()
+                        ..page
                     };
-                    client.replace(&read, newer).unwrap();
+                    plant_page(&store, Key::Page(shard(), 0), &newer);
                     hold(owner, entry(key_on(0, pages, 0)));
                     assert_eq!(owner.held_invalidations(), 1);
                     held = true;
@@ -419,12 +419,13 @@ fn a_newer_fence_ends_the_tenure(fence: impl Fn(u64) -> u64, exit: &Exit) {
                 if let Some(turn) = &turn {
                     assert_eq!(turn, exit, "the turn names the incarnation's exit");
                     assert_eq!(owner.held_invalidations(), 0, "the held entry drops");
+                    let named = Cause::NewerFence {
+                        page: 0,
+                        fence: planted,
+                    };
                     assert_eq!(
                         owner.authority_report().withdrawal,
-                        Some(Cause::NewerFence {
-                            page: 0,
-                            fence: planted
-                        })
+                        decodes.then_some(named)
                     );
                     observed = true;
                 }
@@ -441,20 +442,22 @@ fn a_newer_fence_ends_the_tenure(fence: impl Fn(u64) -> u64, exit: &Exit) {
 /// unacknowledged, the authority withdraws on the newer fence, and the turn returns `Deposed` before teardown.
 #[test]
 fn a_newer_fence_on_the_page_withdraws_and_drops_the_held_entries() {
-    a_newer_fence_ends_the_tenure(|own| own + (1 << 33), &Exit::Deposed);
+    a_newer_fence_ends_the_tenure(|own| own + (1 << 33), true, &Exit::Deposed);
 }
 
 /// A page fence above the tenure's session that is no activated session shows no later tenure, here generation
-/// `u32::MAX`, which `Session::activate` refuses: the turn returns `Rerun(Withdrawn)`, the exit the authority names.
+/// `u32::MAX`, which `Session::activate` refuses: the page does not decode, the turn returns `Rerun(Withdrawn)`, and
+/// the authority takes no newer fence.
 #[test]
 fn a_newer_fence_of_no_activated_session_reruns() {
     a_newer_fence_ends_the_tenure(
         |own| session_of(u32::MAX, own as u32),
+        false,
         &Exit::Rerun(Rerun::Withdrawn),
     );
 }
 
-/// When the re-read that observes a newer page fence of generation `u32::MAX` lands after a `Cause::Unheld`
+/// When the re-read that observes a newer page fence, the seal of the next generation, lands after a `Cause::Unheld`
 /// withdrawal, the tenure reruns with `Exit::Rerun(Rerun::Withdrawn)`, `Cause::Unheld` stays its withdrawal, and
 /// `has_successor` stays false.
 #[test]
@@ -471,7 +474,7 @@ fn a_newer_fence_of_no_activated_session_after_a_withdrawal_reruns() {
                     let mut client = store_client(&store);
                     let read: Read<CoveragePage> = client.read(Key::Page(shard(), 0)).unwrap();
                     let newer = CoveragePage {
-                        fence: session_of(u32::MAX, read.value().fence as u32),
+                        fence: session_of((read.value().fence >> 32) as u32 + 1, 0),
                         ..read.value().clone()
                     };
                     client.replace(&read, newer).unwrap();

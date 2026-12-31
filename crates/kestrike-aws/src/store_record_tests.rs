@@ -965,7 +965,8 @@ fn one_item(bench: &Bench, plan: &Plan, shard: Shard) -> Vec<String> {
 }
 
 /// Three clients raise the fences of the shard's coverage pages, each
-/// writing one above the higher of the fence it read and its own tenure.
+/// writing the activated session next above the higher of the fence it read
+/// and its own tenure's session.
 /// Every client's first read completes before any client's first write, so
 /// the first writes race on one page and version. After a condition
 /// failure a client writes once more on the same stale read, a new request
@@ -984,6 +985,7 @@ fn page_fences(bench: &Bench, plan: &Plan, shard: Shard) -> Vec<String> {
     let first = Gate::new(clients.len());
     drive(plan, clients, |name, client, turn| {
         let tenure: u64 = name[1..].parse().unwrap();
+        let session = activated(tenure);
         let page = u16::try_from(turn % u64::from(PAGES)).unwrap();
         let entered = (turn == 1).then(|| first.enter());
         let read = client.read::<CoveragePage>(Key::Page(shard, page));
@@ -992,7 +994,7 @@ fn page_fences(bench: &Bench, plan: &Plan, shard: Shard) -> Vec<String> {
         }
         let read = read?;
         let next = CoveragePage {
-            fence: read.value().fence.max(tenure) + 1,
+            fence: read.value().fence.max(session) + 2,
             ..read.value().clone()
         };
         match client.replace(&read, next.clone()) {
@@ -1000,6 +1002,13 @@ fn page_fences(bench: &Bench, plan: &Plan, shard: Shard) -> Vec<String> {
             written => written.map(drop),
         }
     })
+}
+
+/// The session that attempt `attempt` activates at generation 1, a fence that
+/// a tenure can hold on a page: the epoch is twice the attempt, so the next
+/// attempt's session lies two above.
+fn activated(attempt: u64) -> u64 {
+    (1 << 32) | (2 * attempt)
 }
 
 /// One client bumps the shard record once per plant in `plants()`, each
@@ -1029,7 +1038,7 @@ fn planted_faults(bench: &Bench, fake: &FakeTable, shard: Shard) {
     let page = Key::Page(shard, 0);
     let stale = client.read::<CoveragePage>(page).unwrap();
     let raised = CoveragePage {
-        fence: 1,
+        fence: activated(1),
         ..stale.value().clone()
     };
     client.replace(&stale, raised.clone()).unwrap();

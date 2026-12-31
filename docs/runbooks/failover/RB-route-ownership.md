@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-by-format`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first five, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -216,7 +216,10 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     a session's fence of a generation below the record's `generation:`, makes the record a candidate of the
     second stretch. A session's fence of the record's generation whose epoch is at most twice the record's
     `attempts:` rules it out. Any other value is unjudged: decode the shard record once more and judge again on
-    that read, and where the value stands, record the shard as unjudged with both lines.
+    that read, and where the value stands, record the shard as unjudged with both lines. Where the tool prints no
+    `fence:` line and answers `Field`, the page does not decode and its fence names no tenure: the shard is
+    unconfirmed, as this step's Deviation states for a page that cannot be decoded, and
+    [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal) reads the page.
   - For each candidate, decode the active volume's record with `kestrike-record 'volume#<active>'` and the
     receipt with `kestrike-record 'replacement#<shard>'`. The generation came from a completed replacement where
     the volume's `shard:` line names the shard and the receipt reads `generation:` at the record's generation and

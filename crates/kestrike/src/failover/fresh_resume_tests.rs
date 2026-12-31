@@ -6,8 +6,8 @@ use super::*;
 use crate::failover::fresh::resume::Hold;
 use crate::failover::poll::Verdict;
 use crate::failover::records::{
-    ATTEMPTS_MAX, Ancestry, CreationSource, Lineage, Modification, NamedCheckpoint, PageFormat,
-    Reach, Record, Suffix,
+    ATTEMPTS_MAX, Ancestry, CodecError, CreationSource, Lineage, Modification, NamedCheckpoint,
+    PageFormat, Reach, Record, Suffix,
 };
 use crate::net::ownership::ShardGeneration;
 use crate::storage::LSN_LIMIT;
@@ -766,7 +766,15 @@ fn unactivated_fences() -> [(&'static str, u64); 3] {
 }
 
 fn fenced_page_holds(fence: u64) -> Result<(), String> {
-    page_fence_holds(fence, &Hold::Fenced(fence))
+    match fence == session(generation(), 1) {
+        true => page_fence_holds(fence, &undecoded()),
+        false => page_fence_holds(fence, &Hold::Fenced(fence)),
+    }
+}
+
+/// The hold over a page whose fence is no activated session at an epoch above zero: the page does not decode.
+fn undecoded() -> Hold {
+    Hold::Page(StoreError::Codec(CodecError::Field))
 }
 
 fn page_fence_holds(fence: u64, expected: &Hold) -> Result<(), String> {
@@ -805,7 +813,7 @@ fn a_nonzero_fence_of_page_0_below_the_generation_that_no_session_activated_hold
     let found: Vec<String> = unactivated_fences()
         .into_iter()
         .filter_map(|(name, fence)| {
-            let held = page_fence_holds(fence, &Hold::Malformed);
+            let held = page_fence_holds(fence, &undecoded());
             held.err().map(|found| format!("{name}: {found}"))
         })
         .collect();
@@ -843,7 +851,7 @@ fn control_a_resume_that_skips_the_page_check_is_caught_by_the_fenced_page_oracl
         );
     }
     for (name, fence) in unactivated_fences() {
-        let found = page_fence_holds(fence, &Hold::Malformed);
+        let found = page_fence_holds(fence, &undecoded());
         assert!(
             found.is_err(),
             "{name}: the oracle passed a resume over a fence no session activated"

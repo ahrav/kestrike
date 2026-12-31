@@ -12,9 +12,9 @@ use crate::failover::reconcile::{
 };
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EventKind, Layout, LayoutRefusal,
-    Lineage, Modification, NamedCheckpoint, Reach, Record, RecordedPair, ShardRecord, Suffix,
-    VolumeId, VolumeRecord, VolumeState,
+    Ancestry, AttachmentEvent, CodecError, CoveragePage, CreationSource, ERA, EventKind, Layout,
+    LayoutRefusal, Lineage, Modification, NamedCheckpoint, Reach, Record, RecordedPair,
+    ShardRecord, Suffix, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::sim::{host, layout};
@@ -22,12 +22,12 @@ use crate::failover::standbys::tests::roomy;
 use crate::failover::standbys::{
     Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
 };
-use crate::net::ownership::{Shard, ShardGeneration};
+use crate::net::ownership::{Shard, ShardGeneration, session_of};
 use crate::storage::store::dynamo;
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Point, Shared, hooked};
 use crate::storage::store::{Client, Key, Outcome, Read, Refusal, StoreError};
 use crate::storage::store_tests::{
-    OWNER, SPARE, UNKNOWN, client, committed, record, shard as sid, stored,
+    OWNER, SPARE, UNKNOWN, client, committed, plant_page, record, shard as sid, stored,
 };
 
 #[path = "acts_tests.rs"]
@@ -643,7 +643,7 @@ fn create_shard_adopts_only_its_own_records() {
 
     for page in [
         CoveragePage {
-            fence: 1,
+            fence: session_of(3, 2),
             ..CoveragePage::default()
         },
         CoveragePage {
@@ -2537,7 +2537,7 @@ fn principal_restrictions() {
             ..CoveragePage::default()
         },
         CoveragePage {
-            fence: 1,
+            fence: session_of(3, 2),
             ..CoveragePage::default()
         },
         CoveragePage {
@@ -2893,11 +2893,13 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
         match low {
             2 => assert!(recorded.is_ok(), "{recorded:?}"),
             _ => {
-                assert_eq!(
-                    recorded.map(drop),
-                    Err(ReconcileError::Conflict),
-                    "{low:#x}"
-                );
+                // An activated epoch above the record's attempt decodes and conflicts; the page's decoder refuses
+                // the two that no attempt activates.
+                let refused = match low {
+                    4 => ReconcileError::Conflict,
+                    _ => ReconcileError::Store(StoreError::Codec(CodecError::Field)),
+                };
+                assert_eq!(recorded.map(drop), Err(refused), "{low:#x}");
                 assert_eq!(commits(&store, Key::Volume(active)), before);
             }
         }
@@ -2974,7 +2976,8 @@ fn a_named_spare_closes_a_standby_entry_only_under_a_receipt_of_the_next_generat
 
 /// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
 /// [`crate::storage::Session::activate`] refuses, matches a shard record of that generation and
-/// carries an activated low word. The fence blocks standby admission.
+/// carries an activated low word. The page's decoder refuses it, so the readiness read and the standby admission
+/// return the codec's error and no standby is written.
 #[test]
 fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
     let gate = StandbyGate::qualified();
@@ -2998,12 +3001,13 @@ fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
         .unwrap()
         .unwrap()
     });
-    fence_page(&store, 0, (last.get() << 32) | 2);
+    plant_fence(&store, (last.get() << 32) | 2);
     bump(&store);
+    let undecoded = StoreError::Codec(CodecError::Field);
     assert_eq!(
         reconciler(&store).standby_ready(sid(), active, host(SPARE)),
-        Ok(Readiness::Unjudged),
-        "an exhausted generation's fence shows no serving owner and no unfenced generation"
+        Err(undecoded),
+        "an exhausted generation's fence does not decode"
     );
     let before = commits(&store, Key::Volume(active));
     let recorded = reconciler(&store).record_standby(
@@ -3015,7 +3019,7 @@ fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
         &wide(),
         &crate::failover::sim::binding(host(SPARE)),
     );
-    assert_eq!(recorded.map(drop), Err(ReconcileError::Conflict));
+    assert_eq!(recorded.map(drop), Err(ReconcileError::Store(undecoded)));
     assert_eq!(commits(&store, Key::Volume(active)), before);
 }
 
@@ -3062,16 +3066,17 @@ fn standby_ready_reads_page_0_only_behind_admitting_records_and_names_the_target
         "a failed read of page 0"
     );
     let unjudged = (Ok(Readiness::Unjudged), paged.clone());
+    let undecoded = (Err(StoreError::Codec(CodecError::Field)), paged.clone());
     plant_fence(&store, ((generation.get() - 1) << 32) | 3);
     assert_eq!(
         answer(&store),
-        unjudged,
+        undecoded,
         "a stamp of the generation below that no session writes"
     );
     plant_fence(&store, (generation.get() << 32) | 3);
     assert_eq!(
         answer(&store),
-        unjudged,
+        undecoded,
         "a stamp of the record's generation that no session writes"
     );
     plant_fence(&store, (generation.get() << 32) | 4);
@@ -3098,7 +3103,7 @@ fn standby_ready_reads_page_0_only_behind_admitting_records_and_names_the_target
     plant_fence(&store, (u64::from(u32::MAX) << 32) | 2);
     assert_eq!(
         answer(&store),
-        unjudged,
+        undecoded,
         "a stamp of the exhausted generation"
     );
 }
@@ -3109,20 +3114,11 @@ fn page_fence(store: &Shared) -> u64 {
 }
 
 fn plant_fence(store: &Shared, fence: u64) {
-    use crate::storage::store::{Store, Tracked, Write};
-    let key = Key::Page(sid(), 0);
-    let read = client(store).read::<CoveragePage>(key).unwrap();
     let page = CoveragePage {
         fence,
-        ..read.value().clone()
+        ..CoveragePage::default()
     };
-    let item = store.0.borrow().current(&key).cloned().unwrap();
-    let write = Write::Exact {
-        expect: item.version,
-        value: page.encoded(&key).unwrap(),
-    };
-    let written = store.clone().write(&key, &write);
-    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    plant_page(store, Key::Page(sid(), 0), &page);
 }
 
 fn fenced_world() -> Shared {

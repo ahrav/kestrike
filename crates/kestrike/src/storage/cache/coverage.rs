@@ -1879,7 +1879,8 @@ pub enum FenceRefused {
 /// [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_end`] return after a request or a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Withdraw {
-    /// Page `page` holds `fence`, the session of a later tenure: the tenure is deposed.
+    /// Page `page` holds `fence`, above the tenure's session: a later tenure's session, which deposes the tenure, or
+    /// the seal of a later generation, which names no tenure.
     NewerFence { page: u16, fence: u64 },
     /// Every store-client error a step treats as terminal. The steps answer an unavailable read, an unknown
     /// outcome, a throttled write, a failed condition and the merged coverage write's size rejection themselves. The
@@ -1888,8 +1889,7 @@ pub enum Withdraw {
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
     /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
-    /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
-    /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal.
+    /// entries.
     Malformed { page: u16 },
     /// Page `page` is stored in format 1 and would mean something else under format 2, by which the tenure places
     /// every key ([`keeps_meaning`]): the shard has more than one page, and the page holds an entry or is
@@ -2664,22 +2664,21 @@ impl Fencing {
     /// Fences page `page`: reads it and writes it back with the tenure's session as its fence by an exact-version
     /// compare-and-swap on the read version, which confirms the fence when the read already shows it. The page's
     /// blocked set enters the coverage only on that write's acknowledged success. A fenced page returns
-    /// [`Progress::Done`] with no request. The step fences a read page whose fence holds epoch zero or is an
-    /// activated session at or below the tenure's ([`Session::is_activated`]): a predecessor's or the tenure's own.
-    /// Epoch zero is the fence of an empty page, which is zero, and of a seal: a generation at epoch zero, the value
+    /// [`Progress::Done`] with no request. The step fences a read page whose fence is at or below the tenure's
+    /// session: the zero of an empty page, a seal, or the activated session of a predecessor or of the tenure. A seal
+    /// is a generation at epoch zero, the value
     /// by which the replacement of a generation that no session fenced orders its read of page 0 ahead of the new
-    /// generation's first fence (`quint/unfenced.qnt`). Every tenure writes its activated session as its fence, so
-    /// any other fence below the tenure's session is neither a tenure's fence nor a seal, and the step refuses that
-    /// page before its write. A page read in format 1 stays unresolved, with no write, while another page of the
+    /// generation's first fence (`quint/unfenced.qnt`). A page whose fence breaks PAGE-FENCE
+    /// ([`Session::is_page_fence`]) does not decode, so its read withdraws with the client's error, as
+    /// [`Withdraw::Store`], before the step writes. A page read in format 1 stays unresolved, with no write, while another page of the
     /// shard is unfenced (PLACEMENT): [`Fencing::fence_all`] fences such a shard.
     ///
     /// # Errors
     ///
     /// [`Fencing::fence`] returns a latched withdrawal before issuing any request. Otherwise, it returns
-    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and, before issuing a write, [`Fencing::checked`]'s errors
-    /// and then [`Withdraw::Malformed`] for a read page whose fence holds an epoch other than zero and is no
-    /// activated session ([`Session::is_activated`]); where the client's log write for the mark the read raised fails,
-    /// [`Withdraw::Store`] answers ahead of them.
+    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and, before issuing a write, [`Fencing::checked`]'s errors,
+    /// with the client's error of a page whose fence breaks PAGE-FENCE among them as [`Withdraw::Store`]; where the
+    /// client's log write for the mark the read raised fails, [`Withdraw::Store`] answers ahead of them.
     /// A failed condition, an unknown outcome, a throttled reply and [`Refusal::Unsent`] leave the page unresolved;
     /// [`Fencing`] latches and returns every other write error as [`Withdraw::Store`].
     pub fn fence<S: Store, L: WatermarkLog>(
@@ -2709,8 +2708,8 @@ impl Fencing {
     /// # Errors
     ///
     /// A latched withdrawal returns before requests begin. Otherwise, [`Fencing`] latches and returns the first
-    /// withdrawal in page order: [`Fencing::checked`]'s errors and, behind them, [`Withdraw::Malformed`] for a read
-    /// page whose fence holds an epoch other than zero and is no activated session, before any write is issued, then
+    /// withdrawal in page order: [`Fencing::checked`]'s errors, before any write is issued and with the client's error
+    /// of a page whose fence breaks PAGE-FENCE among them as [`Withdraw::Store`], then
     /// [`Withdraw::Store`] for any other write error. The reads go out a group of pages at a time, and no group is
     /// read behind the one that held a page whose check withdraws. Where the
     /// client's log write for the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose
@@ -2728,9 +2727,7 @@ impl Fencing {
     }
 
     /// Each page in `pages` must index `self.known`. Reads the unfenced ones in page order and checks each as its
-    /// read returns: [`Fencing::checked`] first, and then the fence of a page that passed, which must hold epoch
-    /// zero, as an empty page's fence and a seal do, or be an activated session ([`Session::is_activated`]); any
-    /// other fence refuses the page as [`Withdraw::Malformed`].
+    /// read returns ([`Fencing::checked`]).
     /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
     /// group is read behind the one that held that page. The step then writes `width` of the read pages back, the
     /// pages of format 1 ahead of the others and each group in page order,
@@ -2741,10 +2738,6 @@ impl Fencing {
     /// call may write. The returned [`Passed`] counts page writes and remaining unfenced input
     /// pages for this call. `pages` names each page once, in ascending order: the hold counts the call's reads
     /// against the shard's pages, so a page named twice would stand in for one that was not read.
-    ///
-    /// The fence step alone takes a page under a fence below the tenure's session, so the test of that fence stands
-    /// here: a re-read answers every such fence as a store regression ([`Fencing::reread`]) before it calls
-    /// [`Fencing::checked`].
     ///
     /// The client's log write for the marks the reads raised follows the last read. Where it fails, the log's error
     /// stands in place of each read whose mark rose and answers in page order, ahead of the withdrawal that ended
@@ -2775,16 +2768,7 @@ impl Fencing {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
-            refusal = match self.checked(page, read) {
-                // A fence that passed the check is at or below the tenure's session. Every tenure writes its
-                // activated session, an empty page holds zero and a seal holds a generation at epoch zero, so a
-                // fence of another epoch that is no activated session is none of the three: the page is refused
-                // before its write, and nothing of it is adopted.
-                Ok(Some(read)) if read.fence as u32 != 0 && !Session::is_activated(read.fence) => {
-                    Some(Withdraw::Malformed { page })
-                }
-                checked => checked.err(),
-            };
+            refusal = self.checked(page, read).err();
             refusal.is_some()
         });
         // A read whose mark the client's log write failed to record returns the log's error, which answers here as

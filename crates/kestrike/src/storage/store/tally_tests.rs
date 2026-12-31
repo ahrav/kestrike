@@ -10,6 +10,7 @@ use super::{
 use crate::failover::records::{
     CoveragePage, NamedCheckpoint, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
 };
+use crate::net::ownership::session_of;
 use crate::storage::store_tests::{advance, client, other_namespace, seeded, shard, withdrawn};
 
 pub(crate) use super::client::tally_saturation_tests::totals;
@@ -230,7 +231,7 @@ fn each_tallied_outcome_counts_once_under_its_record_class() {
     let read: Read<CoveragePage> = owner.read(page(0)).unwrap();
     store.schedule(Arm::Timeout { commit: false });
     let fenced = CoveragePage {
-        fence: 9,
+        fence: session_of(3, 18),
         ..read.value().clone()
     };
     assert_eq!(
@@ -522,7 +523,7 @@ fn a_batch_that_unwinds_issues_no_request_and_keeps_an_earlier_cause() {
     let mut owner = client(&store);
     let read = owner.read::<CoveragePage>(page(0)).unwrap();
     let next = CoveragePage {
-        fence: 9,
+        fence: session_of(3, 18),
         ..read.value().clone()
     };
     advance(&store, page(0));
@@ -620,7 +621,7 @@ fn a_batch_reaches_the_store_as_one_call_and_adopts_nothing_behind_a_withdrawal(
     let mut owner = Client::open(counted, MemLog::default()).unwrap();
     let reads = [0, 1].map(|at| owner.read::<CoveragePage>(page(at)).unwrap());
     let next = |read: &Read<CoveragePage>| CoveragePage {
-        fence: 9,
+        fence: session_of(3, 18),
         ..read.value().clone()
     };
     advance(&store, page(0));
@@ -678,7 +679,7 @@ fn a_store_that_returns_fewer_outcomes_than_writes_leaves_every_write_of_the_cal
     let mut owner = Client::open(Short(store.clone()), MemLog::default()).unwrap();
     let reads = [0, 1].map(|at| owner.read::<CoveragePage>(page(at)).unwrap());
     let next = |read: &Read<CoveragePage>| CoveragePage {
-        fence: 9,
+        fence: session_of(3, 18),
         ..read.value().clone()
     };
     let results: Vec<Result<(), StoreError>> = owner
@@ -705,7 +706,7 @@ fn a_throttled_reply_is_throttled_to_a_batch_and_unknown_to_every_other_write() 
     let mut owner = client(&store);
     let read = owner.read::<CoveragePage>(page(0)).unwrap();
     let next = || CoveragePage {
-        fence: 9,
+        fence: session_of(3, 18),
         ..read.value().clone()
     };
     store.schedule(Arm::Throttled { commit: false });

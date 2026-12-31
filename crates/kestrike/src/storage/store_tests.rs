@@ -18,7 +18,7 @@ use crate::failover::records::{
     NamedCheckpoint, PageFormat, Record, ShardRecord, SuccessorRule, Suffix, VolumeId,
     VolumeRecord, VolumeState,
 };
-use crate::net::ownership::{Shard, ShardGeneration};
+use crate::net::ownership::{Shard, ShardGeneration, session_of};
 
 pub(crate) const OWNER: u64 = 11;
 pub(crate) const SPARE: u64 = 12;
@@ -588,7 +588,7 @@ fn watermark_regression_refuses() {
     let mut writer = client(&store);
     let read = writer.read::<CoveragePage>(page).unwrap();
     let fenced = CoveragePage {
-        fence: 9,
+        fence: session_of(3, 18),
         ..read.value().clone()
     };
     writer.replace(&read, fenced).unwrap();
@@ -606,10 +606,10 @@ fn watermark_regression_refuses() {
         fence,
         ..CoveragePage::default()
     };
-    let raised = a.replace(&read_a, fence(9)).unwrap();
+    let raised = a.replace(&read_a, fence(session_of(3, 18))).unwrap();
     store.schedule(Arm::DoubleWin);
     assert_eq!(
-        b.replace(&read_b, fence(5)).map(|_| ()),
+        b.replace(&read_b, fence(session_of(3, 10))).map(|_| ()),
         Err(StoreError::Regression(Regression::Value(page)))
     );
     withdrawn(&mut b);
@@ -829,6 +829,61 @@ fn an_undecodable_read_above_the_held_version_refuses_as_codec_and_stays_admitte
             matches!(read(&mut host), Err(StoreError::Codec(_))),
             "the client stays admitted"
         );
+    }
+}
+
+/// PAGE-FENCE at the store client. A page above the version the client holds, under a fence that breaks the rule,
+/// refuses the read with the codec's `Field`, leaves the client admitted and leaves its mark, in memory and in the
+/// log. So a client that opens again on that log reads the page that repairs the damaged one, whose lower fence a
+/// raised mark would refuse. The client sends no request to create a page under such a fence. The fences that the
+/// product writes read as stored, raise the mark in the log and are created.
+#[test]
+fn a_page_fence_that_names_no_tenure_refuses_at_the_client_and_leaves_its_mark() {
+    let (key, beside) = (Key::Page(shard(), 0), Key::Page(shard(), 1));
+    let tenure = session_of(3, 2);
+    let rows = [
+        ("the largest fence", u64::MAX, false),
+        ("the exhausted generation", session_of(u32::MAX, 2), false),
+        ("an epoch no attempt activates", session_of(3, 3), false),
+        ("no fence", 0, true),
+        ("an activated session", tenure, true),
+        ("a seal", session_of(4, 0), true),
+    ];
+    for (row, fence, passes) in rows {
+        let (store, log) = (Shared::new(), MemLog::default());
+        let open = || Client::open(store.clone(), log.clone()).unwrap();
+        let page = |fence| CoveragePage {
+            fence,
+            ..CoveragePage::default()
+        };
+        let read = |host: &mut Client<Shared, MemLog>| {
+            let read = host.read::<CoveragePage>(key);
+            read.map(|read| read.value().fence)
+        };
+        let mut host = open();
+        host.create(key, CoveragePage::default()).unwrap();
+        let held = log.held();
+        plant_page(&store, key, &page(fence));
+        if passes {
+            assert_eq!(read(&mut host), Ok(fence), "{row}");
+            assert_ne!(log.held(), held, "{row}: the read raises the mark");
+            assert_eq!(host.create(beside, page(fence)).map(drop), Ok(()), "{row}");
+            continue;
+        }
+        let refused = StoreError::Codec(CodecError::Field);
+        for call in ["the read", "a later read of the admitted client"] {
+            assert_eq!(read(&mut host), Err(refused), "{row}: {call}");
+            assert_eq!(host.watermark(), &held, "{row}: the mark behind {call}");
+            assert_eq!(log.held(), held, "{row}: the logged mark behind {call}");
+        }
+        assert_eq!(
+            host.create(beside, page(fence)).map(drop),
+            Err(refused),
+            "{row}"
+        );
+        assert_eq!(store.0.borrow().requests(&beside), 0, "{row}");
+        plant_page(&store, key, &page(tenure));
+        assert_eq!(read(&mut open()), Ok(tenure), "{row}: the repaired page");
     }
 }
 
@@ -2191,7 +2246,7 @@ fn watermark_round_trips_through_its_file_log() {
     owner.replace(&read, published).unwrap();
     let read = owner.read::<CoveragePage>(Key::Page(shard(), 1)).unwrap();
     let fenced = CoveragePage {
-        fence: 5,
+        fence: session_of(3, 10),
         ..read.value().clone()
     };
     owner.replace(&read, fenced).unwrap();
@@ -2414,7 +2469,7 @@ fn file_log_raises_each_mark_in_place() {
             .unwrap();
         assert_eq!(held(&owner), 128 * (1 + slots), "{marks} marks");
         let fenced = CoveragePage {
-            fence: 5,
+            fence: session_of(3, 10),
             ..read.value().clone()
         };
         owner.replace(&read, fenced).unwrap();
@@ -2727,7 +2782,7 @@ fn create_shard_refuses_a_written_page() {
     let page = Key::Page(shard(), 1);
     let written = [
         CoveragePage {
-            fence: 1,
+            fence: session_of(3, 2),
             ..CoveragePage::default()
         },
         CoveragePage {
@@ -2856,7 +2911,7 @@ fn create_shard_passes_an_empty_first_version_page_of_format_1_and_refuses_a_wri
     let rows = [
         (0, false, Vec::new(), true),
         (0, false, vec![1], false),
-        (3, false, Vec::new(), false),
+        (session_of(3, 2), false, Vec::new(), false),
         (0, true, Vec::new(), false),
     ];
     for (fence, saturated, entries, passes) in rows {
@@ -2891,7 +2946,7 @@ fn create_shard_passes_an_empty_first_version_page_of_format_1_and_refuses_a_wri
 fn a_page_that_names_format_1_is_refused_before_any_request() {
     let key = Key::Page(shard(), 0);
     let named = |format| CoveragePage {
-        fence: 3,
+        fence: session_of(3, 6),
         format,
         ..CoveragePage::default()
     };
@@ -2904,14 +2959,14 @@ fn a_page_that_names_format_1_is_refused_before_any_request() {
     let read = writer.create(key, named(PageFormat::Hashed)).unwrap();
     let sent = store.0.borrow().requests(&key);
     let next = CoveragePage {
-        fence: 4,
+        fence: session_of(3, 8),
         ..named(PageFormat::Prefix)
     };
     let blocked = Err(StoreError::Successor(SuccessorRule::Blocked));
     assert_eq!(writer.replace(&read, next).map(drop), blocked);
     assert_eq!(store.0.borrow().requests(&key), sent);
     let next = CoveragePage {
-        fence: 4,
+        fence: session_of(3, 8),
         ..named(PageFormat::Hashed)
     };
     let written = writer.replace(&read, next.clone()).unwrap();
@@ -2928,10 +2983,10 @@ fn a_page_that_names_format_1_is_refused_before_any_request() {
 /// that took the saturated twin would leave a page that the next tenure's fence takes beside its valid sibling,
 /// and behind that fence the versions of that key, which the stored page blocks and format 2 places on page 1,
 /// would be admitted. The twin with the entry would hold that key on a page it does not lie on under format 2,
-/// which the next start refuses as `Withdraw::Malformed`. The three rows under fence 3 hold the rule alone: 3 is
-/// no activated session, and each of their stored pages is a format-1 page of a two-page shard that is not empty,
-/// which a tenure's fence refuses as `Withdraw::Placement`, by the table of the formats, ahead of its test of the
-/// fence. The last row is the offer of a writer outside a tenure that names format 2 of its own, a seal over an
+/// which the next start refuses as `Withdraw::Malformed`. The three rows under an earlier tenure's fence hold the
+/// rule alone: each of their stored pages is a format-1 page of a two-page shard that is not empty, which a later
+/// tenure's fence refuses as `Withdraw::Placement`, by the table of the formats. The last row is the offer of a
+/// writer outside a tenure that names format 2 of its own, a seal over an
 /// empty page. A rule that compared the fence, the saturation and the entries alone took all six. A replacement
 /// that keeps the format it read passes the rule and is refused by the encoder, as `Version`, with no request
 /// either. The fence's own write converts a page that the table of the formats takes, which
@@ -2943,10 +2998,7 @@ fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_
     entry.extend(3u64.to_le_bytes());
     entry.extend(5u64.to_le_bytes());
     let seal: u64 = 3 << 32;
-    let tenure: u64 = seal + 2;
-    assert!(
-        crate::storage::Session::is_activated(tenure) && !crate::storage::Session::is_activated(3)
-    );
+    let (tenure, earlier) = (session_of(3, 2), session_of(2, 2));
     let rows = [
         (
             "an entry under a tenure's fence by its twin",
@@ -2960,18 +3012,18 @@ fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_
         ),
         (
             "a saturated page by its twin",
-            (3, true, vec![]),
-            (3, true, vec![]),
+            (earlier, true, vec![]),
+            (earlier, true, vec![]),
         ),
         (
             "an entry by its twin",
-            (3, false, entry.clone()),
-            (3, false, entry.clone()),
+            (earlier, false, entry.clone()),
+            (earlier, false, entry.clone()),
         ),
         (
             "an entry by a saturated page",
-            (3, false, entry.clone()),
-            (3, true, vec![]),
+            (earlier, false, entry.clone()),
+            (earlier, true, vec![]),
         ),
         (
             "an empty page by a sealed one",
@@ -3012,7 +3064,7 @@ fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_
         let version = StoreError::Codec(CodecError::Version);
         assert_eq!(writer.replace(&read, kept).map(drop), Err(version), "{row}");
         let fenced = CoveragePage {
-            fence: 4,
+            fence: session_of(3, 8),
             ..CoveragePage::default()
         };
         let written = writer.replace_all([(&read, next), (&beside, fenced.clone())]);
@@ -3908,7 +3960,7 @@ pub(crate) fn advance(store: &Shared, key: Key) {
     let mut writer = client(store);
     let read = writer.read::<CoveragePage>(key).unwrap();
     let next = CoveragePage {
-        fence: read.value().fence + 1,
+        fence: read.value().fence + (1 << 32),
         ..read.value().clone()
     };
     writer.replace(&read, next).unwrap();
@@ -3939,7 +3991,7 @@ fn batched_calls_make_their_raised_marks_durable_with_one_log_write() {
     assert_eq!(log.writes.get(), opened + 1, "unchanged marks, no write");
     let written = owner.replace_all(reads.iter().map(|read| {
         let next = CoveragePage {
-            fence: 5,
+            fence: session_of(3, 10),
             ..read.value().clone()
         };
         (read, next)
@@ -4113,7 +4165,7 @@ fn a_key_named_twice_in_one_call_is_written_in_two_store_calls_and_its_first_pai
             .collect();
         calls.borrow_mut().clear();
         let fenced = |read: &Read<CoveragePage>, by: u64| CoveragePage {
-            fence: read.value().fence + by,
+            fence: read.value().fence + (by << 32),
             ..read.value().clone()
         };
         let (first, second) = (fenced(&reads[0], 1), fenced(&reads[0], 2));
@@ -4192,7 +4244,7 @@ fn a_batch_takes_its_pairs_from_the_caller_one_group_at_a_time() {
     let written = owner.replace_all(reads.iter().map(|read| {
         taken.set(taken.get() + 1);
         let next = CoveragePage {
-            fence: 5,
+            fence: session_of(3, 10),
             ..read.value().clone()
         };
         (read, next)
@@ -4223,7 +4275,7 @@ fn a_regression_in_the_first_store_call_of_a_batch_withdraws_the_pairs_of_the_ne
     let asked = store.0.borrow().requests(&keys[16]);
     let written = owner.replace_all(reads.iter().map(|read| {
         let next = CoveragePage {
-            fence: 5,
+            fence: session_of(3, 10),
             ..read.value().clone()
         };
         (read, next)
@@ -4350,14 +4402,15 @@ fn a_failed_log_write_fails_every_batched_result_that_raised_a_mark() {
     log.fail.set(true);
     let written = owner.replace_all(reads.iter().map(|read| {
         let next = CoveragePage {
-            fence: 9,
+            fence: session_of(3, 18),
             ..read.value().clone()
         };
         (read, next)
     }));
     assert!(written.iter().all(|result| result == &Err(StoreError::Log)));
     for at in 0..2 {
-        assert_eq!(page(&store, at).fence, 9, "page {at} committed");
+        let stored = page(&store, at).fence;
+        assert_eq!(stored, session_of(3, 18), "page {at} committed");
     }
     log.fail.set(false);
     withdrawn(&mut owner);
@@ -4398,7 +4451,7 @@ fn file_log_raises_held_marks_in_place_and_records_new_marks_whole() {
     );
     let written = owner.replace_all(reads.iter().map(|read| {
         let next = CoveragePage {
-            fence: 5,
+            fence: session_of(3, 10),
             ..read.value().clone()
         };
         (read, next)
@@ -4577,7 +4630,7 @@ fn a_regression_inside_a_write_batch_keeps_the_earlier_results_and_withdraws() {
         .collect();
     let written = owner.replace_all(reads.iter().map(|read| {
         let next = CoveragePage {
-            fence: 5,
+            fence: session_of(3, 10),
             ..read.value().clone()
         };
         (read, next)
@@ -4593,7 +4646,7 @@ fn a_regression_inside_a_write_batch_keeps_the_earlier_results_and_withdraws() {
     assert_eq!(written[2].as_ref().map(|_| ()), Err(&StoreError::Unknown));
     assert_eq!(
         page(&store, 2).fence,
-        5,
+        session_of(3, 10),
         "page 2's write reached the store with its call"
     );
     assert_eq!(&log.held(), owner.watermark(), "page 0's raise is durable");
@@ -5518,7 +5571,7 @@ fn file_log_raise_into_a_file_of_another_length_fails_the_read_and_writes_nothin
 fn create_shard_regresses_on_a_page_below_its_held_mark() {
     let page = Key::Page(shard(), 1);
     let fenced = CoveragePage {
-        fence: 1,
+        fence: session_of(3, 2),
         ..CoveragePage::default()
     };
 
@@ -5967,7 +6020,7 @@ fn a_batch_write_that_unwinds_after_a_raise_withdraws_the_client() {
         let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let writes = reads.iter().map(|read| {
                 let next = CoveragePage {
-                    fence: 5,
+                    fence: session_of(3, 10),
                     ..read.value().clone()
                 };
                 (read, next)
@@ -6769,7 +6822,7 @@ fn fenced(
 ) -> impl Iterator<Item = (&Read<CoveragePage>, CoveragePage)> {
     reads.iter().map(|read| {
         let next = CoveragePage {
-            fence: 5,
+            fence: session_of(3, 10),
             ..read.value().clone()
         };
         (read, next)
@@ -6939,7 +6992,7 @@ fn beside_a_prefix_page(store: &Shared, pages: u16, prefix: u16) -> Beside {
     held
 }
 
-/// Each read page under fence 5 in format 2, whatever format it was read in.
+/// Each read page under the fence of [`fenced`] in format 2, whatever format it was read in.
 fn hashed(
     reads: &[Read<CoveragePage>],
 ) -> impl Iterator<Item = (&Read<CoveragePage>, CoveragePage)> {
@@ -6965,7 +7018,9 @@ fn refused_alone(store: &Shared, held: Beside, refused: usize) {
     assert_eq!(pages.len(), reads.len(), "one result for each page offered");
     for (page, written) in pages.into_iter().enumerate() {
         let written = written.map(|read| read.value().fence);
-        let expected = if page == refused { Err(blocked) } else { Ok(5) };
+        let expected = (page != refused)
+            .then_some(session_of(3, 10))
+            .ok_or(blocked);
         assert_eq!(written, expected, "page {page}");
     }
     assert_eq!(led, Ok(()), "the record's write commits");

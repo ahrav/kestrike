@@ -43,7 +43,7 @@ use crate::storage::gate_fixture::{Ticking, limits};
 use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Withdraw};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
 use crate::storage::store::{Client, Key, StoreError};
-use crate::storage::store_tests::{client, shard};
+use crate::storage::store_tests::{client, plant_page, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Bomb, Dropped};
 
@@ -1475,8 +1475,8 @@ fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
 }
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a
-/// record that does not decode and a fence that is no activated session park as `Refused`, and a later tenure's
-/// session deposes. The fresh path at `E = 0` refuses after its bump with nothing retained, and the restart at
+/// record that does not decode and a fence that is no activated session, which does not decode either, park as
+/// `Refused`, and a later tenure's session deposes. The fresh path at `E = 0` refuses after its bump with nothing retained, and the restart at
 /// `E = 1`, over the same host-local records, refuses after its bump; each leaves the page as it was, issues no
 /// medium command after the refusal, and returns its driver.
 #[test]
@@ -1497,6 +1497,8 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
     let later = session_of(generation, 200);
     // `Session::activate` refuses generation `u32::MAX`.
     let exhausted = session_of(u32::MAX, 2);
+    let undecoded = Withdraw::Store(StoreError::Codec(CodecError::Field));
+    let seal = session_of(generation + 1, 0);
     let rows = [
         (
             Seed::Entries(past_bound),
@@ -1506,18 +1508,13 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
             Seed::Record(vec![0; 3]),
             Some(Withdraw::Store(StoreError::Codec(CodecError::Length))),
         ),
+        (Seed::Fence(u64::MAX), Some(undecoded)),
+        (Seed::Fence(exhausted), Some(undecoded)),
         (
-            Seed::Fence(u64::MAX),
+            Seed::Fence(seal),
             Some(Withdraw::NewerFence {
                 page: 0,
-                fence: u64::MAX,
-            }),
-        ),
-        (
-            Seed::Fence(exhausted),
-            Some(Withdraw::NewerFence {
-                page: 0,
-                fence: exhausted,
+                fence: seal,
             }),
         ),
         (Seed::Fence(later), None),
@@ -1549,7 +1546,7 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
                     fence,
                     ..page.value().clone()
                 };
-                seeder.replace(&page, seeded).unwrap();
+                plant_page(&store, key, &seeded);
             }
         }
         let seeded = stored();

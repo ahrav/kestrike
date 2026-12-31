@@ -145,7 +145,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::BlockWrite;
 use crate::storage::page_coverage::blocks_all;
-use crate::storage::{AttachShape, FormatId, LSN_LIMIT, LSN_READ_LIMIT};
+use crate::storage::{AttachShape, FormatId, LSN_LIMIT, LSN_READ_LIMIT, Session};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
 pub const ATTEMPTS_MAX: u32 = (1 << 31) - 2;
@@ -190,8 +190,8 @@ pub enum CodecError {
     Flag,
     /// A zero shard, generation, host, page count, cap or namespace, `E` above [`ATTEMPTS_MAX`], a spare equal to
     /// the active volume, a standby equal to the owner, a volume name outside the canonical grammar, a cut without a checkpoint or above
-    /// its version's bound, `NARROW_END` or `LSN_READ_LIMIT + 1`, an ancestry outside BOUNDED-MANIFEST, or a volume record's event, pair, fence or force mark
-    /// outside its rules.
+    /// its version's bound, `NARROW_END` or `LSN_READ_LIMIT + 1`, an ancestry outside BOUNDED-MANIFEST, a volume record's event, pair, fence or force mark
+    /// outside its rules, or a coverage page's fence outside PAGE-FENCE.
     Field,
     /// The value's digest does not match its body.
     Checksum,
@@ -882,6 +882,8 @@ const _: () = assert!(size_of::<VolumeRecord>() <= 112);
 /// coverage codec and are opaque here. The default is the empty page a shard starts with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoveragePage {
+    /// Zero, a seal or an activated session (PAGE-FENCE, [`Session::is_page_fence`]): the decoder refuses a page
+    /// that holds any other fence.
     pub fence: u64,
     /// Whether the page excludes every version of every key on it. A saturated page that a coverage write produces
     /// holds no entries. The page's codec does not check that; the coverage fence refuses a stored page that reads
@@ -2686,8 +2688,9 @@ impl CoveragePage {
     }
 }
 
-/// A page's fence, saturation flag and format, after the checks of its length, magic, version and flag. Both
-/// formats hold the one layout, so the version decides the format alone.
+/// A page's fence, saturation flag and format, after the checks of its length, magic, version, fence and flag
+/// (PAGE-FENCE, [`Session::is_page_fence`]). Both formats hold the one layout, so the version decides the format
+/// alone.
 fn page_header(bytes: &[u8]) -> Result<(u64, bool, PageFormat), CodecError> {
     let declared = Reader(bytes.get(PAGE_FIXED - 4..).unwrap_or_default()).u32()?;
     if bytes.len() != PAGE_FIXED + declared as usize {
@@ -2695,8 +2698,11 @@ fn page_header(bytes: &[u8]) -> Result<(u64, bool, PageFormat), CodecError> {
     }
     let (mut r, stored) = Reader::versioned(bytes, b"PAGE")?;
     let format = PageFormat::of(stored).ok_or(CodecError::Version)?;
-    let (fence, saturated, _) = (r.u64()?, r.pick(&[false, true])?, r.u32()?);
-    Ok((fence, saturated, format))
+    let fence = r.u64()?;
+    if !Session::is_page_fence(fence) {
+        return Err(CodecError::Field);
+    }
+    Ok((fence, r.pick(&[false, true])?, format))
 }
 
 fn first_change(changed: &[(bool, SuccessorRule)]) -> Result<(), SuccessorRule> {
@@ -3427,6 +3433,29 @@ mod tests {
         let mut top = volume();
         top.fence = session(u64::from(ActivatedEpoch::MAX));
         assert_eq!(VolumeRecord::decode(&top.encode()), Ok(top));
+        // A page's fence, through both decoders and in both formats: epoch zero passes under every generation, the
+        // last one's included, and at every other epoch the fence is an activated session.
+        for golden in [&page_golden, &page_golden_2] {
+            for (fence, passes) in [
+                (2, false),
+                (session(9), false),
+                (session(u64::from(ActivatedEpoch::MAX) + 2), false),
+                (session_of(u32::MAX, 2), false),
+                (0, true),
+                (session_of(u32::MAX, 0), true),
+                (session(2), true),
+                (session(u64::from(ActivatedEpoch::MAX)), true),
+            ] {
+                let mut bytes = golden.clone();
+                bytes[6..14].copy_from_slice(&fence.to_be_bytes());
+                // A flag byte outside its set, which the fence ahead of it hides.
+                bytes[14] |= u8::from(!passes) << 1;
+                let expected = passes.then_some(fence).ok_or(CodecError::Field);
+                let borrowed = CoveragePage::decode(&bytes).map(|page| page.fence);
+                let owned = CoveragePage::decode_owned(bytes).map(|page| page.fence);
+                assert_eq!([borrowed, owned], [expected; 2], "page fence {fence:#x}");
+            }
+        }
         assert_eq!(
             CoveragePage::decode(&page_golden[..page_golden.len() - 1]),
             Err(CodecError::Length)

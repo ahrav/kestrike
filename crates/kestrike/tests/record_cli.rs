@@ -136,7 +136,7 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          event: seq 2 ended host 12 era 2 instance i-0a1b2c3d\n"
     );
     assert_prints("volume#vol-0a", &volume_record().encode(), &volume_lines);
-    let page_lines = "key: page#7#1\nformat: 2\nfence: 9 generation 0 epoch 9\nsaturated: false\nentries: 40 bytes\n\
+    let page_lines = "key: page#7#1\nformat: 2\nfence: 12884901906 generation 3 epoch 18\nsaturated: false\nentries: 40 bytes\n\
          bytes: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n\
          bytes: 2021222324252627\n";
     assert_prints("page#7#1", &page().encode(), page_lines);
@@ -277,6 +277,8 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
     let record = shard_record().encode();
     let mut census = census_value();
     census[5] = 2;
+    let mut odd_epoch = page().encode();
+    odd_epoch[13] = 19;
     let mut page = page().encode();
     page[3] = b'X';
     let volume = volume_record().encode();
@@ -313,6 +315,7 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
             carried("a standby census", &census),
         ),
         ("page#7#1", page, "Magic", String::new()),
+        ("page#7#1", odd_epoch, "Field", String::new()),
         (
             "volume#vol-0a",
             cut_volume.clone(),
@@ -680,19 +683,20 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
 
 /// A page's fence prints its number and, behind it, the quotient and the remainder of the number by 2^32, the
 /// generation and the epoch that a reader of the line otherwise divides out by hand; a fence of zero prints alone.
-/// Each expected line is worked by hand: 4 * 4294967296 is 17179869184, and 2^64 - 1 is 4294967295 * 4294967296
-/// + 4294967295. A split at another bit than the thirty-second, or one that drops a remainder of zero, fails here.
+/// Each expected line is worked by hand: 4 * 4294967296 is 17179869184, and the largest session is
+/// 4294967294 * 4294967296 + 4294967292. A split at another bit than the thirty-second, or one that drops a
+/// remainder of zero, fails here.
 #[test]
 fn a_page_s_fence_prints_its_generation_and_its_epoch_behind_its_number() {
     for (fence, shown) in [
         (0, "0"),
-        (4_294_967_295, "4294967295 generation 0 epoch 4294967295"),
+        (8_589_934_588, "8589934588 generation 1 epoch 4294967292"),
         (4_294_967_296, "4294967296 generation 1 epoch 0"),
         (12_884_901_896, "12884901896 generation 3 epoch 8"),
         (17_179_869_184, "17179869184 generation 4 epoch 0"),
         (
-            u64::MAX,
-            "18446744073709551615 generation 4294967295 epoch 4294967295",
+            18_446_744_069_414_584_316,
+            "18446744069414584316 generation 4294967294 epoch 4294967292",
         ),
     ] {
         let page = CoveragePage {

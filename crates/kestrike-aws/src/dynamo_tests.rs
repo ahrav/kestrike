@@ -2388,7 +2388,7 @@ fn a_batch_pairs_each_outcome_with_its_own_write() {
     let pages = [0, 1].map(|at| Key::Page(shard(), at));
     let reads = pages.map(|page| owner.read::<CoveragePage>(page).unwrap());
     let next = |read: &kestrike::storage::store::Read<CoveragePage>| CoveragePage {
-        fence: 9,
+        fence: (3 << 32) | 18,
         ..read.value().clone()
     };
     let (sent, committed) = (fake.requests().len(), fake.commits().len());
@@ -2656,7 +2656,7 @@ fn a_page_write_answered_with_the_empty_object_reads_unknown_and_adopts_nothing(
         body: "{}".into(),
     });
     let next = CoveragePage {
-        fence: 9,
+        fence: (3 << 32) | 18,
         ..read.value().clone()
     };
     let written = owner.replace_all([(&read, next)]).pop().unwrap();
@@ -2711,13 +2711,13 @@ fn a_page_write_applied_against_its_condition_commits_and_the_owner_s_read_regre
         ..read.value().clone()
     };
     let mut held = owner.read::<CoveragePage>(page).unwrap();
-    for fence in [1, 2] {
+    for fence in [(3 << 32) | 2, (3 << 32) | 4] {
         let next = fenced(&held, fence);
         held = owner.replace_all([(&held, next)]).pop().unwrap().unwrap();
     }
     assert_eq!(held.version(), Version::new(3).unwrap());
     fake.plant(Plant::Unconditioned);
-    let next = fenced(&old, 9);
+    let next = fenced(&old, (3 << 32) | 18);
     let written = stale.replace_all([(&old, next)]).pop().unwrap().unwrap();
     assert_eq!(
         (old.version(), written.version()),

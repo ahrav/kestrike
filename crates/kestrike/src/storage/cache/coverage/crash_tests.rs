@@ -15,7 +15,7 @@ use super::{
     Answer, Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
     decode_entries, page_len, page_of,
 };
-use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord};
+use crate::failover::records::{CodecError, CoveragePage, PageFormat, Record, ShardRecord};
 use crate::net::ownership::{Shard, ShardGeneration, session_of};
 use crate::storage::{CacheVersion, Session, session_at};
 
@@ -323,11 +323,13 @@ fn fence_finding_a_newer_tenure_withdraws() {
     );
     assert_eq!(commits(&store, 1), page_one);
     assert!(fencing.coverage().is_none());
-    // The later tenure's generation under an odd epoch, which no attempt activates, is a newer fence to that tenure.
+    // The seal of the next generation, which is no activated session, is a newer fence to the later tenure.
     let basis = holder.known(0).unwrap();
-    let mut planted = basis.value().clone();
-    planted.fence += 1;
-    let fence = planted.fence;
+    let fence = session_of(4, 0);
+    let planted = CoveragePage {
+        fence,
+        ..basis.value().clone()
+    };
     later_client.replace(basis, planted).unwrap();
     let unwritten = Err(Withdraw::NewerFence { page: 0, fence });
     assert_eq!(unfenced(&later()).fence(&mut client, 0), unwritten);
@@ -744,13 +746,14 @@ fn fence_cover_waits_for_every_page() {
     assert_eq!(decode_entries(&page(&store, 0).entries).unwrap(), [waiting]);
 }
 
-/// A page that the fence step refuses as malformed is neither written nor adopted. The earlier tenure fences page 0,
+/// A page that the fence step refuses is neither written nor adopted. The earlier tenure fences page 0,
 /// an exact-version write on the store double plants the row's page over that value, and the later tenure fences
 /// page 0 under a page bound of one entry. Three rows plant, under the earlier tenure's fence, entry bytes that do not
-/// decode, an entry of a key of page 1 and two entries. Three rows plant one entry of page 0 under a fence below the
-/// later tenure's session that is no activated session: fence 1 and fence 2, whose generation is zero under an odd
-/// and under an even epoch, and the tenure's generation with epoch 1, which is odd. Every row holds the malformed
-/// refusal of page 0, no known value of the page, the coverage of a fresh fencing, the stored page at its planted
+/// decode, an entry of a key of page 1 and two entries, and the step refuses the page as malformed. Three rows plant
+/// one entry of page 0 under a fence below the later tenure's session that is no activated session: fence 1 and
+/// fence 2, whose generation is zero under an odd and under an even epoch, and the tenure's generation with epoch 1,
+/// which is odd. The client's read refuses such a page, and the step withdraws with that codec error. Every row holds
+/// its refusal of page 0, no known value of the page, the coverage of a fresh fencing, the stored page at its planted
 /// value and version with no further commit, and the same refusal for page 1, latched. Behind each row a fresh
 /// fencing of the later tenure fences every page in one call over a store that counts its requests, under a record
 /// of one page more than the `AT_ONCE` reads of one group: it answers the same refusal, and the store serves the
@@ -775,17 +778,19 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let lower = earlier().get();
     let odd = session_of(record().generation.get() as u32, 1);
     let seal = session_of(record().generation.get() as u32, 0);
-    for (fence, entries, cap) in [
-        (lower, vec![0; 47], page_len(1)),
-        (lower, super::encode_entries(&[misplaced]), page_len(1)),
-        (lower, oversized, page_len(1)),
-        (1, held.clone(), page_len(1)),
-        (2, held.clone(), page_len(1)),
-        (odd, held.clone(), page_len(1)),
-        (seal, held, page_len(1)),
+    let malformed = Some(Withdraw::Malformed { page: 0 });
+    let undecoded = Some(Withdraw::Store(StoreError::Codec(CodecError::Field)));
+    for (fence, entries, answer) in [
+        (lower, vec![0; 47], malformed),
+        (lower, super::encode_entries(&[misplaced]), malformed),
+        (lower, oversized, malformed),
+        (1, held.clone(), undecoded),
+        (2, held.clone(), undecoded),
+        (odd, held.clone(), undecoded),
+        (seal, held, None),
     ] {
         let capped = ShardRecord {
-            page_cap: NonZeroU32::new(cap as u32).unwrap(),
+            page_cap: NonZeroU32::new(page_len(1) as u32).unwrap(),
             ..record()
         };
         let store = seeded();
@@ -810,7 +815,7 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         let before = commits(&store, 0);
         let mut fencing = Fencing::new(&capped, &later(), INTERVALS).unwrap();
         let mut successor = process(&store, &MemLog::default());
-        if fence == seal {
+        let Some(answer) = answer else {
             let fenced = fencing.fence(&mut successor, 0);
             assert_eq!(fenced, Ok(Progress::Done), "the fence of the sealed page");
             let stored = page(&store, 0);
@@ -820,21 +825,20 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
             );
             assert!(covers(&fencing, planted_entry), "the sealed page's entry");
             continue;
-        }
-        let malformed = Err(Withdraw::Malformed { page: 0 });
+        };
+        let refused = Err(answer);
         assert_eq!(
             fencing.fence(&mut successor, 0),
-            malformed,
+            refused,
             "the fence of the page planted under fence {fence:#x}"
         );
         assert!(fencing.known(0).is_none());
         let fresh = Fencing::new(&capped, &later(), INTERVALS).unwrap();
         assert_eq!(fencing.partial(), fresh.partial());
-        assert_eq!(page(&store, 0), planted);
-        let stored = store.0.borrow().current(&key).map(|item| item.version);
-        assert_eq!(stored, Some(version));
+        let stored = store.0.borrow().current(&key).unwrap().clone();
+        assert_eq!((stored.version, stored.value), (version, planted.encode()));
         assert_eq!(commits(&store, 0), before);
-        assert_eq!(fencing.fence(&mut successor, 1), malformed, "latched");
+        assert_eq!(fencing.fence(&mut successor, 1), refused, "latched");
         // The reads of a fence of every page go out a group of `AT_ONCE` pages at a time. The record below holds one
         // page more than a group, so page 0 stands in the first group and the last page in a group behind it.
         let wide = ShardRecord {
@@ -856,7 +860,7 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         let mut every = Fencing::new(&wide, &later(), INTERVALS).unwrap();
         assert_eq!(
             every.fence_all(&mut batch),
-            malformed,
+            refused,
             "the fence of every page over the page planted under fence {fence:#x}"
         );
         let seen = requests.seen();
@@ -1803,7 +1807,7 @@ fn a_reread_that_lacks_an_acknowledged_interval_withdraws_as_a_regression() {
 /// The re-read behind a coverage write that failed its condition refuses a page that reads saturated and holds
 /// entries, as the fence of a tenure's start does: the tenure withdraws as malformed, keeps the page's known value,
 /// adopts nothing of the page and commits no write. The page is planted under the tenure's own fence and read through
-/// a client that holds no mark of the page. Planted one fence below the tenure's session, the same page answers a
+/// a client that holds no mark of the page. Planted under an earlier tenure's fence, the same page answers a
 /// store regression ahead of the form check, which a case of its own holds.
 #[test]
 fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
@@ -1849,9 +1853,9 @@ fn a_reread_of_a_format_1_page_under_the_own_fence_is_refused_by_the_table_or_as
     }
 }
 
-/// One fence below the session of the tenure that fences in the re-read cases.
+/// The fence of a tenure of the generation before, below the session of the tenure that fences in the re-read cases.
 fn below() -> u64 {
-    earlier().get() - 1
+    session_at(2, 0).get()
 }
 
 /// A page 0 under `fence`, valid in every other respect, that holds one entry. No case that plants the page, or its
@@ -2006,7 +2010,7 @@ fn reread_withdraws(
     );
 }
 
-/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page's encoding
+/// A re-read of a fenced page under an earlier tenure's fence is a store regression where the page's encoding
 /// exceeds the page bound: the fence is tested ahead of the form check. The page holds two entries of two keys of
 /// page 0 under a bound of one entry and is valid in every other respect.
 #[test]
@@ -2027,7 +2031,7 @@ fn a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression() {
     reread_of_a_planted_page_withdraws("oversized", &capped, None, planted, regressed());
 }
 
-/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page's entry
+/// A re-read of a fenced page under an earlier tenure's fence is a store regression where the page's entry
 /// bytes do not decode (row one), where its one entry names a key of another page (row two) and where its one entry
 /// holds an interval whose low bound is above its high bound (row three): the fence is tested ahead of the form check.
 #[test]
@@ -2050,7 +2054,7 @@ fn a_reread_of_an_undecodable_or_misplaced_page_below_the_fence_withdraws_as_a_r
     }
 }
 
-/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page holds more
+/// A re-read of a fenced page under an earlier tenure's fence is a store regression where the page holds more
 /// intervals of one key than the tenure's interval bound: the fence is tested ahead of the form check. The page holds
 /// one interval more than the bound and is valid in every other respect.
 #[test]
@@ -2067,31 +2071,29 @@ fn a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_reg
     reread_of_a_planted_page_withdraws("past the bound", &record(), None, planted, regressed());
 }
 
-/// A re-read of a fenced page one fence below the tenure's session is a store regression where the page reads
+/// A re-read of a fenced page under an earlier tenure's fence is a store regression where the page reads
 /// saturated and holds an entry: the fence is tested ahead of the form check. Under the tenure's own fence the same
 /// page refuses as malformed, which `a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed` holds.
-/// A second row plants the same page under the fence of an activated session of the generation before, a fence that
-/// an earlier tenure could have written, and holds the same regression.
+/// A second row plants the same page under the seal of the tenure's own generation.
 #[test]
 fn a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_a_regression() {
-    let planted = saturated_with_an_entry(below());
-    let second = saturated_with_an_entry(session_at(2, 0).get());
-    assert!(Session::is_activated(second.fence));
-    reread_of_a_planted_page_withdraws("saturated", &record(), None, planted, regressed());
-    reread_of_a_planted_page_withdraws("an earlier tenure", &record(), None, second, regressed());
+    for fence in [below(), session_of(3, 0)] {
+        let planted = saturated_with_an_entry(fence);
+        reread_of_a_planted_page_withdraws("saturated", &record(), None, planted, regressed());
+    }
 }
 
 /// The re-read behind a size rejection, the one ahead of the saturated write, takes the fence's test and the form
 /// check in the same order as the re-read behind a failed condition. A page that reads saturated and holds an entry
 /// refuses as malformed under the tenure's own fence (row one), so the form check stands on this road too, and
-/// answers a store regression one fence below the tenure's session (row two). The saturated write commits under
+/// answers a store regression under an earlier tenure's fence (row two). The saturated write commits under
 /// neither row.
 #[test]
 fn a_reread_behind_a_size_rejection_refuses_a_saturated_page_that_holds_entries() {
     let malformed = Withdraw::Malformed { page: 0 };
     for (row, fence, answer) in [
         ("own fence", earlier().get(), malformed),
-        ("one fence below", below(), regressed()),
+        ("an earlier tenure's fence", below(), regressed()),
     ] {
         let planted = saturated_with_an_entry(fence);
         reread_of_a_planted_page_withdraws(row, &record(), Some(page_len(0)), planted, answer);
@@ -2130,7 +2132,7 @@ fn a_reread_below_the_known_version_withdraws_as_a_regression() {
     }
 }
 
-/// A re-read one fence below the tenure's session at exactly the version the tenure knows is a store regression: the
+/// A re-read under an earlier tenure's fence at exactly the version the tenure knows is a store regression: the
 /// fence is tested whatever the version. The store lost the tenure's write of that version, and the lower-fence page
 /// then committed at it. The page reads saturated and holds an entry, so the fence test alone answers the regression:
 /// past it the form check refuses the page as malformed, ahead of the compare with the known page. The road is the one

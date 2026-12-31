@@ -11,6 +11,7 @@ use super::{
     merge, merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord, SuccessorRule};
+use crate::net::ownership::session_of;
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Key, Read, StoreError};
 use crate::storage::store_tests::{client, page, record};
@@ -1223,7 +1224,7 @@ fn a_partial_or_inverted_entry_leaves_a_page_only_as_the_page_saturates() {
             ..CoveragePage::default()
         };
         let raised = CoveragePage {
-            fence: 1,
+            fence: session_of(3, 2),
             ..prior.clone()
         };
         let saturated = CoveragePage {
@@ -1277,51 +1278,52 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
     let mut rng = SplitMix64::new(0xB10C_CED0);
     let (first, second) = (key(&mut rng, 0), key(&mut rng, 0));
     let prior = [(first, 2, 6), (second, 4, 4), (first, 7, 9)];
+    let (own, raised) = (session_of(3, 2), session_of(3, 4));
     let rows: [(&str, u64, bool, Spans<'_>); 12] = [
-        ("drops the first", 2, false, &prior[1..]),
-        ("drops the last", 2, false, &prior[..2]),
-        ("drops one under a raised fence", 3, false, &prior[..2]),
-        ("clears the page", 2, false, &[]),
+        ("drops the first", own, false, &prior[1..]),
+        ("drops the last", own, false, &prior[..2]),
+        ("drops one under a raised fence", raised, false, &prior[..2]),
+        ("clears the page", own, false, &[]),
         (
             "shortens one below",
-            2,
+            own,
             false,
             &[(first, 3, 6), prior[1], prior[2]],
         ),
         (
             "shortens one above",
-            2,
+            own,
             false,
             &[prior[0], prior[1], (first, 7, 8)],
         ),
         (
             "splits one with a gap",
-            2,
+            own,
             false,
             &[(first, 2, 3), (first, 5, 6), prior[1], prior[2]],
         ),
         (
             "gives one to another key",
-            2,
+            own,
             false,
             &[(second, 2, 6), prior[1], prior[2]],
         ),
-        ("merges", 2, true, &[prior[1], (first, 1, 9)]),
+        ("merges", own, true, &[prior[1], (first, 1, 9)]),
         (
             "compacts under a raised fence",
-            3,
+            raised,
             true,
             &[(first, 2, 9), prior[1]],
         ),
         (
             "splits one with no gap",
-            2,
+            own,
             true,
             &[(first, 2, 3), (first, 4, 9), prior[1]],
         ),
         (
             "adds one",
-            2,
+            own,
             true,
             &[prior[0], prior[1], prior[2], (second, 8, 8)],
         ),
@@ -1336,7 +1338,7 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
         ),
         ..CoveragePage::default()
     };
-    let saturates = ("saturates", true, page(2, true, &[]));
+    let saturates = ("saturates", true, page(own, true, &[]));
     let rows = rows.map(|(row, fence, admitted, entries)| {
         let covers = blocked(&prior).is_subset(&blocked(entries));
         assert_eq!(covers, admitted, "premise: {row}");
@@ -1348,7 +1350,7 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
         let mut host = client(&store);
         host.create_shard(record()).unwrap();
         let empty = host.read::<CoveragePage>(at).unwrap();
-        let held = host.replace(&empty, page(2, false, &prior)).unwrap();
+        let held = host.replace(&empty, page(own, false, &prior)).unwrap();
         let asked = store.0.borrow().asked();
         let written = host.replace(&held, next.clone()).map(Read::into_value);
         let sent = store.0.borrow().asked() - asked;
@@ -1386,9 +1388,10 @@ fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_page
     host.create_shard(shard).unwrap();
     let held = [0, 1, 2].map(|at| {
         let empty = host.read::<CoveragePage>(Key::Page(shard.shard, at as u16));
-        host.replace(&empty.unwrap(), page(2, at, 2)).unwrap()
+        host.replace(&empty.unwrap(), page(session_of(3, 2), at, 2))
+            .unwrap()
     });
-    let next = [page(3, 0, 1), page(3, 1, 3), page(3, 2, 2)];
+    let next = [(0, 1), (1, 3), (2, 2)].map(|(at, low)| page(session_of(3, 4), at, low));
     let asked = store.0.borrow().asked();
     let written = host.replace_all(held.iter().zip(next.clone()));
     let written: Vec<_> = (written.into_iter())

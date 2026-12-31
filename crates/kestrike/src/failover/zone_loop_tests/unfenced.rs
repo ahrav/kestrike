@@ -1,5 +1,5 @@
-use crate::failover::reconcile::Reconciler;
-use crate::failover::records::{ERA, Host, ShardRecord};
+use crate::failover::reconcile::{ReconcileError, Reconciler};
+use crate::failover::records::{CodecError, ERA, Host, ShardRecord};
 use crate::failover::report::alarm_tests::controls::{self, Twin};
 use crate::failover::report::alarm_tests::{fired_on_parts, signal_on_part, window_of};
 use crate::failover::report::status::{ZonePart, need_at, verdict_at};
@@ -11,8 +11,8 @@ use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::{AsProvisioner, MemLog};
-use crate::storage::store::{Client, Key};
-use crate::storage::store_tests::record;
+use crate::storage::store::{Client, Key, StoreError};
+use crate::storage::store_tests::{plant_page, record};
 
 use super::actuate::{Cell, fence, reconciler_client, shard};
 use super::config::bounds;
@@ -544,19 +544,11 @@ fn a_whole_listing_behind_an_actuation_that_listed_none_reads_the_volume_flag_fa
 
 pub(super) fn stamp(cell: &Cell, fence: u64) {
     use crate::failover::records::CoveragePage;
-    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
-    let key = Key::Page(shard(1), 0);
-    let held = cell.store().0.borrow().current(&key).cloned().unwrap();
     let page = CoveragePage {
         fence,
-        ..super::actuate::stored(cell.store(), key)
+        ..CoveragePage::default()
     };
-    let write = Write::Exact {
-        expect: held.version,
-        value: page.encoded(&key).unwrap(),
-    };
-    let written = cell.store().clone().write(&key, &write);
-    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+    plant_page(cell.store(), Key::Page(shard(1), 0), &page);
 }
 
 #[test]
@@ -573,12 +565,25 @@ fn a_page_0_stamp_that_no_session_writes_keeps_the_attach_waiting_and_counts_not
     assert!(counted, "the stretch behind the bump counts");
     let generation = bumped.generation.get();
     let page = Key::Page(shard(1), 0);
+    // A stamp at an epoch that no attempt activates does not decode: the step alarms on the codec's error, and the
+    // status behind it counts nothing and names its store reads incomplete.
+    let undecoded = ReconcileError::Store(StoreError::Codec(CodecError::Field));
+    let alarm = Verdict::Alarm(Reason::Step(undecoded));
+    for fence in [((generation - 1) << 32) | 3, (generation << 32) | 3] {
+        stamp(&cell, fence);
+        let before = cell.store().0.borrow().requests(&page);
+        let (_, outcomes) = round(&mut cell);
+        let reads = cell.store().0.borrow().requests(&page) - before;
+        let alarmed = |outcome: &Outcome| {
+            matches!(outcome.step, Step::RecordAttach { .. }) && outcome.verdict == alarm
+        };
+        assert!(outcomes.iter().any(alarmed), "{fence:#x}: {outcomes:?}");
+        let part = round(&mut cell).0.part;
+        let fresh = part.needs[need_at(Need::Fresh)];
+        let read = (reads, counts(&part), fresh, part.flags.store);
+        assert_eq!(read, (1, (0, 0), 1, false), "{fence:#x}");
+    }
     for (fence, why) in [
-        (
-            ((generation - 1) << 32) | 3,
-            "an odd epoch of an earlier generation",
-        ),
-        ((generation << 32) | 3, "an odd epoch of the generation"),
         (
             (generation << 32) | 4,
             "a fence of the generation at an attempt above the record's",
@@ -587,6 +592,7 @@ fn a_page_0_stamp_that_no_session_writes_keeps_the_attach_waiting_and_counts_not
             ((generation + 1) << 32) | 2,
             "a fence of a later generation",
         ),
+        ((generation + 2) << 32, "a seal two generations on"),
     ] {
         stamp(&cell, fence);
         let before = cell.store().0.borrow().requests(&page);

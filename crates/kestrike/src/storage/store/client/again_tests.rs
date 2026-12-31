@@ -297,7 +297,7 @@ fn a_throttled_write_behind_a_held_page_is_asked_again_alone_and_the_page_is_sen
         .borrow_mut()
         .push_back(Arm::Throttled { commit: false });
     let next = CoveragePage {
-        fence: page.value().fence + 1,
+        fence: page.value().fence + (1 << 32),
         ..page.value().clone()
     };
     let (pages, led) = client.replace_beside([(&page, next.clone())], |client| {

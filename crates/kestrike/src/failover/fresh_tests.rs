@@ -18,7 +18,7 @@ use crate::storage::DeviceStatus;
 use crate::storage::activation::{Activation, Damage};
 use crate::storage::gate_fixture::{bounds_of, encode_report, foreign, limits};
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared};
-use crate::storage::store_tests::{SPARE, client, record as shard_of, shard};
+use crate::storage::store_tests::{SPARE, client, plant_page, record as shard_of, shard};
 
 pub(crate) type Log = Rc<RefCell<Vec<&'static str>>>;
 
@@ -1699,11 +1699,10 @@ fn cases() -> Vec<Case> {
         Case {
             fence: Some(u64::MAX),
             ..case(
-                "a newer fence",
-                Check::Fence(Withdraw::NewerFence {
-                    page: 0,
-                    fence: u64::MAX,
-                }),
+                "a fence that names no tenure",
+                Check::Fence(Withdraw::Store(StoreError::Codec(
+                    crate::failover::records::CodecError::Field,
+                ))),
                 Flip::None,
                 9,
             )
@@ -1716,16 +1715,11 @@ fn refuses_at_each_check_with_no_later_command() {
     for mut case in cases() {
         let store = store(case.shard, case.volume.clone());
         if let Some(fence) = case.fence {
-            let mut seed = client(&store);
-            let page = seed.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
-            seed.replace(
-                &page,
-                CoveragePage {
-                    fence,
-                    ..page.value().clone()
-                },
-            )
-            .unwrap();
+            let page = CoveragePage {
+                fence,
+                ..CoveragePage::default()
+            };
+            plant_page(&store, Key::Page(shard(), 0), &page);
         }
         for arm in case.arms.drain(..) {
             store.schedule(arm);
