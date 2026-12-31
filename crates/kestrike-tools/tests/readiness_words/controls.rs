@@ -2179,6 +2179,9 @@ fn the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit
         table.extend_from_slice(close.as_bytes());
         table
     };
+    let at_limit = Tree::new();
+    at_limit.write("tables/long.json", &padded(16 << 20));
+    assert_eq!(at_limit.walk(Kind::Forms), NONE);
     let tree = Tree::new();
     tree.write("tables/long.json", &padded((16 << 20) + 1));
     alone(
@@ -2186,9 +2189,6 @@ fn the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit
         Kind::Forms,
         "tables/long.json: it holds more than 16777216 bytes",
     );
-    let at_limit = Tree::new();
-    at_limit.write("tables/long.json", &padded(16 << 20));
-    assert_eq!(at_limit.walk(Kind::Forms), NONE);
 }
 
 #[test]
@@ -2214,7 +2214,8 @@ fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
 /// control, and the sparse control holds its own ahead of `set_len`. A control whose file meets no
 /// check ends its child by `SIGXFSZ`, as the table control does where the check stands in the document
 /// control's body in place of [`Tree::write`], and the document control and the table control do so too
-/// under a check that is a byte short.
+/// under a check that is a byte short. The table control writes its file at the limit first, so a check
+/// that refuses a length equal to the limit fails that write, with the other length.
 #[test]
 fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
     for (name, needed) in [

@@ -20,8 +20,9 @@ const REPORT: &str =
     "reports assertions-removed:crates/plain.rs assert lines: 1 removed -> 0 added\n";
 
 /// The child starts with `SIGXFSZ` unblocked, its disposition set to `disposition`, and its core
-/// limit set to 0. `Some(soft)` sets the soft file size limit to `soft` bytes and preserves the
-/// inherited hard limit, which must be at least `soft`.
+/// limit set to 0, unless a later hook of `command` changes one of them. `Some(soft)` sets the soft
+/// file size limit to `soft` bytes and preserves the inherited hard limit, which must be at least
+/// `soft`.
 ///
 /// # Panics
 ///
@@ -33,9 +34,9 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
     );
     // SAFETY: `disposition` is `SIG_DFL` or `SIG_IGN` by the assertion above, so `signal` installs no
     // handler function in the child. The hook calls `signal`, `sigemptyset`, `sigaddset` and
-    // `sigprocmask`, which are
-    // async-signal-safe, and `getrlimit64` and `setrlimit64`, each a single system call in the C library
-    // that takes no lock and allocates nothing. It reads values it captured and writes its own locals.
+    // `sigprocmask`, which are async-signal-safe, and `setrlimit`, `getrlimit64` and `setrlimit64`, each
+    // a single system call in the C library that takes no lock and allocates nothing. It reads values it
+    // captured and writes its own locals.
     unsafe {
         command.pre_exec(move || {
             let mut set: libc::sigset_t = std::mem::zeroed();
@@ -74,7 +75,8 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
 ///
 /// # Panics
 ///
-/// `case_alone` panics as [`bounded`] does, with a limit of 60 seconds.
+/// `case_alone` panics where the test executable's path cannot be read, and as [`bounded`] does, with a
+/// limit of 60 seconds.
 pub(crate) fn case_alone(case: &str, soft: u64) -> (ExitStatus, String) {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));
     child
@@ -92,10 +94,11 @@ fn full() -> Vec<u8> {
 }
 
 /// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
-/// least `bytes`, the length that the case's file reaches, and names both figures. A case calls it
-/// ahead of the operation that grows the file to that length, and so fails by name ahead of `SIGXFSZ`,
-/// whose default action ends the process that grows the file: where the case itself grows it, that is
-/// the test process with every case in it.
+/// least `bytes`, the length that the case's file reaches, and names both figures; where the limit
+/// cannot be read, it panics with the system's error. A case calls it ahead of the operation that
+/// grows the file to that length, and so fails by name ahead of `SIGXFSZ`, whose default action ends
+/// the process that grows the file: where the case itself grows it, that is the test process with every
+/// case in it.
 pub(crate) fn soft_file_size_at_least(bytes: u64) {
     let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
