@@ -3182,7 +3182,8 @@ fn report_holder_classification_distinguishes_zero_foreign_and_malformed() {
 
 /// Submits what `commands` builds for three issuers to a disk that holds `authority`: the persisted pair's host under
 /// another key, another host under the persisted key, and the persisted pair. Each command of the first two refuses
-/// `NotVerified` with no reservation call, and each of the persisted pair reaches the device once and completes.
+/// `NotVerified` with no reservation call, but for the other host's `Acquire`: it carries the key alone, and the key is the
+/// persisted one. That command and each of the persisted pair reach the device once and complete.
 fn only_the_persisted_pair_is_admitted(
     address: &str,
     authority: Option<crate::bind::AttachAuthority>,
