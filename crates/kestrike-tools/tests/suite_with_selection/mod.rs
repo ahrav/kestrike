@@ -4040,7 +4040,8 @@ fn with_a_gap(top: &Path) -> String {
 
 /// A failed listing whose text ends at no line end gets one, so the tool's own next line starts at a line's
 /// start. The judge's line on a policy gap of the registry stands behind that line end and ahead of the
-/// closing line, which is the last. The tool runs over a top whose registry has one such gap.
+/// closing line, which is the last. The tool runs over a top whose registry has that gap, and the line of a
+/// further one, which the checkout's own registry can have, is passed over.
 #[test]
 fn a_failed_listing_that_leaves_its_last_line_open_gets_a_line_feed_ahead_of_the_tool_s_line() {
     let case = Case::new();
@@ -4055,8 +4056,15 @@ fn a_failed_listing_that_leaves_its_last_line_open_gets_a_line_feed_ahead_of_the
     let printed = planned.text(&LIST);
     assert!(printed.ends_with("error: the listing failed"));
     let closed = closing(7, [0, 7, 0, 0]);
-    let behind = ended.err.strip_prefix(&format!("{printed}\n"));
-    assert_eq!(behind, Some(format!("{gap}{closed}").as_str()));
+    let behind = ended
+        .err
+        .strip_prefix(&format!("{printed}\n"))
+        .expect("the listing's text stands first and ends its line");
+    let own: String = behind
+        .split_inclusive('\n')
+        .filter(|line| *line == gap || !line.starts_with("select-tests: policy gap: "))
+        .collect();
+    assert_eq!(own, format!("{gap}{closed}"), "{behind}");
 }
 
 /// A test filter that the caller gives ahead of `--` goes to every call: the build step's, the streams'
@@ -7033,10 +7041,12 @@ fn entry_with_descriptors(
     unsafe { command.pre_exec(move || limit_descriptors(count)) };
     let (status, printed, errors) = ran(command, "the entry did not end");
     assert_eq!(printed, "", "{status:?}");
-    assert!(!errors.contains("FILE"), "the entry's own words: {errors}");
+    let shown = file.to_str().expect("a UTF-8 path");
+    let own = errors.replace(shown, "");
+    assert!(!own.contains("FILE"), "the entry's own words: {own}");
     (
         status.code(),
-        errors.replace(file.to_str().expect("a UTF-8 path"), "FILE"),
+        errors.replace(shown, "FILE"),
         started.exists(),
         fs::read_to_string(&file).expect("the stream's file is read"),
     )

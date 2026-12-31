@@ -195,7 +195,9 @@
 //! judged, and each copy stops at the file's end as it stood when the copy began. Where a stream
 //! that is not the last has ended, and its text holds a byte and ends at no line feed, the tool
 //! writes one line feed behind it, on standard output and in the judge's text alike and ahead of the
-//! stream's standard-error section, so the next stream's first line starts at a line's start. The
+//! stream's standard-error section, so the next stream's first line starts at a line's start. Behind the
+//! last stream's open line the tool writes that line feed on standard output alone, and only where a
+//! standard-error section follows. The
 //! calls of one stream, and the calls of one listing, share one file, which is open for appending, so
 //! what a call appends there through an open of its own stands ahead of the next call's text. The tool
 //! ends an open last line there as well: once it has read a call's end, and ahead of the next call's
@@ -351,8 +353,9 @@
 //! and a stop signal that arrives during such a write is read at the tool's next look at the stop
 //! record. A stop gives up
 //! what is left to write: it reaches the commands that run as above, and where it arrives behind the last
-//! command it ends the tool the same way. The tool reads the stop record at three places alone: a
-//! pass over the commands that run, a write, and the wait behind a fault. A caller that has stopped
+//! command it ends the tool the same way. The tool reads the stop record at four places alone: a
+//! pass over the commands that run, a write, the end of the markers' copy into the judge's text, and
+//! the wait behind a fault. A caller that has stopped
 //! reading does hold the run back: the one loop that looks at the calls also writes, so while a write
 //! waits for the caller the tool reads no call's end and starts no chain's next call. A stop that
 //! arrives behind the tool's last write, while it
@@ -360,7 +363,9 @@
 //! the tool ends with the status that line names. A stream that reports an error or a hang-up and a
 //! stream opened for reading alone do not wait: the write that follows fails, with the
 //! end stated below. A `poll` that fails does not wait either, and says nothing of the write behind it:
-//! that write takes the piece, fails, or finds a second open full and is tried again behind a pause.
+//! that write takes the piece, fails, or finds a second open full and is tried again behind a pause. The
+//! one-line messages stated next are the exception: without a second open such a message is dropped where
+//! its `poll` fails.
 //!
 //! The one line of a refusal, of a stop, of a fault and of a failed removal is written to standard error
 //! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once and through the same
@@ -378,7 +383,7 @@
 //! reader takes of an input, which the tool does not read as a line with no marker, a line there
 //! being what stands between two line breaks that the reader knows, U+0085, U+2028 and U+2029
 //! in their whole UTF-8 forms among them, and
-//! held to the bound also as it reads once decoded, and a `uname`
+//! held to the bound also as it reads once decoded, and a `uname` that ends with another status than 0 or
 //! whose output is no UTF-8
 //! text or holds more than 256 bytes, behind which the tool starts no judge. The tool first sends
 //! SIGTERM to each command that
@@ -457,7 +462,8 @@ mod linux {
         /// A stop signal arrived, and each command that ran then has ended or no command ran.
         Stop(i32),
         /// A write to a caller's stream failed; a command did not start, or the look at a running command
-        /// failed; `uname` printed no UTF-8 text or more than the tool takes of it; the system did not
+        /// failed; `uname` ended with another status than 0, or printed no UTF-8 text or more than the tool
+        /// takes of it; the system did not
         /// name the tools binary; the path of
         /// the tools binary, of the top level or of the work directory is no UTF-8 text; a work file's
         /// name held an entry; a line of a standard-error file held more bytes than the selector's
@@ -1410,7 +1416,8 @@ mod linux {
     /// What `uname -m` prints, without the space around it. The tool starts `uname` with the null
     /// device as its standard input and a file of the directory `work` as its standard output, and waits
     /// for it as [`ended`] waits for a call: a stop signal is sent to it once, and the tool then ends
-    /// with the stop. Output of more than [`ARCH_BYTES`] bytes and output that is no UTF-8 are faults:
+    /// with the stop. An end of `uname` with another status than 0, output of more than [`ARCH_BYTES`]
+    /// bytes and output that is no UTF-8 are faults:
     /// the judge is asked for the architecture `uname` printed and for no other. The tool looks at
     /// the file's length every [`TICK`] while `uname` runs, and a length above the bound is the
     /// fault then: `uname` gets SIGTERM and is waited for, as a call is behind any fault, so a

@@ -45,6 +45,7 @@ use crate::process_support::{
 };
 use crate::restart::not_run;
 use crate::selector;
+use crate::tla_check::second_open;
 use crate::verify_receipts::{on_procfs, open_at};
 
 /// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
@@ -753,6 +754,11 @@ fn a_run_with_no_second_open_drops_its_one_line_where_the_poll_is_refused() {
         let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
         argument_answered(libc::SYS_openat, 2, flags.cast_unsigned(), libc::EMFILE)
             .expect("premise: the kernel refuses each second open");
+        let second = second_open(io::stderr().as_fd());
+        assert!(
+            second.is_none(),
+            "premise: standard error has no second open"
+        );
         polls_refused().expect("premise: the kernel refuses each poll");
     });
     assert_eq!(ended, Ok(1));

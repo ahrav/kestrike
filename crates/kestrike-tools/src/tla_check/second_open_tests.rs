@@ -39,7 +39,7 @@ fn a_text_that_fits_the_last_page_of_a_pipe_without_a_free_slot_waits_for_nothin
 /// one write, and the text is one byte ahead of characters of two bytes, so `PIPE_BUF` bytes of it end
 /// inside a character: the first write is a byte shorter, and the second holds that character whole. No third
 /// one follows. The case takes the packets while the text waits for room and behind its end, and no read of it
-/// waits: a pipe of one slot, which the kernel gives a user who holds many, takes the second packet once the
+/// waits: a pipe with one free slot takes the second packet once the
 /// first is read, and a process that another case starts can hold a copy of the write end for a while.
 #[test]
 fn a_text_longer_than_one_write_is_parted_between_two_characters() {
