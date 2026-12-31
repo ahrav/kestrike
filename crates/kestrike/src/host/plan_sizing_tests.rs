@@ -32,8 +32,9 @@ use crate::storage::store::dynamo::text;
 use crate::storage::store::{AT_ONCE, ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, RATE_NEED_US,
-    REPORT_SERVICE_US, ReservationLimits, StorageCharges, delta_room,
+    AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, FULL_FROM_US, FULL_MOST_US,
+    FULL_PART, IO_UNIT, RATE_NEED_US, REPORT_SERVICE_US, ReservationLimits, StorageCharges,
+    delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -1528,6 +1529,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "Beside {} or more, or with fewer than eight slots free, the put leaves in four.",
         few.others + 1
+    ));
+    let of = few.whole_of.expect("the row of ebs states it");
+    page.states(&format!(
+        "leaves in one command in place of four: where at most one in {of} of the owner's write slots is free, {} of its \
+         {}, and more than one part in {} of the owner's time has begun so of late. A turn that begins so adds {} \
+         times the time since the turn before it to a sum of at most {} microseconds, each other turn takes that time \
+         away once, and the sum stands at {} or more.",
+        fast.open_writes / of,
+        fast.open_writes,
+        FULL_PART,
+        FULL_PART - 1,
+        grouped(FULL_MOST_US),
+        grouped(FULL_FROM_US)
     ));
     let lone = AttachShape::facts(DeviceKind::Hdd).few_writes;
     let lone = lone.expect("the row of hdd states it");

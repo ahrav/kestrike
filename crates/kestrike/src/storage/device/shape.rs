@@ -342,6 +342,10 @@ pub(crate) struct KindFacts {
 pub(crate) struct FewWrites {
     pub(crate) others: u32,
     pub(crate) parts: u32,
+    /// The other end of the count: a large write leaves in one command where at most one in `whole_of` of the volume's
+    /// write commands is free and the volume has stood so for a time (`FULL_PART`). Every part of it would wait there
+    /// for a place of its own, and each command costs the owner's thread its submit and its end.
+    pub(crate) whole_of: Option<u32>,
 }
 
 /// Where a kind's shape follows its grants.
@@ -878,6 +882,7 @@ impl AttachShape {
                 few_writes: Some(FewWrites {
                     others: 16,
                     parts: 8,
+                    whole_of: Some(13),
                 }),
                 side_by_side: true,
                 best_fit: true,
@@ -943,6 +948,7 @@ impl AttachShape {
                 few_writes: Some(FewWrites {
                     others: 0,
                     parts: 8,
+                    whole_of: None,
                 }),
                 side_by_side: false,
                 best_fit: false,
