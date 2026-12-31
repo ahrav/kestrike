@@ -99,9 +99,9 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let twelve = sealed_as::<ENTRY_12>(12, id, &counted, &[counting], (1, 0));
     let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let fifteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let sixteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
-    let sixteen = sealed_as::<ENTRY_16>(16, id, &counted, &[counting], (1, 0));
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -555,7 +555,7 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
-    assert_eq!((report.schema, report.entries), (15, vec![later]));
+    assert_eq!((report.schema, report.entries), (16, vec![later]));
     let one = entry(1, Some(3));
     let id = (host(1), &KEY, [9; 16]);
     for (schema, sealed) in [
@@ -1068,7 +1068,7 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[held], 0, 0).unwrap();
     let report = Reader::default().accept(&written, key).unwrap();
-    assert_eq!((report.schema, report.entries), (15, vec![held]));
+    assert_eq!((report.schema, report.entries), (16, vec![held]));
     let tag = sealed.len() - TAG_LEN;
     assert_eq!(
         written[48 + 283..tag + 9],
@@ -1121,7 +1121,7 @@ fn an_entry_carries_the_connect_time_in_the_9_bytes_behind_the_611_of_schema_14_
     assert_eq!(read(&thirteen), (13, vec![plain]));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
-    assert_eq!(read(&written), (15, vec![waited]));
+    assert_eq!(read(&written), (16, vec![waited]));
 }
 
 pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
@@ -1212,8 +1212,8 @@ fn nine_counts_of_the_uploads_and_the_store_stand_in_bytes_620_to_656_and_each_r
         |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
     assert_eq!(earlier(counted), earlier(plain));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[counted], (1, 0));
-    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fifteen);
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), &[counted], (1, 0));
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), sixteen);
 }
 
 #[test]
@@ -1273,8 +1273,8 @@ fn an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capac
             |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
         assert_eq!(earlier(stated), earlier(plain));
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[stated], (1, 0));
-        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), fifteen);
+        let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), &[stated], (1, 0));
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), sixteen);
     }
     for bit in 2..8 {
         let bytes = last(&[0; 40], 1 << bit);
@@ -1325,7 +1325,8 @@ fn a_schema_16_entry_carries_the_device_s_unanswered_commands_behind_the_697_byt
             fifteen
         );
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), fifteen);
+        let sixteen = behind_an_entry(&fifteen, 16, &[], &[&member[..], &[255; 24]].concat());
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), sixteen);
     }
     let over = VolumeEntry {
         unanswered: Some(u32::MAX),
@@ -1384,7 +1385,8 @@ fn a_schema_16_entry_s_last_24_bytes_are_the_refused_gets_by_six_causes_and_each
     let bytes = over.encode_as::<ENTRY_16>().unwrap();
     assert_eq!(bytes[721..], [255, 255, 255, 254]);
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fifteen);
+    let sixteen = behind_an_entry(&fifteen, 16, &[], &[&[255; 4], &counts[..]].concat());
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), sixteen);
 }
 
 fn beside(entries: &[VolumeEntry], seconds: &[(u8, u8, u8, VolumeEntry)]) -> Vec<u8> {
@@ -1522,6 +1524,67 @@ fn entries_and_second_owners_are_at_most_128_together_and_an_earlier_schema_s_la
     assert_eq!(marked(sixteen, 1), Err(ReportError::Length));
 }
 
+#[test]
+fn a_writer_seals_a_second_owner_that_its_reader_takes_and_refuses_each_other_one_with_its_sequence_kept()
+ {
+    use SecondOwnerRefusal::{Entry, Index, Order, Ranges, Shard as Taken};
+    let entries = [on_volume(0, 1), on_volume(1, 2)];
+    let second = |entry: u8, at: usize, shard: u32| SecondOwner {
+        entry,
+        ranges: 2,
+        index: 1,
+        reading: on_volume(at, shard),
+    };
+    let fell_back = VolumeEntry {
+        tenure: Some((
+            ShardGeneration::new(3).unwrap(),
+            ActivatedEpoch::new(8).unwrap(),
+        )),
+        metadata: Some(Metadata::Open),
+        load_refusal: Some(LoadRefusal::Limits),
+        load_cause: Some(LoadCause::Limit),
+        ..on_volume(1, 4)
+    };
+    let beside_open = SecondOwner {
+        reading: fell_back,
+        ..second(1, 1, 4)
+    };
+    let own = second(0, 0, 3);
+    let named = |refusal| SealError::Field(ReportError::SecondOwner(refusal));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    for (seconds, refusal) in [
+        (vec![second(2, 1, 3)], named(Entry)),
+        (vec![second(0, 1, 3)], named(Entry)),
+        (vec![beside_open, own], named(Order)),
+        (vec![SecondOwner { ranges: 3, ..own }], named(Ranges)),
+        (vec![SecondOwner { index: 0, ..own }], named(Index)),
+        (vec![second(0, 0, 2)], named(Taken)),
+        (vec![own; 127], SealError::Entries),
+        (
+            vec![SecondOwner {
+                reading: VolumeEntry {
+                    witness: Some(true),
+                    ..own.reading
+                },
+                ..own
+            }],
+            SealError::Field(ReportError::Field),
+        ),
+    ] {
+        let refused = writer.seal_owners(&state(), &entries, &seconds, 0, 0);
+        assert_eq!(refused, Err(refusal), "{seconds:?}");
+    }
+    let seconds = [own, beside_open];
+    let sealed = writer.seal_owners(&state(), &entries, &seconds, 0, 0);
+    let report = Reader::default().accept(&sealed.unwrap(), key).unwrap();
+    assert_eq!((report.sequence, &report.entries[..]), (1, &entries[..]));
+    assert_eq!(report.second_owners, seconds);
+    let carried: Vec<_> = (writer.carried().iter())
+        .map(|record| (record.volume(), record.shard().get()))
+        .collect();
+    assert_eq!(carried, [(fell_back.volume, 4)]);
+}
+
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
 const TENTH: &str = include_str!("../fixtures/report-schema-10-cases.json");
 /// The schema 9 and 10 fixture tests use these paths to identify later additions to the entry view.
@@ -1536,10 +1599,17 @@ const VOLUME_MEMBERS: [&str; 8] = [
     ".entries[0].retention.suffix_wide",
 ];
 
-const ENTRY_MEMBERS: [&str; 12] = [
+const ENTRY_MEMBERS: [&str; 20] = [
+    ".second_owners",
     ".entries[0].connect_us",
     ".entries[0].exceeded",
     ".entries[0].fills_waiting",
+    ".entries[0].get_refusals.busy",
+    ".entries[0].get_refusals.deadline",
+    ".entries[0].get_refusals.followers",
+    ".entries[0].get_refusals.peer",
+    ".entries[0].get_refusals.reads",
+    ".entries[0].get_refusals.table",
     ".entries[0].grown_bytes",
     ".entries[0].put_refusals.class",
     ".entries[0].put_refusals.client",
@@ -1549,6 +1619,7 @@ const ENTRY_MEMBERS: [&str; 12] = [
     ".entries[0].put_refusals.runs",
     ".entries[0].put_refusals.slots",
     ".entries[0].store_silent",
+    ".entries[0].unanswered",
 ];
 
 fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: &mut Vec<String>) {
@@ -1576,7 +1647,6 @@ fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: 
     }
 }
 
-/// An absent member may contain only `null` or `"unavailable"` leaves.
 fn absent(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
     match value {
         serde_json::Value::Object(parts) => {
@@ -1585,7 +1655,11 @@ fn absent(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
             }
         }
         leaf => {
-            assert!(leaf.is_null() || leaf == "unavailable", "{path}: {leaf}");
+            let empty = leaf.as_array().is_some_and(Vec::is_empty);
+            assert!(
+                leaf.is_null() || leaf == "unavailable" || empty,
+                "{path}: {leaf}"
+            );
             out.push(path.to_owned());
         }
     }

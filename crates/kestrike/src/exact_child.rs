@@ -130,6 +130,18 @@ pub(crate) fn default_action(signal: libc::c_int) {
     }
 }
 
+/// Hands the bytes of the running test executable to `each` in file order, at most 1 MiB at a time.
+pub(crate) fn executable_blocks(mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/proc/self/exe")?;
+    let mut block = Vec::new();
+    while file.by_ref().take(1 << 20).read_to_end(&mut block)? > 0 {
+        each(&block);
+        block.clear();
+    }
+    Ok(())
+}
+
 /// `on_standard_error` restores descriptor 2 before returning `body`'s value or panic payload, so subsequent writes to
 /// descriptor 2 reach the original standard error. The saved copy is close-on-exec and released on every path; a failed
 /// swap or restore makes `on_standard_error` panic. The caller must reserve descriptor 2 for the redirection because

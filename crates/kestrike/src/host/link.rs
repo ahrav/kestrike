@@ -49,10 +49,11 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
+use super::gone::Gone;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Execution, Host, VOLUME, VolumeId};
 use crate::failover::report::{
@@ -62,8 +63,8 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 16;
-const _: () = assert!(crate::failover::report::SCHEMA == 15 && ENTRY_LEN == 697 && VERSION == 16);
+pub const VERSION: u16 = 17;
+const _: () = assert!(crate::failover::report::SCHEMA == 16 && ENTRY_LEN == 725 && VERSION == 17);
 pub const REQUEST_MAX: usize = 128;
 pub const UNSTARTED: u32 = 3;
 pub const INBOX: usize = 8;
@@ -757,6 +758,7 @@ struct Slots {
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
     other_version: AtomicU64,
+    gone: Mutex<Option<Gone>>,
     unsent: AtomicU32,
 }
 
@@ -796,6 +798,14 @@ impl StatusCell {
     /// Each take returns the other-version frame count accumulated since the previous take.
     pub fn take_other_version(&self) -> u64 {
         self.0.other_version.swap(0, Ordering::Relaxed)
+    }
+
+    pub fn leave(&self, gone: Option<Gone>) {
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner) = gone;
+    }
+
+    pub fn gone(&self) -> Option<Gone> {
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn start_sent(&self) {

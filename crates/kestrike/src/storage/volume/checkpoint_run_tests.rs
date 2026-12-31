@@ -5,7 +5,9 @@ use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode, media};
-use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
+use super::super::device::{
+    AttachFacts, BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress,
+};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
@@ -15,8 +17,8 @@ use super::super::store::Key;
 use super::super::store_tests::{OWNER, client, record, shard, stored};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    BUFFER, DEPTH, Device, LONG_READ, LONG_WRITE, MEDIA, OneBlock, attach_shaped, attach_under,
-    step,
+    BUFFER, DEPTH, Device, LONG_READ, LONG_WRITE, MEDIA, OfKind, OneBlock, attach_shaped,
+    attach_under, step,
 };
 use super::AttachError;
 use super::bootstrap_tests::{arena_maintaining, submitted};
@@ -24,6 +26,7 @@ use super::checkpoint::{UnitDone, UnitRefused};
 use super::journal_tests::{poll, prefixed_storage_with, published};
 use super::metadata::JOURNAL;
 use super::placement_tests::{finish, finish_for, tenure_volume, test_layout};
+use crate::bind::DeviceKind;
 use crate::failover::records::{FIRST_SLOT_UNIT, Host, ShardRecord, UNIT_ENTRIES};
 use crate::failover::retire::Target;
 use crate::storage::{EngineBudget, HostShare, IO_UNIT, ServingAuthority};
@@ -931,6 +934,37 @@ fn the_pass_run_is_the_least_of_the_buffer_the_transfer_and_the_share_and_the_ch
         2 * UNIT_LEN as u64,
         "the share charges the run's bytes"
     );
+}
+
+/// A share too small for two runs would hold the read-back and the write behind it back for good.
+#[test]
+fn a_rotating_disk_joins_two_runs_where_its_share_admits_both_at_once_and_no_other_kind_joins() {
+    let joined = |kind: fn(&mut AttachFacts), bytes: u64| {
+        let share = HostShare {
+            bytes,
+            interval: 1 << 20,
+            owners: 1,
+        };
+        let storage = prefixed_storage_with(|volume| {
+            volume.metadata_commands = 2;
+            volume.write_join = JOIN;
+            volume.recovery.io = share;
+        });
+        let buffers = arena_maintaining(2, JOIN);
+        let _kind = OfKind::hold(kind);
+        let (mut volume, _) = attach_shaped(&storage, &buffers, DEPTH, JOIN).expect("it attaches");
+        let run = volume.pass_run();
+        (run, volume.joins_runs(), volume.unit_share_holds(2 * run))
+    };
+    let hdd: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Hdd;
+    let ebs: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Ebs;
+    let two = 2 * u64::from(JOIN) + UNIT_LEN as u64;
+    assert_eq!(joined(hdd, two), (RUN, true, true));
+    assert!(
+        !joined(hdd, two - 1).1,
+        "one byte short of two runs and a block"
+    );
+    assert!(!joined(ebs, 1 << 30).1);
 }
 
 /// A pass writes a run and reads it back, so a driver that takes the one length for writes alone holds a run to a

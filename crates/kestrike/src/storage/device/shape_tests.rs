@@ -503,7 +503,7 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
         get_bytes: None,
         puts: 32,
         small_puts,
-        open_writes: 32,
+        open_writes: 29,
         maintain: 6,
     };
     assert_eq!(HostGrant::UNSTATED.free_slots, None);
@@ -1500,7 +1500,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         get_bytes: None,
         puts: 32,
         small_puts: 0,
-        open_writes: 32,
+        open_writes: 29,
         maintain: 6,
     };
     for host in [host(None, None), host(Some(500), Some(500 * MIB))] {
@@ -1523,7 +1523,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         let writes = queue - 9;
         assert_eq!(
             (lowered.write_commands, lowered.puts, lowered.open_writes),
-            (writes, writes.min(32), writes.min(32)),
+            (writes, writes.min(32), writes.min(29)),
             "{queue}"
         );
         assert!(
@@ -1684,6 +1684,40 @@ fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_
             (held, 256 * parts, 262_144 / parts),
             "{operations:?} operations and {bytes:?} bytes a second"
         );
+        let few = AttachShape::facts(DeviceKind::Ebs)
+            .few_cut(
+                shaped.shape.read_ahead,
+                shaped.shape.buffer_bytes,
+                shaped.read_buffer_bytes,
+            )
+            .map(|few| (few.others, few.parts));
+        let owed = (operations >= Some(172_856) && bytes.is_some()).then_some((16, 8));
+        assert_eq!(
+            few, owed,
+            "{operations:?} operations and {bytes:?} bytes a second"
+        );
+    }
+    let short = AttachShape::facts(DeviceKind::Ebs).few_cut(7, 131_072, 65_536);
+    assert_eq!(
+        short, None,
+        "eight commands of 131,072 bytes hold 16,384 each"
+    );
+    // A part in eight of 262,144 bytes holds 32,768: the write part that the read buffers give holds one.
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        for (part, holds) in [
+            (8_192, false),
+            (16_384, false),
+            (32_768, true),
+            (65_536, true),
+            (262_144, true),
+        ] {
+            let few = AttachShape::facts(kind).few_cut(7, 262_144, part);
+            assert_eq!(
+                few.is_some(),
+                holds,
+                "{kind:?}, a write part of {part} bytes"
+            );
+        }
     }
 }
 

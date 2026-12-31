@@ -588,6 +588,7 @@ fn turned_by(seed: u64, left: Left) -> Option<Turned> {
             SuffixRecord::Insert(new) => new.key == key,
             SuffixRecord::Remove { identity, .. } => identity.key == key,
             SuffixRecord::Replace { old, new, .. } => old.key == key || new.key == key,
+            SuffixRecord::Short { new, .. } => new.as_ref().is_some_and(|new| new.key == key),
             SuffixRecord::Move(_) => false,
         })
     };

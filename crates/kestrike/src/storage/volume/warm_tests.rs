@@ -244,7 +244,7 @@ pub(super) fn resident(storage: &Storage<TestPlatform>) -> usize {
 }
 
 /// The destinations the slot reader routes entries over, more than the index has shards.
-const DESTINATIONS: usize = 3;
+pub(super) const DESTINATIONS: usize = 3;
 
 /// The limits the relaunched storage's slot reader checks entries against.
 fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
@@ -3155,6 +3155,7 @@ fn conversion_of(
         tail_bound: 0,
         places: None,
         writer: volume.authority.session().get(),
+        seeks: false,
     }
 }
 
@@ -5292,6 +5293,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
                 tail_bound: 0,
                 places: None,
                 writer: volume.authority.session().get(),
+                seeks: false,
             }));
         }
         let (_, collided) = grouped(&converted, (&routing, &groups), 0);
@@ -5370,6 +5372,7 @@ fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estim
                 tail_bound: 0,
                 places: None,
                 writer: SESSION,
+                seeks: false,
             });
             assert!(converted.refusal.is_none(), "{:?}", converted.refusal);
             consumed += converted.chunks.capacity();
