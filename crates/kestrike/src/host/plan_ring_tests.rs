@@ -619,6 +619,9 @@ enum End {
     /// flush interval in nanoseconds, and the third counts rounds from that round to the stop.
     Twin(u64, u64, u64),
     Page(u64),
+    /// The tenure stops as in `Page`, and the script holds the shared page's write. The fields are the teardown's
+    /// patience in microseconds and the round after the stop in which the script releases it.
+    PageLate(u64, u64),
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
     AheadOfThePublish,
@@ -659,6 +662,18 @@ struct Restarted {
     answered: (bool, bool),
     /// For `End::Removal`, `SuffixBacklog::blocks` as the stop round read it.
     owed: Option<u64>,
+    /// For `End::Page`, a third tenure over the checkpoint that the second one published.
+    again: Option<Again>,
+}
+
+#[derive(Debug)]
+struct Again {
+    exit: Exit,
+    installed: u64,
+    /// The slots with a row on a shared page.
+    rows: usize,
+    /// What it served for each key of `wanted`, in its order.
+    read: Vec<(crate::net::Outcome, Vec<u8>)>,
 }
 
 /// The rounds from the store's last answer to the stop of `End::Away`.
@@ -701,10 +716,11 @@ fn restarted(end: End) -> Restarted {
     roll_tests::reset();
     let (config, mut plan, volume) = single_reach(64);
     let mut stepping = LAB;
-    if let End::Page(_) = end {
-        plan.configured.volume.shared_tails = true;
-        plan.storage = (plan.configured.validate()).expect("the plan's storage with shared tails");
-    }
+    let paged = matches!(end, End::Page(_) | End::PageLate(..));
+    assert!(
+        plan.shares_tails(),
+        "the plan of a local drive has the tables"
+    );
     if end == End::Resting {
         (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (300_000_000, 150_000_000);
         stepping.pass_run = Some(1);
@@ -727,6 +743,7 @@ fn restarted(end: End) -> Restarted {
             | End::Busy
             | End::Twin(..)
             | End::Page(_)
+            | End::PageLate(..)
     );
     let flush_ns = match end {
         End::Put(flush_ns) | End::Replace(flush_ns) | End::Page(flush_ns) => Some(flush_ns),
@@ -742,7 +759,8 @@ fn restarted(end: End) -> Restarted {
         | End::Refused(_)
         | End::Closing(_)
         | End::Contended(..)
-        | End::Shut(_) => Some(215_000_000),
+        | End::Shut(_)
+        | End::PageLate(..) => Some(215_000_000),
         _ => None,
     };
     if let Some(flush_ns) = flush_ns {
@@ -763,6 +781,7 @@ fn restarted(end: End) -> Restarted {
     | End::Away(patience_us)
     | End::Refused(patience_us)
     | End::Closing(patience_us)
+    | End::PageLate(patience_us, _)
     | End::Contended(patience_us, _)
     | End::Shut(patience_us) = end
     {
@@ -787,7 +806,31 @@ fn restarted(end: End) -> Restarted {
     let mut rested = false;
     let mut late = None;
     let (mut asked, mut answered, mut owed) = (None::<u64>, (false, false), None::<u64>);
+    let (mut own_write, mut held) = (None, None);
     let script = &mut |round: &mut Round<'_, '_>| {
+        if paged {
+            crate::storage::warm_sim::permit_tails(round.storage);
+            let ready = round.control.ready(Stage::Execute);
+            let candidates = round.control.candidates(Stage::Execute);
+            for (token, candidate) in ready.into_iter().zip(candidates) {
+                let [.., write, much, less, high, mid, low] = candidate.0;
+                let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+                if sent < 2 * KEYS || write == 0 || unit < round.layout.units {
+                    continue;
+                }
+                let sectors = u16::from_be_bytes([much, less]);
+                let (own, _) = *own_write.get_or_insert((token, sectors));
+                let holds = matches!(end, End::PageLate(..)) && own != token && held.is_none();
+                if holds && round.control.try_hold(token).is_ok() {
+                    (held, refused) = (Some(token), refused + 1);
+                }
+            }
+            if let (End::PageLate(_, release), Some(token)) = (end, held)
+                && after == release
+            {
+                round.control.release(token);
+            }
+        }
         if rested {
             after += 1;
             if let (
@@ -1012,6 +1055,7 @@ fn restarted(end: End) -> Restarted {
         let (n, version) = match end {
             End::Put(_)
             | End::Page(_)
+            | End::PageLate(..)
             | End::Away(_)
             | End::Refused(_)
             | End::Closing(_)
@@ -1034,7 +1078,7 @@ fn restarted(end: End) -> Restarted {
             return;
         }
         let mut object = ring_object(n, version);
-        if matches!(end, End::Page(_)) && n == KEYS {
+        if paged && n == KEYS {
             object.resize(IO_UNIT, 0xA5);
         }
         match put(
@@ -1120,6 +1164,12 @@ fn restarted(end: End) -> Restarted {
     if matches!(end, End::Contended(..)) {
         crate::storage::SUFFIX_BUSY.set(0);
     }
+    let own = paged.then_some((IO_UNIT / 512) as u16);
+    assert_eq!(
+        own_write.map(|(_, sectors)| sectors),
+        own,
+        "premise: the body's tail lies on a page"
+    );
     let tail = super::TAIL.take();
     let kept = super::OWNER_KEPT.replace(false);
     let rolls = roll_tests::starts();
@@ -1131,13 +1181,16 @@ fn restarted(end: End) -> Restarted {
             (n, stands.then_some(version))
         })
         .collect();
+    let named_first = left.shard().checkpoint;
+    let publishes = matches!(end, End::Page(_));
     let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
     let script = &mut |round: &mut Round<'_, '_>| {
         installed = round.installed;
         let read_back = wanted.get(read.len());
-        let read_back = read_back.filter(|(n, _)| !matches!(end, End::Page(_)) || *n < KEYS);
+        let read_back = read_back.filter(|(n, _)| !paged || *n < KEYS);
         let Some(&(n, _)) = read_back else {
-            round.stop.store(true, Ordering::Relaxed);
+            let waits = publishes && left.shard().checkpoint == named_first;
+            round.stop.store(!waits, Ordering::Relaxed);
             return;
         };
         read.extend(get(
@@ -1153,6 +1206,28 @@ fn restarted(end: End) -> Restarted {
         End::Deposed | End::Unanswered(..) => first.clone(),
         _ => single_reach_served(device, &plan, bytes, restart, serving, script),
     };
+    let again = publishes.then(|| {
+        assert_ne!(left.shard().checkpoint, named_first, "premise: a Publish");
+        let (mut fetch, mut read, mut installed, mut rows) = (None, Vec::new(), 0, 0);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            installed = round.installed;
+            rows = crate::storage::warm_sim::rows_held(round.storage);
+            let Some(&(n, _)) = wanted.get(read.len()) else {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            };
+            let client = &mut round.clients[0];
+            read.extend(get(client, &mut fetch, ring_key(n), round.now));
+        };
+        let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+        let exit = single_reach_served(device, &plan, bytes, restart, serving, script);
+        Again {
+            exit,
+            installed,
+            rows,
+            read,
+        }
+    });
     Restarted {
         region,
         named,
@@ -1173,6 +1248,7 @@ fn restarted(end: End) -> Restarted {
         tail,
         answered,
         owed,
+        again,
     }
 }
 
@@ -1268,6 +1344,39 @@ fn a_stop_in_the_turn_of_an_upload_answered_ahead_of_its_shared_page_leaves_it_f
         assert_eq!((left.wanted.len(), left.installed), (9, 9), "{flush_ns}");
         assert!(left.read == served_as_wanted(&left.wanted[..8]));
     }
+}
+
+#[test]
+fn a_start_over_the_checkpoint_of_an_owner_that_only_reads_shared_pages_serves_each_object_on_one()
+{
+    let left = restarted(End::Page(250_000));
+    let again = left.again.expect("a third tenure");
+    let (installed, rows) = (again.installed, again.rows);
+    assert_eq!((again.exit, installed, rows), (Exit::Stopped, 9, 1));
+    let mut served = served_as_wanted(&left.wanted);
+    served[8].1.resize(crate::storage::IO_UNIT, 0xA5);
+    assert!(
+        again.read == served,
+        "each object of the first tenure, whole"
+    );
+}
+
+#[test]
+fn a_stop_whose_allowance_ends_ahead_of_an_answered_fill_s_page_counts_that_fill() {
+    let left = restarted(End::PageLate(40_000, 300));
+    assert_eq!(left.refused, 1, "premise: the page's write was held");
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped)),
+        "{left:?}"
+    );
+    assert_eq!(left.tail, Some(crate::net::Tail::Records(1)), "{left:?}");
+    assert_eq!(
+        (left.wanted.len(), left.installed),
+        (9, 8),
+        "the restart misses the answered fill: {left:?}"
+    );
+    assert!(left.read == served_as_wanted(&left.wanted[..8]));
 }
 
 #[test]
@@ -1853,6 +1962,8 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
 
     const FILL: u64 = 32_768;
     const KEYS: u64 = 4_096;
+    /// `carried` uses `probe_fill` for changes due more than `LEAD_US` before `from_us`.
+    const LEAD_US: u64 = 500_000;
     type Job = Reverse<(u64, u64, u64, u64, u32)>;
     type Lane = (Upload, Option<(u64, u64, u32)>, Vec<u8>);
     roll_tests::reset();
@@ -1958,6 +2069,10 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
         let due = at.min(to_us) * pace / 1_000_000;
         while due_all < due {
             due_all += 1;
+            if at + LEAD_US < from_us {
+                let _ = round.storage.probe_fill(now * 1_000);
+                continue;
+            }
             offered += u64::from(at >= from_us);
             if let Some(i) = idle.pop_front() {
                 asked[i] = Some((at, version[i]));

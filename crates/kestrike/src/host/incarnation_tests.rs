@@ -408,7 +408,8 @@ struct Drive<'d> {
     budget: usize,
     log: MemLog,
     /// Makes the caller's stop refuse every custody it is handed, the driver, a transport alone and the custody
-    /// of a refused connect among them, as a stop that is not proven.
+    /// of a refused connect among them, as a stop that is not proven. One custody passes it: a fencer's table
+    /// where the case sets `stops_table`, which the stop ends itself.
     unproven: bool,
     /// Runs where [`incarnate`] takes a bring-up that ended short of `Live`, ahead of its fallback.
     short: Box<dyn FnMut()>,
@@ -5376,7 +5377,7 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
 /// `(g, 2E)`, the serving state `recovering` of the authority that stood at the refusal, no flip flag and no
 /// withdrawal, metadata `foreign-format`, the phase `parked`, the label `retire`, and the recovery part of the
 /// restart that acquired the tenure, dated from the turn clock's first reading to the rise's last one at 100
-/// microseconds a reading. No alarm row reads that entry: the zone loop reads the request from its serving state
+/// microseconds a reading. Across the eight reports, the sole firing is one `retirement-by-format` page: the zone loop reads it from its serving state
 /// and its metadata. The request is the park's to publish and no intake's to take: the caller's intake, which
 /// counts its calls and refuses, is never called, and the end holds no unreceived request.
 #[test]
@@ -5426,7 +5427,10 @@ fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
     for (at, entries) in unheld_park::sealed(&turns).iter().enumerate() {
         assert_eq!(entries, &[entry], "report {at}");
     }
-    assert_eq!(unheld_park::firings(&turns), []);
+    assert_eq!(
+        unheld_park::firings(&turns),
+        [("retirement-by-format".to_owned(), "page", 1)]
+    );
 }
 
 /// A standby's takeover whose bring-up ends short of `Live` with a request to retire parks on the request's

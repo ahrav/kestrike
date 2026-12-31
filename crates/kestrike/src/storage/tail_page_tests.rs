@@ -132,3 +132,17 @@ fn a_page_takes_rows_to_its_last_byte_and_64_at_most() {
     assert_eq!((page == before, open.rows()), (true, 28));
     assert!(open.push(&mut page, 28, &[3; 104]));
 }
+
+#[test]
+fn a_page_laid_by_hand_gives_each_member_its_own_row() {
+    assert_eq!(rows(2, &ROWS).len(), PAYLOAD);
+    for (word, tail) in ROWS {
+        assert_eq!(read(&sealed(), word, tail.len() as u8), Ok(tail.to_vec()));
+    }
+    let short = vec![(0, &[7u8][..]); usize::from(TAIL_ROWS)];
+    let mut most = short.clone();
+    most[63] = (9, &[8]);
+    assert_eq!(read(&laid(&rows(64, &most)), 9, 1), Ok(vec![8]));
+    most.push((10, &[9]));
+    assert_eq!(read(&laid(&rows(65, &most)), 9, 1), Err(RowMismatch::Rows));
+}

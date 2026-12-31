@@ -7,12 +7,12 @@
 //! [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
 
 use super::{
-    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Exceeded, Gauge, Hold,
-    Holdings, PutRefusals, RecoveryStatus, RecoveryTimes, Registrants, Retention, StoreOutcomes,
-    Watermark, wide_count,
+    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Exceeded, Gauge,
+    GetRefusals, Hold, Holdings, PutRefusals, RecoveryStatus, RecoveryTimes, Registrants,
+    Retention, StoreOutcomes, Watermark, wide_count,
 };
 use crate::failover::attachments::Mismatch;
-use crate::net::PutReport;
+use crate::net::{ParkedReport, PressureRefusals, PutReport, ServeReport};
 use crate::storage::checkpoint::UnitDamage;
 use crate::storage::portable::{Absent, AbsentCounts};
 use crate::storage::store::{Alarm, Tallied, Tally};
@@ -50,8 +50,11 @@ pub struct Observed {
     pub quarantine: Gauge,
     /// The tenure owes a checkpoint publication. True while the driver holds one due that no Publish has settled: a
     /// suffix store step sampled the log's publication signal raised, the tenure's suffix reservation was refused,
-    /// which leaves the log closed until a Publish commits, or the tenure opened cold, over a record that names no
-    /// checkpoint, and owes its first publication from that open. Otherwise the publication bit of the signal the
+    /// which leaves the log closed until a Publish commits, the tenure opened cold, over a record that names no
+    /// checkpoint, and owes its first publication from that open, a capture start found the volume replacing a
+    /// lost unit, holding its fills for a Publish, or taking fills while the units its load left out stay held
+    /// until one settles, or that start's reading of the log ahead found one due while
+    /// the set held a spare slot. Otherwise the publication bit of the signal the
     /// last suffix store step sampled before its writes. `None` when the driver holds neither, no publication due
     /// and no sampled signal: before the first step of a tenure whose open set none due, between the settlement
     /// of a cold tenure's first Publish and the first step behind it, and after a step that found the capture
@@ -219,6 +222,26 @@ impl Exceeded {
             volume_throughput_us: counters.volume_exceeded_throughput_us,
             instance_iops_us: counters.instance_exceeded_iops_us,
             instance_throughput_us: counters.instance_exceeded_throughput_us,
+        }
+    }
+}
+
+impl GetRefusals {
+    pub fn of(serve: &ServeReport, parked: &ParkedReport) -> Self {
+        let PressureRefusals {
+            busy,
+            peer,
+            table,
+            reads,
+        } = serve.refused_pressure;
+        let count = |refusals| Some(wide_count(refusals));
+        Self {
+            busy: count(busy),
+            peer: count(peer),
+            table: count(table),
+            reads: count(reads),
+            deadline: count(serve.refused_deadline),
+            followers: count(parked.refused()),
         }
     }
 }

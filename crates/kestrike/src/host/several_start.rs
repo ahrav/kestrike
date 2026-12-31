@@ -7,8 +7,7 @@
 //!   admission. The admission counts the memory and the pages that an ended process's files hold, so an admission
 //!   ahead of the lift would refuse each next start on a host sized for one process until the host boots. A mark
 //!   that the lift passed over, as where the host's boot does not read, refuses the start ahead of the admission too:
-//!   its line names the act, and a line of the host's room would name none. Behind that judgment and ahead of the
-//!   admission the start tries again to give back the files that a lift left ([`OwnerLock::admit_over`]).
+//!   its line names the act, and a line of the host's room would name none.
 //! - MARK-THEN-RECORDS: where the plan admits a host without an IOMMU, the mark of the boot is laid ahead of the
 //!   first owner's lock, and each owner's record is read behind that owner's lock. A binder meets the lock or
 //!   reads the mark, so the record that the process reads names the function that it takes. [`Cards`] keeps each
@@ -67,7 +66,6 @@ pub struct Readied {
     spent: Cell<bool>,
     held: Option<HeldRanges>,
     observed: DmaObserved,
-    earlier: Option<String>,
 }
 
 /// The parts of a [`Readied`] that the bring-up's stages take.
@@ -101,11 +99,6 @@ impl Readied {
 
     pub fn admitted(&self) -> &Admitted {
         &self.admitted
-    }
-
-    /// The line on what the start gave back of the earlier starts' files and on what stays of them.
-    pub fn earlier(&self) -> Option<&str> {
-        self.earlier.as_deref()
     }
 
     /// The parts, once. A device can write the files behind an end that showed no stop, so a second call gets none
@@ -299,8 +292,8 @@ fn driven(
 ///
 /// # Errors
 ///
-/// [`Unreadied`] with the line of the first step that refused. Behind the removal of the files that a lift left, each
-/// line says what went back and what stays. A lift of the start's own mark that failed stands at the line's end.
+/// [`Unreadied`] with the line of the first step that refused.
+/// A lift of the start's own mark that failed stands at the line's end.
 pub fn readied(
     several: &Several,
     site: Site<'_>,
@@ -317,13 +310,8 @@ pub fn readied(
     })?;
     lift(&lock).map_err(Unreadied::Marked)?;
     let boot = site.shown.map(|(_, boot)| boot);
-    let earlier = lock
-        .admit_over(boot, site.pool)
+    lock.admit_boot(boot)
         .map_err(|refused| Unreadied::Marked(refused.to_string()))?;
-    let behind = |ended: Unreadied| {
-        let earlier = earlier.iter();
-        earlier.fold(ended, |ended, earlier| ended.and(earlier))
-    };
     let admitted = several.admitted(
         site.host,
         site.locks,
@@ -331,19 +319,19 @@ pub fn readied(
         site.rings,
         site.observed,
     );
-    let admitted = admitted.map_err(|unfit| behind(failed(unfit.to_string())))?;
+    let admitted = admitted.map_err(|unfit| failed(unfit.to_string()))?;
     let laid = match (admitted.ground(), boot) {
         (Ground::Iommu, _) => None,
         (Ground::Files, Some(boot)) => {
             let laid = lock.lay_boot_mark(boot);
-            Some(laid.map_err(|refused| behind(failed(refused.to_string())))?)
+            Some(laid.map_err(|refused| failed(refused.to_string()))?)
         }
         (Ground::Files, None) => {
-            return Err(behind(failed(
+            return Err(failed(
                 "the host's boot id cannot be read, so no mark of the boot is laid, and this host may run \
                  without an IOMMU"
                     .to_owned(),
-            )));
+            ));
         }
     };
     let taken = || {
@@ -362,15 +350,11 @@ pub fn readied(
             spent: Cell::new(false),
             held,
             observed: site.observed,
-            earlier,
         }),
-        Err::<_, Unreadied>(ended) => {
-            let ended = behind(ended);
-            Err(match laid.map(|laid| lock.lift_boot_mark(laid)) {
-                Some(Err(unlifted)) => ended.and(&unlifted),
-                _ => ended,
-            })
-        }
+        Err::<_, Unreadied>(ended) => Err(match laid.map(|laid| lock.lift_boot_mark(laid)) {
+            Some(Err(unlifted)) => ended.and(&unlifted),
+            _ => ended,
+        }),
     }
 }
 

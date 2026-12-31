@@ -711,6 +711,7 @@ struct Core {
     loss_queries: usize,
     lane: Option<(u32, u64)>,
     named_writes: usize,
+    named_reads: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
@@ -753,6 +754,8 @@ struct Core {
     /// `long_read` is the maximum read size in bytes the device accepts as one command.
     long_read: u32,
     part: u32,
+    read_part: u32,
+    write_part: u32,
     parts: Parts,
     long: Vec<Long>,
     part_ordinal: u64,
@@ -1164,6 +1167,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         loss_queries: 0,
         lane: None,
         named_writes: 0,
+        named_reads: 0,
         accepted: [0; 2],
         delivered: [0; 2],
         rung: ([0; RUNG], 0),
@@ -1187,6 +1191,8 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         long_write: config.max_transfer,
         long_read: config.max_transfer,
         part: config.max_transfer,
+        read_part: config.max_transfer,
+        write_part: config.max_transfer,
         parts: Parts::holding(depth),
         long: Vec::new(),
         part_ordinal: 0,
@@ -1671,12 +1677,18 @@ impl Core {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        let most = match device.byte_len() > self.config.max_transfer {
-            true => self.config.max_transfer,
-            false => self.part,
+        let (whole, transfer) = (device.byte_len(), self.config.max_transfer);
+        let word = match op {
+            Operation::Read if self.lane.is_some() => self.part,
+            Operation::Read => self.read_part,
+            Operation::Write => self.write_part,
         };
-        let transfer = parts::share(device.byte_len(), most);
-        let count = parts::count(device.byte_len(), most);
+        let cut = match whole > transfer {
+            true => parts::Cut::at_most(whole, transfer),
+            false if word < self.part => parts::Cut::fine(whole, word),
+            false => parts::Cut::at_most(whole, self.part),
+        };
+        let count = cut.parts;
         let full = self.device_records() + count as usize > self.room();
         if !self.gone && (full || !self.parts.room()) {
             self.calls += 1;
@@ -1691,9 +1703,11 @@ impl Core {
         }
         let mut taken = Vec::with_capacity(count as usize);
         let mut refused = None;
+        let mut next = 0;
         for part in 0..count {
-            let offset = part * transfer;
-            let len = (device.byte_len() - offset).min(transfer);
+            let offset = next;
+            let len = cut.next(whole - offset, count - part);
+            next += len;
             let range = DeviceRange::new(device.start() + u64::from(offset), len)
                 .expect("the transfer limit is a whole number of units");
             // SAFETY: `offset + len` is at most the length of `memory`.
@@ -1754,7 +1768,12 @@ impl Core {
             ),
             false => None,
         };
-        parts.unwrap_or(depth) as usize
+        let word = self.read_part.min(self.write_part);
+        let fine = match word < self.part {
+            true => parts::count(transfer, word) * depth.min(9),
+            false => 0,
+        };
+        parts.unwrap_or(depth).max(fine) as usize
     }
 
     /// `pick_part` delivers the posted end of one part at `posted[at]` and returns `true`, or returns `false` with
@@ -2416,7 +2435,8 @@ unsafe impl Disk for SimDisk {
     ) -> Result<(), SubmitRefusal> {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
-        if len > core.part && len <= core.long_read.max(core.config.max_transfer) {
+        core.named_reads += usize::from(core.lane.is_some());
+        if len > core.read_part && len <= core.long_read.max(core.config.max_transfer) {
             return core.submit_long(Operation::Read, token, device, memory);
         }
         core.submit(Operation::Read, token, device, memory)
@@ -2430,7 +2450,7 @@ unsafe impl Disk for SimDisk {
     ) -> Result<(), SubmitRefusal> {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
-        if len > core.part && len <= core.long_write.max(core.config.max_transfer) {
+        if len > core.write_part && len <= core.long_write.max(core.config.max_transfer) {
             core.submit_long(Operation::Write, token, device, memory)?;
         } else {
             core.submit(Operation::Write, token, device, memory)?;
@@ -2537,12 +2557,12 @@ unsafe impl Disk for SimDisk {
         core.drained
     }
 
-    /// The device runs its commands at the control half's ticks and inside no pick, so its pick releases
-    /// nothing (I13); the count is the completions this pick took out of the posted queue.
+    /// Neither pick of the simulated device dispatches a command, so its pick releases nothing (I13). The count
+    /// is the posted entries this pick consumed, among them the end of a part whose command stays open.
     fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
-        let room = sink.remaining();
+        let posted = self.0.borrow().posted.len();
         self.pick_completions(sink);
-        room - sink.remaining()
+        posted - self.0.borrow().posted.len()
     }
 
     fn service(&mut self) {
@@ -3060,6 +3080,10 @@ impl SimControl {
         self.0.borrow().calls
     }
 
+    pub(crate) fn named_reads(&self) -> usize {
+        self.0.borrow().named_reads
+    }
+
     pub(crate) fn named_writes(&self) -> (usize, Option<(u32, u64)>) {
         let core = self.0.borrow();
         (core.named_writes, core.lane)
@@ -3440,7 +3464,13 @@ impl SimControl {
             bytes > 0 && bytes.is_multiple_of(core.block_size),
             "a part is a positive number of blocks"
         );
-        core.part = bytes.min(core.config.max_transfer);
+        let part = bytes.min(core.config.max_transfer);
+        (core.part, core.read_part, core.write_part) = (part, part, part);
+    }
+
+    pub(crate) fn set_fine(&self, (read, write): (u32, u32)) {
+        let mut core = self.0.borrow_mut();
+        (core.read_part, core.write_part) = (read, write);
     }
 
     pub(crate) fn parts(&self, token: CommandToken) -> Vec<CommandToken> {

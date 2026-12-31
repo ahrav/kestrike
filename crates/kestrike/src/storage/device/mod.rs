@@ -67,6 +67,7 @@ mod disk_contract_control_tests;
 test_module! { mod dropped_posting_tests; }
 #[cfg(test)]
 mod fault_tests;
+mod fenced;
 #[cfg(test)]
 mod fidelity_tests;
 #[cfg(test)]
@@ -160,6 +161,7 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
+use crate::failover::{bounds, evidence, identity as key};
 #[cfg(test)]
 pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
@@ -190,6 +192,7 @@ pub use disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, LossLatch, LossWord, QuiesceStatus,
     RefusalReason, SubmitRefusal,
 };
+pub use fenced::{Basis, Fenced};
 pub use geometry::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, ValidDeviceGeometry,
 };
@@ -201,22 +204,21 @@ pub use identify::{
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout, RECEIVE_DATA, RECEIVE_PRIVATE};
 pub(crate) use pool::PoolAnchor;
-#[cfg(test)]
-pub(crate) use pool::Pools;
 pub use pool::{
     Buffer, BufferPoolReport, HoldError, NicHold, PoolExhausted, RxPosted, SourceRange, SpanError,
 };
-pub(crate) use pool::{Pool, Postings};
+pub(crate) use pool::{Pool, Pools, Postings};
 pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
 };
-pub use reach::SingleReach;
+pub use reach::{Reach, SingleReach};
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
 pub(crate) use reservation::{
-    AboveBound, held_by_recorded, own_record, parse_above_bound, unheld_among_recorded,
+    AboveBound, EndedRecords, held_by_recorded, own_record, parse_above_bound,
+    unheld_among_recorded,
 };
 pub use reservation::{
     EndedPreempt, EndedRefusal, HolderRefusal, LineagePreempt, ReportError, ReservationCommand,
@@ -228,7 +230,7 @@ pub use shape::{
     AttachShape, DriverGrant, HostGrant, PUTS_MAX, PutClass, RATE_NEED_US, REPORT_SERVICE_US,
     ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
-pub(crate) use shape::{Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
+pub(crate) use shape::{FewWrites, Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
@@ -241,6 +243,8 @@ pub(crate) use spdk::held;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::page_reading;
 #[cfg(kestrike_lab)]
 pub(crate) use spdk::withheld;
 #[cfg(test)]
@@ -248,11 +252,12 @@ pub(crate) use spdk::{
     AbortOnUnwind, Call, Live, Medium, NextOwner, Scripted, ScriptedAdmin, bind_driver, calls,
     cell_cpus_of, grant_transfer, granted_transfer, isolated, on_detach, pause, recorded_attach,
     recorded_serving_attach, refuse_submit_as_gone, scripted_answers, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_drive, scripted_freed,
-    scripted_loss, scripted_medium, scripted_park, scripted_qpair_requests, scripted_range,
-    scripted_registers, scripted_registrants, scripted_reservations, scripted_reserving,
-    scripted_silent, scripted_silent_over, scripted_table, scripted_writes, scripted_written,
-    statistics_page, withdraw_with,
+    scripted_connect_host_id, scripted_device_commanded, scripted_drive, scripted_finished,
+    scripted_finishes_by_address, scripted_freed, scripted_hdd_over, scripted_loss,
+    scripted_medium, scripted_park, scripted_qpair_requests, scripted_range, scripted_registers,
+    scripted_registrants, scripted_reservations, scripted_reserving, scripted_silent,
+    scripted_silent_over, scripted_table, scripted_writes, scripted_written, statistics_page,
+    withdraw_with,
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, DeviceNotes, Drive, EbsCounters, EbsStatistics, Grown, HeadRead,

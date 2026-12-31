@@ -250,7 +250,7 @@ fn stored(
     let rows = super::super::sim_tests::checkpoint_entries(storage, medium, (shard(), named));
     let inserts = landed.into_iter().filter_map(|record| match record {
         Record::Insert(entry) | Record::Replace { new: entry, .. } => Some(entry),
-        Record::Remove { .. } | Record::Move(_) => None,
+        Record::Remove { .. } | Record::Move(_) | Record::Short { .. } => None,
     });
     let mut holding = (rows.into_iter().chain(inserts)).filter(|entry| entry.key == key(n));
     let entry = holding.next()?;
@@ -3890,6 +3890,7 @@ fn judge_held(seen: &OmittedEntry) {
                 fence,
                 saturated: false,
                 entries: encode_entries(&held.collect::<Vec<_>>()),
+                ..CoveragePage::default()
             }
         })
         .collect();
