@@ -579,7 +579,9 @@ fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two
 /// the command follow each, the lane's receipt behind the second. A stand-in Cargo moves the
 /// worktree it runs in and leaves a link at its name, and each reading refuses the copy by that
 /// name. One that fails is not known to have ended, and each reading then ends with its own
-/// words and keeps the copy. The control is a Cargo that prints an empty table.
+/// words and keeps the copy. The refusal is read of the reading itself: the copy's removal would
+/// refuse the moved one in the same words, behind every file that the command had written by
+/// then. The control is a Cargo that prints an empty table.
 #[test]
 fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_keeps_it() {
     let repository = repository("row-loom-config", &[("a.txt", b"a\n")]);
@@ -608,13 +610,21 @@ fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_keeps_it() {
             let mut environ = tracked_tree::environ();
             environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
             environ::set(&mut environ, "PATH", path.clone());
-            let ended = ScratchCopy::within(top, &environ, &head, |copy| match unlocks {
-                true => unlocked(&environ, copy),
-                false => configured(&environ, copy, "behind the lane"),
+            let mut read = Ok(());
+            let within = ScratchCopy::within(top, &environ, &head, |copy| {
+                let ended = match unlocks {
+                    true => unlocked(&environ, copy),
+                    false => configured(&environ, copy, "behind the lane"),
+                };
+                read = ended
+                    .as_ref()
+                    .map(|()| ())
+                    .map_err(|refused| refused.reason().to_string());
+                ended
             });
-            let ended = ended.map_err(|refused| refused.reason().to_string());
-            match (said, ended) {
-                (None, ended) => assert_eq!(ended, Ok(()), "{unlocks}"),
+            assert_eq!(within.is_ok(), read.is_ok(), "{acts:?}, {unlocks}");
+            match (said, read) {
+                (None, read) => assert_eq!(read, Ok(()), "{unlocks}"),
                 (Some(said), Err(reason)) => {
                     assert!(
                         reason.contains(said) && reason.contains(" is kept"),
