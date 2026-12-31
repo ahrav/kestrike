@@ -1509,6 +1509,129 @@ fn partition_event_against_self_suspicion_threshold() {
     }
 }
 
+/// A tick's time, the repair demand it returned, the census behind it as the peers tracked, the peers suspected and
+/// the dwell left, and the shards it published.
+type Ticked = (
+    u64,
+    Option<RepairDemand>,
+    (usize, usize, Option<u64>),
+    Vec<u32>,
+);
+
+fn ticked(w: &mut Watch, t: u64) -> Ticked {
+    let demand = tick(w, t);
+    let census = w.census();
+    let census = (census.tracked, census.suspected, census.suspect_left);
+    let shards = w.published().iter().map(|n| n.shard.get()).collect();
+    (t, demand, census, shards)
+}
+
+fn demand(suspects: usize, until: u64) -> Option<RepairDemand> {
+    Some(RepairDemand { suspects, until })
+}
+
+/// The ticks from 10 to 120 of an observer that is the standby of owners 11, 12 and 14, each silent from the start.
+/// The probers read each of them dead. The records of the sync ahead of the tick at `leaves` name 11 and 12 alone.
+fn three_silent_owners(leaves: Option<u64>) -> Vec<Ticked> {
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
+    let mut w = watch(&records);
+    let ticks = (1..=12).map(|n| n * H).map(|t| {
+        answer(&mut w, t - H, SILENT);
+        if leaves == Some(t) {
+            w.sync(&records[..2], &placement(), t).unwrap();
+        }
+        ticked(&mut w, t)
+    });
+    ticks.collect()
+}
+
+#[test]
+fn three_silent_owners_the_records_name_hold_self_suspicion_at_every_tick() {
+    for row in three_silent_owners(None) {
+        let t = row.0;
+        let expected = match t < 30 {
+            true => (t, None, (3, 0, Some(0)), vec![]),
+            false => (t, demand(3, t + 20), (3, 3, Some(20)), vec![]),
+        };
+        assert_eq!(row, expected);
+    }
+}
+
+#[test]
+fn a_sync_that_stops_naming_a_silent_owner_ends_its_count_and_not_the_dwell() {
+    let rows = three_silent_owners(Some(40));
+    let expected = [
+        (30, demand(3, 50), (3, 3, Some(20)), vec![]),
+        (40, demand(2, 50), (2, 2, Some(10)), vec![]),
+        (50, None, (2, 2, Some(0)), vec![1, 2]),
+    ];
+    assert_eq!(rows[2..5], expected);
+    for row in &rows[5..] {
+        assert_eq!(*row, (row.0, None, (2, 2, Some(0)), vec![]));
+    }
+}
+
+/// The tick at 50 counts three and sets the deadline 70. The probe cycle that ran under the self-suspicion is spent
+/// by 70, so the targets left wait for the votes of the next one.
+#[test]
+fn a_later_sync_leaves_the_deadline_of_the_last_tick_at_three() {
+    let rows = three_silent_owners(Some(60));
+    let expected = [
+        (50, demand(3, 70), (3, 3, Some(20)), vec![]),
+        (60, demand(2, 70), (2, 2, Some(10)), vec![]),
+        (70, None, (2, 2, Some(0)), vec![]),
+        (80, None, (2, 2, Some(0)), vec![]),
+        (90, None, (2, 2, Some(0)), vec![1, 2]),
+    ];
+    assert_eq!(rows[4..9], expected);
+    for row in &rows[9..] {
+        assert_eq!(*row, (row.0, None, (2, 2, Some(0)), vec![]));
+    }
+}
+
+/// The ticks from 10 to 140 of the standby of owner 11. Owners 11 and 12 of one partition beat to 40 and are lost.
+/// Host 14 is silent from the start, and the record of owner 12's shard names it standby when `named`. The probers
+/// read every suspect dead.
+fn partition_lost_behind_a_silent_standby(named: bool) -> Vec<Ticked> {
+    let beside = ShardRecord {
+        standby: named.then(|| host(14)),
+        ..record(2, 12, 2)
+    };
+    let mut w = watch(&[record(1, 11, 2), beside]);
+    let ticks = (1..=14).map(|n| (n, n * H)).map(|(n, t)| {
+        for (owner, shard) in [(11, 1), (12, 2)].into_iter().filter(|_| t <= 40) {
+            let beat = beat(owner, 7, n, &[entry(shard, None)]);
+            w.heartbeat(&beat, key, t - 5).unwrap();
+        }
+        answer(&mut w, t - H, SILENT);
+        ticked(&mut w, t)
+    });
+    ticks.collect()
+}
+
+#[test]
+fn a_lost_standby_that_a_record_still_names_holds_the_partitions_nomination() {
+    for row in partition_lost_behind_a_silent_standby(true) {
+        let t = row.0;
+        let expected = match t {
+            ..30 => (t, None, (3, 0, Some(0)), vec![]),
+            30..70 => (t, None, (3, 1, Some(0)), vec![]),
+            70.. => (t, demand(3, t + 20), (3, 3, Some(20)), vec![]),
+        };
+        assert_eq!(row, expected);
+    }
+}
+
+#[test]
+fn control_the_same_losses_with_the_lost_standby_out_of_the_records_nominate_the_owner() {
+    for row in partition_lost_behind_a_silent_standby(false) {
+        let t = row.0;
+        let suspected = if t < 70 { 0 } else { 2 };
+        let shards = if t == 80 { vec![1] } else { vec![] };
+        assert_eq!(row, (t, None, (2, suspected, Some(0)), shards));
+    }
+}
+
 #[test]
 fn a_vetoed_suspect_leaves_the_count_until_new_dead_evidence() {
     let mut b = bounds();
