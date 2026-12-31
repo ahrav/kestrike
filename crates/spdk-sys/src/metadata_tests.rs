@@ -711,8 +711,8 @@ fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_
             "eal_memalloc_set_page_hold",
         ),
     ];
-    // The remedy the patch checks share. One that named the bare build alone, as this line
-    // did, sends the builder of a sanitized or a portable install to a build of another kind.
+    // The remedy `rebuilt`. A remedy that names the bare build alone sends the builder of a
+    // sanitized or a portable install to a build of another kind.
     const ACT: &str = "; build the install again with crates/spdk-sys/native/install.sh build \
                        PREFIX into a new, empty PREFIX, since the script refuses \
                        /opt/kestrike/spdk as occupied, and set SPDK_PKG_CONFIG_PATH to \
