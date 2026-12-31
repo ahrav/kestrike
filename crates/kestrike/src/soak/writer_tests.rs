@@ -4,7 +4,9 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::storage::owner_fixture::{Device, TestPlatform, arena_on, heap_storage_on};
+use crate::storage::Operation;
+use crate::storage::device::sim::Event;
+use crate::storage::owner_fixture::{Device, SimControl, TestPlatform, arena_on, heap_storage_on};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const REQUIRED_PRIORS: [&str; 17] = [
@@ -582,14 +584,21 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
 fn a_close_whose_cut_waits_on_a_slow_receipt_submits_and_publishes_no_fill() {
     let slow = Slow::new("soak-receipt-close");
     let receipt = slow.opened(|| std::thread::sleep(Duration::from_millis(300)));
-    let failure = slowed(receipt, DEADLINE, |mut soak| {
+    let writes = |control: &SimControl| {
+        let write = |event: &&Event| matches!(event, Event::Submitted(_, Operation::Write));
+        control.events().iter().filter(write).count()
+    };
+    let (failure, ahead, behind) = slowed(receipt, DEADLINE, |mut soak| {
         soak.stepped = 1;
-        soak.close().failure
+        let control = soak.device.clone().unwrap();
+        let ahead = writes(&control);
+        (soak.close().failure, ahead, writes(&control))
     });
     let written = std::fs::read_to_string(&slow.receipt).unwrap();
     std::fs::remove_dir_all(&slow.state).unwrap();
     let last = written.lines().last().unwrap();
     assert_eq!(failure, None, "{written}");
+    assert_eq!(behind, ahead, "the close submits no write");
     assert!(last.contains("\"aborted_fill\": true"), "{written}");
 }
 
