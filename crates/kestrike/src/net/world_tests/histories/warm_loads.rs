@@ -210,7 +210,10 @@
 //! and hands the judgment a restore row of key 2. The proven stop stands
 //! for the self preempt of a same-host restart. The obligation record
 //! `a-warm-load-omits-a-covered-live-entry` of
-//! `verification/obligations.json` states the class and the limits.
+//! `verification/obligations.json` states the class and the limits. The
+//! catalog's `live` profile `warm-covered-entry` runs the script and the
+//! witnesses of `wl7-covered-live-entry-omitted`, for a sweep to take under
+//! roots of its own, and stands outside `WARM_LOADS`.
 
 use std::rc::Rc;
 
@@ -3102,6 +3105,25 @@ pub(super) const WARM_LOADS: [History; 20] = [
     ),
 ];
 
+/// The profile `warm-covered-entry`: `wl7-covered-live-entry-omitted` under
+/// a name of the catalog's class `live`, so a sweep draws its roots. It
+/// stands outside [`WARM_LOADS`] and `every`.
+static COVERED_ENTRY: History = warm(relaunching(
+    history(
+        "warm-covered-entry",
+        &WL7_OMITTED,
+        WL7_WITNESSES,
+        RESTART_HISTORY,
+        Expect::Pass,
+    ),
+    1,
+));
+
+/// The scenario of the profile `warm-covered-entry` under `root`.
+pub(in super::super) fn covered_entry(root: u64) -> super::super::bundle::Scenario {
+    scenario_of(&COVERED_ENTRY, root)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::oracle::Obligation;
@@ -3113,7 +3135,7 @@ pub(crate) mod tests {
     use super::super::tests::{ends_as_it_declares, first_failure, manifest, refuse_next};
     use super::super::{Failure, History, JUDGE, Mixed, Step, always, fill_written, named, step};
     use super::{
-        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK,
+        ADMITTED, COVERED_ENTRY, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK,
         UNCHECKED_RECORD, UNNAMED, WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
     };
 
@@ -3728,6 +3750,21 @@ pub(crate) mod tests {
                 }
             }
         }
+        assert!(departed.is_empty(), "{}", departed.join("\n"));
+    }
+
+    /// The profile `warm-covered-entry` passes with every witness marked on
+    /// the family's pinned roots and on roots 3 to 16: each run ends as
+    /// declared, complete with its required checks, under its own profile
+    /// name and root, and its bundle replays equal. The case runs every root
+    /// before it fails and names each that departed.
+    #[test]
+    fn every_root_of_the_covered_entry_profile_omits_the_entry_and_serves_the_other_key() {
+        let faults = ROOTS.into_iter().chain(3..=16).filter_map(|root| {
+            let fault = fault(&COVERED_ENTRY, root)?;
+            Some(format!("root {root} {fault}"))
+        });
+        let departed: Vec<String> = faults.collect();
         assert!(departed.is_empty(), "{}", departed.join("\n"));
     }
 
