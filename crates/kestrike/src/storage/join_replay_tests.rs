@@ -24,10 +24,10 @@
 //! | `remove(slot)`, refused | the eviction answers `Commit::History`; the driver appends the REMOVE that it expects by a call of its own, which the log refuses at the reserved end |
 //! | `release(slot)` | one certification of the slots, then service until a retired slot returns, which must be `slot` |
 //! | `scan` | one slot through `capture_next` |
-//! | `complete` | the pass's proof and finish, then the stage and the publication of its cut in the store's record |
+//! | `complete` | the pass's proof and finish, then the stage and the publication of its cut in the store's record; then the driver hands the settled floor to the log by `SuffixLog::covered` |
 //! | `seal` | the open block sealed |
 //! | `blockDone` | the volume's ticks until the durable prefix passes the front block |
-//! | `certify` | the certified end written to the store's record, then read back and handed to the volume |
+//! | `certify` | the certified end written to the store's record; then the driver hands it to the log by `SuffixLog::certified`, and the volume takes the end read back from the record |
 //! | `extend` | the reserved end moved one block in the store's record, then in the log |
 //! | `land` | the device's execution of the front block's write, whose completion is never posted |
 //! | `lose` | the log's unread blocks read, then the volume and the capture driver dropped |
