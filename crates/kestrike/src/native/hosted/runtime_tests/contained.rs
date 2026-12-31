@@ -398,12 +398,12 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
     drop(shut);
     let ended_as = done(handle.wait(ticket)).outcome();
     let later = handle.get(KEY, 0, handle.now_us() + FAR_US);
-    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread.
-    let report = runtime.stop();
+    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread. The get that the turn started ended `Contained` and keeps its entry of the table in use, so the stop runs on a thread and its return is bounded.
+    let report = stopping(runtime).recv_timeout(PROMPT);
     assert_eq!(ended_as, Outcome::Contained, "the request the turn started");
     let refused = later.unwrap_err();
     assert_eq!(refused.cause, Refusal::Contained);
-    assert_eq!(report, on_the_notice());
+    assert_eq!(report, Ok(on_the_notice()));
     let in_use = handle.counters().entries_in_use;
     assert_eq!(in_use, 1, "a stop on the notice discharges nothing");
     let function = ended(&scene);
@@ -473,8 +473,8 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
     *gate.planted.lock().unwrap() = Some(Plant::TurnPanics);
     drop(shut);
     let ended_as = done(handle.wait(ticket)).outcome();
-    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread.
-    let report = runtime.stop();
+    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread. The get in flight ended `Contained` and keeps its entry of the table in use, so the stop runs on a thread and its return is bounded.
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
     let began = Instant::now();
     while handle.left_behind().is_none() {
         assert!(

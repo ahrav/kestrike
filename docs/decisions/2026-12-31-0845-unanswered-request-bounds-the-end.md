@@ -34,17 +34,26 @@ through it or bound their stop for the same reason:
 `a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status`,
 which keeps its stop and that stop's outcome.
 
-Three cases of the runtime's own module stop on a thread under the entry
-of 2026-12-29 as it stands, each for an entry the case itself still
-holds at its stop:
+Limits: a case that fails an assertion still drops its runtime on its own
+thread as it unwinds, with no bound. A case whose every request the owner
+answered, or that reads the table's count of entries in use as zero ahead
+of its stop, keeps its plain call.
+
+Five cases of the runtime's own module stop on a thread under the entry
+of 2026-12-29 as it stands, each for an entry that is in use at its stop.
+Three hold the entry themselves:
 `a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_recovery`
 and
 `a_get_answered_in_a_recovering_turn_that_sends_behind_its_poll_s_ask_reads_its_hit_through_its_wait`
 of `crates/kestrike/src/native/hosted/runtime_tests.rs`, and
 `a_get_in_the_last_entry_of_a_table_of_waiting_puts_is_admitted_ahead_of_them`
-of `crates/kestrike/src/native/hosted/runtime_tests/upload_share.rs`.
-
-Limits: a case that fails an assertion still drops its runtime on its own
-thread as it unwinds, with no bound. A case whose every request the owner
-answered, or that reads the table's count of entries in use as zero ahead
-of its stop, keeps its plain call.
+of `crates/kestrike/src/native/hosted/runtime_tests/upload_share.rs`. Two
+stop a runtime that a turn's unwind contained, whose get ended
+`Contained` and stays counted in use behind a stop that discharges
+nothing:
+`a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_end`,
+which reads its stop's report through `stopping` and `recv_timeout`, as
+the cases of that file do whose stop returns on a containment's notice,
+and `a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver`, which
+stops through `stop_returned`; both stand in
+`crates/kestrike/src/native/hosted/runtime_tests/contained.rs`.
