@@ -127,12 +127,12 @@ the first as well. Where the digests differ, both routes go on:
   records or in the place of the one its flags name, and the crate's build
   accepts that record as it accepts a shipped one.
   `crates/spdk-sys/native/install.sh record PREFIX` then writes the lineage of
-  an install that the command above made; it refuses an install made by hand,
-  whose record the build takes with a warning that it holds no lineage. The
-  crate's tests pass with a record under a name of its own beside the seven; a
-  record that takes the place of a shipped one at another prefix fails, in
-  that checkout, the test that holds each shipped record to its prefix.
-  `regenerate.sh` runs on Amazon
+  an install that `install.sh build` of that checkout made; it refuses an
+  install made by hand, whose record the build takes with a warning that it
+  holds no lineage. The crate's tests pass with a record under a name of its
+  own beside the seven; a record that takes the place of a shipped one at
+  another prefix fails, in that checkout, the test that holds each shipped
+  record to its prefix. `regenerate.sh` runs on Amazon
   Linux 2023 with the programs its head comment names. The change stays in
   that checkout: every other checkout holds the shipped records and builds
   against the installs they serve.
