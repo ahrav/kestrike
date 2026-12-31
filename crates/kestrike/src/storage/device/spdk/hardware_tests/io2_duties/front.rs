@@ -37,6 +37,9 @@
 //!   last poll behind the reading that ends it and those of an earlier one ahead of it. The same work for each other request
 //!   that stands meanwhile is inside the sample as well, and so is the generation of a fill that is started meanwhile.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
+//! - FILLS-AS-PLANNED: a front starts a fill of a class only where the plan that it is made for has the same class at that
+//!   index, so no object is filled that the owner was not planned for. A get can name another class, for an end that is no
+//!   hit. Where such a get misses, the fill that would answer it is the cut.
 //! - ONE-FRONT: a front counts each flight that ends in a step of it, and one of an open tape samples it. It is cut where
 //!   the client holds another number of flights than the front has standing. The comparison shows that the numbers agree and
 //!   not whose the flights are, so a client goes from one front to the next once the first has answered that it is done, and
@@ -47,7 +50,7 @@
 
 use std::collections::VecDeque;
 
-use super::super::cell::ops::{Op, Outcome, Request};
+use super::super::cell::ops::{Class, Op, Outcome, Request};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
@@ -113,6 +116,8 @@ impl<'r> Tape<'r> {
 pub(super) struct Front<'r> {
     rows: &'r [Row],
     objects: Objects<'r>,
+    /// The classes of the plan, which a fill's class is held to.
+    planned: Vec<Class>,
     /// The most flights that stand at once.
     flights: u32,
     /// The span's begin of an open tape, and none for a load, whose rows start as flights come free.
@@ -139,6 +144,7 @@ impl<'r> Front<'r> {
         Self {
             rows,
             objects,
+            planned: plan.shape().classes.clone(),
             flights: plan.shape().concurrency,
             begin_us: None,
             next: 0,
@@ -201,10 +207,9 @@ impl<'r> Front<'r> {
     /// # Errors
     ///
     /// The cut names a clock that does not read or goes back, also behind the span's begin, a load's fill that failed, a
-    /// client that holds another number
-    /// of flights than the front has standing, or a count of flights that is none or passes the client's places for large
-    /// PUTs at the owner, or it is the client's or `take`'s own. A cut front answers the same cut from then on, and has
-    /// withdrawn the client's flights.
+    /// fill of a class that is not the plan's, a client that holds another number of flights than the front has standing,
+    /// or a count of flights that is none or passes the client's places for large PUTs at the owner, or it is the client's or
+    /// `take`'s own. A cut front answers the same cut from then on, and has withdrawn the client's flights.
     pub(super) fn step(
         &mut self,
         client: &mut TapeClient<'_>,
@@ -251,6 +256,7 @@ impl<'r> Front<'r> {
                 let Some((intended_us, request)) = self.due(start_us) else {
                     break;
                 };
+                self.as_planned(request)?;
                 client.start((intended_us, start_us), request, self.objects)?;
                 self.standing += 1;
             }
@@ -259,6 +265,22 @@ impl<'r> Front<'r> {
             }
         }
         Ok(self.next == self.rows.len() && self.owed.is_empty() && self.standing == 0)
+    }
+
+    /// Holds a fill to the plan: the class of its object is the one that the plan has at the same index.
+    ///
+    /// # Errors
+    ///
+    /// The cut names the key.
+    fn as_planned(&self, request: Request) -> Result<(), Cut> {
+        let asked = self.objects.classes.get(request.class);
+        if request.op == Op::Fill && asked != self.planned.get(request.class) {
+            let key = request.key;
+            return Err(Cut::new(format!(
+                "front: the class of key {key} is not the plan's"
+            )));
+        }
+        Ok(())
     }
 
     /// Turns `client` once, and hands `take` the sample of each request of an open tape that ended.
