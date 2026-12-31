@@ -5258,14 +5258,17 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 /// A write to the judge's text that fails is a fault: the tool ends 1 behind the error's line and
 /// starts no listing and no judge. The tool runs under a soft file size limit, with standard
 /// output a pipe that the case reads, so no write to it fails; each stream's own file and the
-/// stand-in's record pass the limit in none of the runs. In the first run the three streams' texts hold 30,000
+/// stand-in's record pass the limit in none of the runs. The case holds the record under it: a
+/// record at the limit takes the line of no further call, so it names no listing that starts. In
+/// the first run the three streams' texts hold 30,000
 /// bytes each: the judge's text, which takes each piece behind the write that prints it, passes
 /// the limit in the last stream's. In the second the three texts hold 64,000 bytes together,
 /// under the limit, and a test program of the first stream wrote one cancel marker of some 2,000
 /// bytes to standard error: the marker's append behind the streams' texts alone passes the limit.
 /// In the third the first stream's text holds as many bytes as the limit and ends at no line feed,
 /// and the two later streams write nothing: the line feed that the tool writes behind that text
-/// alone passes the limit.
+/// alone passes the limit. Standard output holds that line feed: the tool prints each byte ahead of
+/// its write to the judge's text, and one that writes the judge's text first leaves the line open.
 /// A tool that drops the error of one of the three writes goes on to the listings.
 #[test]
 fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
@@ -5297,21 +5300,29 @@ fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
         .step("tools")
         .chunks
         .push(chunk(Writer::Out, "z".repeat(limit % line.len())));
+    let built = passed.text(&BUILD);
+    let ended_line = joined.text(&[BUILD[0], BUILD[1], "tools"]) + "\n";
     let runs = [
-        (passed, "the streams' texts"),
-        (marked, "a marker"),
-        (joined, "the line feed between two streams' texts"),
+        (passed, "the streams' texts", built.clone()),
+        (marked, "a marker", built),
+        (
+            joined,
+            "the line feed between two streams' texts",
+            ended_line,
+        ),
     ];
-    for (planned, what) in runs {
+    for (planned, what, printed) in runs {
         let case = Case::new();
         let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+        let recorded = fs::metadata(case.dir.join("calls")).expect("the stand-in's record stands");
+        assert!(recorded.len() < FILE_LIMIT, "{what}: {recorded:?}");
         assert_eq!(ended.code, 1, "{what}: {}", ended.err);
         assert_eq!(
             ended.err,
             "suite-with-selection: cannot write the judge's text: File too large (os error 27)\n",
             "{what}"
         );
-        assert!(ended.out.starts_with(&planned.text(&BUILD)), "{what}");
+        assert!(ended.out.starts_with(&printed), "{what}");
         let listed = ended.records.iter().any(|record| {
             matches!(record, Record::Call { step, .. } if LIST.contains(&step.as_str())
                 || IGNORED.contains(&step.as_str()))
