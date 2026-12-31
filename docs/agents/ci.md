@@ -1292,10 +1292,13 @@ and every command required at that commit, including the base each
 command uses. The parents of each merge must be the preceding merge
 (the reserved base for the first) and the listed head, in that order.
 
-Each worker record names the merge commit it checked, its tree, the
-base, the gate profile and each command with its exit status. Keep a
-record for each intermediate merge. The worker reports the path and
-SHA-256 digest of each completed record with the reservation.
+Each worker record names the merge commit it checked, its tree and
+the gate profile. Record each command with its exit status and any
+base it used. The arguments suffice if they name the commit or use
+`HEAD^1` at the recorded merge. For a variable such as `$base`, record
+its value. A batch base alone cannot show which base each command used.
+Keep a record for each intermediate merge. The worker reports the path
+and SHA-256 digest of each completed record with the reservation.
 
 Before updating `main`, the driver reads each original record from the
 assigned worker. Check the source, path and digest against the
