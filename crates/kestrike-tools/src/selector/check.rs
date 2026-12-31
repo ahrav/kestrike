@@ -6815,7 +6815,9 @@ impl Keepers {
         let attributed = match self.attributed.get(root) {
             Some(attributed) => *attributed,
             None => {
-                let text = rust_source(&top.join(root))?;
+                let path = top.join(root);
+                let text = crate::control_text::lexed(rust_source(&path)?, &path)
+                    .map_err(|error| fault(error.to_string()))?;
                 let found = crate::rust_text::code(&text).contains(ATTRIBUTE);
                 self.attributed.insert(root.to_owned(), found);
                 found

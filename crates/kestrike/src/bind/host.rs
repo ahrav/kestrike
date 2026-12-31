@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::eni::TABLE_LISTINGS;
+use super::eni::{TABLE_LISTINGS, priority};
 use super::held_directory::HeldDirectory;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
@@ -153,11 +153,13 @@ pub trait Kernel {
     /// # Errors
     ///
     /// As [`run`](Self::run), `InvalidInput` for an instant the
-    /// implementation's deadline for a run or further ahead, and `Other`
+    /// implementation's deadline for a run or further ahead of the clock
+    /// as this call reads it ahead of the program's start, and `Other`
     /// where the wait ended ahead of
     /// `at`: in both the program got no input.
     fn run_at(&self, program: &str, args: &[&str], input: &str, at: Instant) -> io::Result<String> {
-        finish_at(self, self.start(program, args)?, input, at)
+        let ahead = self.now();
+        finish_at(self, self.start(program, args)?, input, at, ahead)
     }
 
     /// Starts `program` as [`start`](Self::start) does, for a listing run:
@@ -215,7 +217,32 @@ pub trait Kernel {
     /// Starts `program` as [`start_listing`](Self::start_listing) does, for
     /// a settled listing run: a listing run read again until two of its
     /// runs agree, as `settled_table` in `eni.rs` reads a table again
-    /// until two of its listings do. Its
+    /// until two of its listings do. The input a settled listing run is
+    /// fed holds its commands, one on a line, and `args` say how the
+    /// program takes them, by one rule (`one_command_a_process`). A
+    /// program whose `args` end in the two words `-batch -` takes every
+    /// command on its standard input: one run is one process, fed the
+    /// input, and the first run's process is started by this call. Any
+    /// other program takes one command a process: one run starts the
+    /// program once for each line of the input, the line's words behind
+    /// `args`, with no input, each start behind the end of the process
+    /// before it, and the run's output is those outputs in the lines'
+    /// order. This call then starts no process, and the first one starts
+    /// at the finish. The deadline such a program's runs share, the first
+    /// run's below, is the one a process started by this call would have,
+    /// and holds the input, output and exit waits of each process; the
+    /// start of each process lies outside it. A process of such a run
+    /// that fails, by the rules a plain listing run fails by, ends the
+    /// read with its error, and no further process is started. `ip` asks the kernel for a strict listing only
+    /// where it runs one command of its arguments: under `-batch` it asks
+    /// for one that is not strict, in which the kernel walks each IPv4
+    /// route's cached exceptions, and where a reply ends among those it
+    /// passes over each later route of that destination's leaf, in every
+    /// run alike and with no change of the table. A read of IPv4 routes
+    /// is therefore a program of the second kind, and no part of it runs
+    /// as a batch. Each process of such a run is a listing run of its own
+    /// under the implementation's bounds, the bound on its standard
+    /// output among them. Its
     /// [`finish`](Fed::finish) runs the program again on the same input,
     /// each run started behind the end of the one before, until two runs
     /// that count agree, with no run that counts between them, and hold
@@ -230,7 +257,14 @@ pub trait Kernel {
     /// alone; and the words
     /// `linkdown` and `dead`, which `ip` prints on a route by the state of
     /// its device's link, as a release's own link set up changes it while
-    /// its route read runs.
+    /// its route read runs. Both are left out of a route's printed line
+    /// alone: a printed line that a priority leads is a rule's and counts
+    /// as printed, and on a route's line the word behind `dev` is a
+    /// device's name and stays, whatever it spells. The compare knows
+    /// that word by its spelling and not by its place among a route's
+    /// attributes: an operand that spells `dev`, as a names file can
+    /// name a table, a protocol, a scope, a realm or a type of service,
+    /// is taken for it, and the word behind it for a name.
     ///
     /// A run's output is compared in one of two forms (`compared`). An
     /// output that reads as one array of the tool's JSON for each command
@@ -238,15 +272,15 @@ pub trait Kernel {
     /// element for element, as the three arrays of a capture's IPv6
     /// program are: two runs agree where each array holds the same
     /// elements in the same order, with the number of a route's member
-    /// `expires` and the strings `linkdown` and `dead` of a route's member
-    /// `flags` and of each of its next hops' left out and no more, and the
+    /// `expires`, the strings `linkdown` and `dead` of a route's member
+    /// `flags` and of each of its next hops', and a link's member
+    /// `linkinfo` left out and no more, and the
     /// later of the two holds each
     /// element that a run before them printed, in the same array at
     /// whatever place. A number with a sign, a fraction or an exponent,
     /// or past 64 bits, counts as one value wherever it stands in an
     /// element, since the closed form reads it as one: its presence
-    /// counts and its digits do not, as a bridge's timers in a link's
-    /// element, which move on every run, need. The count and the kind of
+    /// counts and its digits do not. The count and the kind of
     /// the arrays are read from the input's lines, one command a line, as
     /// the binder writes each input, and a line is read for no comment
     /// and no continuation: an output that holds another count of arrays
@@ -256,17 +290,28 @@ pub trait Kernel {
     /// behind a command on its line. Every other output is compared as its printed
     /// lines, one that leaves that form at any byte among them: no part
     /// of an output is passed over because it could not be read. A link's
-    /// element counts whole between the two runs that agree, so a link
+    /// element counts between the two runs that agree without its member
+    /// `linkinfo`, the details of the device's driver, which hold counts
+    /// and timers that move with no write to a table and no member the
+    /// binder reads: a count there costs no run, and a link
     /// whose state changes between two runs costs one more run. Against a
-    /// run before those two a link is held by its `ifindex`: the later
+    /// run before those two a link is held by its `ifindex` and by each of
+    /// its names, its `ifname` and each of its `altnames`: the later
     /// run holds the link's element where it holds an element with the
-    /// same `ifindex`, so two runs that agree and lack the `ifindex` of a
-    /// link that a run before them listed do not settle the read, as two
-    /// that lack such a route do not. The index alone is compared:
-    /// another device that took a freed index holds the earlier link's
-    /// element as well. An
+    /// same `ifindex` that carries each of those names, so two runs that
+    /// agree and lack the `ifindex` of a
+    /// link that a run before them listed, or a name that such a run
+    /// listed for it, do not settle the read, as two
+    /// that lack such a route do not. A rule keeps selecting a device by
+    /// the index that a name of the device once resolved to, so a name
+    /// that left its device still says whose a rule is, and the listing
+    /// handed out holds each name a run of the read listed. The index and
+    /// the names are compared and no more:
+    /// another device that took a freed index under those names holds the
+    /// earlier link's element as well. An
     /// element of a link
-    /// listing that holds no member `ifindex` that is a number is held
+    /// listing outside the link's row of the closed form, as one that
+    /// holds no member `ifindex` that is a number, is held
     /// whole.
     ///
     /// The kernel answers a listing of routes or of rules in several
@@ -288,16 +333,16 @@ pub trait Kernel {
     /// the table hides an entry from both of the two runs that agree, and
     /// the listing handed out lacks no line that any run of the read
     /// printed, and no element but an earlier state of a link whose
-    /// `ifindex` it still holds: two runs that agree and lack an entry
+    /// `ifindex` and names it still holds: two runs that agree and lack an entry
     /// that a run before them listed do not settle the read, whether the
     /// entry left the table or both of them lost it, and the read runs
     /// on. It fails where no two later runs agree and hold that entry
     /// inside the bound, as where the entry stays away. Two runs that
     /// agree are no snapshot of the table. An entry
     /// that every run lost is left out, and `HostRoutes` in `eni.rs`
-    /// names two ways: two removals where the main and the local table
-    /// share one trie, and, with no change at all, an `ip -batch` listing
-    /// in which a reply ends among a route's cached exceptions.
+    /// names the way: two removals where the main and the local table
+    /// share one trie. A strict listing of IPv4 routes leaves a route
+    /// that stood throughout out only behind such a write to the table.
     ///
     /// `census`, where the caller gives one, holds the runs to the
     /// kernel's own count of the changes to the tables the program lists.
@@ -309,10 +354,13 @@ pub trait Kernel {
     /// census moved across does not count, and its lines or elements still bind the
     /// answer, as those of a run that counts do. A
     /// reading that fails ends the read with its error. A census is valid
-    /// only for a program that takes every listing command on its standard
-    /// input and reads the kernel behind its feed: a program that lists by
-    /// its arguments can read the kernel ahead of the first
-    /// reading, which the feed takes, and must not be started with one. An input of zero bytes
+    /// only for a program of which no process reads the kernel ahead of
+    /// the feed, which takes the first reading: a program that takes
+    /// every listing command on its standard input, and one that takes
+    /// one command a process, whose processes start at the finish. A
+    /// process that this call starts and that lists by its arguments can
+    /// read the kernel ahead of that reading, and such a program must not
+    /// be started with one. An input of zero bytes
     /// is the one form that means no command: such a run lists nothing,
     /// and no reading is taken around it. Every other input takes the
     /// readings. With
@@ -367,13 +415,17 @@ pub trait Kernel {
     /// [`SysfsKernel`] does. One that answers a listing itself from one
     /// scripted table, which nothing changes between two answers, names its
     /// own [`start_listing`](Self::start_listing): one answer is whole
-    /// there, and it counts as a run does, only under a still `census`.
+    /// there, and it counts as a run does, only under a still `census`;
+    /// for a program that takes one command a process, told by the same
+    /// rule, its one answer is its answers to the input's lines in order.
     /// One that starts its programs through another kernel hands the call
     /// to that kernel's `start_settled_listing`, with `census`.
     ///
     /// # Errors
     ///
-    /// The spawn error.
+    /// The spawn error of the process this call starts. For a program that
+    /// takes one command a process the call starts none and fails for
+    /// none: the finish returns the lookup or spawn error of each process.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
@@ -431,7 +483,14 @@ pub trait Kernel {
         input: &str,
         at: Instant,
     ) -> io::Result<String> {
-        finish_at(self, self.start_listing(program, args, None)?, input, at)
+        let ahead = self.now();
+        finish_at(
+            self,
+            self.start_listing(program, args, None)?,
+            input,
+            at,
+            ahead,
+        )
     }
 
     /// Sends `hop` one empty datagram through `netdev`, so the kernel
@@ -534,7 +593,12 @@ pub trait Started {
 /// finishes it. The program is started ahead of the wait, and the tool
 /// runner counts a run's deadline from its start ([`LIMITS`]): an instant
 /// that lies that deadline or further ahead leaves the run no time, and is
-/// refused ahead of the wait. A wait that ends ahead of `at`, as
+/// refused ahead of the wait. The deadline is counted from `ahead`, the
+/// kernel's clock as its caller read it ahead of the program's start: the
+/// start itself takes time, so a reading behind it would pass an instant
+/// that lies the whole deadline behind the run's start, or behind that by
+/// less than the start took. The wait is counted from the clock as it
+/// reads behind the start. A wait that ends ahead of `at`, as
 /// [`SysfsKernel`]'s does
 /// where its `poll` fails, gives the program no input ahead of the
 /// instant. In either case the program reads an empty input and is
@@ -543,21 +607,22 @@ pub trait Started {
 /// # Errors
 ///
 /// As [`Fed::finish`], `InvalidInput` for an instant a run's deadline or
-/// further ahead, and `Other` for a wait that ended ahead of `at`.
+/// further ahead of `ahead`, and `Other` for a wait that ended ahead of `at`.
 fn finish_at<K: Kernel + ?Sized>(
     kernel: &K,
     started: Box<dyn Started + '_>,
     input: &str,
     at: Instant,
+    ahead: Instant,
 ) -> io::Result<String> {
-    let wait = at.saturating_duration_since(kernel.now());
-    if wait >= LIMITS.total {
+    if at.saturating_duration_since(ahead) >= LIMITS.total {
         let _ended = started.feed("").finish();
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the run's instant lies its deadline or further ahead, and the run got no input",
         ));
     }
+    let wait = at.saturating_duration_since(kernel.now());
     if !wait.is_zero() {
         kernel.settle(wait);
         if kernel.now() < at {
@@ -591,8 +656,9 @@ pub trait Fed {
     /// and hold each line or element of the runs before
     /// them, for one started as a
     /// settled listing run ([`Kernel::start_settled_listing`]). A settled
-    /// listing run starts each further run inside this call, so it also
-    /// returns the lookup or spawn error of such a run, behind a start that
+    /// listing run starts each further run inside this call, and each
+    /// process of a program that takes one command a process, so it also
+    /// returns the lookup or spawn error of such a run or process, behind a start that
     /// succeeded, and the error of a reading of its census that fails. The system kernel answers a read that settled on no
     /// listing as `InvalidData`; another implementation names its own kind.
     fn finish(self: Box<Self>) -> io::Result<String>;
@@ -685,12 +751,28 @@ impl Fed for Running {
     }
 }
 
+/// Whether a settled listing run of a program with `args` takes one
+/// command a process ([`Kernel::start_settled_listing`] states the rule):
+/// the arguments do not end in the two words `-batch -`, under which `ip`
+/// takes every command on its standard input in one process.
+pub(super) fn one_command_a_process(args: &[&str]) -> bool {
+    !args.ends_with(&["-batch", "-"])
+}
+
 /// A settled listing run of [`SysfsKernel`]
-/// ([`Kernel::start_settled_listing`]): its first run, started with it,
-/// the program, arguments and input each further run is started with, and
+/// ([`Kernel::start_settled_listing`]): the program, arguments and input
+/// each run is started with, the deadline its runs share, and
 /// the census its runs are held to, where its caller gave one.
 struct SettledListing<'c> {
-    first: Running,
+    /// The one process of the first run of a program that takes its
+    /// commands on its standard input, started with the settled run. None
+    /// for a program that takes one command a process
+    /// ([`one_command_a_process`]): its processes start at the finish.
+    first: Option<Running>,
+    /// What every run's input, output and exit waits end by: the deadline
+    /// of `first`, or the one a process started with the settled run
+    /// would have.
+    deadline: Instant,
     program: String,
     args: Vec<String>,
     input: String,
@@ -700,9 +782,52 @@ struct SettledListing<'c> {
     ahead: Option<io::Result<[u32; 7]>>,
 }
 
+impl SettledListing<'_> {
+    /// One run of the program with `args`: the listing it prints. `first`
+    /// is the process the settled run started with its own start, where
+    /// this is the first run and the program takes its commands on its
+    /// standard input; every other run of such a program is one process
+    /// started here and fed the input. A program that takes one command a
+    /// process is started once for each line of the input, the line's
+    /// words behind `args`, each as a listing run fed nothing, one behind
+    /// the end of the one before, and the run's listing is their outputs
+    /// in that order. Each process ends by the settled run's deadline. A
+    /// process that fails ends the run with its error, and none is
+    /// started behind it.
+    fn listed(&self, first: Option<Running>, args: &[&str]) -> io::Result<String> {
+        let by_deadline = |words: &[&str]| {
+            Ok::<_, io::Error>(
+                SysfsKernel::listing(&self.program, words, None)?.ending_by(self.deadline),
+            )
+        };
+        if !one_command_a_process(args) {
+            let mut fed = match first {
+                Some(first) => first,
+                None => {
+                    let mut again = by_deadline(args)?;
+                    again.feed(&self.input);
+                    again
+                }
+            };
+            return fed.run();
+        }
+        let mut listed = String::new();
+        for command in self.input.lines() {
+            let words: Vec<&str> = (args.iter().copied())
+                .chain(command.split_ascii_whitespace())
+                .collect();
+            let mut one = by_deadline(&words)?;
+            one.feed("");
+            listed.push_str(&one.run()?);
+        }
+        Ok(listed)
+    }
+}
+
 impl Started for SettledListing<'_> {
     /// Takes the census's reading ahead of the first run, where `input`
-    /// is not empty, then feeds that run, as [`Running`]'s feed does,
+    /// is not empty, then feeds that run's process, as [`Running`]'s feed
+    /// does, where the settled run started one,
     /// and keeps `input` for the runs behind it. The program reads the
     /// kernel from its feed on, so the reading stands ahead of what the
     /// first run lists.
@@ -714,14 +839,16 @@ impl Started for SettledListing<'_> {
         if !input.is_empty() {
             self.ahead = self.census.as_ref().map(|census| census());
         }
-        self.first.feed(input);
+        if let Some(first) = &mut self.first {
+            first.feed(input);
+        }
         self
     }
 }
 
 impl Fed for SettledListing<'_> {
-    /// Finishes the first run, then starts, feeds and finishes the program
-    /// again, one run behind the end of the one before, until two runs
+    /// Finishes the first run, then runs the program
+    /// again ([`listed`](SettledListing::listed)), one run behind the end of the one before, until two runs
     /// that count agree ([`compared`]), with no run that counts between
     /// them, and hold each line or element a run before them printed, in
     /// [`TABLE_LISTINGS`] runs at the most, and returns the later one's
@@ -731,15 +858,16 @@ impl Fed for SettledListing<'_> {
     /// different forms do not agree. The later run holds a line where it
     /// holds the same compared line, an element where the same array
     /// holds the same compared element at whatever place, and a link's
-    /// element that names its `ifindex` where the same array holds an
-    /// element of that `ifindex` ([`Unit::held`]), and it holds each line
+    /// element in the link's row of the closed form where the same array
+    /// holds an element of that `ifindex` and one that carries each of
+    /// its names ([`Unit::held`]), and it holds each line
     /// or element of a run that does not count as it holds those of one
     /// that does. Every run counts where the feed took no
     /// reading of a census. Where it took one, a reading is taken behind
     /// each run, and a run counts where that reading equals the one ahead
-    /// of the run, which the feed or the run before it left. Each further
-    /// run is a listing run given the first run's deadline for its input,
-    /// output and exit waits, so every run has ended, reaped or given up
+    /// of the run, which the feed or the run before it left. Each process
+    /// of each run is a listing run given the settled run's deadline for its input,
+    /// output and exit waits, so every process has ended, reaped or given up
     /// inside its cleanup bound, when this returns. The readings of the
     /// census run between the runs on the calling thread, outside that
     /// deadline.
@@ -747,28 +875,22 @@ impl Fed for SettledListing<'_> {
     /// # Errors
     ///
     /// The error of the first run that fails, as [`Running`]'s finish
-    /// gives it, the spawn error of a further run, or the error of the
+    /// gives it, the lookup or spawn error of a process this call starts, or the error of the
     /// first reading of the census that fails: none is tried again, and a
-    /// reading that failed ahead of the first run leaves that run to its
+    /// reading that failed ahead of the first run leaves a process that
+    /// the settled run's start started to its
     /// drop. `InvalidData` where no two runs that count agreed and held
     /// each line or element an earlier run printed.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
-        let deadline = self.first.deadline();
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         // The reading ahead of the next run.
         let mut ahead = self.ahead.take().transpose()?;
         // The units of the last run that counts, and the units of every other run so far.
         let mut listed: Option<Vec<Unit>> = None;
         let mut printed = BTreeSet::new();
-        for run in 0..TABLE_LISTINGS {
-            let output = if run == 0 {
-                self.first.run()?
-            } else {
-                let mut again =
-                    SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
-                again.feed(&self.input);
-                again.run()?
-            };
+        for _ in 0..TABLE_LISTINGS {
+            let first = self.first.take();
+            let output = self.listed(first, &args)?;
             let relisted = compared(&output, &self.input);
             let behind = match (&self.census, ahead) {
                 (Some(census), Some(_)) => Some(census()?),
@@ -781,11 +903,8 @@ impl Fed for SettledListing<'_> {
                 continue;
             }
             if listed.as_ref() == Some(&relisted) {
-                let held: BTreeSet<Held<'_>> = relisted.iter().map(Unit::held).collect();
-                if printed
-                    .iter()
-                    .all(|unit: &Unit| held.contains(&unit.held()))
-                {
+                let held: BTreeSet<Held<'_>> = relisted.iter().flat_map(Unit::held).collect();
+                if (printed.iter().flat_map(Unit::held)).all(|held_by| held.contains(&held_by)) {
                     return Ok(output);
                 }
             }
@@ -826,29 +945,47 @@ pub(super) enum Held<'u> {
     Line(&'u str),
     /// A link of the array at this place, by its `ifindex`.
     Link(usize, u64),
+    /// A name of the link at this `ifindex` of the array at this place:
+    /// its `ifname` or one of its `altnames`.
+    Name(usize, u64, &'u str),
     /// An element of the array at this place, by its compared value.
     Element(usize, &'u Value),
 }
 
 impl Unit {
-    /// What a later run holds this unit by. A link's element that names
-    /// its `ifindex` is held by that number alone: a link's state moves
-    /// with no write to a table, and the index names the device for as
-    /// long as it stands. A link's element that names none is held whole,
+    /// What a later run holds this unit by: each of the answers, all of
+    /// which the later run has to hold. A link's element in the link's
+    /// row of the closed form ([`listing::links`]) is held by its
+    /// `ifindex` and by each of its names under that index, its `ifname`
+    /// and each of its `altnames`: a link's state moves
+    /// with no write to a table, the index names the device for as
+    /// long as it stands, and a rule keeps selecting a device by the
+    /// index that a name of it once resolved to, so a name an earlier run
+    /// listed for a link is asked of the later run's link at that index.
+    /// A link's element outside that row, as one that names no `ifindex`
+    /// as a number, is held whole,
     /// as every other element and every line is.
-    pub(super) fn held(&self) -> Held<'_> {
+    pub(super) fn held(&self) -> Vec<Held<'_>> {
         match self {
-            Self::Line(line) => Held::Line(line),
+            Self::Line(line) => vec![Held::Line(line)],
             Self::Element {
                 array,
                 link: Some(index),
-                ..
-            } => Held::Link(*array, *index),
+                element,
+            } => match listing::links(std::slice::from_ref(element)).as_deref() {
+                Ok([link]) => {
+                    let names = std::iter::once(link.name).chain(link.altnames.iter().copied());
+                    std::iter::once(Held::Link(*array, *index))
+                        .chain(names.map(|name| Held::Name(*array, *index, name)))
+                        .collect()
+                }
+                _ => vec![Held::Element(*array, element)],
+            },
             Self::Element {
                 array,
                 link: None,
                 element,
-            } => Held::Element(*array, element),
+            } => vec![Held::Element(*array, element)],
         }
     }
 }
@@ -868,7 +1005,7 @@ fn elements(array: usize, command: &str, elements: Vec<Value>) -> impl Iterator<
         (Some("link"), Some("show")) => Unit::Element {
             array,
             link: ifindex(&element),
-            element,
+            element: undetailed(element),
         },
         _ => Unit::Element {
             array,
@@ -925,6 +1062,22 @@ fn unflagged(flags: Value) -> Value {
     }
 }
 
+/// A link's element without its member `linkinfo`, the details of the
+/// device's driver that `ip` prints under `-details`: they hold counts
+/// that traffic moves with no write to a table, as the sequence number of
+/// an HSR device and the learned entries of a bridge, and no member the
+/// binder reads. An element that is no object stays as it is.
+fn undetailed(link: Value) -> Value {
+    match link {
+        Value::Object(members) => Value::Object(
+            (members.into_iter())
+                .filter(|(name, _)| name != "linkinfo")
+                .collect(),
+        ),
+        link => link,
+    }
+}
+
 /// The member `ifindex` of a link's element, where it is a number.
 fn ifindex(link: &Value) -> Option<u64> {
     let Value::Object(members) = link else {
@@ -956,18 +1109,21 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// member `expires` that is no number and a member `flags` that is no
 /// array of strings count as they stand, and so does every other member
 /// of a route and of a next hop, and every other string of a `flags`. An element of
-/// the array that answers a `link show` command counts whole, and
+/// the array that answers a `link show` command counts without its
+/// member `linkinfo` ([`undetailed`]), and
 /// carries its `ifindex` where that member is a number: two runs that
-/// agree hold the same element for each link, and the later of them
-/// holds a link of a run before them by that number ([`Unit::held`]), so
-/// a link whose state changed since stands and a link whose `ifindex` the
-/// two lack does not; another device at that index stands for the earlier
+/// agree hold the same element for each link, that member apart, and the
+/// later of them
+/// holds a link of a run before them by that number and by each of its
+/// names ([`Unit::held`]), so
+/// a link whose state changed since stands, and a link whose `ifindex` the
+/// two lack, or a name of which they lack, does not; another device at
+/// that index under those names stands for the earlier
 /// link as well. An element of every other array, as a rule's, counts whole. In
 /// every array a number with a sign, a fraction or an exponent, or past
 /// 64 bits, counts as one value wherever it stands, since the closed
 /// form reads it as one (`Value::OtherNumber`): its presence counts and
-/// its digits do not. A link listing under `-details` prints a bridge's
-/// timers as such numbers, which move on every run, and no judgment of
+/// its digits do not, and no judgment of
 /// the binder reads a number of that form.
 ///
 /// Every other output gives one unit for each of its lines: an output of
@@ -977,7 +1133,11 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// continued line does, so no part
 /// of an output is passed over because it could not be read. An output
 /// that holds that count of arrays is read by its elements also where a
-/// comment stands behind a command on its line. Each line
+/// comment stands behind a command on its line. A line whose first
+/// word is a priority, decimal digits and a colon, is a rule's. It counts
+/// as the run printed it: a rule holds no countdown and no flag of a
+/// link, and the name of the device it selects by can spell either flag.
+/// Every other line
 /// counts as the run printed it but for the count of seconds of
 /// a countdown and the two flags of a link's state. `ip` prints a route's
 /// expiry behind `expires`, as a count
@@ -988,9 +1148,13 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// device has no carrier or is down: they follow the link's state and no
 /// write to the table, and a release reads its routes right behind its own
 /// link set up, where the carrier can arrive between two runs. Each whole
-/// word `linkdown` or `dead` is left out, as the route readers drop both.
-/// In a listing of rules such a word can be a device's name, and leaving
-/// it out of both runs alike hides no change of a route. Every other byte
+/// word `linkdown` or `dead` is left out but the word directly behind
+/// `dev`, which is a device's name whatever it spells, a route's own
+/// device and a next hop's alike; a word `dev` or `expires` that is such
+/// a name opens no name and no count. A word of either spelling behind
+/// another attribute, as the name a host's file gives a protocol, a
+/// scope, a table or a realm, is left out as a flag is, of both runs
+/// alike. Every other byte
 /// counts: a count with no `sec` behind it,
 /// a word gained or lost, a line's place and each line's end.
 pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
@@ -1001,9 +1165,15 @@ pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
             .collect();
     }
     let line = |line: &str| {
-        let mut counted = false;
+        if (line.split_ascii_whitespace().next()).is_some_and(priority) {
+            return line.to_owned();
+        }
+        let (mut counted, mut named) = (false, false);
         let words = line.split(' ').filter_map(|word| {
-            if matches!(word, "linkdown" | "dead") {
+            // Whether this word is the name behind `dev`.
+            let name = named;
+            named = !name && word == "dev";
+            if !name && matches!(word, "linkdown" | "dead") {
                 return None;
             }
             let seconds = word.strip_suffix("sec").is_some_and(|count| {
@@ -1011,7 +1181,7 @@ pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
                 !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
             });
             let kept = if counted && seconds { "sec" } else { word };
-            counted = word == "expires";
+            counted = !name && word == "expires";
             Some(kept)
         });
         words.collect::<Vec<&str>>().join(" ")
@@ -1168,18 +1338,27 @@ impl Kernel for SysfsKernel {
         Ok(Box::new(Self::listing(program, args, stdout)?))
     }
 
-    /// The first run starts here, a listing run of the tool runner inside
-    /// the runner's bounds. Its finish starts each further run
+    /// The first run of a program that takes its commands on its standard
+    /// input starts here, a listing run of the tool runner inside
+    /// the runner's bounds; a program that takes one command a process
+    /// ([`one_command_a_process`]) starts no process here. The finish starts
+    /// each further run and each process of such a program
     /// (`SettledListing`), and takes the readings of `census` around the
-    /// runs.
+    /// runs. Every run shares the deadline a process started here has.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
         census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
+        let started = Instant::now();
+        let first = match one_command_a_process(args) {
+            true => None,
+            false => Some(Self::listing(program, args, None)?),
+        };
         Ok(Box::new(SettledListing {
-            first: Self::listing(program, args, None)?,
+            deadline: (first.as_ref()).map_or(started + LIMITS.total, Running::deadline),
+            first,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             input: String::new(),
@@ -1362,24 +1541,27 @@ impl Host {
     /// kernel interrupts; `None` when opening or a read fails, after `sink`
     /// has seen every earlier piece.
     pub(crate) fn stream(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
-        Self::drain(File::open(path).ok()?, sink)
+        Self::drain(File::open(path).ok()?, sink).ok()
     }
 
     pub(crate) fn stream_regular(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
-        Self::drain(Self::regular(path).ok()?, sink)
+        Self::drain(Self::regular(path).ok()?, sink).ok()
     }
 
     /// `drain` reads `file` from its offset to its end in one pass, handing `sink` each piece of at most
-    /// [`CHUNK`] bytes in order and retrying a read the kernel interrupts; `None` when a read fails, after
-    /// `sink` has seen every earlier piece.
-    pub(crate) fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
+    /// [`CHUNK`] bytes in order and retrying a read the kernel interrupts.
+    ///
+    /// # Errors
+    ///
+    /// The error of the read that failed, after `sink` has seen every earlier piece.
+    pub(crate) fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> io::Result<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {
-                Ok(0) => return Some(()),
+                Ok(0) => return Ok(()),
                 Ok(n) => sink(&buffer[..n]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return None,
+                Err(error) => return Err(error),
             }
         }
     }
@@ -1576,8 +1758,10 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo` or the mount table
-    /// cannot be read or fails its check. It propagates open and read errors of `meminfo`, and returns
+    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo`, where the record of
+    /// the `proc` it stands in names `subset=`, under which `Host::shown` passes no path below `proc`, or where
+    /// the mount table cannot be read or fails its check. It propagates open and read errors of `meminfo`, and
+    /// returns
     /// `InvalidData` when the text exceeds [`STATUS_BYTES`] bytes, when it holds a line of the areas and no single
     /// well-formed `CmaTotal` line, and when it holds neither a line of the areas nor a single well-formed
     /// `Hugepagesize` line.
@@ -1598,9 +1782,11 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `soft_offline` returns an error of kind `Other` where a mount covers either file it asks for or the mount
-    /// table cannot be read or fails its check, and `InvalidData` for a switch that reads neither 0 nor 1. It
-    /// propagates every other open or read error but the absence of a file.
+    /// `soft_offline` returns an error of kind `Other` where a mount covers either file it asks for, where the
+    /// record of the `proc` they stand in names `subset=`, under which `Host::shown` passes no path below `proc`,
+    /// one the mount shows as one it lacks, or where the mount table cannot be read or fails its check, and
+    /// `InvalidData` for a switch that reads neither 0 nor 1. It propagates every other open or read error but the
+    /// absence of a file.
     pub(crate) fn soft_offline(&self) -> io::Result<Option<bool>> {
         let setting = |name: &str| {
             let entry = self.proc.join("sys/vm").join(name);

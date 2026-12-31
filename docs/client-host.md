@@ -164,12 +164,15 @@ pages and the unit's `--engine-bytes` still hold. A pool of one buffer for
 two owners is refused ahead of every stage, as the other words the
 configuration's checks refuse are. Under four slots an endpoint
 the client sends no fragment ahead of READY; from four on, `k` puts of one
-fragment go ahead at once with `k + 1` slots. With one slot the puts in
-flight leave one behind another:
+fragment go ahead at once with `k + 1` slots. A put of two fragments or more
+toward an owner on `nvme` sends up to 16 ahead until it reads READY, and its
+count is at most what the client's other puts leave of half of its slots: 4 of
+the unit's eight. Lend 32 for an endpoint whose largest puts are to send up to
+16. With one slot the puts in flight leave one behind another:
 
 | Source slots a client | 1 | 2 | 4 | 6 | 8 | 16 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ebs`, 16 puts a client in flight | 9,953 | 19,753 | 34,542 | 35,015 | 34,731 | 34,713 |
+| `ebs` at a stated rate, 16 puts a client in flight | 9,953 | 19,753 | 34,542 | 35,015 | 34,731 | 34,713 |
 | `nvme`, 11 puts a client in flight | not read | 19,993 | 27,490 | 27,492 | 27,492 | 25,201 |
 
 The cells are puts of 4,096 bytes published a second by a planned owner of
@@ -195,7 +198,9 @@ Beside the 600 of `--reserve` the pool of a unit of one owner takes 32 buffers m
 to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds
 the port's receive ring and a batch, and the port asks for a ring of the
 largest power of two that is at most half the pool's count: 512 below 2,048
-buffers and 1,024 from there on. A pool of 2,048 buffers or more therefore
+buffers, 1,024 from there to 4,095 and 2,048 from 4,096 to 8,191, within the
+device's maximum. A pool of 4,096 to 8,191 buffers therefore takes a
+`--reserve` of 2056 under `--batch 8` and one of 2,048 to 4,095
 takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is
 refused at the driver's stage as well.
 
@@ -206,6 +211,7 @@ for each large hit, over the bytes a second that the client's thread reads.
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
 ([Under a stated rate](sizing.md#under-a-stated-rate)): 112 for an io2 volume
+of 32,000 operations a second or more
 on a driver that keeps 192 commands, 96 of them a client's gets. A client
 uses what it asks with `--slots`, and each slot it asks takes 32 receive
 buffers, whatever the owner offers. So `--slots 80` takes 2,560, which
@@ -218,7 +224,8 @@ volume of 98,304 slots the session holds 120, 24 of them a client's puts.
 
 Those are the slots of an owner with two clients. The one client of an owner
 at that rate gets 144 slots, 128 of them for gets, and reaches them all with
-`--slots 144`, which takes 4,608 receive buffers, 75,497,472 bytes. An owner
+`--slots 144`, which takes 4,608 receive buffers beside a `--reserve` of 2056:
+`--pool packet-receive:6664x16384`, 109,182,976 bytes. An owner
 with more gives each client gets of its own and holds the others in common for
 whichever client asks: each of two clients gets 112 slots, 96 of them for
 gets, and each of five clients gets 82, 76 of them for gets, of which 13 are
@@ -561,9 +568,14 @@ recovery"). Three of them shape a caller that reads at a low rate:
   writers. The program's word `put` is such a caller, and the one writer of
   its keys: behind an attempt that ended otherwise than `Published`,
   `Stopped` or `Contained` it rests 5 ms and submits the same key, version
-  and bytes again, until one attempt ends `Published` or `--limit-ms`
-  leaves no time for a further one, and its reply states the count of its
-  attempts.
+  and bytes again. It also puts again behind an attempt that ended
+  `Published` and whose two reads of the deciding endpoint's row differ,
+  since a session that came between them need not have published the put.
+  It ends at the first attempt that ends `Published` with the same session
+  at both of its reads, at an attempt that ends `Stopped` or `Contained`,
+  at a submit that the table refuses for another cause than `Busy`, or
+  where `--limit-ms` leaves no time for a further one, and its reply
+  states the count of its attempts.
 - **The first request behind a pause can fail while the owner serves.** A
   client with no request in flight sends no probe, and a unit of one owner
   opens a session

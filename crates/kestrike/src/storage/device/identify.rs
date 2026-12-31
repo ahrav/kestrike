@@ -468,13 +468,16 @@ pub struct AttachFacts {
 
 impl AttachFacts {
     pub fn part_grant(&self) -> Option<((u32, u32), u32)> {
-        super::shape::AttachShape::part_bytes(self.kind)?;
+        use super::shape::AttachShape;
+        let read = AttachShape::read_part_bytes(self.kind)?;
+        let write = AttachShape::write_part_bytes(self.kind)?;
         let queue = self.identify.queue()?;
-        let write = match self.identify.shares {
-            Some(_) => self.identify.transfer.command,
-            None => queue.part,
+        let whole = self.identify.shares.is_none();
+        let lengths = match whole && Some(queue.part) == AttachShape::part_bytes(self.kind) {
+            true => (read, write),
+            false => (queue.part, queue.part),
         };
-        Some(((queue.part, write), queue.commands))
+        Some((lengths, queue.commands))
     }
 
     pub(crate) fn open_writes(&self) -> u32 {
