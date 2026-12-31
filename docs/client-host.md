@@ -131,7 +131,10 @@ them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
 by the mount table of the unit's mount namespace. A unit whose mount
 namespace puts a mount over either file, or whose start cannot read that
 table or reads one that fails the bind's check of it, is refused ahead of
-its first stage.
+its first stage. A `proc` whose mount record in that table names `subset=`
+counts as a cover of every entry below `/proc`, of a boot ID that a shell
+can read as well, and the cure is a `proc` mounted without the option, which
+for a unit is one without `ProcSubset=pid`.
 
 On AArch64 the executable's CPU check runs ahead of `serve`
 (`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU
@@ -273,8 +276,11 @@ A line that says a setting `gives no reading` shows no open road: the start
 did not read the kernel's own file, and the line names the cause. A mount
 stands over `/proc/meminfo` or over a file of `/proc/sys/vm`, as a container
 that lays a file of its own there makes, or the text is malformed, or the
-read failed. Neither act above lifts that refusal. Lift the cause that the
-line names, and start the client where the kernel's own file reads.
+read failed. A `proc` whose mount record names `subset=` counts as a cover of
+every entry below `/proc`, of a file that a shell can read as well, and the
+cure is a `proc` mounted without the option. Neither act above lifts that
+refusal. Lift the cause that the line names, and start the client where the
+kernel's own file reads.
 
 A start also needs to read whether the host has an IOMMU and whether VFIO runs
 without one. Where it cannot, no act on the two settings above helps. The line
