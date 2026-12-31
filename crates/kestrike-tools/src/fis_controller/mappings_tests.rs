@@ -771,24 +771,40 @@ fn refusal(data: &[u8]) -> String {
     record(data).expect_err("the record is refused").to_string()
 }
 
-/// Line counts keep the refusal short even when a damaged mappings file contains long or repeated
-/// values.
-#[test]
-fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
-    let long = [
+/// A record whose one `nvme.kind` value is a mebibyte of NUL bytes.
+fn long_kind() -> Vec<u8> {
+    [
         b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=".as_slice(),
         &vec![0; 1 << 20],
         b"\nnvme.pci=1d0f:8061\n",
     ]
-    .concat();
+    .concat()
+}
+
+/// [`EBS`] with 100,000 further `nvme.kind` lines, each of an empty value.
+fn many_kinds() -> Vec<u8> {
+    [EBS, "nvme.kind=\n".repeat(100_000).as_bytes()].concat()
+}
+
+/// Line counts keep the refusal short even when a damaged mappings file contains long or repeated
+/// values. An eligible pair with one more `nvme.kind` line whose value is too long to list is
+/// refused with the counts of both keys' lines: the record rule judges every line it counted, also
+/// one whose value it does not keep.
+#[test]
+fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
     assert_eq!(
-        refusal(&long),
+        refusal(&long_kind()),
         "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
     );
-    let many = [EBS, "nvme.kind=\n".repeat(100_000).as_bytes()].concat();
     assert_eq!(
-        refusal(&many),
+        refusal(&many_kinds()),
         "the mappings record 100001 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
+    );
+    let beside = [EBS, format!("nvme.kind={}\n", "x".repeat(257)).as_bytes()].concat();
+    assert_eq!(
+        refusal(&beside),
+        "the mappings record 2 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "an eligible pair and one more kind line that is too long to list"
     );
     let filled = "x".repeat(256 - "1d0f:8061".len());
     let at = format!("nvme.volume=vol-0123456789abcdef0\nnvme.kind={filled}\nnvme.pci=1d0f:8061\n");
@@ -829,6 +845,42 @@ fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
         "the mappings record 8 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
         "one value past 8"
     );
+}
+
+/// A refusal that states the counts keeps no value it does not list: the record rule counts the
+/// `nvme.kind` and `nvme.pci` lines as it scans and keeps a value only while the refusal could
+/// still list it, so what it asks of the allocator follows the sentence and not the file.
+///
+/// The bound is 4 KiB, taken from what the sentence can need. The sentence of the counts is 127
+/// bytes for the 100,001 kind lines. Until the scan passes a limit it may hold what a listing
+/// would print: at most 8 values of at most 256 bytes together, each behind a handle of three
+/// words, 24 bytes on a 64-bit target. Those are 575 bytes, and the bound is seven times that,
+/// which leaves room for a text and a list that grow by doubling, where each reallocation counts
+/// with its whole new size. The count is of the bytes the call asks for on the test's thread,
+/// whether or not it frees them: one handle for each of the 100,001 kind lines is 2.4 MB, one
+/// byte for each is 100 KB, and a copy of the long value is a mebibyte, each above the bound.
+#[test]
+fn a_refusal_that_states_the_counts_keeps_no_value_it_does_not_list() {
+    for (data, sentence) in [
+        (
+            many_kinds(),
+            "the mappings record 100001 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        ),
+        (
+            long_kind(),
+            "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        ),
+    ] {
+        let (refused, asked) = crate::heap::asked(|| record(&data));
+        assert_eq!(
+            refused.map_err(|refused| refused.to_string()),
+            Err(sentence.to_owned())
+        );
+        assert!(
+            asked < 1 << 12,
+            "the record rule asked for {asked} bytes behind: {sentence}"
+        );
+    }
 }
 
 /// The refusal reports line counts when `nvme.kind` and `nvme.pci` together exceed eight lines.

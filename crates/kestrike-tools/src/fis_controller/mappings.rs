@@ -122,6 +122,15 @@ fn named(mappings: Option<&OsStr>) -> Result<(&OsStr, Vec<u8>), Rejected> {
     Ok((path, data))
 }
 
+/// The record rule of [`mapped_volume`] over the bytes of one read: the first `nvme.volume`, or
+/// the rule's refusal.
+///
+/// The scan counts the `nvme.kind` and `nvme.pci` lines and the bytes of their values as it meets
+/// them, and keeps a value only while a refusal can still list it: while the lines of the two
+/// keys number at most [`LISTED_VALUES`] and their values hold at most [`LISTED_BYTES`] bytes.
+/// Past either limit the refusal states the two counts. So beside `data` and its decoded text the
+/// call keeps at most that many values and bytes, whatever the file holds, and it copies the
+/// volume only where it returns it.
 fn record(data: &[u8]) -> Result<Text, Rejected> {
     if data.len() > MAPPINGS_BYTES {
         return Err(Rejected::new(text!(
@@ -131,36 +140,44 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
         )));
     }
     let decoded = String::from_utf8_lossy(data);
+    let listable = |lines: usize, bytes: usize| lines <= LISTED_VALUES && bytes <= LISTED_BYTES;
     let (mut kinds, mut pairs, mut volume) = (Vec::new(), Vec::new(), None);
+    let (mut kind_lines, mut pair_lines, mut bytes) = (0_usize, 0_usize, 0_usize);
     for (key, value) in fields(&decoded) {
-        match key {
-            "nvme.kind" => kinds.push(Text::from(value)),
-            "nvme.pci" => pairs.push(Text::from(value)),
-            "nvme.volume" if volume.is_none() => volume = Some(Text::from(value)),
-            _ => {}
+        let (lines, values) = match key {
+            "nvme.kind" => (&mut kind_lines, &mut kinds),
+            "nvme.pci" => (&mut pair_lines, &mut pairs),
+            "nvme.volume" if volume.is_none() => {
+                volume = Some(value);
+                continue;
+            }
+            _ => continue,
+        };
+        *lines += 1;
+        bytes += value.len();
+        if listable(kind_lines + pair_lines, bytes) {
+            values.push(Text::from(value));
         }
     }
     let Some(volume) = volume else {
         return Err(Rejected::new(Text::from("the mappings record no volume")));
     };
-    let bound = match (kinds.as_slice(), pairs.as_slice()) {
-        ([kind], [pair]) => VOLUME_ID_BINDINGS
-            .iter()
-            .any(|(admitted, on)| *kind == *admitted && *pair == *on),
-        _ => false,
-    };
+    // While both limits hold, `kinds` and `pairs` hold every value of their keys.
+    let listed = listable(kind_lines + pair_lines, bytes);
+    let bound = listed
+        && match (kinds.as_slice(), pairs.as_slice()) {
+            ([kind], [pair]) => VOLUME_ID_BINDINGS
+                .iter()
+                .any(|(admitted, on)| *kind == *admitted && *pair == *on),
+            _ => false,
+        };
     if !bound {
-        let bytes: usize = kinds
-            .iter()
-            .chain(&pairs)
-            .map(|value| value.as_bytes().len())
-            .sum();
-        if kinds.len() + pairs.len() > LISTED_VALUES || bytes > LISTED_BYTES {
+        if !listed {
             return Err(Rejected::new(text!(
                 "the mappings record ",
-                kinds.len(),
+                kind_lines,
                 " nvme.kind and ",
-                pairs.len(),
+                pair_lines,
                 " nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
             )));
         }
@@ -172,7 +189,7 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
             ", which is no EBS volume"
         )));
     }
-    Ok(volume)
+    Ok(Text::from(volume))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, SystemError> {
