@@ -389,7 +389,9 @@ fn the_mapping_and_the_lock_are_awaited_to_their_bound() {
 /// yet, no mapping and no lock, keep their wait. Behind a first look that opened the path the wait stands as it
 /// did: a segment that goes during the wait and is made again, mapped and locked, is recorded by its new
 /// file. A call that waited out a path that names no file pauses here and fails the first half; a call that
-/// ended at any look that does not open fails the second.
+/// ended at any look that does not open fails the second. A path that opened at the first look and names no
+/// file from the first pause on is awaited to the wait's bound and named then: a call that names it at its
+/// second look, ahead of the bound, fails the third half.
 #[test]
 fn a_segment_path_that_does_not_open_at_the_first_look_is_named_at_once_and_one_that_goes_later_is_awaited()
  {
@@ -443,6 +445,19 @@ fn a_segment_path_that_does_not_open_at_the_first_look_is_named_at_once_and_one_
         ..tree.expected()
     };
     assert_eq!(given, Ok(expected));
+
+    std::fs::write(dir.join("maps"), "").unwrap();
+    let clock = Cell::new(Duration::ZERO);
+    let goes = |_| {
+        if clock.get().is_zero() {
+            std::fs::remove_file(&tree.segment).unwrap();
+        }
+        clock.set(clock.get() + MAPPING_WAIT / 2);
+    };
+    let sentence = inspect_writer(&tree.proc, DAEMON, &tree.segment, || clock.get(), goes)
+        .expect_err("no segment behind the first look");
+    assert_eq!(clock.get(), MAPPING_WAIT);
+    assert!(sentence.contains("is not read"), "{sentence}");
 }
 
 #[test]
