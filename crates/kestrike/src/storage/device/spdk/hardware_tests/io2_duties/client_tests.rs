@@ -363,8 +363,10 @@ fn a_session_that_does_not_open_is_a_cut_behind_its_fiftieth_resend() {
 /// client is dropped until then, and twenty resends would have ended the fill behind its 21st. Its `PutResult` frame is
 /// read in a turn whose two readings stand a microsecond ahead of its deadline. The fill behind it ends failed although the
 /// owner published it: the turn that reads its `PutResult` opens a microsecond ahead of its deadline too, and the reading
-/// that ends it stands at the deadline. Each of the two ends comes from the turn that took the fill's own `PutResult`, so
-/// no other cause can stand for it. A fill that the owner refuses, as it does ahead of its log's opening, is sent again.
+/// that ends it stands at the deadline. Each of the two ends comes from a turn that took the fill's own `PutResult`: the
+/// frame stands in the link ahead of that turn and no more behind it, and the end is handed the turn's second reading. So
+/// a client that ends a fill at the deadline with the frame unread, for another cause, fails the case. A fill that the
+/// owner refuses, as it does ahead of its log's opening, is sent again.
 #[test]
 fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_is_no_success() {
     let sized = mixed(2);
@@ -391,20 +393,23 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
         }
         let published =
             |frame: &Header| frame.kind == Kind::PutResult && Some(frame.request) == asked;
-        let taken = stands && frames(&client.net, 0).iter().any(published);
-        if taken {
+        let stood = stands && frames(&client.net, 0).iter().any(published);
+        if stood {
             let last = begun_us + WAIT_US - 1;
             ahead_us += last + key - readings[0];
             readings = [last, last + key];
         }
-        let end = &mut |flight: Flight, outcome, _| {
+        let mut ended = None;
+        let end = &mut |flight: Flight, outcome, end_us: u64| {
             if outcome != Outcome::Refused {
-                ends.push((flight.request.key, outcome, taken));
+                ended = Some((flight.request.key, outcome, end_us - begun_us));
             }
             Ok(())
         };
         let mut readings = readings.into_iter();
         client.turn(&mut || readings.next(), end).unwrap();
+        let taken = stood && !frames(&client.net, 0).iter().any(published);
+        ends.extend(ended.map(|(key, outcome, behind_us)| (key, outcome, taken, behind_us)));
         let sent = frames(&client.net, 1).into_iter();
         let sent = sent.filter(|frame| frame.kind == Kind::PutBegin);
         let begun: Vec<_> = sent.map(|frame| frame.request).collect();
@@ -413,7 +418,9 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
         begins += if turn.behind { begun.len() } else { 0 };
         ends.len() == 2
     });
-    assert_eq!(ends, [(0, Outcome::Acked, true), (1, Outcome::Error, true)]);
+    let in_time = (0, Outcome::Acked, true, WAIT_US - 1);
+    let late = (1, Outcome::Error, true, WAIT_US);
+    assert_eq!(ends, [in_time, late]);
 }
 
 /// A get whose last bytes come in a poll that opens a microsecond ahead of its deadline hits, although the reading that
