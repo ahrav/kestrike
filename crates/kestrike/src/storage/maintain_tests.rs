@@ -1925,8 +1925,8 @@ fn an_occupied_table_takes_its_gated_pass_and_a_departed_record_is_released() {
     let shard = storage.route(&k).unwrap().shard();
     let report = open(storage.maintain(&mut WorkBudget::new(fund)));
     assert_eq!(report.fill_tables, 16);
-    // The sighting that found the occupied word is charged; the pass that
-    // follows counts the records.
+    // The occupied table takes its pass with no sighting ahead of it, and the pass
+    // counts the records.
     assert_eq!(report.fills.visited, 16 * 4, "{report:?}");
     assert_eq!(report.contended, 0, "{report:?}");
     assert!(report.fills.done && !report.more_work, "{report:?}");
@@ -1950,6 +1950,23 @@ fn an_occupied_table_takes_its_gated_pass_and_a_departed_record_is_released() {
     );
     let report = open(storage.maintain(&mut WorkBudget::new(fund)));
     assert_eq!(report.fills.visited, 16 * 4, "every table is sighted again");
+}
+
+/// The Fills run looks at each record of a table once: a table with an occupied record is charged its pass alone.
+#[test]
+fn an_occupied_table_is_charged_one_visit_a_record() {
+    let storage = wide_storage(1024, 4);
+    let visits = || {
+        let mut budget = WorkBudget::new(1 << 12);
+        let report = open(storage.maintain(&mut budget));
+        assert_eq!((report.fill_tables, report.fills.visited), (16, 16 * 4));
+        (budget.counters().visits, report.reclaim.visited)
+    };
+    while open(storage.maintain(&mut WorkBudget::new(1 << 12))).more_work {}
+    let free = visits();
+    let attempt = super::attempt_tests::begin(&storage, &key(9)).unwrap();
+    assert_eq!(visits(), free);
+    attempt.abort();
 }
 
 #[test]
@@ -5078,6 +5095,33 @@ fn a_volume_that_owes_over_an_eighth_of_a_mark_takes_each_64th_read_resident_in_
             assert!(most <= super::evict::HAND_PASS, "{most} visits in a call");
         }
     }
+}
+
+#[test]
+fn a_mark_that_the_fill_rate_raised_takes_no_64th_read_resident_in_a_row() {
+    let burst = at_a_mark_of_eighty(false);
+    burst.storage.follow_fills(100);
+    burst.storage.await_runs(0, 0, 1_000_000);
+    maintain(&burst.storage);
+    burst.publish(10);
+    let (first, _) = removed_until_met(&burst, 1 << 16);
+    assert_eq!(first, (0..10).collect::<Vec<u32>>(), "premise");
+    read_each(&burst, 10..1_010);
+    burst.publish(10);
+    burst.storage.await_runs(0, 0, 1_020_000);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    assert_eq!(
+        burst.storage.domain_report().unwrap().min_free_slots,
+        100,
+        "premise: 20 fills in 20 ms ask 132 slots, and 100 are the most"
+    );
+    assert_eq!(
+        removed,
+        (10..40).collect::<Vec<u32>>(),
+        "10 fills owe the configured mark of 80 one part in eight, so the hand passes every read resident and takes \
+         the 30 oldest behind it. The form that reads the raised mark there owes 30 of 100 and takes the 64th read \
+         resident of 15 rows"
+    );
 }
 
 #[test]

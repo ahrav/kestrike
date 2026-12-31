@@ -1607,6 +1607,11 @@ impl<D> Client<'_, D> {
         &self.transport
     }
 
+    /// Frames refused below the replay window of the session they name, over the client's life.
+    pub(super) fn stale(&self) -> u64 {
+        self.sessions.report().stale
+    }
+
     /// The fetch core's counters over the client's life.
     pub fn fetch_report(&self) -> FetchReport {
         self.fetch.report()

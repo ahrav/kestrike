@@ -433,6 +433,7 @@ fn each_follower_cap_refuses_request_pressure_at_saturation() {
             let mut expected = [0; 3];
             expected[at] = if at == 2 { 2 } else { 1 };
             assert_eq!(counted, expected, "cap {at}");
+            assert_eq!(report.refused(), expected.iter().sum::<u64>(), "cap {at}");
             assert_eq!(
                 report.work_exhausted, 0,
                 "cap {at}: a cap refused, no budget"

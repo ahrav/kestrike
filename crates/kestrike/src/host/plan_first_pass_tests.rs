@@ -76,7 +76,7 @@ const ROTATING: Scene = Scene {
     mib: 620,
     kind: DeviceKind::Hdd,
     members: 2_000_000,
-    unit_us: 40_000,
+    unit_us: 48_000,
     fills_ahead_of_the_first_pass: 7_150,
     fills_from_the_first_pass_on: 7_150,
     blocks_left_by_the_predecessor: None,
@@ -286,7 +286,8 @@ fn a_restart_asked_at_any_instant_of_the_first_pass_behind_a_start_ends_planned_
         (None, At::FirstUnit, false),
         (None, At::HalfTheUnits, true),
     ];
-    // The pass walks its objects for 4.9 s, and each of its runs of 1 MiB is out for 40 ms: longer than a restart waits.
+    // The pass walks its objects for 4.9 s, and each of its 191 runs of 1 MiB is out for 48 ms beside the next: longer
+    // than a restart waits.
     let runs = each_of(rows.map(|(behind, at, _)| Scene {
         blocks_left_by_the_predecessor: behind,
         at,

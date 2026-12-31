@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 133 |
+| Revision | 135 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -316,7 +316,12 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   (`standby_ready`; Deviation, the second cause, with its one exception).
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
   The value has a floor, the time of the drain it bounds: a transfer that has not withdrawn inside its deadline resumes
-  `resumed-deadline`. Where the shard record names a checkpoint of the owner's tenure, the tenure's log stands at
+  `resumed-deadline`. Set it at or under the roll cap of 10 seconds (`ROLL_US`): the owner runs a request under the
+  lesser of the two, so a longer value buys no drain. It costs time instead: the loop sends a lost copy again behind
+  the larger of this value and one report period plus a tick, and it opens no deploy phase whose
+  `{wave_progress_us}` does not hold that interval and two ticks more (`OpenRefusal::RetryWindow`). A drain that owes a
+  pass of its own over more than 3,358,679 entries on an EBS volume or a rotating disk, or 10,009,740 on an NVMe
+  device, ends `resumed-deadline` at the cap; sent again behind that pass, the request takes its checkpoint. Where the shard record names a checkpoint of the owner's tenure, the tenure's log stands at
   most half its delta region above that record's cut, 8,193 blocks of a region of 16,387, 32,769 of one of 65,539 and
   131,073 of one of 262,147 ([The delta region of a volume](../../sizing.md#the-delta-region-of-a-volume)), and no
   capture pass runs at the request, the drain
