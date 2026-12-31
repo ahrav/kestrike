@@ -14,6 +14,10 @@
 //!
 //! OWED-STEPS: the breaks of `Link` in [`BREAKS`] are the steps from 2, and the breaks of `Report` the steps from 3,
 //! to the version this build writes, one version each, in that order.
+//!
+//! READERS-FIRST: from the step of the report's schema from 14 to 15 on, the two rows of each break of `Report` in
+//! [`BREAKS`] read each other's writes, so [`compatible`] joins the two builds of the step in both orders and the
+//! step's row excuses no refusal.
 
 use super::*;
 
@@ -167,8 +171,8 @@ refuses that Start and holds such a release that a Start installed, and it admit
 
 const LABEL_STEP_WORK: &str = "\
 format-step-migrations; the build of this step writes report schema 14, which no build before it reads, so the \
-gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
-RB-activation";
+gate joins the two builds in no wave; how a later step of the report schema rolls out stands in \
+docs/decisions/2026-12-31-1920-report-schema-readers-first.md, which step 10 of RB-activation names";
 
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),
@@ -1084,6 +1088,35 @@ fn the_link_and_report_breaks_are_the_steps_up_to_the_versions_this_build_writes
         let written = FormatSet::current().versions(family).writes.1;
         let expected: Vec<(u32, u32)> = (first..written).map(|from| (from, from + 1)).collect();
         assert_eq!(steps, expected, "{name}");
+    }
+}
+
+/// READERS-FIRST. The table this rejects: a step of the report's schema from 14 on whose reader and writer stand
+/// in one build, so that the build ahead of the step reads no report of the build behind it, written into
+/// [`BREAKS`] as a row that reads `Owed`. The cases of OWED-ROWS and OWED-STEPS pass that table: the row holds the
+/// landed row and this build's, and the steps stay one version each.
+#[test]
+fn each_side_of_a_report_step_from_14_to_15_on_reads_what_the_other_writes() {
+    let current = FormatSet::current();
+    let build = |report: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::Report.position()] = report;
+        FormatSet::new(rows).expect("a row of a report step reads what it writes")
+    };
+    let steps: Vec<(Versions, Versions)> = (BREAKS.iter())
+        .filter(|each| each.family == "Report")
+        .filter_map(Break::rows)
+        .filter(|(before, _)| before.writes.1 >= 14)
+        .collect();
+    let written = current.versions(Family::Report).writes.1;
+    assert_eq!(steps.len(), (14..written).count());
+    for (before, after) in steps {
+        let step = (before.writes.1, after.writes.1);
+        let (earlier, later) = (build(before), build(after));
+        for rollback in [false, true] {
+            assert_eq!(compatible(&earlier, &later, rollback), Ok(()), "{step:?}");
+            assert_eq!(compatible(&later, &earlier, rollback), Ok(()), "{step:?}");
+        }
     }
 }
 

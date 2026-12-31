@@ -61,6 +61,7 @@ mod readings;
 mod refused;
 mod release;
 mod reopen;
+mod report_step;
 mod rule_rows;
 mod rules;
 mod send;
