@@ -45,11 +45,29 @@ pub fn launcher() -> &'static [u8] {
 }
 
 /// Writes [`launcher`]'s program at `program` as a file its owner can
-/// start, as a build leaves its `campaign`.
+/// start, as a build leaves its `campaign`. A shell opens the file for
+/// writing, so no thread of this process holds a writable descriptor of
+/// it: a child that another thread forked would inherit one and keep it
+/// until its `exec`, and a start of `program` in that span would fail
+/// with `ETXTBSY`.
 pub fn write_launcher(program: &Path) {
-    fs::write(program, launcher()).expect("the launcher is written");
-    fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .expect("the launcher's mode");
+    let mut shell = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(program)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("a shell starts");
+    let written = shell
+        .stdin
+        .take()
+        .expect("the shell's input")
+        .write_all(launcher());
+    let ended = shell.wait().expect("the shell ends");
+    assert!(
+        written.is_ok() && ended.success(),
+        "the launcher at {}",
+        program.display()
+    );
 }
 
 pub const BACKLOG: &str = "backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog";

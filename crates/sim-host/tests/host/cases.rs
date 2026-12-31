@@ -7718,6 +7718,15 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
     let program = case.dir.join("a build/campaign");
     fs::create_dir(program.parent().expect("the build's directory")).expect("the build");
     fake::write_launcher(&program);
+    assert!(
+        fs::symlink_metadata(&program).is_ok_and(|entry| entry.is_file()),
+        "the launcher is no regular file"
+    );
+    assert_eq!(
+        fs::read(&program).expect("the launcher reads"),
+        fake::launcher(),
+        "the bytes of the launcher's file"
+    );
     let words = ["sweep", "two words", "$HOME *"];
     let mut started = Command::new(&program)
         .args(words)
