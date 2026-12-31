@@ -4336,12 +4336,15 @@ fn a_stop_signal_ends_the_tool_that_is_refused_a_second_open_of_its_output_pipe(
 }
 
 /// A reader of an output pipe in packet mode gets the tool's pieces apart: its reads cut the text where
-/// the build step's text ends. A second open that loses the caller's packet mode joins the pieces.
+/// the build step's text ends. A second open that loses the caller's packet mode joins the pieces. One call
+/// of the build step prints and the other nothing, so the text that the case waits for is two packets: a
+/// packet takes a buffer of its own, and a user past its limit of pipe memory gets a pipe of two.
 #[test]
 fn a_reader_of_an_output_pipe_in_packet_mode_gets_the_tool_s_pieces_apart() {
     let case = Case::new();
     let mut planned = passing();
     planned.held(&case.dir);
+    planned.step(BUILD[1]).chunks.clear();
     let (mut output, write) = pipe();
     packet_mode(&write);
     let (errors, second) = pipe();
@@ -5399,7 +5402,9 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
 /// of the report. The output is a regular file, which always has room, so a tool that reads the stop
 /// record only while it waits for room prints the report and ends 0. The case stops the tool by SIGSTOP
 /// once it has closed `uname`'s file, sends SIGTERM and lets it go on. Where the report stands by then,
-/// the case starts over, up to [`LIMIT`].
+/// the case starts over, up to [`LIMIT`]. The tool can have stopped between a look at the record and the
+/// write behind it, and then writes that one piece, of at most `PIPE_BUF` bytes, ahead of its next look: the
+/// output may hold one piece behind the run's text and no more.
 #[test]
 fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
     let limit = Instant::now() + LIMIT;
@@ -5452,7 +5457,10 @@ fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
         let err = rest(started.stderr.take().expect("standard error is a pipe"));
         assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
         let printed = fs::read_to_string(&printed).expect("the output is read");
-        assert!(printed == text, "the run's text and no report");
+        let behind = printed
+            .strip_prefix(&text)
+            .expect("the run's text leads the output");
+        assert!(behind.len() <= libc::PIPE_BUF, "{} bytes", behind.len());
         assert_eq!(sorted_steps(&case.checked()), whole());
         return;
     }
