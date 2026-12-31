@@ -81,6 +81,7 @@ pub use judgment::{Ask, Sweep, judge};
 pub use options::{FLOOR, Options};
 pub use output::{Pins, archive_pins, first_object, last_object};
 pub use prepare::{Inputs, Outcome, prepare};
+pub(crate) use proof_log::LOG_BOUND;
 pub(crate) use publish::UNANNOUNCED;
 pub use publish::{
     Creation, Gate, PublishError, Staging, THREAD_STATUS, conclude, publish, publish_staged,

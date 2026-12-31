@@ -8,6 +8,10 @@
 //! `attempt-1.stdout` or `attempt-1.stderr` beside the artifact is a regular file once links are
 //! followed; the kind comes from the file opened for the read, so an output that is a link is read at its
 //! target. An announcement that holds a NUL names no artifact.
+//!
+//! No read of the three files waits for a writer of a FIFO, each takes a regular file alone, and
+//! each stops one byte past a bound: [`LOG_BOUND`] for the artifact and [`OUTPUT_BYTES`] for an
+//! attempt output. No part of a longer file is returned.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -18,8 +22,10 @@ use std::path::{Path, PathBuf};
 
 use super::runner;
 use crate::classes;
-use crate::ownership::{PathError, ignored};
+use crate::ownership::{Opened, PathError, ignored, open_regular};
 use crate::paths;
+use crate::plants::LOG_BOUND;
+use crate::test_run::OUTPUT_BYTES;
 use crate::text::{Text, text};
 
 /// The attempt output streams. [`Readings::outputs`] holds one slot for each, at its index here, and
@@ -59,7 +65,9 @@ pub enum Evidence {
     /// surrogate that [`Text::to_os`] refuses, and a resolved path outside the leg's accepted
     /// `artifact.json` paths.
     Absent,
-    /// A read of the artifact or an attempt output failed, with the error's text.
+    /// A read of the artifact or an attempt output failed, with the error's text: the system's
+    /// error, `the entry is no regular file` for an artifact that is none, or `longer than <bound>
+    /// bytes` for a file past its bound.
     Unreadable(Text),
     Read(Readings),
 }
@@ -91,11 +99,45 @@ fn unreadable(path: &Path, error: io::Error) -> Evidence {
     Evidence::Unreadable(text!(PathError::new(path, error).to_string()))
 }
 
+/// The bytes of `file` where it holds at most `most` bytes. The read stops one byte past `most`, so
+/// no part of a longer file is returned.
+///
+/// # Errors
+///
+/// The read's error, and an error whose text is `longer than <most> bytes`.
+fn within(file: File, most: u64) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    file.take(most.saturating_add(1)).read_to_end(&mut data)?;
+    if data.len() as u64 > most {
+        return Err(io::Error::other(format!("longer than {most} bytes")));
+    }
+    Ok(data)
+}
+
+/// The bytes of the artifact at `path`, opened through the crate's opener, [`open_regular`]: the
+/// open waits for no writer where a FIFO stands at the name, and the read takes a regular file
+/// alone, within [`LOG_BOUND`].
+///
+/// # Errors
+///
+/// The sentence of a missing file where the opener finds no entry at `path`, a link to itself
+/// among them; `the entry is no regular file`; the opener's own error, `EWOULDBLOCK` under
+/// another process's lease among them; and the errors of [`within`].
+fn record(path: &Path) -> io::Result<Vec<u8>> {
+    match open_regular(path) {
+        Ok(Opened::File(file)) => within(file, LOG_BOUND),
+        Ok(Opened::Absent) => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        Ok(Opened::Other) => Err(io::Error::other("the entry is no regular file")),
+        Err(error) => Err(error.into_error()),
+    }
+}
+
 /// `None` means `path` names no regular file once links are followed, or its status fails with `ENOENT`,
 /// `ENOTDIR`, `EBADF` or `ELOOP`. The first open does not wait, so a FIFO with no writer is passed over.
 /// Where it fails with `EWOULDBLOCK` and the status of `path` shows a regular file, as under another
 /// process's write lease, a second open waits for the lease to break. Any other failed open is a failed
-/// read where the status of `path` shows a regular file or fails with another error.
+/// read where the status of `path` shows a regular file or fails with another error. The output is
+/// read within [`OUTPUT_BYTES`], and a longer one is a failed read, by [`within`].
 fn output(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let open = |flags| {
         OpenOptions::new()
@@ -103,7 +145,7 @@ fn output(path: &Path) -> io::Result<Option<Vec<u8>>> {
             .custom_flags(flags | libc::O_NOCTTY)
             .open(path)
     };
-    let mut file = match open(libc::O_NONBLOCK) {
+    let file = match open(libc::O_NONBLOCK) {
         Ok(file) => file,
         Err(error) => match fs::metadata(path) {
             Ok(status) if status.is_file() && error.raw_os_error() == Some(libc::EWOULDBLOCK) => {
@@ -118,16 +160,22 @@ fn output(path: &Path) -> io::Result<Option<Vec<u8>>> {
     if !file.metadata()?.is_file() {
         return Ok(None);
     }
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
-    Ok(Some(data))
+    within(file, u64::try_from(OUTPUT_BYTES).unwrap_or(u64::MAX)).map(Some)
 }
 
 /// The caller must pass the canonical path to the run's receipt directory as `receipt`, and trusts that
 /// directory and its entries. `attempt` is the workflow run attempt of [`runner::leg_directory`]. The
-/// artifact is opened by its resolved name with no check of its kind, so an `artifact.json` that is a
-/// FIFO makes the call wait until a writer opens it and closes it. The returned readings hold the whole
-/// artifact and each present attempt output in memory together.
+/// artifact is opened by its resolved name through the crate's opener, so an `artifact.json` that is
+/// a FIFO is unreadable and the call waits for no writer of it.
+///
+/// Each of the three files is read within a bound, and a file past its bound is unreadable: it was
+/// not written by the run it claims to record. The artifact is read within [`LOG_BOUND`], the number
+/// the plant runner holds for the same record, which holds under 64 KiB for a run of one attempt.
+/// Each attempt output is read within [`OUTPUT_BYTES`]: the runner reads an attempt's standard
+/// output within that number and ends as a rejected input past it, so a leg that reports a verdict
+/// wrote no longer one, and the standard error, the other transcript of the same child, takes the
+/// same number. The returned readings hold the artifact and each present attempt output in memory
+/// together, at most the three bounds.
 ///
 /// # Errors
 ///
@@ -152,10 +200,10 @@ pub fn evidence(
     {
         return Ok(Evidence::Absent);
     }
-    let mut data = Vec::new();
-    if let Err(error) = File::open(&artifact).and_then(|mut file| file.read_to_end(&mut data)) {
-        return Ok(unreadable(&artifact, error));
-    }
+    let data = match record(&artifact) {
+        Ok(data) => data,
+        Err(error) => return Ok(unreadable(&artifact, error)),
+    };
     let mut outputs = [None, None];
     for (stream, slot) in STREAMS.into_iter().zip(&mut outputs) {
         let path = artifact.with_file_name(format!("attempt-1.{stream}"));

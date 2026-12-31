@@ -26,7 +26,10 @@ pub(super) const HEAD_LABEL: &str = "head-";
 pub(super) const PLANT_LABEL: &str = "plant-";
 
 /// The most bytes a rerun's record may hold; the helper's record of one attempt holds under 64 KiB.
-pub(super) const LOG_BOUND: u64 = 16 << 20;
+/// The record is the runner's `artifact.json`, and the crate's other readers of that record take
+/// it within the same number: a leg's in `red_green/evidence.rs` and a quarantine row's in
+/// `tools/lane_quarantine/lane.rs`.
+pub(crate) const LOG_BOUND: u64 = 16 << 20;
 
 /// A rerun's record as a score names it: its path from the work directory, and the SHA-256 of its
 /// bytes as 64 lowercase hexadecimal digits.
