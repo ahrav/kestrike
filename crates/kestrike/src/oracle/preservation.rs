@@ -122,7 +122,7 @@ use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::{
     captured_in, damaged_before, damages, dropped_count, excluded_by_unknown, publications,
-    refusals, retained_set, retained_without, segments,
+    readings, refusals, retained_set, retained_without, segments,
 };
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -166,7 +166,11 @@ pub(crate) struct Preserved {
 ///
 /// # Errors
 ///
-/// The verdict of `check` when it is not a pass; then a `Restart` violation
+/// The verdict of `check` when it is not a pass; then
+/// `Inconclusive::Republished` with the row of the first reading that a
+/// point gives for a label that was attempted again ([`readings`]): `check`
+/// passes in every reading, and the account, which reads the rows as they
+/// stand alone, is withheld; then a `Restart` violation
 /// naming the first member of a retained set that was neither served nor
 /// excused, in any activation; then `UnknownExclusion` naming the first
 /// captured entry whose exclusion from a retained set rests on an unknown
@@ -186,6 +190,11 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     live.extend(&ended);
     let rows: Vec<&Row> = all.iter().copied().chain(&ended).collect();
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
+    // A label that was attempted again behind a point that gives a
+    // reading: the account of the rows as they stand alone is withheld.
+    if let Some((_, op)) = readings(&rows, &log, None).into_iter().next() {
+        return Err(Verdict::Inconclusive(Inconclusive::Republished { op }));
+    }
     let mut judged = Vec::new();
     let mut unknown = None;
     let stopped = std::cell::Cell::new(None);
