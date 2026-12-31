@@ -784,8 +784,9 @@ fn a_witness_whose_write_outlasts_its_four_seconds_is_followed_by_the_fence_at_o
 /// shard's record comes to name the standby's host owner, as the takeover's write leaves it. The mark's
 /// step finds another target, the nomination reads the record again and looks for the service alone: it
 /// ends with the witness it wrote, writes no second one and no mark, and asks for no further listing. A
-/// nomination that went on to reserve and designate for the record it found, or that ended on the moved
-/// target, fails.
+/// nomination that went on to reserve for the record it found ends with the reconciler's refusal in
+/// the place of its witness, and one that ended on the moved target with the fence's: each fails the
+/// case at its end.
 #[test]
 fn a_record_that_names_the_standby_owner_in_mid_run_ends_with_the_earlier_witness_and_no_mark() {
     use crate::failover::takeover::tests::{rewrite, taken};
