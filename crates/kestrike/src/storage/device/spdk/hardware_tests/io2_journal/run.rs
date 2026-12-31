@@ -6,7 +6,7 @@
 //!
 //! The run writes a samples file a span, each with the tape's header and the five phases the judge reads: the first holds the load's fills under `load` and the span "journal" under `steady`, the second the span "journal-capture" under `steady`, and every other phase is opened and closed with no row.
 //!
-//! The zeroing is the cell's, over the cell's prefix of the tenure's shape: the roots, the checkpoint slots and the journal's first blocks. A journal block of the tenure's plan past that prefix keeps what the device held; the run writes there only blocks its log sealed, and reads none back.
+//! The zeroing is the tenure's own ([`zero`]): the cell's zeroing of the shape, with its guards, and behind it the rest of the prefix of the plan that the tenure opens with, so that a run finds no journal block of an earlier run on its medium: neither the roots, the checkpoint slots and the journal blocks inside the cell's prefix, nor a block that an earlier tenure of this plan sealed past it.
 //!
 //! Both spans run over the paced rig of one pass, whose step moves the tenure's clock by one nanosecond ahead of each poll, so that a stage of the volume's writer that took no block is tried again at the next poll; a block seals in a span as it does in the load, when it is full or at the pass's start. The pass is made ahead of the span "journal", through which it stands unstarted and its step makes no transition, and starts at the opening reading of the span "journal-capture". The load runs on the clock the tenure's storage is built with, which stands still.
 
@@ -15,7 +15,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::ops::{Op, Ops, Outcome};
-use super::super::cell::owner::{CellRig, Cut, Shape, zero};
+use super::super::cell::owner::{CellRig, Cut, Shape};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::tape::Tape;
@@ -25,7 +25,7 @@ use super::super::io2::tenure::{Spanned, Stretch, after, reading, thread_cpu_us}
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::pass::{Paced, Pass};
-use super::tenure::{Logged, Tenure, logged, tenured};
+use super::tenure::{Logged, Tenure, logged, tenured, zero};
 use crate::storage::warm_cycle::{Rig, RigVolume};
 
 /// The bytes of the kind's volume that the run's tenure may lie in: its first 64 GiB.
@@ -196,7 +196,7 @@ impl Arm<'_> {
         let (now, limit_us) = (self.now, self.plan.limit_us);
         let mut admit = || reading(&mut || now(), limit_us).map(|_| ());
         match stretch {
-            Stretch::Zero => zero(rig, &self.dir, &self.tenure.shape, &mut admit),
+            Stretch::Zero => zero(rig, &self.dir, &self.tenure, &mut admit),
             Stretch::Serve => {
                 // The frame holds its gate for its whole length, so the gate reads the clock through the shared reference and the spans read it through the arm.
                 let (dir, tenure) = (self.dir.clone(), self.tenure.clone());

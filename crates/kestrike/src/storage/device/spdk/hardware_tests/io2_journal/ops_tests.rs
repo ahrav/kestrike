@@ -14,10 +14,11 @@ use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::tenure::{
-    Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured,
+    Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured, zero,
 };
 use super::tenure_form;
 use super::tenure_tests::{Dir, Latching, RECORDS, plan, sealed, shape};
+use crate::failover::records::delta_blocks;
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::sim::{Capture, Captured, Fault, SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -714,7 +715,7 @@ pub(super) fn drain_under<const POLLS: usize>(
     (ended, steps, log)
 }
 
-/// A drain that failed is an error with the cut of what ended it, and a drain that is done is `Ok`. Over a tenure with its log open and one sealed block that no poll staged, each of these ends the check behind a run with its cut: a read failure that the rig reports at one reading and at none behind it, with no step taken, a read failure that the rig latched, a volume that the device's refusal of the block's submit lost, metadata that the block's write ended by failing past its retries, a volume that was closed, and a log that a poisoned capture mutex closed. Over a tenure whose log never opened the cut is the log's, with no step taken. The steps over a whole tenure end `Ok` behind the step that counted the block written. A capture mutex that another holds through the drain's first two steps ends nothing, and the drain ends `Ok` behind it with the block read written; one that another holds through every step of a patience of eight polls fails the drain behind the eighth, as a log that was not read, and the block stands unwritten.
+/// A drain that failed is an error with the cut of what ended it, and a drain that is done is `Ok`. Over a tenure with its log open and one sealed block that no poll staged, each of these ends the check behind a run with its cut: a read failure that the rig reports at one reading and at none behind it, with no step taken, a read failure that the rig latched, a volume that the device's refusal of the block's submit lost, metadata that the block's write ended by failing past its retries, a volume that was closed, and a log that a poisoned capture mutex closed. Over a tenure whose log never opened the cut is the log's, with no step taken. The steps over a whole tenure end `Ok` behind the step that counted the block written and the two steps of the check's one read behind it. A capture mutex that another holds through the drain's first two steps ends nothing, and the drain ends `Ok` behind it with the block read written; one that another holds through every step of a patience of eight polls fails the drain behind the eighth, as a log that was not read, and the block stands unwritten.
 #[test]
 fn a_drain_that_failed_is_an_error_with_the_cut_of_what_ended_it() {
     let plan = plan(RECORDS);
@@ -736,7 +737,7 @@ fn a_drain_that_failed_is_an_error_with_the_cut_of_what_ended_it() {
         assert_eq!((ended, steps), (Err(Cut::new(cut)), taken), "{ends:?}");
     }
     let (ended, steps, log) = drain_under::<0>(&plan, Ends::Whole);
-    assert_eq!((ended, steps, log), (Ok(()), 2, Some(read(1, 1, 1))));
+    assert_eq!((ended, steps, log), (Ok(()), 4, Some(read(1, 1, 1))));
     let (ended, steps, log) = drain_under::<0>(&plan, Ends::Freed);
     assert_eq!((ended, steps > 3, log), (Ok(()), true, Some(read(1, 1, 1))));
     let (ended, steps, log) = drain_under::<8>(&plan, Ends::Held);
@@ -998,6 +999,79 @@ fn a_loss_the_driver_latched_while_idle_cuts_the_frame_behind_its_run() {
     let cut = Cut::new("volume lost true, metadata Open");
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
     assert_eq!((rig.attached(), rig.stops), (false, 1));
+}
+
+/// A device that takes no command again, and shows it to a submit alone, cuts the frame at the check's one read. The run sends nothing and returns `Ok` over a whole tenure, with the device set to refuse its next submit as a device that is gone and no loss for a reading of the volume to find: the drain reads done with no step. The check's read of the first checkpoint unit is that next submit: it is refused, the volume reads lost from then on, and the frame ends with the loss as its cut, exit 1, no run value and its driver stopped once. So a loss that a driver latched while idle cuts the frame also where the volume's reading does not reach that latch, as under the cell of the kind's start commit. A check with no read ends such a frame with exit 0.
+#[test]
+fn a_device_that_refuses_the_frame_s_one_read_cuts_the_frame_behind_its_run() {
+    let (dir, plan) = (Dir::new(), &plan(RECORDS));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            assert!(!tenure.volume.is_lost(), "premise: a present device");
+            rig.control().unwrap().refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
+            assert!(!tenure.volume.is_lost(), "premise: no loss to read");
+            Ok(())
+        },
+    );
+    let cut = Cut::new("volume lost true, metadata Open");
+    assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
+    assert_eq!((rig.attached(), rig.stops), (false, 1));
+}
+
+/// A tenure opens on a medium whose earlier tenure sealed journal blocks past the cell's prefix, with the session of that earlier tenure. Two runs go over one retained medium, each the zeroing of the plan and one tenure of it, and the rig is set back between them so that the second draws the first's session, as a fresh store does. The first fills new keys until the volume wrote a journal block past the blocks that the cell's own prefix of the shape holds. The second opens, its log opens, and it ends with exit 0: the zeroing took the plan's whole prefix. A zeroing of the cell's prefix alone leaves the first run's blocks past it, and the second tenure's cold open then waits in its bootstrap until the rig's patience ends it.
+#[test]
+fn a_tenure_opens_on_a_medium_whose_earlier_tenure_sealed_blocks_past_the_cell_s_prefix() {
+    const KEYS: u64 = 3_200;
+    let shape = Shape {
+        keys: KEYS,
+        ..shape()
+    };
+    let plan = Planned::new(&shape, blocks(&shape, KEYS).unwrap() + 1).unwrap();
+    let inside = delta_blocks(&shape.layout().unwrap());
+    assert!(
+        plan.journal() > inside + 8,
+        "premise: journal blocks past the cell's prefix: {} of {inside}",
+        plan.journal()
+    );
+    let dir = Dir::new();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let drawn = rig.attempts;
+    let run = |rig: &mut Sim<'_>| {
+        zero(rig, dir.path(), &plan, &mut || Ok(())).expect("the zeroing");
+        let admit = &mut || Ok(());
+        tenured(rig, None, dir.path(), &plan, admit, |rig, tenure| {
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
+            let mut key = 0;
+            while ops.logged().expect("the log is open").written <= inside + 1 {
+                assert!(key < KEYS, "premise: the blocks seal inside the count");
+                assert_eq!(sent(&mut ops, &[fill(2 * key, 1)]), [Outcome::Acked]);
+                key += 1;
+            }
+            Ok(ops.logged().map(|log| log.written))
+        })
+    };
+    let first = run(&mut rig);
+    assert_eq!((first.exit(), &first.cut), (0, &None));
+    let past = first.ran.flatten().expect("the first run's blocks");
+    assert!(
+        past > inside + 1,
+        "{past} blocks written of {inside} inside"
+    );
+    rig.attempts = drawn;
+    let second = run(&mut rig);
+    assert_eq!(second.session, first.session, "the first session again");
+    assert_eq!((second.exit(), &second.cut), (0, &None));
 }
 
 /// The frame's steps behind a run count as many sealed blocks as the log holds unwritten at once. A run seals a first block and holds its write in the device, then fills a new key and seals its block until the log refuses a fill for its queue, with as many blocks sealed as the queue's bound and none written, releases the held write and returns with no poll more. The frame exits 0 with the run's value, and the log read at the last step ahead of the close reads every block written.

@@ -11,10 +11,10 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::super::cell::binding::{OwnerLock, begin_replay, format, seal, window_open};
+use super::super::cell::binding::{OwnerLock, area, begin_replay, format, seal, window_open};
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{
-    CellRig, Cut, EVENTS, Overlap, Refused, idle, overlap, revoke, variant,
+    CellRig, Cut, EVENTS, Overlap, Refused, idle, overlap, revoke, variant, zero as zero_shape,
 };
 use super::super::cell::state;
 use super::super::io2::tenure::held_form;
@@ -32,9 +32,9 @@ use crate::storage::store::{Client, Read};
 use crate::storage::store_tests::record;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
-    CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, Disk, EngineBudget, MetadataOutcome,
-    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Session, Storage, UnitDone,
-    UnitRefused,
+    CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CommandTable, DeviceRange, Disk,
+    EngineBudget, IO_UNIT, MetadataOutcome, PersistenceProfile, PoolKind, QuiesceProgress,
+    ReadEvent, Readiness, ServingAuthority, Session, Storage, Terminal, UnitDone, UnitRefused,
 };
 
 /// One reading of an open suffix log: the records it appended, the blocks it sealed and the blocks of them the volume wrote.
@@ -148,6 +148,8 @@ pub(crate) struct Tenure<'s, 'a, D: Disk> {
     record: Option<ShardRecord>,
     /// The tenure's one possibly-named set, kept once the opening of the log returned `Ok`: the set that the first Publish settled, with that checkpoint's slot named. A pass over the tenure stages its units through it.
     set: Option<PossiblyNamed>,
+    /// The stage of the checkpoint that the first Publish named, kept beside the set: the check behind a run reads its first unit back through it.
+    first: Option<StagedCheckpoint>,
     dir: PathBuf,
     /// The owner lock the open was handed, borrowed for as long as the tenure lives: under it `dir` leads through the lock's descriptor.
     _lock: Option<&'s OwnerLock>,
@@ -324,6 +326,122 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     Err(Refused::new(refusal).behind(shut(rig, volume)))
 }
 
+/// Zeroes the medium for a tenure of `plan`, in the state directory `dir`: the cell's zeroing of the plan's shape, with every guard and every step of it, and behind it the rest of the plan's prefix. The cell zeroes the prefix of its own layout of the shape, which holds the roots, the checkpoint slots and the journal blocks of the cell's count, removes the owner file ahead of its first write and the soak store behind its last. A plan of more journal blocks than that count lies past the cell's prefix, and a tenure that sealed a block there leaves it on the medium: a later tenure on that medium, cold and of a session at or below that block's, would find the block in its format's survey and wait in its bootstrap. So the bytes from the cell's prefix to the plan's are zeroed here, by the write loop of the cell's zeroing over a driver of its own, behind the cell's zeroing and its guards: the driver's capacity, its command table's depth and the metadata area of the plan's units are held again for that driver. A plan whose prefix is the cell's or lies below it writes nothing more.
+///
+/// # Errors
+///
+/// The cut of the cell's zeroing; `bytes: the plan's prefix` for a plan whose prefix passes `u64`; behind the cell's zeroing the cut of `admit`, the rig's refusal of a driver, `capacity N` for a driver of another capacity than the shape's, `table`, `profile` or `area` with the refusal, and `zero N` with the offset and the cause of a write that was refused, failed or did not end, each behind the stop of the driver; a table that does not come idle is left with the rig and the cut reads unproven.
+pub(crate) fn zero<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    dir: &Path,
+    plan: &Planned,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
+    let from = plan.shape.prefix().map_err(Cut::new)?;
+    let end = plan.layout.units.checked_mul(IO_UNIT as u64);
+    let end = end.ok_or_else(|| Cut::new("bytes: the plan's prefix"))?;
+    zero_shape(rig, dir, &plan.shape, admit)?;
+    if end <= from {
+        return Ok(());
+    }
+    admit()?;
+    let disk = rig.driver().map_err(Cut::from)?;
+    let capacity = disk.geometry().capacity;
+    let depth = plan.shape.values().table_depth;
+    let held = if capacity != plan.shape.bytes {
+        Err(format!("capacity {capacity}"))
+    } else if let Err(error) = CommandTable::check_driver(&disk, depth) {
+        Err(format!("table {error:?}"))
+    } else {
+        let facts = disk
+            .attach_facts()
+            .ok_or("profile NoAttachFacts".to_owned());
+        facts.and_then(|facts| {
+            let profile = PersistenceProfile::derive(facts);
+            let profile = profile.map_err(|refusal| format!("profile {refusal:?}"))?;
+            let area = area(profile, plan.layout.units, facts);
+            area.map(drop)
+                .map_err(|refusal| format!("area {refusal:?}"))
+        })
+    };
+    if let Err(refusal) = held {
+        return Err(Cut::new(refusal).behind(rig.stop_driver(disk)));
+    }
+    let arena = rig.arena();
+    let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
+        Ok(table) => table,
+        Err((error, disk)) => {
+            return Err(Cut::new(format!("table {error:?}")).behind(rig.stop_driver(disk)));
+        }
+    };
+    let pool = arena.report(PoolKind::ReceiveWrite).buffer_len;
+    let span = u64::from(table.geometry().max_transfer().min(pool));
+    let (mut at, mut out) = (from, Vec::with_capacity(4));
+    let mut fault = (span == 0).then(|| Cut::new("zero span"));
+    while at < end && fault.is_none() {
+        let len = span.min(end - at);
+        let staged = (arena.acquire(PoolKind::ReceiveWrite))
+            .map_err(|error| format!("buffer {error:?}"))
+            .and_then(|mut buffer| {
+                let range = DeviceRange::new(at, len as u32).map_err(|error| variant(&error))?;
+                buffer.bytes_mut()[..len as usize].fill(0);
+                Ok((buffer, range))
+            });
+        let written = staged.and_then(|(buffer, range)| {
+            // A refusal ends the writes and stops the driver.
+            admit().map_err(|cut| cut.what)?;
+            (table.submit_write(buffer, range))
+                .map_err(|rejected| format!("refused {:?}", rejected.refusal))?;
+            let done = waited::<R, _>(|| {
+                rig.service();
+                table.poll(&mut out);
+                out.pop()
+            });
+            match done {
+                Some(Terminal::Written { .. }) => Ok(()),
+                Some(Terminal::Failed {
+                    failure, status, ..
+                }) => Err(format!("failed {failure:?} {status:?}")),
+                Some(other) => Err(variant(&other)),
+                None => Err("unfinished".to_owned()),
+            }
+        });
+        match written {
+            Ok(()) => at += len,
+            Err(cause) => fault = Some(Cut::new(format!("zero {at} {cause}"))),
+        }
+    }
+    let stopped = match table.release_idle() {
+        Ok(disk) => rig.stop_driver(disk),
+        Err(mut table) => {
+            let mut progress = "idle".to_owned();
+            let quiet = waited::<R, _>(|| {
+                rig.service();
+                out.clear();
+                let read = table.quiesce(&mut out);
+                progress = format!("{read:?}");
+                matches!(read, QuiesceProgress::Quiesced(_)).then_some(())
+            });
+            out.clear();
+            let released = match quiet {
+                Some(()) => table.release_idle(),
+                None => Err(table),
+            };
+            match released {
+                Ok(disk) => rig.stop_driver(disk),
+                Err(table) => {
+                    rig.contain(table);
+                    Err(Cut::unproven(format!("zero table {progress}")))
+                }
+            }
+        }
+    };
+    match fault {
+        Some(fault) => Err(fault.behind(stopped)),
+        None => stopped,
+    }
+}
+
 /// Opens a tenure of `plan` cold over `rig`'s volume, with no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order: the state directory `dir` is checked against the device's directory and the capacity against the shape, the storage of `plan` is built into `holder`, as the cell builds its storage from the shape into its caller's holder, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
 ///
 /// `holder` is its caller's and empty, and one open fills it: an open over a holder that holds a storage is refused ahead of the build, of the gate and of the draw, whatever that storage is, so a second open over the holder of a live tenure, of a shut one or of an open that was refused behind its build ends there. The tenure borrows the storage from the holder, so the holder outlives it, and keeps the plan's bounds and the ordered classes of its shape. The holder hands its storage to no caller: the gate, the rig's draw and a driver's watch read whether it is filled ([`Holder::filled`]) and nothing more, so no code of the open's caller closes, withdraws or attaches the storage between its build and the attach, and the open reads it nowhere between them. A caller reads the storage of a tenure that opened through the tenure's volume. The attach behind the retirement hands the storage to the rig, whose attach makes the product's own checks: it can still refuse, and a refusal there returns behind the session's draw and both retirements.
@@ -379,6 +497,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             classes: plan.shape.classes.clone(),
             record: None,
             set: None,
+            first: None,
             dir,
             _lock: lock,
         })
@@ -503,14 +622,14 @@ pub(super) fn first_pass(
     Ok(policy)
 }
 
-/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. A read-back that ends with other bytes than the unit's ends the walk at that unit with `read back other bytes`: the Publish refuses such a stage itself, but only behind the cut's proof, which leaves the suffix required. A read-back whose end arrives over a volume that admits no unit command again ([`spent`]) ends the walk there with [`SPENT`], so the proof and the Publish follow a last read-back over a volume that still admits one. Behind `Ok`, `store.read` is the record that names it.
+/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. A read-back that ends with other bytes than the unit's ends the walk at that unit with `read back other bytes`: the Publish refuses such a stage itself, but only behind the cut's proof, which leaves the suffix required. A read-back whose end arrives over a volume that admits no unit command again ([`spent`]) ends the walk there with [`SPENT`], so the proof and the Publish follow a last read-back over a volume that still admits one. Behind `Ok`, `store.read` is the record that names it, and the stage of the published checkpoint is returned.
 fn published<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     store: &mut Store,
     counter: u32,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
-) -> Result<(), Cut> {
+) -> Result<StagedCheckpoint, Cut> {
     let storage = volume.storage();
     let tenure = (volume.tenure().shard(), volume.session());
     let capture = |error: CaptureError| Cut::new(format!("capture {error:?}"));
@@ -568,7 +687,7 @@ fn published<'a, R: CellRig<'a>>(
         &mut staged,
     );
     store.read = committed.map_err(|refused| Cut::new(format!("publish {refused:?}")))?;
-    Ok(())
+    Ok(staged)
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
@@ -600,7 +719,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         let checkpointed = published(rig, &mut self.volume, &mut store, counter, admit);
         self.record = Some(*store.read.value());
         let finished = storage.finish_capture(&mut policy, counter);
-        checkpointed?;
+        let staged = checkpointed?;
         finished.map_err(|error| Cut::new(format!("capture-finish {error:?}")))?;
         let (set, held) = (&mut store.possible, (store.read, store.own));
         let opened = tenure_form::suffix_opened(&mut store.client, set, held, storage, bounds);
@@ -611,6 +730,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         tenure_form::certified(&mut self.volume);
         if opened {
             self.set = Some(store.possible);
+            self.first = Some(staged);
         }
         match opened {
             true => Ok(()),
@@ -736,13 +856,44 @@ fn drained<'a, R: CellRig<'a>>(
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
-    /// The check behind a run over the tenure that returned `Ok`, ahead of the shut: [`tenured`] makes it, and a caller of [`open`], [`Tenure::log`] and [`shut`] makes it itself. The tenure is stepped until each block its log sealed reads written, as [`drained`] states, for each of the blocks that the tenure's bounds let the log hold unwritten, and the check's answer is that drain's: `Ok` where a reading found the drain done, and no other reading is made behind it. A tenure that the check cut is still its caller's to shut. `rig` is the rig the tenure opened over, or an adapter over it, as [`open`] states.
+    /// The check behind a run over the tenure that returned `Ok`, ahead of the shut: [`tenured`] makes it, and a caller of [`open`], [`Tenure::log`] and [`shut`] makes it itself. The tenure is stepped until each block its log sealed reads written, as [`drained`] states, for each of the blocks that the tenure's bounds let the log hold unwritten. Behind a drain that a reading found done the check makes one read of the volume ([`Tenure::read_back`]), and its answer is that read's: `Ok` where the unit read back equal and the tenure still reads whole behind it. A tenure that the check cut is still its caller's to shut. `rig` is the rig the tenure opened over, or an adapter over it, as [`open`] states.
     ///
     /// # Errors
     ///
-    /// The cut of [`drained`].
+    /// The cut of [`drained`], or the cut of [`Tenure::read_back`].
     pub(crate) fn whole<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
-        drained(rig, &mut self.volume, self.bounds.limits.queue_blocks)
+        drained(rig, &mut self.volume, self.bounds.limits.queue_blocks)?;
+        self.read_back(rig)
+    }
+
+    /// One read of the volume behind the last sealed block's write and ahead of the close: the first unit of the checkpoint that the tenure's first Publish named is read back through the stage that wrote it and held to its bytes, and the tenure is then read once more as the drain reads it. The read is a command the device has to take, so a device that was lost while the tenure sent it nothing fails it: its submit is refused, the volume reads lost from then on, and the reading behind the read cuts the tenure with the drain's own words for a lost volume. That holds where the volume's driver shows its loss to a submit alone, as under the cell of the kind's start commit, whose wrapper of the driver forwards no latched loss; over this tree's cell the drain's first reading asks the driver and cuts such a tenure ahead of this read. A tenure whose log never opened keeps no stage and reads nothing.
+    ///
+    /// # Errors
+    ///
+    /// The cut of the reading behind the read, as [`drain`] words it, or `checkpoint-unit 0: read` with what ended the read where that reading found the tenure whole: the refusal or the failure of the command, `unfinished` for a wait the rig's patience ended, or `other bytes` for a unit that read back unequal.
+    fn read_back<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
+        let Self {
+            volume, set, first, ..
+        } = self;
+        let (Some(set), Some(staged)) = (set.as_ref(), first.as_mut()) else {
+            return Ok(());
+        };
+        let slot = staged.slot();
+        let read = commanded(rig, volume, staged, |volume, _| {
+            Ok(volume.stage_unit_read(set, (slot, 0)))
+        });
+        let read = match read {
+            Ok(UnitDone::Read { .. }) if staged.unit_verified(0) => Ok(()),
+            Ok(UnitDone::Read { .. }) => Err("other bytes".to_owned()),
+            Ok(done) => Err(format!("{done:?}")),
+            Err(why) => Err(why),
+        };
+        match drain(rig, volume, Busy::Cuts) {
+            Drain::Failed(cut) => Err(cut),
+            Drain::Done | Drain::Going(_) => {
+                read.map_err(|why| Cut::new(format!("checkpoint-unit 0: read {why}")))
+            }
+        }
     }
 }
 

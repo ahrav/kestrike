@@ -1442,7 +1442,7 @@ fn a_read_back_of_other_bytes_ends_the_opening_ahead_of_the_proof() {
     shut(&mut sim, tenure.volume).unwrap();
 }
 
-/// The frame's check reads the tenure behind the step its patience allowed last. Over one sealed block, whose write is staged on the check's first step and counted on its second, a rig with a patience of one poll ends the check with the journal's cut behind one step, and a rig with a patience of two polls ends it `Ok` behind two, as a rig of three polls does.
+/// The frame's check reads the tenure behind the step its patience allowed last. Over one sealed block, whose write is staged on the check's first step and counted on its second, a rig with a patience of one poll ends the check with the journal's cut behind one step, and a rig with a patience of two polls ends it `Ok` behind four, two of the drain and two of the one read behind it, as a rig of three polls does.
 #[test]
 fn the_drain_reads_the_step_its_patience_allowed_last() {
     let plan = plan(RECORDS);
@@ -1457,12 +1457,12 @@ fn the_drain_reads_the_step_its_patience_allowed_last() {
     let (ended, steps, log) = drain_under::<1>(&plan, Ends::Whole);
     assert_eq!((ended, steps, log), (Err(unwritten), 1, read(0)));
     let (ended, steps, log) = drain_under::<2>(&plan, Ends::Whole);
-    assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
+    assert_eq!((ended, steps, log), (Ok(()), 4, read(1)));
     let (ended, steps, log) = drain_under::<3>(&plan, Ends::Whole);
-    assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
+    assert_eq!((ended, steps, log), (Ok(()), 4, read(1)));
 }
 
-/// Through the frame, over a rig with a patience of `FRAME` polls: a run returns with one sealed block unstaged and the rig's device held until the last two polls the frame's steps are allowed, so the block's write is counted on the last of them, and the frame ends with exit 0, the run's value and the log reading the block written. Where the rig latches a read failure on that last poll instead, with the device held, the frame ends with that failure as its cut and not with the journal's.
+/// Through the frame, over a rig with a patience of `FRAME` polls: a run returns with one sealed block unstaged and the rig's device held until the last two polls the frame's steps are allowed, so the block's write is counted on the last of them, and the frame ends with exit 0, the run's value and the log reading the block written, two steps behind that last one, which the check's one read of the volume takes. Where the rig latches a read failure on that last poll instead, with the device held, the frame ends with that failure as its cut and not with the journal's.
 #[test]
 fn the_frame_keeps_a_run_whose_last_block_is_counted_on_its_last_permitted_step() {
     const FRAME: usize = 256;
@@ -1501,7 +1501,12 @@ fn the_frame_keeps_a_run_whose_last_block_is_counted_on_its_last_permitted_step(
             }
             false => {
                 assert_eq!((ended.exit(), ended.cut), (0, None));
-                assert_eq!(ended.ran, Some(rig.steps), "the last permitted step");
+                let read = ended.ran.map(|last| last + 2);
+                assert_eq!(
+                    read,
+                    Some(rig.steps),
+                    "the last permitted step and the read"
+                );
                 assert_eq!(rig.seen, Some(written));
             }
         }
