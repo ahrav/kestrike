@@ -402,7 +402,12 @@ with the agent, which keeps it in memory.
   ticket names the host, the shard and the volume, and no report. The latest entry is what the owner reads now and no
   proof of the check that raised the ticket. Where the host and the volume are the record's owner and active volume
   and the entry still reads kind `fresh`, outcome `refused` and `next` `stop`, take it to step 3. Otherwise escalate
-  to `{escalation_owner}` with the ticket, the entry and the shard record.
+  to `{escalation_owner}` with the ticket, the entry and the shard record. The `closed` label belongs to
+  `entries.serving`; read the state actually reported. A missing `entries.serving` value does not qualify an entry for
+  retirement by the `foreign-format` label alone. At a planned withdrawal, the outgoing owner of a handoff and an
+  owner ending for a planned same-host restart share `planned` in `entries.withdrawal`. To tell the requested exits
+  apart, match `entries.exit.operation` to the id of the handoff or restart request for this shard. A roll started
+  without a request creates no exit operation id of its own.
 - **Expected invariant:** `entries.recovery.check` names one check of `restart::Check`, `takeover::Check` or
   `fresh::Check`, or is absent in three cases. While `entries.recovery.outcome` reads `running`: a check describes
   a refused attempt, and the entry `recovery-stuck` fires on is still running; step 3's last row routes it by its
@@ -1306,6 +1311,11 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
 - **Expected invariant:** the standby takes the shard over once: the record then names the standby owner at
   `E + 1` with no standby.
 - **Timeout:** `{takeover_wait}`.
+  If the loop was already running and the only candidate for a new reservation counts its load
+  against its one recovery slot until the load ends, allow for the remaining load and the first
+  sealed host report showing the slot free; after warm-up, with the standby gate open, the tick that reads that
+  report can reserve the host and the next tick can plan designation if it reads the reservation
+  and the pair enrolled for the live attach.
 - **Deviation:** the standby suspects itself (`self-suspect-host`) or at least `self_suspect` hosts declare at
   once, the standby's own host among them: the brake holds, and a correlated declaration nominates only with a
   second observer class; the only
@@ -3384,6 +3394,9 @@ health bit true. Its peers read the stall as a gray failure, which the arbiter n
 observer classes; host probes are one class, so the detector does not take such an owner over
 (`host/agent.rs`, HOST-HEALTH; `failover/arbiter.rs`, `Decline::GrayNeedsSecondClass`).
 
+If the owner never takes a tenure and the agent keeps only `Starting` statuses for the active volume,
+T1 lacks its serving owner entry even if T2's standby report checks pass.
+
 `owner-stalled` (ticket, this slug) opens this section. It reads `entries.served` on an entry of role `owner` in
 phase `serving`, and it fires on the sixth consecutive report of one tenure that shows no rise behind a baseline
 report. The baseline is the tenure's first report, a report whose count rose, or the first report behind one
@@ -3553,6 +3566,9 @@ record the entry and escalate to `{escalation_owner}` with it.
   and meets no branch of the Deviation repeats at the next report of the tenure, among them one that has no such
   earlier take, one whose unanswered reads were not outstanding through that window, and one whose `io` or
   `completions` read higher than that take's with no rise shown inside that window.
+  The tenure admits no read outside its window; if it remains in `serving` on a Report basis,
+  the window can reopen on the next Report submitted after the close and accepted within its
+  deadline as confirming the tenure's own pair and lineage as holder.
 - **Expected invariant:** `entries.served` does not rise over `{stall_window}` while reads for the shard are
   outstanding and stay unanswered, one named read among them is linked to its receipt by this tenure's process
   and has waited on the owner's work for no less than `{stall_window}` counted from that receipt, and the
@@ -3743,7 +3759,10 @@ record the entry and escalate to `{escalation_owner}` with it.
 - **Timeout:** `RESTART_GRACE_US` (60 s) plus `{takeover_wait}`.
 - **Deviation:** no takeover after the grace with the supervisor held: follow step H1's deviation. A nomination
   the arbiter declines `Quorum` names its decline in no report field and raises no alarm while the owner's host reads live. Once that host reads lost, the shard's row reads `QuorumUnreachable`, on which `quorum-unreachable` pages, where the standby's possible probers span fewer partitions than a quorum counts, and `StandbyStalled` past the loop's bound otherwise; one it declines `ClockUntrusted` shows as `detector.clock` `untrusted` in the standby host's reports and, once the owner's host reads lost, as that blocker ([a lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act)); the
-  standby host's `detector.nominations`, a count over all its shards since the agent started, gains none for it.
+  standby host's `detector.nominations`, a count over all its shards since the agent started, gains none for it. A
+  published nomination still counts if the agent cannot revalidate it later that turn or lacks a fresh `standby`
+  status matching the shard and a volume it lists for that shard; a rise without a takeover does not show that the
+  standby process failed.
   Escalate to `{escalation_owner}` with the standby host's reports. The rerun incarnation stalls again: return
   to step T1.
 - **Retry or reconcile:** do not repeat the stop on another host.
@@ -5227,7 +5246,9 @@ and the operator writes down both fields from two reports of one writer boot for
 every other check no decision names an operator exit for a
 stopped takeover: any operator step reads `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the shard's `target`
 from step 1 and, if available, the standby host's `detector.nominations` from successive reports of one writer
-boot. That count is for nominations across the host's shards, not for stopped takeovers of this shard.
+boot. That count is for nominations across the host's shards, not for stopped takeovers of this shard. Before
+saturation, the rise between reports of one writer boot in sequence order counts published nominations, at most one
+per target per probe cycle that reached quorum, not cycles or witnesses taken.
 
 ## A host that serves below the record's tenure
 
