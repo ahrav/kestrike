@@ -3501,7 +3501,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 /// ring: it keeps `out - rung` at the count of the entries written to the pair's submission queue and not yet
 /// rung, which [`Disk::ring`] and the picks read, and moves the place by the entries the native poll returned,
 /// so the place stays at the first entry the pair's next poll checks, which the picks read through
-/// [`Native::posted`]. A poll is healthy where `certify::certifies` holds for it and the cell has counted no
+/// [`Native::posted`]. On a device of kind `nvme`, `out - rung` also counts each read the driver accepted for
+/// the pair and still keeps (`SpdkDisk::issue`): such a read has its pair and no entry in the pair's
+/// submission queue, and `ring` sends it to the pair ahead of its count (`SpdkDisk::submit_held`). A poll is
+/// healthy where `certify::certifies` holds for it and the cell has counted no
 /// crossed terminal, one staged while the cell's poll names no pair or another pair than its command's. A
 /// healthy poll certifies every staged terminal and any other poll certifies nothing. The poll then fails the
 /// driver with the controller event the cell keeps from a staged status, where it keeps one, and a poll that
