@@ -125,8 +125,9 @@ impl Block {
 
 /// Where a named extent differs from its verified block: the first differing byte, and the tag, the session and the
 /// sequence number that the word that holds it reads as. A whole word of a block names one write of the cycle, and the
-/// fields do not show that the word is whole. Where all three are the expected block's own, the word names another start,
-/// as of an earlier run on the volume. All three are null where it starts with no tag of [`Tag`].
+/// fields do not show that the word is whole. Where all three are the expected block's own, they leave open which start
+/// wrote the word: that of an earlier run on the volume has another start in it, and a damaged byte elsewhere leaves the
+/// three as they are. All three are null where it starts with no tag of [`Tag`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Differs {
     pub(super) offset: u64,
