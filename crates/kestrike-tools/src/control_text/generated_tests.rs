@@ -60,6 +60,7 @@ fn planted_under(top: &Path) {
                 "crates/kestrike-tools/Cargo.toml",
                 "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
             ),
+            ("crates/kestrike-tools/build.rs", "fn main() {}\n"),
             ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
             ("crates/kestrike-tools/src/tools/mod.rs", &tools_root),
             (
@@ -870,4 +871,60 @@ fn the_entry_names_and_the_declarations_are_each_refused_one_byte_past_their_cei
     assert_eq!(names(held - 1), Err(by_names(held - 1)));
     assert_eq!(declared(held), Err(by_text(held)));
     assert_eq!(declared(held - 1), Err(by_names(held - 1)));
+}
+
+/// The build script writes the two module lists, so a tools package with no regular file
+/// `build.rs` at its top has no list to include. A read refuses each including file of such
+/// a package with the file's path: with no entry at the script's place, with a directory
+/// there and with a link to a script. It asks for the file at the script's default place
+/// and reads no line of it. A lookup that stops above the including file answers.
+#[test]
+fn a_strict_read_refuses_a_generated_include_of_a_package_with_no_regular_build_script() {
+    let top = planted("generated-no-script");
+    let package = top.0.join("crates").join(TOOLS);
+    let script = package.join("build.rs");
+    let tools = OsStr::new(TOOLS);
+    let placed = [
+        ("single::holds", Start::Target("tools"), "tests/tools.rs"),
+        (
+            "tools::alpha::tests::holds",
+            Start::Library,
+            "src/tools/mod.rs",
+        ),
+    ];
+    let read = || {
+        let mut reader = Reader::new(&top.0);
+        placed.map(|(id, start, _)| reader.declares_test_from(id, tools, start))
+    };
+    for answer in read() {
+        assert!(answer.unwrap());
+    }
+    fs::remove_file(&script).unwrap();
+    let absent = read();
+    fs::create_dir(&script).unwrap();
+    let directory = read();
+    fs::remove_dir(&script).unwrap();
+    written(
+        &top.0,
+        &[("crates/kestrike-tools/elsewhere.rs", "fn main() {}\n")],
+    );
+    symlink("elsewhere.rs", &script).unwrap();
+    let linked = read();
+    fs::remove_file(&script).unwrap();
+    for (what, answers) in [
+        ("no script", absent),
+        ("a directory", directory),
+        ("a link", linked),
+    ] {
+        for (answer, (_, _, includer)) in answers.into_iter().zip(placed) {
+            let refused = answer.expect_err(what);
+            assert_eq!(refused.path(), package.join(includer), "{what}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{what}");
+            let words = refused.error().to_string();
+            assert!(words.contains("no regular build script"), "{what}: {words}");
+        }
+    }
+    let mut reader = Reader::new(&top.0);
+    let above = reader.declares_test_from("tools", tools, Start::Library);
+    assert!(!above.unwrap());
 }

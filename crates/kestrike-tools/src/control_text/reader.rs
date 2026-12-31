@@ -163,6 +163,13 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// A reader of `top` as the case of the bound on a reader's retained source makes one. The
+    /// ceiling binds nothing here, so that case fails.
+    #[cfg(test)]
+    fn with_ceiling(top: &'a Path, _ceiling: u64) -> Self {
+        Self::new(top)
+    }
+
     /// The scopes of `test`'s module path in `crate_name` from where `start` names, as the
     /// build named `build` holds them, for which `gate` answers. One name stands for one
     /// build while the reader lives: the scopes are kept under it.
