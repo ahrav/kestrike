@@ -24,7 +24,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -1110,10 +1110,11 @@ fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
     );
 }
 
-/// A command that stops at its `execve` under a trace of the thread that starts it.
+/// A command that stops at its `execve` under a trace of the thread that starts it. It holds neither of
+/// the case's streams: a case that fails leaves it behind, and [`alone`] waits for the end of both.
 fn stops_under_a_trace() -> Command {
     let mut call = Command::new("sleep");
-    call.arg("30");
+    call.arg("30").stdout(Stdio::null()).stderr(Stdio::null());
     // SAFETY: between `fork` and `execve` the command calls `try_trace_me` alone, whose calls are
     // async-signal-safe.
     unsafe { call.pre_exec(crate::restart::try_trace_me) };
@@ -1255,7 +1256,7 @@ fn a_traced_command_whose_kill_is_refused_stays_the_tool_s_until_it_has_ended() 
             }
         };
         let mut beside = Command::new("sleep");
-        beside.arg("60");
+        beside.arg("60").stdout(Stdio::null()).stderr(Stdio::null());
         let chains = &mut [(vec![stops_under_a_trace()], None), (vec![beside], None)];
         fault(ended_by(chains, |_| Ok(()), &refusing).map(drop))
     });
@@ -1357,6 +1358,8 @@ fn a_command_traced_in_two_threads_holds_no_other_from_its_signal_and_is_waited_
         };
         let mut shell = Command::new("/bin/sh");
         shell
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .args([
                 "-c",
                 "trap 'echo TERM >> \"$1\"; exit 0' TERM; : > \"$2\"; \
