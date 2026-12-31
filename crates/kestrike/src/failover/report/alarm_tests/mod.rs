@@ -42,6 +42,7 @@ use std::sync::LazyLock;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+mod census;
 pub(crate) mod controls;
 mod device_rows;
 mod emitters;

@@ -1,0 +1,314 @@
+//! The census of the alarm catalog: every shipped row over series composed from its own control and clean twin, held
+//! to the count of firings its shape gives.
+//!
+//! A standing series holds the row's condition on every record. A returning series holds it for a phase, clears it for
+//! a phase and holds it again. A flipping series holds and clears it in turn. The census takes a row's shape from the
+//! row's operator, source, signal, window and `again` count and names no row, so a row that joins the catalog is
+//! walked as it stands, and a row whose operator has no series here fails the case.
+//!
+//! A row that fires once a tenure does so through one of two sets of its series: a row over `entries.retention`
+//! through the one keyed by the activated tenure, and an `above` row of the report through the one keyed by the tenure
+//! as read. A row over `entries.ended_exit` compares the exit's tenure and operation with those it last fired on. The
+//! later tenure of a returning series is activated and carries its own ended exit, so each of the three reads another
+//! key there.
+
+use core::slice;
+
+use serde_json::Value;
+
+use super::controls::{self, STEP, Step};
+use super::{Deltas, Input, Rule, accepted, catalog, evaluate, row, with_value};
+use crate::failover::report::VolumeEntry;
+use crate::net::ownership::ActivatedEpoch;
+
+/// What a row fires once for, over a condition that starts, ends and starts again.
+#[derive(Clone, Copy)]
+enum Per {
+    /// Each start of its condition that lasts for the row's window. A `positive` row that states `again` 0 also
+    /// fires where its count rises inside a run; its series here repeats one count, so it is one of these.
+    Start,
+    /// Each rise, whether or not the record ahead rose: a `delta` row that states `again` 0.
+    Rise,
+    /// Each tenure or each ended exit, however often the condition returns within it.
+    Tenure,
+}
+
+/// What one record of a series shows the row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    /// The row's condition holds.
+    Hold,
+    /// The condition holds on the entry of a later tenure.
+    Later,
+    /// The condition does not hold.
+    Clear,
+}
+use Shows::{Clear, Hold, Later};
+
+/// One composed series of a row.
+#[derive(Debug, Clone, Copy)]
+enum Over {
+    Standing,
+    Returning,
+    /// The returning series whose second hold stands in a later tenure, which only a [`Per::Tenure`] row has.
+    Across,
+    Flipping,
+}
+
+/// What the census reads of a row.
+struct Shape<'r> {
+    rule: Rule<'r>,
+    per: Per,
+    /// The consecutive records that fill the row's window. For a window in microseconds they span it and one step
+    /// more, because both of the evaluator's comparisons with it are strict: `Rule::expire` keeps a rise that is
+    /// exactly the window old, and `evaluate` reads an absence only past the window.
+    window: usize,
+    /// The records of a phase: the larger of the window and the `again` count, so a clear phase ends a firing.
+    phase: usize,
+}
+
+impl<'r> Shape<'r> {
+    fn of(row: &'r Value) -> Self {
+        let rule = Rule::of(row);
+        let above = rule.op == "above" && rule.source == "report";
+        let per = match (rule.op, rule.again) {
+            _ if above || rule.retention() || rule.ended() => Per::Tenure,
+            ("delta", 0) => Per::Rise,
+            _ => Per::Start,
+        };
+        let window = rule.us.map(|us| us / STEP + 1).or(rule.reports).unwrap();
+        let phase = window.max(rule.again);
+        Self {
+            rule,
+            per,
+            window: window as usize,
+            phase: phase as usize,
+        }
+    }
+
+    fn series(&self) -> &'static [Over] {
+        match self.per {
+            Per::Tenure => &[
+                Over::Standing,
+                Over::Returning,
+                Over::Across,
+                Over::Flipping,
+            ],
+            _ => &[Over::Standing, Over::Returning, Over::Flipping],
+        }
+    }
+
+    /// The records of a standing or a flipping series: four phases, and twelve at the least.
+    fn length(&self) -> usize {
+        (4 * self.phase).max(12)
+    }
+
+    /// The records that hold and the records that clear in one flip: one of each under a window of reports. Under a
+    /// window in microseconds the flips are the gaps of an `absent` row, each past the window behind the status
+    /// ahead of it, and the bursts of a `delta` row, each one record and more than the window behind the last.
+    fn flip(&self) -> (usize, usize) {
+        match (self.rule.us, self.rule.op) {
+            (None, _) => (1, 1),
+            (Some(_), "absent") => (self.window, 1),
+            (Some(_), _) => (1, self.window - 1),
+        }
+    }
+
+    fn flips(&self) -> usize {
+        let (holds, clears) = self.flip();
+        self.length() / (holds + clears)
+    }
+
+    fn shows(&self, over: Over) -> Vec<Shows> {
+        let phase = |shows| vec![shows; self.phase];
+        match over {
+            Over::Standing => vec![Hold; self.length()],
+            Over::Returning => [phase(Hold), phase(Clear), phase(Hold)].concat(),
+            Over::Across => [phase(Hold), phase(Clear), phase(Later)].concat(),
+            Over::Flipping => {
+                let (holds, clears) = self.flip();
+                [vec![Hold; holds], vec![Clear; clears]]
+                    .concat()
+                    .repeat(self.flips())
+            }
+        }
+    }
+
+    /// The accepted records of a series that shows the row `shows`, one step apart. A record that holds is the last
+    /// step of the row's control and one that clears the last step of its clean twin. The ticks of a series of
+    /// statuses go on from that step's own tick, since a status that counts more late surveys than its tick is
+    /// refused.
+    ///
+    /// A row over a count reads copies of the control's last step, with the counts [`Self::count`] lays on them. An
+    /// `absent` row reads evaluation instants, and statuses where the absence ends. Either series opens with one
+    /// record that clears: the baseline of a count, and the status an absence is measured from.
+    fn compose(&self, shows: &[Shows]) -> Vec<Input> {
+        let (row, op) = (self.rule.row, self.rule.op);
+        let last = |history: &str| {
+            let mut steps = controls::history(row, row[history].as_str().unwrap());
+            steps.pop().unwrap()
+        };
+        let counts = ["delta", "flat"].contains(&op);
+        let (hold, clear) = match op {
+            "in" | "positive" | "full" | "ratio" | "above" => (last("control"), last("clean")),
+            "delta" | "flat" => (last("control"), last("control")),
+            "absent" => (Step::Tick, last("clean")),
+            _ => panic!("{}: the census composes no series for {op}", row["id"]),
+        };
+        let mut shows = shows.to_vec();
+        if counts || op == "absent" {
+            shows.insert(0, Clear);
+        }
+        let steps: Vec<Step> = (shows.iter().zip(0..))
+            .map(|(shows, behind)| {
+                let mut step = if *shows == Clear { &clear } else { &hold }.clone();
+                match &mut step {
+                    Step::Status(parts) => parts[0].tick += behind,
+                    Step::Report { entries, .. } if *shows == Later => next_tenure(&mut entries[0]),
+                    _ => {}
+                }
+                step
+            })
+            .collect();
+        let mut inputs = accepted(&row["id"], &steps);
+        if counts {
+            self.count(&shows, &mut inputs);
+        }
+        inputs
+    }
+
+    /// Lays a count on the row's signal in each accepted view, since no step names a count by a signal. A `delta`
+    /// row's count rises by the row's number on each record that holds and stands on each that clears. A `flat`
+    /// row's stands on each record that holds and rises on each that clears, so the record ahead of a phase that
+    /// holds is its baseline and the row fires on the phase's last record. No count reaches the level at which the
+    /// row reads it as saturated, from where it fires on every record.
+    fn count(&self, shows: &[Shows], inputs: &mut [Input]) {
+        let delta = self.rule.op == "delta";
+        let step = self.rule.condition["at_least"].as_u64().unwrap_or(1);
+        let level = self.rule.condition["saturated"].as_u64();
+        let mut count = 0;
+        for (input, shows) in inputs.iter_mut().zip(shows) {
+            if delta == (*shows != Clear) {
+                count += step;
+            }
+            let rises = level.is_none_or(|level| count < level);
+            assert!(
+                rises,
+                "{}: a count at its saturated level",
+                self.rule.row["id"]
+            );
+            *input = with_value(slice::from_ref(input), self.rule.signal, &count.into()).remove(0);
+        }
+    }
+
+    fn fired(&self, shows: &[Shows]) -> usize {
+        evaluate(self.rule.row, &self.compose(shows), Deltas::ResetAware).len()
+    }
+
+    /// The firings the row's shape gives over a series. A flip lasts one record under a window of reports, so a
+    /// [`Per::Start`] row fires at each return under a window of one report and at none under a longer one. Under a
+    /// window in microseconds it fires on each burst or gap.
+    fn expected(&self, over: Over) -> usize {
+        let brief = self.rule.reports.is_some_and(|reports| reports > 1);
+        match (self.per, over) {
+            (Per::Start, Over::Standing) => 1,
+            (Per::Start, Over::Returning | Over::Across) => 2,
+            (Per::Start, Over::Flipping) if brief => 0,
+            (Per::Start, Over::Flipping) => self.flips(),
+            (Per::Rise, _) => self
+                .shows(over)
+                .iter()
+                .filter(|shows| **shows != Clear)
+                .count(),
+            (Per::Tenure, Over::Across) => 2,
+            (Per::Tenure, _) => 1,
+        }
+    }
+
+    /// The refusal of a series over which the row fired `fired` times, `None` where its shape gives that count.
+    fn judge(&self, over: Over, fired: usize) -> Option<String> {
+        let expected = self.expected(over);
+        let what = match over {
+            Over::Standing => "one standing hold",
+            Over::Returning if fired < expected => {
+                "a hold that returns, and the first firing stands behind its condition's end"
+            }
+            Over::Returning => "a hold that returns",
+            Over::Across => "a hold that returns in a later tenure",
+            Over::Flipping => "its flips",
+        };
+        (fired != expected)
+            .then(|| format!("fires {fired} times over {what}; its shape gives {expected}"))
+    }
+}
+
+/// Moves `entry` to its shard's next tenure, and its ended exit with it.
+fn next_tenure(entry: &mut VolumeEntry) {
+    let (generation, epoch) = entry.tenure.unwrap();
+    let next = (generation, ActivatedEpoch::new(epoch.get() + 2).unwrap());
+    entry.tenure = Some(next);
+    if let Some(ended) = &mut entry.ended_exit {
+        ended.tenure = next;
+    }
+}
+
+/// Each row of the shipped catalog fires once over a standing hold and again when its condition returns, and over
+/// flips as often as its window lets it. A `delta` row that states `again` 0 fires on each rise, and a row that fires
+/// once a tenure fires a second time in a later tenure alone. The case prints one line a row, and a row that breaks a
+/// count fails it with that line. A latch that starts a firing on every record that holds fails here.
+#[test]
+fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_gives() {
+    let mut refusals = Vec::new();
+    for row in catalog()["rows"].as_array().unwrap() {
+        let shape = Shape::of(row);
+        let counts: Vec<(Over, usize)> = (shape.series().iter())
+            .map(|&over| (over, shape.fired(&shape.shows(over))))
+            .collect();
+        let (id, op) = (row["id"].as_str().unwrap(), shape.rule.op);
+        let printed: Vec<String> = (counts.iter())
+            .map(|(over, fired)| format!("{over:?} {fired}"))
+            .collect();
+        let (window, flips) = (&row["window"], shape.flips());
+        let line = format!(
+            "{id}: {op} over {window}: {} of {flips}",
+            printed.join(", ")
+        );
+        println!("{line}");
+        let judged = (counts.iter()).filter_map(|&(over, fired)| shape.judge(over, fired));
+        refusals.extend(judged.map(|refusal| format!("{line}: {refusal}")));
+    }
+    assert!(refusals.is_empty(), "{}", refusals.join("\n"));
+}
+
+/// The judge refuses a standing series that fires twice: `load-refused` over a hold that one clean record cuts.
+#[test]
+fn a_standing_hold_cut_by_one_clean_record_is_refused() {
+    let row = row(&catalog(), "load-refused");
+    let shape = Shape::of(&row);
+    let mut cut = shape.shows(Over::Standing);
+    cut[6] = Clear;
+    let refusal = shape.judge(Over::Standing, shape.fired(&cut)).unwrap();
+    assert!(
+        refusal.contains("fires 2 times over one standing hold"),
+        "{refusal}"
+    );
+}
+
+/// The judge refuses a returning series that fires once: `first-hit-slow` inside one tenure, judged as a row that
+/// fires at each start of its condition.
+#[test]
+fn a_tenure_row_judged_as_one_that_fires_at_each_start_is_refused() {
+    let row = row(&catalog(), "first-hit-slow");
+    let shape = Shape {
+        per: Per::Start,
+        ..Shape::of(&row)
+    };
+    let returning = shape.shows(Over::Returning);
+    let refusal = shape
+        .judge(Over::Returning, shape.fired(&returning))
+        .unwrap();
+    assert!(
+        refusal.contains("stands behind its condition's end"),
+        "{refusal}"
+    );
+}

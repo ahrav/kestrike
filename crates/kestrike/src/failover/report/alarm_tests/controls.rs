@@ -52,7 +52,7 @@ const KEY: [u8; 32] = [0x5C; 32];
 const PERIOD: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
 /// The first record's seal time and the time between records, in microseconds.
 const START: u64 = 1_750_000_000_000_000;
-const STEP: u64 = 10_000_000;
+pub(super) const STEP: u64 = 10_000_000;
 
 fn members(used: u64, limit: u64) -> Members {
     Members::Known { used, limit }
