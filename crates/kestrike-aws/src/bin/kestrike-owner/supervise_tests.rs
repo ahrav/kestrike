@@ -2331,6 +2331,10 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     // wait leaves as `emptied` states.
     let run = |shown: &[&str], end: &str, states: &[&str], emptied: &str, taken: usize| {
         std::fs::write(&record, SERVED).expect("the record");
+        // The record stands at mode 0600, whatever the caller's umask left it: the word turns down a
+        // record that its group or others can write.
+        let private = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(&record, private).expect("the record's mode");
         std::fs::write(&events, full).expect("the group's events");
         let stand = Stand {
             states,
@@ -2565,6 +2569,10 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
     let rest = ["inactive", "active"];
     let run = |record_text: &str, below: &str, above: &str, states: &[&str], behind: &[&str]| {
         std::fs::write(&record, record_text).expect("the record");
+        // The record stands at mode 0600, whatever the caller's umask left it: the word turns down a
+        // record that its group or others can write.
+        let private = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(&record, private).expect("the record's mode");
         std::fs::write(&open, below).expect("the open file");
         let stand = Stand {
             states,
