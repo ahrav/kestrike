@@ -314,13 +314,16 @@ fn run(
     if output.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    // Git can print maintenance notices after the rejected ref.
-    let detail = if args.first() == Some(&"fetch")
-        && String::from_utf8_lossy(&output.stderr)
+    // Git can report a second failure during maintenance after the fetch.
+    let detail = if args.first() == Some(&"fetch") {
+        String::from_utf8_lossy(&output.stderr)
             .lines()
-            .any(|line| line.contains("[rejected]") && line.contains("(non-fast-forward)"))
-    {
-        "non-fast-forward".to_owned()
+            .map(str::trim)
+            .find(|line| {
+                line.starts_with("error:") || line.starts_with("fatal:") || line.starts_with('!')
+            })
+            .map(|line| line.chars().take(512).collect())
+            .unwrap_or_else(|| output.reason())
     } else {
         output.reason()
     };

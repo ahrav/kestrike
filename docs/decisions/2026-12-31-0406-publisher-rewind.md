@@ -5,7 +5,9 @@ The publisher refuses a rewind so the operator can check the corrected
 tip's full record before updating the tracking ref. A quiet fetch can
 hide the rejection. A later Git maintenance notice can also displace
 it from the last line of the error. Fetch without `--quiet` and keep
-the non-fast-forward rejection in the failed pass's reason.
+the first Git error, fatal message or rejected ref in the failed
+pass's reason. A later maintenance failure can otherwise hide a lock
+that prevents the publisher from updating the tracking ref.
 
 The operator fetches the checked commit by its full ID before updating
 the tracking ref because the checkout may lack that object. Each runner
