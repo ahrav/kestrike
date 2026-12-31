@@ -1,6 +1,7 @@
 //! These tests check the owner's turn order for fills.
 
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::body_check::Held as HeldPacket;
 use super::datagram::HEADER_LEN;
@@ -12,7 +13,7 @@ use super::owner::{
     TURN_STEPS, VERDICTS_A_TURN,
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
-use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, RECLAIM_UNWINDS, TestOwner, payload};
 use super::packet::PacketUse;
 use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
@@ -1924,47 +1925,59 @@ fn an_owner_that_closes_behind_a_hand_over_takes_the_verdict_and_frees_the_packe
 
 #[test]
 fn each_datagram_that_a_look_put_off_counts_as_dropped_at_a_close_ahead_of_its_turn() {
-    scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
-        scene.owner.lend_ahead(true);
-        let object = payload(12_000, 4528);
-        let uploads = [(PEER, 5), (OTHER, 6)]
-            .map(|(peer, name)| ready(&mut scene, peer, request(1, 1), name, &object));
-        let held = Held::hold();
-        for (upload, count) in uploads {
-            fragments(&mut scene, upload, &object, 0..count);
-        }
-        scene.turns(8);
-        assert_eq!(writes_out(&scene), 0, "premise: verdicts alone are out");
-        drop(held);
-        let (again, _) = uploads[0];
-        for _ in 0..=THREE.batch {
-            let lengths = prepare(again.serial, 12_000, 60_000);
-            let resent = scene.frame(PEER, Kind::PutPrepare, again.at, again.name, lengths);
-            scene.inject(PEER, &resent);
-        }
-        scene.polls(1);
-        let put_off = scene.owner.held_receive_leases() as u64;
-        assert!(
-            scene.owner.put_report().published == 2 && put_off > 0,
-            "premise: the look between the two publications puts off what the turn's batch left: {put_off}"
-        );
-        let before = scene.owner.report();
-        assert_eq!(before.received, before.handled + before.dropped + put_off);
-        let _ = scene.owner.close(scene.turn * 100);
-        let report = scene.owner.report();
-        assert_eq!(
-            (
-                report.received - before.received,
-                report.handled - before.handled,
-                report.dropped_by[DropReason::Declined as usize]
-                    - before.dropped_by[DropReason::Declined as usize],
-                report.dropped - before.dropped,
-                scene.owner.held_receive_leases()
-            ),
-            (0, 0, put_off, put_off, 0),
-            "the close itself gives each packet back and counts it, with no poll behind it"
-        );
-    });
+    for unwinds in [false, true] {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(12_000, 4528);
+            let uploads = [(PEER, 5), (OTHER, 6)]
+                .map(|(peer, name)| ready(&mut scene, peer, request(1, 1), name, &object));
+            let held = Held::hold();
+            for (upload, count) in uploads {
+                fragments(&mut scene, upload, &object, 0..count);
+            }
+            scene.turns(8);
+            assert_eq!(writes_out(&scene), 0, "premise: verdicts alone are out");
+            drop(held);
+            let (again, _) = uploads[0];
+            for _ in 0..=THREE.batch {
+                let lengths = prepare(again.serial, 12_000, 60_000);
+                let resent = scene.frame(PEER, Kind::PutPrepare, again.at, again.name, lengths);
+                scene.inject(PEER, &resent);
+            }
+            scene.polls(1);
+            let put_off = scene.owner.held_receive_leases() as u64;
+            assert!(
+                scene.owner.put_report().published == 2 && put_off > 0,
+                "premise: the look between the two publications puts off what the turn's batch left: {put_off}"
+            );
+            let before = scene.owner.report();
+            assert_eq!(before.received, before.handled + before.dropped + put_off);
+            let now = scene.turn * 100;
+            if unwinds {
+                RECLAIM_UNWINDS.set(true);
+                let turn = catch_unwind(AssertUnwindSafe(|| scene.owner.poll(now)));
+                assert!(
+                    turn.is_err(),
+                    "premise: the turn unwinds ahead of its receive"
+                );
+            }
+            let _ = scene.owner.close(now);
+            let _ = scene.owner.close(now);
+            let report = scene.owner.report();
+            assert_eq!(
+                (
+                    report.received - before.received,
+                    report.handled - before.handled,
+                    report.dropped_by[DropReason::Declined as usize]
+                        - before.dropped_by[DropReason::Declined as usize],
+                    report.dropped - before.dropped,
+                    scene.owner.held_receive_leases()
+                ),
+                (0, 0, put_off, put_off, 0),
+                "unwinds {unwinds}: each packet is back and counted once, with no whole poll behind the look"
+            );
+        });
+    }
 }
 
 #[test]

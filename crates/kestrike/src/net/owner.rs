@@ -3548,7 +3548,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.last_poll_us = Some(now_us);
     }
 
-    /// A turn that unwound left `armed` set and its state may be half applied, so admission ends; the receive leases the turn left unhandled return to their pool and the lookahead empties, while admitted reads, requests and device references keep their custody.
+    /// A turn that unwound left `armed` set and its state may be half applied, so admission ends; the receive leases the turn left unhandled return to their pool, those of datagrams put off to a later look or turn counted as declined, and the lookahead empties, while admitted reads, requests and device references keep their custody.
     #[inline]
     fn observe_unwind(&mut self) {
         if self.armed {
@@ -3564,6 +3564,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.poisoned = true;
         // A visit the unwound pass settled may not have reached its entry.
         self.parked.owe_all();
+        let put_off = self.scratch[..self.deferred].iter().flatten().count();
+        self.drop_as(DropReason::Declined, put_off as u64);
         self.scratch.iter_mut().for_each(|lease| *lease = None);
         (self.deferred, self.set_aside) = (0, 0);
         self.preparation.reset();
