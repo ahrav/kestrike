@@ -395,7 +395,7 @@ fn misread<'a, R: CellRig<'a>>(rig: &R) -> Option<String> {
 }
 
 /// Whether `volume` admits no unit command again: it is lost or closed, its readiness stopped its metadata work, or its metadata's outcome is no longer `Open`. Each of the four holds for the rest of the volume's attach, so a unit command the volume refuses for one of them is refused at every later step. `is_lost` asks the driver, so a loss that the driver latched while idle reads as lost here.
-fn spent<D: Disk>(volume: &RigVolume<'_, '_, D>) -> bool {
+pub(super) fn spent<D: Disk>(volume: &RigVolume<'_, '_, D>) -> bool {
     volume.is_lost()
         || volume.is_closed()
         || volume.readiness().stops_metadata()
@@ -403,7 +403,7 @@ fn spent<D: Disk>(volume: &RigVolume<'_, '_, D>) -> bool {
 }
 
 /// What ends a unit command over a volume that [`spent`] reads.
-const SPENT: &str = "the volume admits no unit command";
+pub(super) const SPENT: &str = "the volume admits no unit command";
 
 /// Runs one unit command of a stage to its end: `stage` stages it, and the rig is stepped until the volume reports the command's end. A busy journal cell, a missing buffer, a command the volume does not admit now and a held capture mutex leave the command for the next step. A volume that admits no unit command again, as [`spent`] reads it, ends a command that is not yet staged with [`SPENT`], ahead of its stage and with no step more; a command that is staged is stepped to its end. A read failure of the rig ends the wait with that failure, ahead of that reading and ahead of an end that the same poll delivered. The wait's return shows no end of the command at the device: a command that is staged or that the device still holds is left to the caller's shut. A wait that the rig's patience ends with no end delivered reads `unfinished`.
 fn commanded<'s, 'a, R: CellRig<'a>>(

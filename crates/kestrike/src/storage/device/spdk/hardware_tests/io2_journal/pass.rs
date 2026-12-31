@@ -12,15 +12,15 @@ use std::cell::{Cell, RefCell};
 use super::super::cell::binding::seal;
 use super::super::cell::owner::Cut;
 use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
-use super::tenure::{AGED, aged, tick};
+use super::tenure::{AGED, SPENT, aged, spent, tick};
 use crate::failover::records::UNIT_ENTRIES;
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{self, Checkpoint, PossiblyNamed, StagedCheckpoint, Units};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{
-    CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, MetadataOutcome, ReadEvent,
-    ServingAuthority, Storage, UnitDone, UnitRefused,
+    CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, ReadEvent, ServingAuthority,
+    Storage, UnitDone, UnitRefused,
 };
 
 enum Stage {
@@ -306,7 +306,7 @@ impl<'s, 'p> Pass<'s, 'p> {
         }
     }
 
-    /// Stages or adopts one unit command: a write the pass paces, then its read-back. A busy journal cell, an unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a later step. At a write or a read-back, with no command outstanding, a volume that is lost or whose metadata ended admits no unit command again, so the pass ends early there, ahead of its pace. Every other refusal, a failed command and a unit that reads back unequal end the pass early, at a unit with no command outstanding.
+    /// Stages or adopts one unit command: a write the pass paces, then its read-back. A busy journal cell, an unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a later step. At a write or a read-back, where no command is outstanding, the pass reads ahead of every try whether the volume admits no unit command again ([`spent`]), a try behind the write's pace and one behind a refusal that kept the command among them: such a volume ends the pass early there with [`SPENT`], ahead of the write's pace, where a pass that tried on would try that command at every step with no end. Every other refusal, a failed command and a unit that reads back unequal end the pass early, at a unit with no command outstanding.
     fn unit<D: Disk>(
         &mut self,
         volume: &mut RigVolume<'_, '_, D>,
@@ -319,9 +319,9 @@ impl<'s, 'p> Pass<'s, 'p> {
             matches!(refused, Busy | Buffer | Unadmitted)
         };
         if let Unit::Write(at) | Unit::Read(at) = unit
-            && (volume.is_lost() || volume.metadata_outcome() != MetadataOutcome::Open)
+            && spent(volume)
         {
-            let why = format!("capture-unit {at}: the volume admits no unit command");
+            let why = format!("capture-unit {at}: {SPENT}");
             return self.early(why, Some(staged));
         }
         let next = match unit {

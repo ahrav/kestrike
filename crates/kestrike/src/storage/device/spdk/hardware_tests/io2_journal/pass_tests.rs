@@ -12,13 +12,15 @@ use super::layout::{AGED_NS, FIRST_NS, Planned, blocks};
 use super::ops::Journaled;
 use super::ops_tests::{SEED, fill, get, over, sent};
 use super::pass::{Paced, Pass};
-use super::tenure::{AGED, Logged, tenured};
+use super::tenure::{AGED, Logged, SPENT, tenured};
 use super::tenure_tests::{Dir, shape};
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
-use crate::storage::{DeviceStatus, ReadEvent, ServingAuthority, Storage};
+use crate::storage::{
+    DeviceStatus, ReadEvent, RefusalReason, ServingAuthority, Storage, SubmitRefusal,
+};
 
 const FIRST_US: u64 = 5_000_000;
 const STEP_US: u64 = 250;
@@ -770,4 +772,145 @@ fn a_pass_that_waits_at_a_write_ends_early_once_the_volume_s_metadata_ended() {
     );
     let cut = Cut::new("volume lost false, metadata MetadataFailed");
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
+}
+
+/// What a case makes of a tenure's volume so that it admits no unit command again, beside a failed block write, which the case above makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spent {
+    /// The device refuses its next submit as a device that is gone, which is the write of a block the case seals.
+    Lost,
+    /// The volume is closed.
+    Closed,
+    /// The readiness is withdrawn, which stops the volume's metadata work.
+    Withheld,
+}
+
+/// Runs a pass over a tenure of its own up to the unit command `at`, makes the volume `how` there, and steps the paced rig until the pass has ended, 64 steps at the most: the turns the pass stood at from `at` on, what ended it early, whether its slot stands quarantined in the tenure's set, and the frame's exit. At a write the pass waits through three steps: for a pace that no step of the case reaches or, where `refused`, with no pace and under the capture mutex, which the case holds so that each try of the write is refused and kept, and frees behind the volume's end. At a read-back the pass has no pace and the volume ends ahead of its first try. A loss is made by the device, which refuses the write of a block the case seals at the first of the 64 steps.
+fn spent_at(at: Unit, how: Spent, refused: bool) -> (Vec<Turn>, Option<String>, bool, i32) {
+    let (dir, plan) = (Dir::new(), planned(8));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let mut left = None;
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        &plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let control = rig.control().expect("the tenure's driver").clone();
+            let now = Cell::new(FIRST_US);
+            let (volume, set) = tenure.pass_parts().expect("the log is open");
+            let storage = volume.storage();
+            let paced = matches!(at, Unit::Write(_)) && !refused;
+            let outlast_us = if paced { u64::MAX / 2 } else { 1 };
+            let pass = RefCell::new(Pass::new(volume, set, outlast_us).unwrap());
+            let mut stepped = Paced {
+                rig,
+                pass: &pass,
+                read_us: &now,
+            };
+            let classes = &plan.shape.classes;
+            let mut ops = Journaled::over(&mut stepped, volume, SEED, classes).unwrap();
+            assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+            pass.borrow_mut().start(now.get()).unwrap();
+            ticked(&mut ops, &now, || pass.borrow().turn() == Turn::Unit(at));
+            let held = refused.then(|| super::tenure_form::membership(storage.pool()).unwrap());
+            if matches!(at, Unit::Write(_)) {
+                ticked(&mut ops, &now, asked(3));
+            }
+            let waits = pass.borrow().turn();
+            assert_eq!(waits, Turn::Unit(at), "the command is kept");
+            if how == Spent::Lost {
+                assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Acked]);
+                storage.with_suffix(|log| log.seal_cut()).unwrap();
+                control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                });
+            }
+            drop(ops);
+            match how {
+                Spent::Lost => {}
+                Spent::Closed => drop(volume.close()),
+                Spent::Withheld => {
+                    let _ = storage.withdraw();
+                }
+            }
+            drop(held);
+            let (mut turns, mut out) = (vec![waits], Vec::new());
+            for _ in 0..64 {
+                if seen(&pass, &mut turns) == Turn::Ended {
+                    break;
+                }
+                now.set(now.get() + STEP_US);
+                stepped.step(volume, &mut out);
+                out.clear();
+            }
+            let lost = volume.is_lost();
+            assert_eq!(
+                lost,
+                how == Spent::Lost,
+                "premise: the loss alone is a loss"
+            );
+            let pass = pass.into_inner();
+            let cut = pass.ended_early().map(|cut| cut.what.clone());
+            let slot = pass.slot().expect("the pass encoded its stage");
+            drop(pass);
+            let (_, set) = tenure.pass_parts().expect("the log is open");
+            left = Some((turns, cut, set.quarantined() == [slot]));
+            Ok(())
+        },
+    );
+    let (turns, cut, quarantined) = left.expect("the run was called");
+    (turns, cut, quarantined, ended.exit())
+}
+
+/// What [`spent_at`] returns for a pass that ended early at the unit command `at` with the word of a volume that admits no unit command again: its turn at `at` and the two turns of its end, with no other turn between, that word, its slot quarantined or free, and the frame's exit 1, since the frame's check cuts a run over such a volume.
+fn ended_at(at: Unit, quarantined: bool) -> (Vec<Turn>, Option<String>, bool, i32) {
+    let turns = vec![Turn::Unit(at), Turn::Finish, Turn::Ended];
+    let unit = match at {
+        Unit::Write(unit) | Unit::Written(unit) | Unit::Read(unit) | Unit::Reading(unit) => unit,
+    };
+    (
+        turns,
+        Some(format!("capture-unit {unit}: {SPENT}")),
+        quarantined,
+        1,
+    )
+}
+
+/// A volume that is lost ends the pass at a write that waits for its pace: the device refuses the write of a sealed block as a device that is gone, and the pass ends early at its next step, ahead of its pace, with its slot free.
+#[test]
+fn a_lost_volume_ends_the_pass_at_a_write_that_waits_for_its_pace() {
+    let at = Unit::Write(0);
+    assert_eq!(spent_at(at, Spent::Lost, false), ended_at(at, false));
+}
+
+/// A volume that is closed and not lost ends the pass at a write that waits for its pace, at its next step and with its slot free. A pass that read the loss and the metadata's outcome alone would try that write at every step with no end.
+#[test]
+fn a_closed_volume_ends_the_pass_at_a_write_that_waits_for_its_pace() {
+    let at = Unit::Write(0);
+    assert_eq!(spent_at(at, Spent::Closed, false), ended_at(at, false));
+}
+
+/// A volume whose readiness stopped its metadata work, with no loss and its metadata open, ends the pass at a write that waits for its pace, at its next step and with its slot free.
+#[test]
+fn a_volume_whose_readiness_stopped_its_metadata_ends_the_pass_at_a_write() {
+    let at = Unit::Write(0);
+    assert_eq!(spent_at(at, Spent::Withheld, false), ended_at(at, false));
+}
+
+/// A volume closed between a unit's write and its read-back ends the pass at that read-back, at its next step, with its slot quarantined, since a unit write was staged.
+#[test]
+fn a_closed_volume_ends_the_pass_at_a_read_back() {
+    let at = Unit::Read(0);
+    assert_eq!(spent_at(at, Spent::Closed, false), ended_at(at, true));
+}
+
+/// A write that a refusal kept for a later step is not staged once the volume admits no unit command again. The write is due, and each of three tries finds the capture mutex held and keeps the command; the volume is then closed and the mutex freed, and the pass's next step ends it early with the volume's word and its slot free, where a pass that read the volume ahead of the pace's wait alone would try the write at every step with no end.
+#[test]
+fn a_write_kept_behind_a_refusal_is_not_staged_once_the_volume_admits_none_again() {
+    let at = Unit::Write(0);
+    assert_eq!(spent_at(at, Spent::Closed, true), ended_at(at, false));
 }
