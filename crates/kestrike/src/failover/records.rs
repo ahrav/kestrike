@@ -3533,7 +3533,7 @@ mod tests {
             ancestry,
             ..shard()
         };
-        let cases: [(&str, Ancestry); 12] = [
+        let cases: [(&str, Ancestry); 14] = [
             (
                 "overlapping ranges",
                 chain(&[suffix(8, 90, 140, 141), suffix(10, 140, 150, 160)]),
@@ -3548,7 +3548,18 @@ mod tests {
                     ..suffix(8, 90, 140, 140)
                 }]),
             ),
+            (
+                "a generation that differs in its lowest bit alone",
+                chain(&[Suffix {
+                    session: session_of(2, 8),
+                    ..suffix(8, 90, 140, 140)
+                }]),
+            ),
             ("odd epoch", chain(&[suffix(9, 90, 140, 140)])),
+            (
+                "an admitted epoch with bit 31 set",
+                chain(&[suffix(8 | 1 << 31, 90, 140, 140)]),
+            ),
             ("epoch above 2E", chain(&[suffix(12, 90, 140, 140)])),
             ("epoch zero", chain(&[suffix(0, 90, 140, 140)])),
             (
@@ -3619,6 +3630,34 @@ mod tests {
             suffix(10, 101, 102, 103),
         ]));
         assert_eq!(decode(two), Ok(two), "the lowest epoch and a gap");
+    }
+
+    /// The ancestry decoder judges a counted suffix ahead of the slots behind it: a counted suffix of an odd epoch
+    /// refuses `Field` where the field's last byte is set, in a chain below [`MAX_CHAIN`] whose last slot lies past
+    /// the count and would refuse `Flag` alone, and in a full chain whose last suffix ends in that byte.
+    #[test]
+    fn a_counted_suffix_outside_its_rules_refuses_field_ahead_of_a_set_last_byte() {
+        let mut short = chain(&[suffix(9, 90, 140, 140)]);
+        short.suffixes[MAX_CHAIN - 1].end = 1;
+        let full = chain(&[
+            suffix(2, 90, 110, 110),
+            suffix(4, 110, 120, 120),
+            suffix(7, 120, 130, 130),
+            suffix(10, 130, 140, 141),
+        ]);
+        for (what, ancestry) in [("past the count", short), ("counted", full)] {
+            let bytes = ShardRecord {
+                ancestry,
+                ..shard()
+            }
+            .encode();
+            assert_ne!(bytes[SHARD_LEN - 1], 0, "{what}: the field's last byte");
+            assert_eq!(
+                ShardRecord::decode(&bytes),
+                Err(CodecError::Field),
+                "the last slot is {what}"
+            );
+        }
     }
 
     /// A shard successor that changes an immutable field refuses with that field's rule, and one that drops the
