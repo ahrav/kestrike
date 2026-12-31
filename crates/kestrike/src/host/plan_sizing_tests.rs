@@ -3737,28 +3737,38 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (row.step - 1) / span
     ));
     let (kept, part) = crate::storage::INVALIDATE_ROOM;
+    let [
+        long,
+        short,
+        earlier,
+        tagged_long,
+        tagged_short,
+        tagged_earlier,
+    ] = crate::storage::INVALIDATES_A_BLOCK
+        .map(|(_, _, _, a_block)| grouped(kept * a_block as u64));
     page.states(&format!(
         "A checkpoint pass alone raises the journal's capacity. Ahead of it a PUT's grant also leaves one block in \
          {part} of the region for INVALIDATEs, {kept} at the most, and an eviction or an expiry is refused where it \
-         would take one of those or a granted PUT's {span}. While that room is short for one PUT, the flush interval \
-         alone seals no open block that holds INVALIDATEs alone, so such blocks fill. {kept} full blocks take at least \
-         {} INVALIDATEs, also where each arrives behind the flush interval of the last. On `nvme` they take at least \
-         {} where the running session stored each object, and at least {} where an earlier one did,",
-        grouped(kept * (super::super::removals_written_a_block(false) - 1)),
-        grouped(kept * (super::super::removals_written_a_block(true) - 1)),
-        grouped(kept * 120)
+         would take one of those or a granted PUT's {span}. A region of fewer than {part} blocks leaves none. In a \
+         larger one, while the journal has no more blocks below its capacity than those and {span}, the flush interval \
+         alone seals no open block that holds INVALIDATEs alone. {kept} full blocks take at least {long} INVALIDATEs. On \
+         `nvme` they take at least {short} where the running session stored each object, and at least {earlier} where an \
+         earlier one did, as behind a restart or a roll. Plan a mix of the two with {earlier}. On `nvme` and `hdd` a \
+         device whose atomic unit is below 4,096 bytes gets a tag in each sector of a block behind the first, so {kept} \
+         full blocks take fewer: at least {tagged_long} on `hdd`, and on `nvme` at least {tagged_short}, or \
+         {tagged_earlier} where an earlier session stored each object \
+         (`storage::recovery::suffix_invalidate_room_tests::the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and_a_replay_reads_each`).",
     ));
-    // `suffix_invalidate_room_tests` reads these three counts a block, and the 120 above, from a log it fills.
-    let [long, short, earlier] = [52, 154, 116].map(|a_block| grouped(kept * a_block));
+    let oldest_ns = row.limits.oldest_ns;
+    assert!(oldest_ns.is_power_of_two());
+    for each in [&SUFFIX, &small, &nvme, &hdd, &turning, &ebs, &volume] {
+        assert_eq!(each.limits.oldest_ns, oldest_ns);
+    }
     page.states(&format!(
-        "On `nvme` and `hdd` a device whose atomic unit is below 4,096 bytes gets a tag in each sector of a block \
-         behind the first, so {kept} full blocks take fewer: at least {long} on `hdd`, and on `nvme` at least {short}, \
-         or {earlier} where an earlier session stored each object",
-    ));
-    page.states(&format!(
-        "An INVALIDATE is refused where the oldest block that is not yet durable took its first record more than {} \
-         minutes before.",
-        row.limits.oldest_ns / 60_000_000_000
+        "The journal takes no record, an INVALIDATE's included, while the oldest block that is not yet durable took \
+         its first record more than 2^{} nanoseconds, some {} seconds, before (`Stalled`).",
+        oldest_ns.ilog2(),
+        grouped(oldest_ns / 1_000_000_000)
     ));
     page.states(&format!(
         "so a plan can lose the records of {} blocks that way where its region holds its kind's row, of \

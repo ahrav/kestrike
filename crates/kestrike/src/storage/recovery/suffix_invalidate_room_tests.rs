@@ -13,6 +13,17 @@ use crate::storage::record::Crc32c;
 
 const FLUSH_NS: u64 = 2_000_000;
 
+/// The whole INVALIDATEs that a full block takes, by its write, by whether the log writes its removals short, and by
+/// how far the session of each removed object lies behind the log's. `docs/sizing.md` states them for the kept blocks.
+pub(crate) const INVALIDATES_A_BLOCK: [(BlockWrite, bool, u64, usize); 6] = [
+    (Atomic, false, 0, 54),
+    (Atomic, true, 0, 158),
+    (Atomic, true, 2, 120),
+    (Sealed, false, 0, 52),
+    (Sealed, true, 0, 154),
+    (Sealed, true, 2, 116),
+];
+
 fn limits(uncertified: u64) -> SuffixLimits {
     SuffixLimits {
         flush_ns: FLUSH_NS as u32,
@@ -123,16 +134,8 @@ fn a_block_of_invalidates_alone_waits_past_its_interval_only_while_the_door_is_s
 #[test]
 fn the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and_a_replay_reads_each()
  {
-    let rows = [
-        (Atomic, false, SESSION, 54),
-        (Atomic, true, SESSION, 158),
-        (Atomic, true, SESSION - 2, 120),
-        (Sealed, false, SESSION, 52),
-        (Sealed, true, SESSION, 154),
-        (Sealed, true, SESSION - 2, 116),
-    ];
-    for (write, short_removals, session, a_block) in rows {
-        the_kept_blocks_take(write, short_removals, session, a_block);
+    for (write, short_removals, back, a_block) in INVALIDATES_A_BLOCK {
+        the_kept_blocks_take(write, short_removals, SESSION - back, a_block);
     }
 }
 
