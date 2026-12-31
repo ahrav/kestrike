@@ -281,8 +281,10 @@ writes no `target/release/campaign`, a `campaign sim archive` that exits
 with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
-binary past 4 GiB publish nothing, and that head is tried again only after `verified` moves or the
-publisher restarts. Under `--locked` a head whose manifests ask for more
+binary past 4 GiB publish nothing. The publisher skips that head on
+later passes. After fixing the cause, restart the publisher to retry
+the same head. A later head gets its own attempt when `verified`
+advances. Under `--locked` a head whose manifests ask for more
 than its tracked `Cargo.lock` holds is such a build: Cargo exits 101 and
 leaves the lock file as it is, so the checkout stays clean for the next
 head. A `campaign sim archive` that exits 4 (a host fault)
@@ -295,8 +297,11 @@ and check that `git status --porcelain` prints nothing.
 
 The publisher refuses a fetch that moves its tracking ref backwards.
 The existing `current.json` can still name a mistaken build. On a
-non-fast-forward rejection, stop `sim-host-publish.service` and pause
-new assignments. Ask the build lead to reconcile the branch and its
+non-fast-forward rejection, stop `sim-host-publish.service`. Each
+runner reads `current.json` even if its assignment stays the same.
+On each runner host run `systemctl stop sim-host.service` and wait
+for the current runs to end. Keep new runners stopped too.
+Ask the build lead to reconcile the branch and its
 publication log. Keep the service stopped until the operator checks the
 corrected tip's full record and confirms the remote still names it.
 As `sim` in `/data/sim-publish/checkout`, set `CHECKED` to that commit
@@ -307,9 +312,13 @@ git update-ref refs/remotes/origin/verified "$CHECKED" "$OLD"
 ```
 
 If the object is missing or the old tip differs, stop and reconcile
-again. After a successful update, restart the service. Confirm that
-the next pass publishes the checked commit or a verified successor
-before resuming assignments.
+again. After a successful update, restart only the publisher. Read
+the bucket's `publisher.json` for a pass after that restart. Its
+`outcome` must be `published` or `current`. Its `head` must be the
+checked commit or a successor whose full record the build lead has
+checked. Confirm that `commit` in the bucket's `current.json` matches
+that head before you run `systemctl start sim-host.service` on each
+runner you stopped. Leave runners that were already stopped alone.
 
 ### Prepare the watch host
 

@@ -290,8 +290,8 @@ pub const CASES: &[(&str, fn())] = &[
         a_directory_at_the_built_binary_is_kept_and_nothing_builds,
     ),
     (
-        "a_skipped_head_is_tried_again_when_verified_returns_to_it",
-        a_skipped_head_is_tried_again_when_verified_returns_to_it,
+        "a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher",
+        a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher,
     ),
     (
         "a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome",
@@ -4262,7 +4262,7 @@ fn a_directory_at_the_built_binary_is_kept_and_nothing_builds() {
     assert!(case.object(&format!("commits/{head}.json")).is_none());
 }
 
-fn a_skipped_head_is_tried_again_when_verified_returns_to_it() {
+fn a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher() {
     let case = Case::new("publish-return");
     let heads = ["1".repeat(40), "2".repeat(40)];
     fs::write(case.dir.join("git.head"), &heads[0]).expect("the head");
