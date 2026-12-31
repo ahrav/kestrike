@@ -3,7 +3,7 @@
 use super::entry::{Error, Mapping, Op, Place, Refused, Stored};
 use super::pages::{BODY, Codec, END, Page, PageId, Pages, id_word};
 use crate::block_volume::format::{BLOCK, MAX_BLOCKS, get32, get64, put32, put64, zero_until_seal};
-use crate::block_volume::layout::{LEAF, MAX_LEVEL, RADIX_BITS, map_pages};
+use crate::block_volume::layout::{BLOCK_BITS, LEAF, MAX_LEVEL, RADIX_BITS, map_pages};
 use crate::storage::Crc32c;
 
 const ENTRY: usize = 20;
@@ -12,8 +12,6 @@ const MAP_KIND: u32 = 16;
 // A bounded span touches at most two leaves. Their paths share the root.
 const MAX_CHANGES: usize = 2 * MAX_LEVEL as usize + 1;
 const _: () = assert!(MAX_BLOCKS <= LEAF + 1);
-/// The bits of a leaf entry's first word that hold the place's block, which is the place's address in bytes over the size of a block.
-const BLOCK_BITS: u32 = 36;
 /// The bits of the view that follow the block in the first word. The view's bits above them stand above the birth.
 const VIEW_LOW_BITS: u32 = 26;
 /// The bits of a leaf entry's last word that hold the birth.

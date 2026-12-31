@@ -42,7 +42,7 @@ impl MemberLayout {
     ///
     /// # Errors
     ///
-    /// `Bounds` for an empty volume, no calls, fewer than four entries per call or a map deeper than four directory levels. `Extent` if the image cannot fit in a device range with a signed 64-bit end offset. A size that fits does not admit a device, a roster or a protocol implementation.
+    /// `Bounds` for an empty volume, no calls, fewer than four entries per call or a map deeper than four directory levels. `Extent` if the image cannot fit in a device range with a signed 64-bit end offset, or if a leaf of the map cannot name each payload and data block, which it can below 256 TiB. A size that fits does not admit a device, a roster or a protocol implementation.
     pub fn new(blocks: u64, calls: u64, log: u64, step: Step) -> Result<Self, LayoutError> {
         if calls == 0 || calls > log / 4 {
             return Err(LayoutError::Bounds);
@@ -54,7 +54,8 @@ impl MemberLayout {
             let bytes = count.checked_mul(step as u64).ok_or(LayoutError::Extent)?;
             starts[part + 1] = starts[part].checked_add(bytes).ok_or(LayoutError::Extent)?;
         }
-        if starts[PARTS] > i64::MAX as u64 {
+        let named = starts[Part::Data as usize + 1];
+        if starts[PARTS] > i64::MAX as u64 || named > 4096 << BLOCK_BITS {
             return Err(LayoutError::Extent);
         }
         Ok(Self(starts))
@@ -120,6 +121,8 @@ fn sizes(blocks: u64, calls: u64, log: u64, pages: u64, levels: u64) -> Option<[
     ])
 }
 
+/// The low bits of a leaf entry's first word, which hold the place's offset in the member's range, in units of 4 KiB also where a step has 8.
+pub(super) const BLOCK_BITS: u32 = 36;
 pub(super) const LEAF: usize = 204;
 pub(super) const RADIX_BITS: u8 = 7;
 pub(super) const MAX_LEVEL: u8 = 4;
