@@ -3257,7 +3257,8 @@ nothing exit 1 and leave the record as `mark` left it.
 
 Where nobody listened at the socket at the case's first look and at its second, the case asked nothing, and
 it reads the end record of the last start, `cell-end.<ordinal>`. The gated owner's end record of a tenure
-that ended by another exit than a stop holds one member more than the cell's failed line, `cause`. It states
+that ended by another exit than a stop holds `cause` beside the members of the cell's failed line, and `launch`,
+the launch that the start's open record states, where that record states one. The cause states
 the words of the tenure's end, then `: ` and the kind of the first controller event that the owner's driver
 held when the owner handed it back for its stop, `Reset`, `Abort`, `QueueDelete` or `DeviceRequest`, then
 `; a stop was requested` where the owner had read a stop request of its unit by its tenure's end. A tenure
