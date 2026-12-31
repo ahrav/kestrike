@@ -25,6 +25,7 @@ use kestrike::failover::zone_loop::directory::{
 use kestrike::net::ownership::Shard;
 use kestrike_aws::sha256_hex;
 use serde::Deserialize;
+use serde::de::value::{Error as Unread, StrDeserializer};
 
 use crate::file::{self, Access, FileError};
 
@@ -227,6 +228,16 @@ struct DiskFile {
     volume: String,
     reach: String,
     units: u64,
+}
+
+/// The words a disk's `reach` takes in the file. The loader reads the word through this copy, so this crate's
+/// sources name no reach of the cache crate apart.
+#[derive(Deserialize)]
+#[serde(remote = "Reach", rename_all = "lowercase")]
+enum ReachName {
+    Shared,
+    Instance,
+    Attached,
 }
 
 #[derive(Deserialize)]
@@ -487,17 +498,13 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
             ))
         })?;
         // `shared` is a reach the listing's own check refuses, by the disk's host (`SharedDisk`).
-        let reach = match entry.reach.as_str() {
-            "shared" => Reach::Shared,
-            "instance" => Reach::Instance,
-            "attached" => Reach::Attached,
-            _ => {
-                return Err(DirectoryError::Value(format!(
-                    "the reach of a disk of host {}: expected `instance` or `attached`",
-                    entry.host
-                )));
-            }
-        };
+        let word = StrDeserializer::<Unread>::new(&entry.reach);
+        let reach = ReachName::deserialize(word).map_err(|_| {
+            DirectoryError::Value(format!(
+                "the reach of a disk of host {}: expected `instance` or `attached`",
+                entry.host
+            ))
+        })?;
         disks.push(DiskEntry {
             host,
             volume,
