@@ -1588,11 +1588,9 @@ required command, check the profile, commit, base and passing exit
 against the reservation. Hold the batch on any missing field, mismatch,
 omitted check or failed check.
 
-The gate runs the receipt admission once for a landing, as
-`bash scripts/tool.sh verify-receipts admit --base` and the commit that
-`main` held ahead of the push, which for a landing of one pull request is
-the merge's first parent. For each merge in the batch, check out that merge
-and run `bash scripts/ci-scan-weakened-tests.sh --base HEAD^1` and
+For each merge in the batch, check out that merge and run
+`bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
+`bash scripts/ci-scan-weakened-tests.sh --base HEAD^1` and
 `bash scripts/tool.sh measurement-frame check --base HEAD^1`.
 The first parent isolates each pull request and its acknowledgements.
 A failure holds the batch. At the last merge run
@@ -1615,7 +1613,7 @@ the push and run the full gate on that same tip after publication.
 | `fuzz-smoke` | the doctests of the crates that hold `compile_fail` blocks under the pinned nightly, the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
 | `comment-policy` | the test selector's check of the inventory, the registry and the obligation catalog, which the pre-push hook runs too | every landing: `bash scripts/tool.sh select-tests check`, one of the job's script commands |
-| `comment-policy` | the receipt admission of the obligation catalog, which the pre-push hook runs too | every landing, once: `bash scripts/tool.sh verify-receipts admit --base` and the commit that `main` held ahead of the push, which for a landing of one pull request is the merge's first parent |
+| `comment-policy` | the receipt admission of the obligation catalog, which the pre-push hook runs too | for each merge of a landing, against that merge's first parent: `bash scripts/tool.sh verify-receipts admit --base HEAD^1`, as the paragraph above this table and the decision under [Landing](../DECISIONS.md#landing) ask. Today the gate runs the admission once at every landing, as `bash scripts/tool.sh verify-receipts admit --base` and the commit that `main` held ahead of the push, which for a landing of one pull request is the merge's first parent. Not run by the gate today: the run for each merge of a landing of several pull requests, where a `contract-change` row of one pull request can cover a later pull request's change of the same record's `invariant`. As an entry it takes the first command at each merge of the batch |
 | none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
 | none: the pre-push hook alone | the chaos contract: the ledger, the project, the receipts and the checked claim | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md` |
 | none: the pre-push hook alone | the chaos receipts: each run receipt against the receipt that its judge writes again from the stored evidence | the hook's run, on Linux alone, on a pushed tip that changes the chaos tree, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-receipt-replay` |
