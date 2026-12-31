@@ -64,7 +64,6 @@
   "restart-crash-at-each-step",
   "restart-device-failure-holds",
   "route-identity-merge-verified",
-  "sequence-block-order-verified",
   "serve-chunk-spans-at-most-the-cores-windows",
   "serve-search-exhausts-its-completed-held-bound",
   "serve-search-exhausts-its-nightly-bound",
