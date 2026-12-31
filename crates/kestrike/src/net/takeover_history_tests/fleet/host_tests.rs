@@ -6989,6 +6989,32 @@ fn a_held_activation_whose_shard_leaves_its_host_restarts_in_the_round_its_retry
     });
 }
 
+/// The restart behind a stall's heal leaves a held activation to its pending retry, as the rerun arm's field states
+/// ([`Fleet::held_rerun_rounds`]). On a seeded fleet the retry of s3's activation is due eight rounds behind the
+/// hold, and the heal queues the restart of the record's owner ahead of that round. The restart's turn starts no
+/// incarnation: the hold stands with the retry's marker, and the retry is due in its own round. A restart there would
+/// end the hold and leave the marker, whose retry then runs beside the restart's own process.
+#[test]
+fn a_restart_behind_a_stall_s_heal_leaves_a_held_activation_to_its_pending_retry() {
+    let config = Config::stall(1);
+    let (mut fleet, (at, member)) = activation_held_over_a_replacement(&config);
+    fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+    let ended = fleet.round;
+    fleet.queue_held(at, member, ended + HELD_RERUN_ROUNDS - 1);
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        let stands =
+            |fleet: &Fleet<'_>| (fleet.cells[at].held.clone(), fleet.cells[at].fresh_unread);
+        let held = stands(fleet);
+        fleet.unstall(at);
+        assert_eq!(fleet.restarts.pop_front(), Some(at));
+        assert_eq!(fleet.restart_named(live, slots, at), Ok(()));
+        assert_eq!(stands(fleet), held, "the hold and the marker stand");
+        assert_eq!(fleet.fresh_due(), None);
+        fleet.round = ended + HELD_RERUN_ROUNDS;
+        assert_eq!(fleet.fresh_due(), Some(at), "the retry's own round");
+    });
+}
+
 /// A held restart that followed no loss is queued as one, and its recovery counts from the round it would have
 /// counted from, as the rerun arm's field states ([`Fleet::held_rerun_rounds`]). On a seeded fleet a serving tenure
 /// of s3 ended at an exit that names a rerun two rounds ago, and the volume's device stalled since: the rerun

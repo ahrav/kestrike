@@ -964,6 +964,11 @@ impl Fleet<'_> {
         if self.parked_on(at).contains(&member) {
             return Ok(());
         }
+        // Under the rerun arm an activation that stands for a retry is the owner's process for the shard: the retry
+        // starts at the round its marker carries, and a restart here would end its hold and leave the marker.
+        if self.held_rerun_rounds.is_some() && self.fresh_stands(at, &record) {
+            return Ok(());
+        }
         let held = self.held_returns.remove(&(at, member));
         if held || self.returning.contains(&(at, member)) {
             self.restarting_return = true;
