@@ -1460,13 +1460,18 @@ cargo test --locked -p kestrike-reconciler --lib -- status::tests::the_service_o
 Run every group beside the tools library's tests, which set the length
 of the short gate.
 
-The owner clock scan reads the production sources of `kestrike-owner`.
-It runs only in the lab step of `bash scripts/rust-lane.sh workspace`.
-The ordinary test of the binary does not build that case. For an input
-of this scan, require a passing line for
+Neither landing gate runs the workspace lane's lab step. For a change
+to a source that a lab-only test reads, require a passing line for that
+case in the reviewed head's `lab-test.txt` before publication through
+either gate. Reuse that result for the same head. If missing, start
+`bash scripts/rust-lane.sh workspace` on that head alongside review
+and check the result. Only that lane sets the lab configuration.
+
+For example, `kestrike-owner` has two such readers.
 `run::tests::both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word`
-in the reviewed head's `lab-test.txt` before choosing the short gate.
-Without that result, use the full gate first.
+reads the binary's production sources.
+`lab_tests::init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner_lock`
+reads `lab.rs`.
 
 ##### Sources read from another crate
 
