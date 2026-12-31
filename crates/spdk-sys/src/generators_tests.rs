@@ -151,11 +151,11 @@ fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
 }
 
 /// `shared` holds for a directory of owner `owner` and mode `mode` that [`judgment`] refuses in a
-/// process of real user `user`: one that neither `user` nor root owns, or whose mode gives its
-/// group or others write access. It reads no sticky bit.
+/// process of real user `user` whose [`overflow_id`] is `overflow`: one that neither `user` nor
+/// root owns, one whose owner reads as the overflow id, or one whose mode gives its group or
+/// others write access. It reads no sticky bit.
 fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
-    let _ = overflow;
-    ![user, 0].contains(&owner) || mode & 0o022 != 0
+    ![user, 0].contains(&owner) || overflow == Some(owner) || mode & 0o022 != 0
 }
 
 /// `judgment` resolves `root` with every link followed and judges each directory of the resolved
@@ -172,8 +172,8 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 ///
 /// `judgment` of `crates/kestrike-tools/tests/scratch_support.rs` holds the same rule for the
 /// cases of the tools crate, which read each directory through that crate's library. This crate
-/// has no dependency, so the rule stands here in the standard library's calls and one declared
-/// `getuid`, with the same three limits:
+/// has no dependency, so the rule stands here in the standard library's calls and two declared
+/// ones, `getuid` and `fstatfs`, with the same three limits:
 ///
 /// - This user is the real user id, and the walk compares each owner with it and with 0. A
 ///   process makes its directories as its file system user id, which is its effective user id
@@ -181,7 +181,11 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 ///   neither the real user id nor 0.
 /// - An owner id is read as this process sees it. A mount with mapped ids, or one that another
 ///   host serves, can report this user's id or root's over a directory of another account, and
-///   the id 0 is the root of the process's user namespace, which need not be the host's.
+///   the id 0 is the root of the process's user namespace, which need not be the host's. An owner
+///   with no mapping in that namespace reads as the kernel's overflow id, and the walk refuses
+///   each owner that reads so, also where this user or root does. Where [`overflow_id`] reads no
+///   id, as on a host with no `/proc`, the walk refuses nothing by it, and an unmapped owner
+///   passes where this user or root reads as the same id.
 /// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
 ///   mask in the group bits, which the walk reads. A list kept in another model passes where the
 ///   mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
@@ -211,6 +215,54 @@ fn real_user() -> u32 {
     unsafe { getuid() }
 }
 
+/// `overflow_id` is the id as which the kernel shows an owner that this process's user namespace
+/// maps to none. It is read from `/proc/sys/kernel/overflowuid`, and only where the opened file
+/// stands on procfs: another file at that path states no id of the kernel's. The text is one
+/// decimal number with no sign and no leading zero, at most the largest id, and one line feed.
+/// `None` stands for a file that does not open, stands elsewhere or holds another text.
+fn overflow_id() -> Option<u32> {
+    use std::io::Read;
+    // The largest id is one below `u32::MAX`, ten digits and a line feed.
+    const LONGEST: u64 = 11;
+    let file = fs::File::open("/proc/sys/kernel/overflowuid").ok()?;
+    if !on_procfs(&file) {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(LONGEST + 1).read_to_string(&mut text).ok()?;
+    let digits = text.strip_suffix('\n')?;
+    let plain = digits == "0" || !digits.starts_with('0');
+    let plain = plain && digits.bytes().all(|byte| byte.is_ascii_digit());
+    let id = digits.parse().ok().filter(|_| plain)?;
+    (id < u32::MAX).then_some(id)
+}
+
+/// `on_procfs` holds where the open `file` stands on a procfs, by the type that `fstatfs` gives
+/// for its descriptor.
+fn on_procfs(file: &fs::File) -> bool {
+    const PROC_SUPER_MAGIC: i64 = 0x9fa0;
+    unsafe extern "C" {
+        fn fstatfs(file: c_int, status: *mut [i64; 16]) -> c_int;
+    }
+    let mut status = [0; 16];
+    // SAFETY: `file` keeps the descriptor open over the call. `fstatfs` writes one `struct
+    // statfs`, 120 bytes on 64-bit Linux, and `status` is writable for 128. Its first word there
+    // is the file system's type. [`overflow_id`], the one caller, opens its file below `/proc`,
+    // which Linux alone serves, and this crate's Linux targets are of 64 bits.
+    let read = unsafe { fstatfs(file.as_raw_fd(), &mut status) };
+    read == 0 && status[0] == PROC_SUPER_MAGIC
+}
+
+/// [`overflow_id`] takes no id from a file of another file system, so [`on_procfs`] tells one from
+/// a file of procfs: a file of the process's own directory there stands on one, and the crate's
+/// directory does not.
+#[test]
+fn a_file_of_procfs_stands_on_procfs_and_the_crate_s_directory_does_not() {
+    let on = |path: &Path| on_procfs(&fs::File::open(path).unwrap());
+    assert!(on(Path::new("/proc/self/maps")));
+    assert!(!on(crate_dir()));
+}
+
 /// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id and
 /// with `between` called behind each directory that passes, ahead of the read of the one below
 /// it. A directory that is refused, or whose status cannot be read, ends the walk with no call.
@@ -219,13 +271,17 @@ fn judgment_between(
     user: u32,
     between: &mut dyn FnMut(&Path),
 ) -> Result<PathBuf, String> {
-    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
-    let resolved = fs::canonicalize(root).map_err(unresolved)?;
+    let resolve = |path: &Path| {
+        fs::canonicalize(path)
+            .map_err(|error| format!("the scratch root {}: {error}", path.display()))
+    };
+    let resolved = resolve(root)?;
+    let overflow = overflow_id();
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         let status =
             fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
-        if shared(status.uid(), status.mode(), user, None) {
+        if shared(status.uid(), status.mode(), user, overflow) {
             return Err(format!(
                 "another user owns or can write {:?}; build under a target directory of your own \
                  and a umask that clears 022",
@@ -234,7 +290,7 @@ fn judgment_between(
         }
         between(member);
     }
-    let again = fs::canonicalize(&resolved).map_err(unresolved)?;
+    let again = resolve(&resolved)?;
     if again != resolved {
         return Err(format!(
             "the scratch root {} resolves to {} behind its judgment",

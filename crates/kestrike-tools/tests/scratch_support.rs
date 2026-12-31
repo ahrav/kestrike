@@ -87,26 +87,67 @@ fn prepare(root: &Path) -> Result<(), String> {
 }
 
 /// `private` refuses `member` with the text of [`judgment`]'s refusal where the library names a
-/// shared directory of its lineage.
+/// shared directory of its lineage, and then where the owner of `member` itself is [`unmapped`],
+/// which the library's clause on the owner does not read. It passes over an absent member, as the
+/// library does.
 ///
 /// # Errors
 ///
-/// A member of the lineage is shared, or its status cannot be read.
+/// A member of the lineage is shared, `member` has an unmapped owner, or a status cannot be read.
 fn private(member: &Path) -> Result<(), String> {
-    let shared = shared_directories(member).map_err(|error| error.to_string())?;
+    let mut shared = shared_directories(member).map_err(|error| error.to_string())?;
     if shared.is_empty() {
-        return Ok(());
+        match fs::metadata(member) {
+            Ok(status) if unmapped(status.uid(), overflow_id()) => shared.push(member.into()),
+            Err(error)
+                if ![Some(libc::ENOENT), Some(libc::ENOTDIR)].contains(&error.raw_os_error()) =>
+            {
+                return Err(format!("{}: {error}", member.display()));
+            }
+            _ => return Ok(()),
+        }
     }
     Err(format!(
         "another user owns or can write {shared:?}; build under a target directory of your own"
     ))
 }
 
-/// `unmapped` holds for a directory of owner `owner` that [`judgment`] refuses whatever the
-/// library says of it.
+/// `unmapped` holds for an owner that reads as the kernel's overflow id, `overflow`. An account
+/// that the process's user namespace maps to no id reads so, and so does the account whose own id
+/// that is. The read tells no two of them apart, so `unmapped` holds for this user and for root as
+/// well where they read as that id.
 fn unmapped(owner: u32, overflow: Option<u32>) -> bool {
-    let _ = (owner, overflow);
-    false
+    overflow == Some(owner)
+}
+
+/// `overflow_id` is the id as which the kernel shows an owner that this process's user namespace
+/// maps to none. It is read from `/proc/sys/kernel/overflowuid`, and only where the opened file
+/// stands on procfs: another file at that path states no id of the kernel's. The text is one
+/// decimal number with no sign and no leading zero, at most the largest id, and one line feed.
+/// `None` stands for a file that does not open, stands elsewhere or holds another text.
+#[cfg(target_os = "linux")]
+fn overflow_id() -> Option<u32> {
+    use std::io::Read;
+    // The largest id is one below `u32::MAX`, ten digits and a line feed.
+    const LONGEST: u64 = 11;
+    let file = File::open("/proc/sys/kernel/overflowuid").ok()?;
+    let system = rustix::fs::fstatfs(&file).ok()?;
+    if system.f_type != rustix::fs::PROC_SUPER_MAGIC {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(LONGEST + 1).read_to_string(&mut text).ok()?;
+    let digits = text.strip_suffix('\n')?;
+    let plain = digits == "0" || !digits.starts_with('0');
+    let plain = plain && digits.bytes().all(|byte| byte.is_ascii_digit());
+    let id = digits.parse().ok().filter(|_| plain)?;
+    (id < u32::MAX).then_some(id)
+}
+
+/// A host that is not Linux serves no such file.
+#[cfg(not(target_os = "linux"))]
+fn overflow_id() -> Option<u32> {
+    None
 }
 
 /// `private_as_spelled` judges each directory in which resolving the absolute `path` as it is
@@ -136,8 +177,9 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 /// path, still passes through each directory that holds a link of the spelling, and this walk reads
 /// such a directory only where the resolved path names it too.
 ///
-/// A member is shared where an account other than this user and root owns it, or where its mode
-/// lets its group or other users write. The owner of such a member, and a writer of one whose
+/// A member is shared where an account other than this user and root owns it, where its owner
+/// reads as the kernel's overflow id, or where its mode lets its group or other users write. The
+/// owner of such a member, and a writer of one whose
 /// sticky bit is clear, can rename a case's directory and put its own program at the path of a
 /// stand-in or of a repository, which a child of the case then starts. In a sticky member of this
 /// user or of root a writer renames its own entries alone; the library reads the write bits alone,
@@ -152,7 +194,10 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 /// - An owner id is read as this process sees it. A mount with mapped ids, or one that another host
 ///   serves, can report this user's id or root's over a directory of another account, and the id 0
 ///   is the root of the process's user namespace, which need not be the host's. The judgment rests
-///   on that read.
+///   on that read. An owner with no mapping in that namespace reads as the kernel's overflow id,
+///   and the judgment refuses each owner that reads so, also where this user or root does. Where
+///   [`overflow_id`] reads no id, as on a host with no `/proc`, the judgment refuses nothing by it,
+///   and an unmapped owner passes where this user or root reads as the same id.
 /// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
 ///   mask in the group bits, which the judgment reads. A list kept in another model passes where
 ///   the mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
@@ -167,9 +212,10 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 /// # Errors
 ///
 /// The text of a refusal opens with `another user owns or can write` and holds the `Debug` form
-/// of the shared members the library named for the first directory, from `/` down, that did not
-/// pass. The other texts name a root that does not resolve, a member whose status cannot be read,
-/// and a resolved root that resolves to another path behind the walk.
+/// of a list for the first directory, from `/` down, that did not pass: the shared members the
+/// library named for it, or that directory alone where its owner is [`unmapped`]. The other texts
+/// name a root that does not resolve, a member whose status cannot be read, and a resolved root
+/// that resolves to another path behind the walk.
 pub fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, &mut |_| {})
 }
@@ -177,14 +223,17 @@ pub fn judgment(root: &Path) -> Result<PathBuf, String> {
 /// `judgment_between` is [`judgment`] with `between` called behind the judgment of each member,
 /// ahead of the read of the member below it.
 fn judgment_between(root: &Path, between: &mut dyn FnMut(&Path)) -> Result<PathBuf, String> {
-    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
-    let resolved = fs::canonicalize(root).map_err(unresolved)?;
+    let resolve = |path: &Path| {
+        fs::canonicalize(path)
+            .map_err(|error| format!("the scratch root {}: {error}", path.display()))
+    };
+    let resolved = resolve(root)?;
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         private(member)?;
         between(member);
     }
-    let again = fs::canonicalize(&resolved).map_err(unresolved)?;
+    let again = resolve(&resolved)?;
     if again != resolved {
         return Err(format!(
             "the scratch root {} resolves to {} behind its judgment",
