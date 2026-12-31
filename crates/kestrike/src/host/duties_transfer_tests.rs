@@ -7482,8 +7482,9 @@ pub(crate) fn turn_beside_record(
     agent.turn(now, inputs)
 }
 
-/// Asserts that the turn of `agent` over `statuses` that returned `out` refused no input, and that the agent keeps the
-/// last of `statuses` as its volume's row.
+/// Asserts that the turn of `agent` over `statuses` that returned `out` refused no input, and that the row the agent
+/// keeps for the volume of the last of `statuses` has that status's run and phase. A status of the same run and phase as
+/// the row before it leaves the row's run and phase as they were, so this does not tell its receipt.
 pub(crate) fn assert_received(
     agent: &crate::host::agent::Agent,
     out: &crate::host::agent::Outputs,
@@ -7495,7 +7496,7 @@ pub(crate) fn assert_received(
         assert_eq!(
             row,
             Some((last.run(), last.phase)),
-            "the row the agent keeps behind the turn that received {last:?}"
+            "the run and the phase of the agent's row behind the turn over {last:?}"
         );
     }
 }
