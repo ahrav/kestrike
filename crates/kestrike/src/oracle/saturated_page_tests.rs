@@ -577,6 +577,21 @@ fn a_row_of_a_loads_end_that_names_a_key_is_refused() {
     }
 }
 
+/// A refusal excuses the members of a cut beside damage of the journal block that it names, under the evidence of the
+/// activation's row alone: a refusal of another hypothesis names no block for this load, and the member is lost.
+#[test]
+fn a_refusal_of_another_hypothesis_excuses_no_member_by_damage() {
+    const BLOCK: u32 = 20;
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let mut s = Script::new();
+    let [first, _] = captured(&mut s);
+    s.damaged(RECOVERED, Some(BLOCK));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.load_ended(RECOVERED, (T1, CUT), 0);
+    s.load_refused(B_OR_MISS, (T1, CUT), BLOCK);
+    assert_lost(&s.finish(), lost, first, "a refusal of another hypothesis");
+}
+
 /// No row activated the initial tenure, so it has no hypothesis: a restart that records nothing, at the ordinal zero at
 /// which the log starts that tenure, lends it none, and the tenure's page row is no use of a cut that it drops.
 #[test]

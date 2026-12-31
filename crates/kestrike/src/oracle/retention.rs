@@ -940,7 +940,8 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
     (!uses_cut(rows, log, tenure, cut)).then_some(dropped)
 }
 
-/// The `LoadRefused` rows of `activation`'s tenure and cut in the activation's span, each naming a journal block that
+/// The `LoadRefused` rows of `activation`'s tenure and cut in the activation's span and under its evidence
+/// ([`under_activation`]), each naming a journal block that
 /// the load read, and none once the tenure made use of the cut ([`uses_cut`]).
 pub(super) fn refusals<'r>(
     rows: &[&'r Row],
@@ -960,6 +961,7 @@ pub(super) fn refusals<'r>(
                 && row.tenure == Some(tenure)
                 && row.cut == Some(cut)
                 && in_span(row, log, activation)
+                && under_activation(rows, log, tenure, row)
         })
         .collect()
 }
