@@ -92,6 +92,19 @@ A put needs no such rule: an upload that no send call reached ends
 deadline whatever the transport took (`UploadCore::cancel` and
 `UploadCore::scan` in `crates/kestrike/src/net/upload.rs`).
 
-The Quint window model (`quint/window.qnt`) sets a CANCEL due for every cancel
-and every deadline of a request. Its invariants hold of the changed core, which
-now sends less than the model allows, and the model is left as it is.
+The Quint window model (`quint/window.qnt`) is left as it is. It sets a CANCEL
+due for every cancel and every deadline of a request, and its `close` retires
+a request only behind that CANCEL, so it holds no step in which a request
+with no GET out retires with no CANCEL. It also drops the slot's kept record
+where the next GET is handed over, where the code now drops it at the
+transport's taking of that GET. The model's checks therefore say nothing of
+those steps, for them or against them. What checks them in the code are cases
+of `net::unreached_get_tests`:
+`a_get_with_no_get_frame_out_ends_with_no_cancel_and_retires_at_once` for the
+retirement with no CANCEL,
+`a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahead_of_it`
+for the slot's record behind it, and
+`a_get_behind_a_finished_hit_takes_its_receipt_only_with_a_get_taken_or_a_cancel_owed`
+for the kept receipt. They assert those readings and no invariant of the
+model. The list of the model's abstractions in `quint/README.md` names both
+differences.

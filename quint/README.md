@@ -9714,13 +9714,13 @@ Abstractions:
   kept at most, and a GET held back never arrives: the next poll sends it
   again, where the code waits for the next request's retry timer.
 - The slot's next request is its GET alone. The code keeps the record across
-  the admission of any request on the wire slot and drops it where a poll
-  hands over that request's first frame, a GET or a PUT BEGIN. A GET that the
-  transport refuses behind its hand-over is due again with the record gone,
-  which is the state `pollHeld` leaves. A next request that ends ahead of its
-  hand-over leaves the record standing and is omitted, as are the next
-  request's fragments, its ACKs, its outcome and a second kept record, so
-  every ACK of the model is the ended request's.
+  the admission of any request on the wire slot and drops it where the
+  transport took that request's first GET, a CANCEL is owed for it, or its
+  PUT BEGIN reached a send call. The model drops it at the hand-over, so
+  `pollHeld` leaves a refused GET due with the record gone, where the code
+  keeps it. A next request that ends with no GET out keeps the record and
+  sends no CANCEL; that step is omitted, as are the next request's fragments,
+  ACKs, outcome and second kept record, so every ACK is the ended request's.
 - The kept record of a request that ended with a CANCEL, from which the
   client sends the CANCEL again, is omitted.
 - The model has one wire slot, so no model says which free wire slot a new
