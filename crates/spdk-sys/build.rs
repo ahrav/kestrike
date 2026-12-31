@@ -817,16 +817,9 @@ fn staged_bare(
 /// directory, filled, read once for its digest, and then renamed in that directory to the name that
 /// carries the digest, so the name states the bytes of the file that stands under it. Only a
 /// file of that name and of the same bytes, made by this call, can stand at that name ahead of
-/// the rename: the directory is new, and no copy of the plan takes a name of that prefix. `None`
-/// where an entry stands in `attempt` at the library's checked name, as the plan's copy of an
-/// archive that the metadata names by its path and bare, or where that lookup fails other than
-/// as not found: such a library gives no digest.
+/// the rename: the directory is new, and no copy of the plan takes a name of that prefix.
 fn bare_copy(attempt: &Path, name: &str, source: fs::File) -> Option<String> {
     let file = format!("lib{name}.a");
-    let planned = fs::symlink_metadata(attempt.join(copy_file(name)));
-    if !planned.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
-        return None;
-    }
     let created = attempt.join(format!("{}.created", copy_file(name)));
     let opening = copied(source, &created).ok()?;
     metadata::check_archive_members(Path::new(&file), &opening).ok()?;

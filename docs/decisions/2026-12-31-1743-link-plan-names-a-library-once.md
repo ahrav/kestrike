@@ -18,6 +18,10 @@ that stands in the library directory among them, and so does an archive
 that the metadata names more than once by its path. A bindings-only build
 makes no plan and refuses nothing here.
 
+The build script's own lookup for such a library, which withheld the
+digest, is gone from `bare_copy` of `crates/spdk-sys/build.rs`: no plan
+reaches it.
+
 The entry of 2026-12-15 in [Decisions](../DECISIONS.md) that opens "The
 `spdk-sys` build script links copies of the install's archives" stands as
 it is. Its sentence that no link line names a plan's archive by its
