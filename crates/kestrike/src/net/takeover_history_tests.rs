@@ -7967,13 +7967,13 @@ fn a_listed_lie_stops_the_history_where_the_bootstrap_armed_another_lie_of_its_u
     assert!(stopped.contains(&unarmed), "{stopped}");
 }
 
-/// A world that still lists a lie is not judged, whichever driver ran it: the same world is judged before the lie
-/// is listed, and behind the listing its judgment stops, since no bootstrap armed the lie and the history would
-/// read as an honest run.
+/// A world that still lists a lie is not judged, whichever driver ran it: the same world passes before the lie is
+/// listed, with no account since it holds no activation, and behind the listing its judgment stops, since no
+/// bootstrap armed the lie and the history would read as an honest run.
 #[test]
 fn a_world_that_still_lists_a_lie_is_not_judged() {
     let mut world = World::new(4, false);
-    let _ = world.judged_history();
+    assert_eq!(world.judged_history(), Ok(Vec::new()), "no lie listed");
     let (_, payload) = world.units(1);
     world.lies.push((payload, Lie::Corrupt));
     let stopped = refusal(|| {
@@ -7984,12 +7984,12 @@ fn a_world_that_still_lists_a_lie_is_not_judged() {
 }
 
 /// A world that holds an armed lie which no activation checked spent is not judged: the history holds no damage
-/// row for the lie. The same world is judged before it holds the arming's witness, and behind it the judgment
-/// stops and names the lie's unit and the ordinal of its read.
+/// row for the lie. The same world passes before it holds the arming's witness, with no account since it holds no
+/// activation, and behind it the judgment stops and names the lie's unit and the ordinal of its read.
 #[test]
 fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
-    let _ = world.judged_history();
+    assert_eq!(world.judged_history(), Ok(Vec::new()), "no lie armed");
     let unit = row_unit(world.a.named, 0);
     let corrupt = (unit, Lie::Corrupt);
     world
