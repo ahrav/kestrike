@@ -3035,6 +3035,9 @@ if pcap_dep.found() and cc.has_header('pcap.h', dependencies: pcap_dep)
 endif
 ";
 
+/// The DPDK commit whose `config/meson.build` [`HOST_LOOKUPS`] was read from.
+const HOST_LOOKUPS_AT: &str = "cf36799c473a686fa14fde9af97f917a2125d3d5";
+
 /// The five libraries no part of the install uses: the variable that holds the configuration's
 /// lookup of each, and that lookup as the pinned text holds it.
 const UNUSED_LOOKUPS: [(&str, &str); 5] = [
@@ -3102,9 +3105,16 @@ fn the_scan_of_a_patch_directory_names_the_entries_the_install_takes_alone() {
 /// stand as the pinned text holds them. A checkout with no such patch fails the case at the
 /// count of patches. A patch that leaves the compiler's second lookup of libpcap in place,
 /// moves a line of the header out of its condition or takes out a lookup of the records' hosts
-/// fails it at the text. The case reads the patched text and runs no configuration.
+/// fails it at the text. The case reads the patched text and runs no configuration. The copy
+/// is of one commit: where the install script pins another, the case fails ahead of its patch,
+/// until the copy is read again from the new commit's file, which can hold a further lookup.
 #[test]
 fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_found() {
+    assert_eq!(
+        script_pin("DPDK_COMMIT"),
+        HOST_LOOKUPS_AT,
+        "HOST_LOOKUPS is the text of another commit than the script pins: read it again there"
+    );
     let lane = Lane::new();
     let git = executable_on("git", &own_path());
     let (root, tree) = (lane.path("root"), lane.path("tree"));
