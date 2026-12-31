@@ -230,12 +230,13 @@
 //!   at or below is evidence only where the base is the root of a mount,
 //!   the table names that mount by its ID as the whole file system of the
 //!   base's kind, and `Host::shown` passes the path from that mount's
-//!   place. A `proc` mounted with `subset=pid` is no whole `proc`: it shows
-//!   the task directories and hides every other entry, and its record has
-//!   the type and the root of the whole one and names the option among its
-//!   superblock options. Under a `proc` record that names `subset=` there,
-//!   `Host::shown` passes no path below `/proc`, so an entry the option
-//!   hides is not read as absent from the kernel.
+//!   place. A `proc` mounted with `subset=pid` is no whole `proc`: its root
+//!   holds the task directories and the links `self` and `thread-self`
+//!   and no other entry, and its record has the type and the root of the
+//!   whole one and names the option among its superblock options. Under a
+//!   `proc` record that names `subset=` there, `Host::shown` passes no
+//!   path below `/proc`, one the mount shows as one it lacks, so an entry
+//!   absent under the option is not read as absent from the kernel.
 //!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under

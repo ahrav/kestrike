@@ -7,11 +7,12 @@ each record, the record's last field. `Mount::whole` answers no for a
 them. The per-mount options, the record's sixth field, decide nothing of
 it, and neither do the same words on a record of another type.
 
-Reason: a `proc` mounted with `subset=pid` shows the task directories and
-hides every other entry, `sys` and `meminfo` among them. Its record has
+Reason: the root of a `proc` mounted with `subset=pid` holds the task
+directories and the links `self` and `thread-self` and no other entry:
+`sys` and `meminfo` are absent there. Its record has
 the type `proc` and the root `/`, and `Mount::whole` judged a mount by
-those two alone. `Host::shown` therefore passed an entry that the option
-hides, the read ended `NotFound`, and the caller took that for the
+those two alone. `Host::shown` therefore passed an entry that is absent
+under the option, the read ended `NotFound`, and the caller took that for the
 kernel's own absence: `Host::soft_offline` of `bind/host.rs` read both of
 its switches as absent and answered that soft offline is off.
 
@@ -19,8 +20,8 @@ What a caller sees: each reader of a whole `proc` turns such a mount
 down. These are the mount on top at the base in the cover rule, the place
 of the rule's second judgment, the parent of the admitted bind of
 `/proc/sys` on itself, and `Host::whole`. Under such a mount `Host::shown`
-ends with an error of kind `Other` for every entry below `proc`, a task's
-among them, so a read through it gives no answer. `Host::soft_offline`
+ends with an error of kind `Other` for every entry below `proc`, one the
+mount shows as one it lacks, so a read through it gives no answer. `Host::soft_offline`
 ends with that error where it answered `Some(false)`, and
 `Host::contiguous_memory` ends with it where it ended `NotFound`. A plain
 `proc`, a read-only one and the admitted bind on a plain parent read as

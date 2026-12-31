@@ -861,7 +861,11 @@ a slot of a ring's table that the kernel prints as a root, `/` or
 by, or a wait behind a pass that failed as for the descriptors.
 Either reading: `processes-covered`, a mount covers an entry of `/proc`
 that the readings judge, or the tool cannot tell where `/proc` stands
-among the mounts. Under a `moving`, `listing` or `threads`
+among the mounts. A `proc` mounted with `subset=` counts as a cover of
+every entry below `/proc`, of one that a shell there can read as well:
+the last field of its record in `/proc/thread-self/mountinfo` names the
+option, and the cure is a `proc` mounted without it, which under systemd
+is a unit without `ProcSubset=pid`. Under a `moving`, `listing` or `threads`
 label, run the bind again once the starts have stopped.
 
 Behind the second check the kernel counts the open files of the

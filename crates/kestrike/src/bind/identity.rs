@@ -2393,11 +2393,13 @@ impl Host {
     /// parent links [place it above](Mounts::over_each) every other mount
     /// the lookup reaches at or below `proc` and `proc` as spelled
     /// [stands on](Self::stands_on) it. A `proc` mounted with `subset=pid`
-    /// has that type and that root, shows the task directories and hides
-    /// every other entry, and its record names the option among its
-    /// superblock options, the record's last field. Such a mount on top at
-    /// `proc` counts for every entry below `proc`, a task's among them: an
-    /// entry it hides is absent for a reason other than the kernel's own.
+    /// has that type and that root. Its root holds the task directories
+    /// and the links `self` and `thread-self` and no other entry, so `sys`
+    /// and `meminfo` are absent there, and its record names the option
+    /// among its superblock options, the record's last field. Such a mount
+    /// on top at `proc` counts for every entry below `proc`, one it shows
+    /// as one it lacks: an entry absent under it is absent for a reason
+    /// other than the kernel's own.
     ///
     /// One layout below `proc` shows the kernel's own entries and counts as
     /// no cover. The entry's lookup reaches one mount below `proc`, and
@@ -2441,7 +2443,9 @@ impl Host {
     /// - a `proc` mount there with another root, another device or another
     ///   parent;
     /// - that bind attached to a `proc` mount whose superblock options name
-    ///   `subset=`, which is no whole `proc`;
+    ///   `subset=`, which is no whole `proc`. A bind that stood when such
+    ///   a mount took the option goes on showing the entries below `sys`,
+    ///   and the rule reads none of them;
     /// - that bind where `proc` as spelled does not
     ///   [stand on](Self::stands_on) the whole `proc` mount it is attached
     ///   to;
@@ -3230,9 +3234,10 @@ impl Host {
 
     /// `whole` checks whether `own` is mounted at `base` whole: with mount
     /// root `/` and, for a `proc`, with no `subset=` among the superblock
-    /// options of its record, under which the mount shows the task
-    /// directories alone. Under the whole file system an entry that no mount
-    /// [covers](Self::shown) is absent at the corresponding path in `own`.
+    /// options of its record. That is the whole file system, so an entry
+    /// that no mount [covers](Self::shown) is absent at the corresponding
+    /// path in `own`. Under `subset=pid` the root of a `proc` holds the
+    /// task directories and the links `self` and `thread-self` alone.
     /// The mount [on top](Mounts::on_top) at `base` answers only where
     /// parent links [place it above](Mounts::over_each) every other mount
     /// path lookup reaches there: a mount that the order of the table's
@@ -4246,13 +4251,14 @@ pub(super) struct Mount<'a> {
     /// The directory of the file system that the mount shows at `at`: `/`
     /// for the file system's root directory, and the subtree's path for a
     /// bind mount of a subtree. A mount with root `/` shows the whole file
-    /// system only where the file system hides none of its entries there,
-    /// which [`whole`](Self::whole) reads from `superblock`.
+    /// system only where the file system keeps none of its entries from
+    /// that mount, which [`whole`](Self::whole) reads from `superblock`.
     pub(super) root: &'a str,
     /// The superblock options, the record's last field: the access mode of
     /// the file system instance, `rw` or `ro`, and behind it, each behind a
-    /// comma, the options the file system prints of itself. A `proc` that
-    /// shows the task directories alone names `subset=pid` here. The
+    /// comma, the options the file system prints of itself. A `proc` whose
+    /// root holds the task directories and the links `self` and
+    /// `thread-self` alone names `subset=pid` here. The
     /// per-mount options, the record's sixth field, are another text and
     /// are not kept.
     superblock: &'a str,
@@ -4277,12 +4283,16 @@ impl<'a> Mount<'a> {
 
     /// A mount of `own` with decoded root `/` exposes the whole file system,
     /// but for a `proc` whose superblock options name `subset=`, at any
-    /// place among them. A `proc` mounted with `subset=pid` has the root
-    /// `/`, shows the task directories and hides every other entry, `sys`
-    /// and `meminfo` among them, so an entry absent under it is no absence
-    /// of the kernel's. The option is procfs's own and the kernel prints it
-    /// among the superblock options: the per-mount options decide nothing,
-    /// and neither do the same words on a record of another type.
+    /// place among them and with any value. A `proc` mounted with
+    /// `subset=pid` has the root `/`, and that root holds the task
+    /// directories and the links `self` and `thread-self` and no other
+    /// entry: `sys` and `meminfo` are absent there, so an entry absent
+    /// under it is no absence of the kernel's. The kernel takes no other
+    /// value of the option, and a record that names one is refused with
+    /// it: the option restricts what the mount shows. It is procfs's own
+    /// and the kernel prints it among the superblock options: the
+    /// per-mount options decide nothing, and neither do the same words on
+    /// a record of another type.
     fn whole(&self, own: &str) -> bool {
         let subset = || {
             let mut options = self.superblock.split(',');
