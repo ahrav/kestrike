@@ -12,6 +12,8 @@ use crate::text::{Text, text};
 #[derive(Clone, Copy)]
 pub struct Judgment<'a> {
     pub top: &'a Path,
+    /// The path at which the judge reads the hardware manifest. The finish hands in the path it
+    /// resolved once, which a credited section then records.
     pub hardware_manifest: &'a Path,
     pub identity: &'a Value,
     pub receipt: &'a [u8],

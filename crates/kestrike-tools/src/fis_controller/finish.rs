@@ -25,6 +25,14 @@
 //! carries the receipt's own first failure. That reason goes to the section through `fail` of
 //! the section, which keeps a failure that stands, of whatever verdict. A
 //! credited receipt goes to the judge, which compares the four itself.
+//!
+//! A credited receipt is judged against the hardware manifest under one name. The finish
+//! resolves the path the invocation gives once, ahead of the judgment; the judge reads the
+//! manifest at the resolved path, and a credited section records that path beside the digest
+//! the receipt holds, which the judge held to the bytes it read there. A link on the given path
+//! that moves behind the resolution changes neither the file judged nor the path recorded. A
+//! path that does not resolve ends the finish with the resolution's system error, and the judge
+//! is not asked.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
@@ -316,9 +324,15 @@ impl<C: Case> Episode<'_, C> {
             return Ok(Proof::Due);
         }
         let manifest = self.invocation.hardware_manifest;
+        // One resolution of the manifest's path serves the judgment and the record: the judge
+        // reads the manifest at the resolved path, and the section names that path beside the
+        // digest the judge held to the file there.
+        let resolved = paths::resolve(manifest).map_err(system);
+        record.read()?;
+        let resolved = resolved?;
         let judgment = judge::Judgment {
             top: self.invocation.top,
-            hardware_manifest: manifest,
+            hardware_manifest: &resolved,
             identity: self.launch_identity.as_ref().unwrap_or(&Value::Null),
             receipt: &reading.data,
         };
@@ -346,9 +360,6 @@ impl<C: Case> Episode<'_, C> {
                 "the credited lane receipt holds no manifest_sha256",
             )));
         };
-        let resolved = paths::resolve(manifest).map_err(system);
-        record.read()?;
-        let resolved = resolved?;
         let mut named = Object::new();
         named.insert("path", Value::String(Text::from_os(resolved.as_os_str())));
         named.insert("sha256", digest);

@@ -24,6 +24,8 @@ pub(crate) struct Answer {
     pub(crate) signal: Option<&'static Delivered>,
     pub(crate) reads: bool,
     pub(crate) rewrite: Option<(PathBuf, Vec<u8>)>,
+    /// The link at the first path is made anew to name the second path.
+    pub(crate) relink: Option<(PathBuf, PathBuf)>,
     pub(crate) later: Option<(Clock, &'static Delivered)>,
     pub(crate) spoil: Option<(Clock, PathBuf, Option<&'static Delivered>)>,
 }
@@ -46,6 +48,7 @@ impl Judges {
             signal: None,
             reads: false,
             rewrite: None,
+            relink: None,
             later: None,
             spoil: None,
         });
@@ -57,6 +60,7 @@ impl Judges {
             signal: Some(delivered),
             reads,
             rewrite: None,
+            relink: None,
             later: None,
             spoil: None,
         });
@@ -68,6 +72,21 @@ impl Judges {
             signal: None,
             reads: false,
             rewrite: Some((path, bytes)),
+            relink: None,
+            later: None,
+            spoil: None,
+        });
+    }
+
+    /// An answer that credits the receipt and, while it judges, makes the link at `link` anew to
+    /// name `target`.
+    pub(crate) fn relinking(&mut self, link: PathBuf, target: PathBuf) {
+        self.answers.push_back(Answer {
+            judged: Judged::Reasons(Vec::new()),
+            signal: None,
+            reads: false,
+            rewrite: None,
+            relink: Some((link, target)),
             later: None,
             spoil: None,
         });
@@ -79,6 +98,7 @@ impl Judges {
             signal: None,
             reads: false,
             rewrite: None,
+            relink: None,
             later: Some((clock, delivered)),
             spoil: None,
         });
@@ -95,6 +115,7 @@ impl Judges {
             signal: None,
             reads: false,
             rewrite: None,
+            relink: None,
             later: None,
             spoil: Some((clock, log, delivered)),
         });
@@ -118,6 +139,10 @@ impl Judges {
             .expect("the case scripted an answer for each judgment");
         if let Some((path, bytes)) = answer.rewrite {
             std::fs::write(path, bytes).expect("the receipt is replaced");
+        }
+        if let Some((link, target)) = answer.relink {
+            std::fs::remove_file(&link).expect("the link is taken away");
+            std::os::unix::fs::symlink(target, link).expect("the link is made anew");
         }
         if let Some((clock, delivered)) = answer.later {
             clock.step(Duration::from_millis(1));

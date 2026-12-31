@@ -2367,17 +2367,20 @@ fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_t
     }
 }
 
+/// The finish resolves the manifest's path once, ahead of the judgment: the judge is asked under
+/// the resolved path, and a credited section names that path. A judgment that gives no verdict
+/// is recorded with the path as the invocation gave it.
 #[test]
-fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as_given() {
+fn the_judge_is_asked_under_the_manifest_s_resolved_path_and_the_section_names_it() {
     let mut scene = Scene::new("end-manifest-link", LATENCY);
     let link = scene.path("manifest-link.json");
     std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
     scene.hardware = Some(link.clone());
     let lane = LanePlan::default();
     let ended = told_on(scene, Plan::default(), lane, |_| {}, credit()).ended;
-    assert_eq!(ended.judged[0].hardware_manifest, link);
     let resolved = hardware_manifest().canonicalize().expect("it resolves");
     assert_ne!(resolved, link);
+    assert_eq!(ended.judged[0].hardware_manifest, resolved);
     let Some(named) = ended.get("hardware_manifest") else {
         panic!(
             "the credited section names its manifest: {:?}",
@@ -2400,7 +2403,7 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
         .answer(Judged::Unjudged(Text::from("boom")));
     let ended = scene.complete(&mut fis, closing);
     assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
-    assert_eq!(ended.judged[0].hardware_manifest, link);
+    assert_eq!(ended.judged[0].hardware_manifest, resolved);
     let reason = format!(
         "the hardware judge rejects the case's lane receipt: the case's lane receipt cannot be \
          judged against the hardware manifest {}: boom",
@@ -2408,6 +2411,49 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     );
     assert_eq!(ended.failure(), reason);
     assert!(ended.digests().is_empty() && !ended.proof());
+}
+
+/// The section's manifest path and digest are of one file. The link at the manifest's path names
+/// the checked-in manifest, whose digest the lane receipt holds, until the stand-in judgment,
+/// which credits the receipt, makes the link anew to name another file while it judges. The
+/// section names the first file, under whose resolved path the judge was asked, beside that
+/// file's digest. A close-out that resolves the path again behind the judgment names the second
+/// file beside the first one's digest.
+#[test]
+fn a_manifest_link_moved_during_the_judgment_leaves_the_judged_file_s_path_beside_its_digest() {
+    let mut scene = Scene::new("end-manifest-link-moved", LATENCY);
+    let first = hardware_manifest().canonicalize().expect("it resolves");
+    let second = scene.path("other-manifest.json");
+    fs::write(&second, b"{}\n").expect("the second file is written");
+    let link = scene.path("manifest-link.json");
+    std::os::unix::fs::symlink(&first, &link).expect("the link is made");
+    scene.hardware = Some(link.clone());
+    let lane = LanePlan::default();
+    let closing = Closing::of(&lane);
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene.plane.judges.relinking(link.clone(), second.clone());
+    let ended = scene.complete(&mut fis, closing);
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    assert_eq!(
+        fs::read_link(&link).expect("the link reads"),
+        second,
+        "the judgment moved the link"
+    );
+    let bytes = fs::read(&first).expect("the first file reads");
+    let named = format!(
+        r#"{{"path": "{}", "sha256": "{}"}}"#,
+        first.display(),
+        hexdigest(&bytes)
+    );
+    assert_eq!(
+        ended.get("hardware_manifest"),
+        Some(&crate::fis_support::value(&named)),
+        "the first file's path beside its digest"
+    );
+    assert_eq!(
+        ended.judged[0].hardware_manifest, first,
+        "the judge was asked under the path the section names"
+    );
 }
 
 #[test]
