@@ -91,7 +91,8 @@ mod worker;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::{
-    late_command, overwrite_command, pending_command, readback_command, successor_command, unarmed,
+    first_host, late_command, overwrite_command, pending_command, readback_command,
+    successor_command, unarmed,
 };
 pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};
