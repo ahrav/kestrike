@@ -1316,8 +1316,9 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let stated = timing.single_reach();
     let stated = stated.map(|stated| (stated.own(), stated.reach()));
     assert_eq!(stated, Some((own(), binding::Reach::Attached)));
-    let (arena, (disk, control)) = (volume_fixture::arena(), sim(config_for(7)));
-    let timing = Timing::over(disk, None, DRAIN);
+    let (arena, (disk, control)) = (volume_fixture::arena_with(4, LOAD as u32), wide(QUEUE));
+    let load = Load::new(&arena, &(0..1 << 20), u32::from(QUEUE)).unwrap();
+    let timing = Timing::over(disk, Some(load), DRAIN);
     let mut budget = EngineBudget::new(usize::MAX);
     let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
         .ok()
@@ -1331,6 +1332,37 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let (first, second) = (polled(), polled());
     assert_eq!((first.delivered, first.drained), (1, false));
     assert_eq!((second.delivered, second.drained), (1, true));
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    table.submit_read(buffer, block()).unwrap();
+    control.tick(64);
+    // After the second poll reports `drained = true`, the scripted refusal leaves one load read unsent.
+    // `poll_arrived` leaves the load read pending for the next ordinary poll and reports `drained = false` over
+    // the third read's ready completion.
+    control.refuse_next(REFUSED);
+    table.admit_medium(&Fenced::assumed());
+    let reads = || control.accepted(Operation::Read);
+    assert_eq!(
+        (control.deliverable(), reads()),
+        (1, 3 + LOAD - 1),
+        "premise: the third read's completion is ready and one load read is unsent"
+    );
+    let mut out = Vec::with_capacity(1);
+    let (reaped, taken) = table.poll_arrived(&mut out);
+    assert_eq!(
+        (taken, reaped.delivered, out.len(), reads()),
+        (0, 0, 0, 3 + LOAD - 1),
+        "the reaping pick takes no entry, hands nothing over and sends no load read"
+    );
+    assert!(
+        !reaped.drained,
+        "the reaping pick polled no device, so the drained word of the ordinary pick ahead of it is stale"
+    );
+    let third = table.poll(&mut out);
+    assert_eq!(
+        (third.delivered, third.drained, reads()),
+        (1, true, 3 + LOAD),
+        "the next ordinary pick hands over the third read, reads its driver's word and sends the unsent load read"
+    );
 }
 
 #[test]
