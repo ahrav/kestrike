@@ -96,7 +96,7 @@
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the store session's five functions, the read of
+//! In the tree as it stands the door is the one path to the store session's six functions, the read of
 //! the assignment under no lock, the read of a state directory's supervisor record, the
 //! nomination, the stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
