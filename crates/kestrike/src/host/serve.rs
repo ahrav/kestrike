@@ -184,6 +184,34 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 ///     unbrought.verdict = None;
 /// }
 /// ```
+///
+/// [`Unbrought::requested`] returns the parked status of the bring-up's request to every holder:
+///
+/// ```
+/// use kestrike::host::link::Status;
+/// use kestrike::host::serve::Unbrought;
+/// use kestrike::net::Datagrams;
+/// use kestrike::storage::{Disk, Platform};
+/// fn read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+///     unbrought: &Unbrought<'_, 'a, '_, P, D, T>,
+/// ) -> Option<Status> {
+///     unbrought.requested()
+/// }
+/// ```
+///
+/// Only code in this module or its descendants can assign directly to the `requested` field, so no holder gives
+/// a bring-up a parked status that its end did not build:
+///
+/// ```compile_fail,E0616
+/// use kestrike::host::serve::Unbrought;
+/// use kestrike::net::Datagrams;
+/// use kestrike::storage::{Disk, Platform};
+/// fn assign<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+///     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
+/// ) {
+///     unbrought.requested = None;
+/// }
+/// ```
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
@@ -201,8 +229,10 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub cause: Option<cause::Cause>,
     /// The parked status of a bring-up that ended with a request to retire (REQUEST-PARK in
     /// [`recover`](mod@super::recover)), built from the owner in custody and published by nothing here: the park
-    /// behind this end publishes it, where the end's settling keeps the exit. `None` for every other end.
-    pub requested: Option<Status>,
+    /// behind this end publishes it, where the end's settling keeps the exit. `None` for every other end. Only
+    /// this module assigns it, so a holder of the end reads the status its bring-up built and gives it no other
+    /// ([`Unbrought::requested`]).
+    requested: Option<Status>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
     /// [`fall_back`](super::fallback::fall_back) settles it.
     withheld: Option<Box<Status>>,
@@ -310,6 +340,17 @@ impl<P: Platform, D: Disk, T> Unbrought<'_, '_, '_, P, D, T> {
 
     pub(super) fn attempt(&mut self) -> (Option<Decided>, Option<Box<Status>>) {
         (self.verdict.take(), self.withheld.take())
+    }
+
+    /// The parked status the bring-up built for its request to retire, `None` for every other end.
+    pub fn requested(&self) -> Option<Status> {
+        self.requested
+    }
+
+    /// Takes the parked status of the bring-up's request out of this end, for the settlement that keeps it only
+    /// where the settled exit is still that request ([`settle`](super::incarnation::settle)).
+    pub(super) fn take_requested(&mut self) -> Option<Status> {
+        self.requested.take()
     }
 }
 

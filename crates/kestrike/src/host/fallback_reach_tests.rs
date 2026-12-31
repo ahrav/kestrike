@@ -467,7 +467,7 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         // request's target, and its entry holds the acquired tenure's `(g, 2E)` and what the owner read of its
         // authority behind the Report that withdrew it, the state `withdrawn`, the flip request and that
         // withdrawal's cause.
-        let requested = unbrought.requested.expect("the request's parked status");
+        let requested = unbrought.requested().expect("the request's parked status");
         let entry = requested.entry.expect("the request's entry");
         let epoch = ActivatedEpoch::new(2 * target.attempts).expect("the tenure's epoch");
         assert_eq!(

@@ -1187,12 +1187,12 @@ where
         unbrought.exit = Exit::Rerun(Rerun::Unwound);
         unbrought.unpublished = None;
     }
+    let requested = unbrought.take_requested();
     let Unbrought {
         exit,
         custody,
         unpublished,
         cause,
-        requested,
         ..
     } = *unbrought;
     #[cfg(test)]

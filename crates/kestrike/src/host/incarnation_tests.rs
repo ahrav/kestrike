@@ -3315,7 +3315,7 @@ fn settled_short(world: &World, unwinds: bool, change: impl FnOnce(&mut Exit)) -
         let Err(mut unbrought) = brought else {
             panic!("the bring-up reached Live");
         };
-        let built = unbrought.requested;
+        let built = unbrought.requested();
         change(&mut unbrought.exit);
         // The release's first reading is the teardown's first: its close quiesces with one pick, and the pick
         // of the last shutdown's release unwinds.
@@ -3350,19 +3350,36 @@ fn settled_short(world: &World, unwinds: bool, change: impl FnOnce(&mut Exit)) -
 /// [`settle`] hands back the parked status of a bring-up's request to retire only for the exit that status
 /// names. A bring-up over a root another build formatted ends with a request to retire at its tenure's
 /// `(g, owner, E)`, the record's behind the restart's bump, and with the parked status of that request. Settled
-/// as it ended, the control, it keeps that status. Settled behind a change of the attempt count of its public
-/// exit alone, it ends with the request at the other `(g, owner, E)` and hands back no parked status: the status
-/// carries the target its own process observed, and a settlement gives it no other.
+/// as it ended, the control, it keeps that status. Settled behind a change of one field of its public exit's
+/// target alone, the attempt count, the generation or the owner, it ends with the request at the other
+/// `(g, owner, E)` and hands back no parked status: the status carries the target its own process observed, and a
+/// settlement gives it no other. A settlement that compares the kind of the exit alone fails each moved row, and
+/// one that compares the attempt counts alone fails the rows that move the generation and the owner.
 #[test]
 fn settle_hands_back_a_request_s_parked_status_only_for_the_exit_that_status_names() {
-    for moved in [false, true] {
+    type Moved = fn(&mut Target);
+    let rows: [(&str, Option<Moved>); 4] = [
+        ("as it ended", None),
+        ("the attempt count", Some(|target| target.attempts += 1)),
+        (
+            "the generation",
+            Some(|target| {
+                let later = ShardGeneration::new(target.generation.get() + 1);
+                target.generation = later.expect("a later generation");
+            }),
+        ),
+        ("the owner", Some(|target| target.owner = host(12))),
+    ];
+    for (row, moved) in rows {
         let foreign = World::warm(false);
         earlier_format(foreign.media.as_ref().expect("the warm volume's media"));
         let left = settled_short(&foreign, false, |exit| {
             let Exit::Retire(target) = exit else {
                 panic!("premise: the bring-up ended {exit:?}");
             };
-            target.attempts += u32::from(moved);
+            if let Some(moved) = moved {
+                moved(target);
+            }
         });
         let target = Target::of(&shard_now(&foreign.store));
         let built = left.built.expect("premise: the bring-up's request");
@@ -3371,12 +3388,17 @@ fn settle_hands_back_a_request_s_parked_status_only_for_the_exit_that_status_nam
             (Phase::Parked, Some(target)),
             "premise: the parked status names the tenure's target"
         );
-        let named = Target {
-            attempts: target.attempts + u32::from(moved),
-            ..target
-        };
-        assert_eq!(left.exit, Exit::Retire(named), "moved: {moved}");
-        assert_eq!(left.requested, (!moved).then_some(built), "moved: {moved}");
+        let mut named = target;
+        if let Some(moved) = moved {
+            moved(&mut named);
+        }
+        assert_eq!(
+            named == target,
+            moved.is_none(),
+            "premise: {row}: the change moves the target"
+        );
+        assert_eq!(left.exit, Exit::Retire(named), "{row}");
+        assert_eq!(left.requested, moved.is_none().then_some(built), "{row}");
     }
 }
 
