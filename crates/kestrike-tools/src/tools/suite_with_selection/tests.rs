@@ -285,6 +285,7 @@ fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
     let another = Some("it is a file of another user");
     assert_eq!(leaf_refusal(true, 8, 1, 7), another);
     assert_eq!(leaf_refusal(true, 0, 1, 7), another);
+    assert_eq!(leaf_refusal(true, 65534, 1, 7), another);
     assert_eq!(leaf_refusal(false, 7, 1, 7), Some("it is no regular file"));
     assert_eq!(
         leaf_refusal(true, 7, 2, 7),
@@ -315,8 +316,10 @@ fn a_caller_passes_only_where_it_reads_as_another_user_than_the_overflow_id() {
     };
     assert_eq!(refusal(1000, "65534\n"), None);
     assert_eq!(refusal(0, "65534\n"), None);
+    assert_eq!(refusal(100_000, "65534\n"), None);
     assert_eq!(refusal(65534, "65534\n"), Some(overflowed(65534)));
     assert_eq!(refusal(7, "7\n"), Some(overflowed(7)));
+    assert_eq!(refusal(0, "0\n"), Some(overflowed(0)));
     let unread = "cannot tell whether the user 1000 that runs the tool is the kernel's overflow id: \
                   /proc/sys/kernel/overflowuid";
     for text in ["", "\n", "65534", "65534\n7\n", "+65534\n", "-1\n", " 7\n"] {
@@ -366,6 +369,41 @@ fn a_caller_that_reads_as_the_overflow_id_is_refused_ahead_of_each_owner_check()
     let user = text.trim_end().parse().expect("a user id");
     answering(libc::SYS_geteuid, move |_| value(i64::from(user)));
     overflow_caller_refused(user, &stream, &said);
+}
+
+/// `EACCES` while opening `/proc/sys/kernel/overflowuid` leaves the caller's overflow-ID status unknown,
+/// so [`appended`] and [`run_tool`] must reject the caller.
+#[test]
+fn a_caller_is_refused_where_the_kernel_s_overflow_file_cannot_be_read() {
+    if !alone("a_caller_is_refused_where_the_kernel_s_overflow_file_cannot_be_read") {
+        return;
+    }
+    let scratch = Scratch::new("suite-overflow-unread");
+    let [stream, said] = ["stream.err", "said.txt"].map(|name| scratch.0.join(name));
+    fs::write(&stream, "").expect("the stream's file is made");
+    let sink = File::create_new(&said).expect("the case's file is made");
+    let mut written = File::open(&said).expect("the case's file opens");
+    // SAFETY: `geteuid` always succeeds.
+    let user = unsafe { libc::geteuid() };
+    let why = format!(
+        "cannot tell whether the user {user} that runs the tool is the kernel's overflow id: \
+         /proc/sys/kernel/overflowuid cannot be read: Permission denied (os error 13)"
+    );
+    // SAFETY: Both descriptors are valid for `dup2`, and this process runs one case.
+    let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
+    assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    call_answered(libc::SYS_openat, libc::EACCES);
+    let refused = appended(&stream).map(drop).map_err(|why| why.to_string());
+    assert_eq!(refused, Err(why.clone()));
+    let status = run_tool(Path::new("."), &[], Some(scratch.0.as_os_str()));
+    let mut line = String::new();
+    written
+        .read_to_string(&mut line)
+        .expect("the case's file is read");
+    assert_eq!(
+        (status, line),
+        (1, format!("suite-with-selection: {why}\n"))
+    );
 }
 
 /// In a user namespace that maps no user the caller reads as the kernel's overflow id, and so does the

@@ -4882,6 +4882,8 @@ fn the_tool_refuses_a_parent_of_its_work_directory_that_another_user_can_rename_
         (1001, 0o041_777, 1000, false),
         (0, 0o040_700, 0, true),
         (1000, 0o040_700, 0, false),
+        (65534, 0o040_700, 1000, false),
+        (65534, 0o041_777, 1000, false),
     ] {
         assert_eq!(
             refused(owner, mode, user).is_none(),
