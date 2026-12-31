@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
 use super::capture::CaptureEntry;
-use super::delta::{Cause, Change, Record, UNIT_LEN, identity_of};
+use super::delta::{
+    Cause, Change, INSERT_FIXED, Packer, Record, SHORT_LEN, UNIT_LEN, identity_of, replace_len,
+};
 use super::delta_replay::{Fate, Seek};
 use super::delta_replay_oracle::alike;
 use super::delta_replay_tests::limits;
 use super::delta_tests::{SESSION, remove, shard, short_body, wide};
-use super::suffix::{SuffixLimits, SuffixLog};
-use super::suffix_tests::{layout, opened, take};
+use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
+use super::suffix_tests::{layout, opened, opened_as, take};
 use crate::failover::records::Suffix;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
@@ -209,6 +211,19 @@ fn a_log_made_to_write_its_removals_short_does_and_admits_each_fill_as_wide_as_t
     let long = opened((LIMITS, BLOCKS), (0, BLOCKS), 0);
     for extents in [1, 400, 2_115] {
         assert_eq!(log.admits_fill(extents), long.admits_fill(extents));
+    }
+    let extents = 480;
+    let blocks = |len| Packer::plan(BlockWrite::Atomic, 0, len).map(|(last, _)| last + 1);
+    let short_len = SHORT_LEN + size_of::<u64>() + INSERT_FIXED + 8 * extents;
+    let spans = (blocks(short_len), blocks(replace_len(extents)));
+    assert_eq!(spans, (Some(1), Some(2)), "premise: the forms part here");
+    for short in [false, true] {
+        let log = opened_as(short, (LIMITS, BLOCKS), (0, 1), 0);
+        assert_eq!(
+            log.admits_fill(extents),
+            Err(SuffixRefusal::Reserved),
+            "short {short}: a log that asks for its short body admits this FILL to one block"
+        );
     }
     let old = wide(0, 0, 1);
     log.append(0, &remove(&old, Cause::Evict)).unwrap();

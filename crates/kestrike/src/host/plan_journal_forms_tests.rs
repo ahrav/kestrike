@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::{
     Fetched, LAB, Reach, Round, Upload, UploadOutcome, Volume, VolumeRecord, configured, created,
     first_generation, fresh_tests, get, hdd_facts, media, nvme_facts, opened, planned_on, put,
-    shared_table, single, single_reach_served, tenure, turning_key, volume_record,
+    rotating, shared_table, single, single_reach_served, tenure, turning_key, volume_record,
 };
 use crate::bind::DeviceKind;
 use crate::failover::rollout::{Family, FormatSet};
@@ -98,8 +98,10 @@ fn journal_of(volume: &Volume, layout: &crate::failover::records::Layout) -> Jou
 }
 
 fn blank_volume(kind: DeviceKind, plan: &super::Plan, bytes: u64) -> Volume {
-    if kind == DeviceKind::Ebs {
-        return Volume::fresh(plan, bytes);
+    match kind {
+        DeviceKind::Ebs => return Volume::fresh(plan, bytes),
+        DeviceKind::Hdd => return rotating(plan, bytes),
+        DeviceKind::Nvme => {}
     }
     let record = VolumeRecord {
         layout: plan.layout(),
