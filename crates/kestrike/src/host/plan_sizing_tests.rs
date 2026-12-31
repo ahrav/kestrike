@@ -4600,6 +4600,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let rated_backing = rated_arena.expect("the arena validates").backing_len() as u64;
     let (operations, bytes) = RATES.expect("the rated table's rates");
     let more = AttachShape::body_checkers(DeviceKind::Ebs, Some(operations), Some(bytes));
+    page.states(&format!(
+        "takes one CPU more if that thread is to run: {} CPUs for {max} such roles under one permitted set",
+        max * (1 + more as u64) + 1
+    ));
     let more = [
         "",
         ", and each owner a CPU more for the thread that checks its bodies",

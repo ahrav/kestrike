@@ -917,7 +917,12 @@ So set `host_roles_max` no higher than each of the five allows on the host:
   later owner can take one of them. A start that finds one such CPU takes it
   and runs its helpers on the permitted CPUs that running owners poll on,
   and a start that finds none is refused. With a role for each CPU the last
-  role's helpers share polled CPUs, so keep one CPU more than roles;
+  role's helpers share polled CPUs, so keep one CPU more than roles. A role
+  whose owner asks a body-check thread on `ebs`
+  ([Under a stated rate](#under-a-stated-rate)) takes one CPU more if that
+  thread is to run: 21 CPUs for 10 such roles under one permitted set. The
+  roles start on fewer, and an owner that finds no CPU for the thread checks
+  each body on its own;
 - the volume attachments of the instance type, at three for each two roles. A
   shard's volume holds one attachment for its owner and one for its standby,
   and a planned handoff off a host that stays `active` can leave a third: the
