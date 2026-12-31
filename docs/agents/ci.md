@@ -1285,9 +1285,48 @@ Missing or inconsistent evidence leaves the reference in place. Investigate
 a failed update without delaying a fully gated landing.
 
 A reader fetches the commit, checks the record named in the log and pins
-that commit for the run. Keep existing pins. The branch can lag `main`.
+that commit for the run. The [simulation publisher](sim-hosts.md#prepare-the-publisher)
+is the exception to the reader's record check. It relies on the build
+lead's check before the branch advances. It reads neither the publication
+log nor the worker record. It pins the fetched commit for one pass.
+Keep existing pins. The branch can lag `main`.
 It reports only the landing gate. Check other required lanes separately.
 A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
+
+### Publishing a batch
+
+From 03:00 UTC on 31 December 2026, the driver uses the external
+`push-free.sh` for the final update of `main`. Pass the repository URL,
+reserved base and tested tip, with both commits in full. Keep the
+[landing checks](../DECISIONS.md#landing) ahead of that call.
+Use the copies of `push-free.sh` and `hold.sh` the build lead supplies.
+Check both against the digests the lead gives the driver. If either
+is missing or differs, stop and notify the build lead.
+
+For a frozen path the campaign driver still checks the approvals and
+merges by hand in a separate batch. The driver runs the same locked
+push by hand to publish that merge.
+
+Each campaign records who reviewed each of its heads, the commit they
+read and each lane's result. After its checks pass, the campaign sets
+`refs/free/<campaign>/<tip>` to the tested tip. Never approve a draft.
+The build lead covers independent branches. Include campaigns with an
+open head inside another merge. An approval for a lower merge cannot
+stand for approval of the batch.
+
+The program reads open pull requests once. Keep their heads, branch
+names, draft status and membership fixed through publication. If one
+must change, set a hold with `hold.sh` first and check whether the
+batch already landed. The push checks the expected base and the
+hold record, advances `main` and consumes the approvals atomically.
+
+- On exit 0, read back the branch and record the landing.
+- On exit 5, resolve the refusal and check the reservation again.
+- On any other result, including exit 6 or a lost reply, stop automatic
+  retries. Read the remote first-parent history and the publication log.
+  If the tip landed,
+  recover its record. Otherwise establish the outcome and recheck the
+  base, approvals and holds before another attempt.
 
 ### A landing gate outside the workflow
 
@@ -1306,14 +1345,29 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
-Before starting a full gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Record the assigned
-worker, batch order, base commit, pull request heads, merged tree, gate
-profile and required commands. When the run ends, the assigned worker
-adds the path and SHA-256 digest of its completed record to the result
-for that reservation. Before publishing to `main`, read the worker's
-original record, check its digest against the result and match the run
-to the reservation. A missing record or a mismatch holds the batch.
+Before the gate starts, the driver assigns a worker and reserves the
+batch in the shared queue under [Landing](../DECISIONS.md#landing).
+The reservation names the worker, base commit, final tree and gate
+profile. In merge order, list each pull request head, its merge commit
+and every command required at that commit, including the base each
+command uses. The parents of each merge must be the preceding merge
+(the reserved base for the first) and the listed head, in that order.
+
+Each worker record names the merge commit it checked, its tree and
+the gate profile. Record each command with its exit status and any
+base it used. The arguments suffice if they name the commit or use
+`HEAD^1` at the recorded merge. For a variable such as `$base`, record
+its value. A batch base alone cannot show which base each command used.
+Keep a record for each intermediate merge. The worker reports the path
+and SHA-256 digest of each completed record with the reservation.
+
+Before updating `main`, the driver reads each original record from the
+assigned worker. Check the source, path and digest against the
+reservation. Verify each commit's tree and both parents in Git. The
+second parents must give the reserved heads in order. For every
+required command, check the profile, commit, base and passing exit
+against the reservation. Hold the batch on any missing field, mismatch,
+omitted check or failed check.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
