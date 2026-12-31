@@ -62,7 +62,8 @@ words, in the page's order:
 - 2026-12-26, "A client's session table takes a CHALLENGE only where the client's last bootstrap frame is a HELLO"
 - 2026-12-20, "A client takes an activating READY that names its pending handshake"
 
-Two of these, the entries of 2026-12-17 and of 2026-12-19, are narrowed
-in a reference alone: each named "the entry of 2026-12-21" under a
-heading that holds three entries of that day, and now names the one it
-means by its opening words.
+One of these, the entry of 2026-12-17, is narrowed in references alone,
+and the entries of 2026-12-19 and of 2026-12-21 in references beside
+their other places: each named an entry by its date and its heading
+where the heading holds several entries of that day, and now names the
+one it means by its opening words.
