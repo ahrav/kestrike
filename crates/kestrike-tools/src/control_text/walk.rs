@@ -18,12 +18,12 @@ use super::declarations::disabled;
 use super::declarations::{Declaration, Scan, declarations, opens_inner};
 #[cfg(doc)]
 use super::generated::spliced;
-use super::generated::too_large;
+use super::generated::{spliced_for, too_large};
 #[cfg(doc)]
 use super::roots::lexed;
 use super::roots::{
     LIMIT, Root, in_checkout, open_source_with, placed_root, root_in_checkout, source_root,
-    spliced_text, target_root,
+    source_text, target_root,
 };
 
 /// Where a lookup starts in the package it reads.
@@ -697,6 +697,16 @@ fn walked(
 ) -> Result<(Reached, usize), PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let (path, total) = (names, names.len());
+    // The package whose build the walk reads for: the one that holds the start's file, a
+    // root directly in its `src` or its `tests`. A module file that includes a generated
+    // list is read with that package's list alone.
+    let package = match &first {
+        Input::Root(_, _, source) | Input::Body(_, _, source) => {
+            source.parent().and_then(Path::parent)
+        }
+        _ => None,
+    };
+    let package = package.unwrap_or(Path::new("")).to_owned();
     // A state holds whether its text is the root's own: the root, or an inline module of the
     // root's own text, whose sibling includes the walk splices where it selects the module.
     // Its last part is the place of the count of the declarations of its module that the
@@ -751,7 +761,7 @@ fn walked(
                     continue;
                 };
                 let file = module_file(file, &target, within.as_deref(), declared)?;
-                let text = spliced_text(file, &target)?;
+                let text = spliced_for(source_text(file, &target)?, &target, &package)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -783,7 +793,7 @@ fn walked(
                     }
                 };
                 let file = module_file(file, &target, within.as_deref(), declared)?;
-                let text = spliced_text(file, &target)?;
+                let text = spliced_for(source_text(file, &target)?, &target, &package)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }

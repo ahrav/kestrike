@@ -472,16 +472,36 @@ impl Generated {
 /// no path at another place, or `macro_use` or `macro_escape` ([`rebound`]), and where the
 /// reader finds no regular file `build.rs` at the script's default place, the top of the
 /// file's package.
+///
+/// The file is read as its own package compiles it: a root, or a module file that its
+/// package's own root reaches. [`spliced_for`] reads a module file for the package of the
+/// root that a walk starts from.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
-    spliced_with(text, path, nested)
+    spliced_with(text, path, None, nested)
+}
+
+/// [`spliced`] for a module file at `path` that a walk reads for the build of `package`,
+/// the directory of the package that holds the walk's root. The list that the include
+/// stands for is the one that the compiled package's build script writes.
+///
+/// # Errors
+///
+/// The errors of [`spliced`], and `InvalidData` with `path`, ahead of the listing, for an
+/// including file of a tools package that is not `package`: a root of another package
+/// reaches it, as by a `path` attribute, and compiles it against its own script's output,
+/// which the reader does not restate.
+pub(super) fn spliced_for(text: String, path: &Path, package: &Path) -> Result<String, PathError> {
+    spliced_with(text, path, Some(package), nested)
 }
 
 /// `spliced_with` calls `groups` on the masked code at most once, when the first include stands
 /// in code and names the file's own list. `spliced_with` reuses those ranges to test whether
-/// each matching include is outermost.
+/// each matching include is outermost. `compiled` is the package whose build the file is read
+/// for, where a walk names one.
 fn spliced_with(
     text: String,
     path: &Path,
+    compiled: Option<&Path>,
     groups: impl FnOnce(&str) -> Vec<Range<usize>>,
 ) -> Result<String, PathError> {
     let includer = GENERATED
@@ -530,6 +550,17 @@ fn spliced_with(
         let declarations = match &declared {
             Some(declarations) => declarations,
             None => {
+                if let Some(other) = compiled.filter(|compiled| *compiled != package) {
+                    let reason = format!(
+                        "the file includes the module list of {}, which the build script of \
+                         its own package writes, and the lookup reads it for the build of \
+                         another package, at {}, whose script writes the list that build \
+                         includes",
+                        generated.directory,
+                        other.display()
+                    );
+                    return Err(refused(path, reason));
+                }
                 generated.standard(&text, &masked, path)?;
                 generated.supplied(package, path)?;
                 let mut written = generated.declarations(package, path, LIMIT)?;

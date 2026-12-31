@@ -762,7 +762,7 @@ fn the_splice_reads_the_delimiter_groups_once_and_for_an_include_in_code_alone()
             reads += 1;
             nested(masked)
         };
-        let read = spliced_with(text.to_owned(), &includer, groups).unwrap();
+        let read = spliced_with(text.to_owned(), &includer, None, groups).unwrap();
         (reads, read)
     };
     let passed = [
@@ -1107,4 +1107,63 @@ fn an_including_file_whose_code_holds_a_bare_name_of_its_call_elsewhere_is_refus
     let rooted = format!("macro_rules! include {dropped}use std::env;\n{CASES_INCLUDE}");
     let read = spliced(rooted, &package.join("tests/tools.rs")).unwrap();
     assert!(read.contains("mod single;"), "{read}");
+}
+
+/// The list that an include stands for is the one that the compiled package's build script
+/// writes into that build's `OUT_DIR`. A root of another package that reaches an including
+/// file of the tools package by a `path` attribute compiles the file against its own
+/// script's output, so the reader, which lists the tools package's directory, refuses the
+/// including file there with its path. A reader that takes the package from the including
+/// file's path alone lists a directory that the compiled package's script did not write
+/// from. The tools package's own roots read the same files as before, also where a `path`
+/// attribute of theirs names the including file.
+#[test]
+fn an_including_file_that_another_package_s_root_reaches_is_refused() {
+    let top = planted("generated-other-package");
+    let reach = "#[path = \"../../../crates/kestrike-tools/src/tools/mod.rs\"]\npub mod tools;\n";
+    let cases = "#[path = \"../../../crates/kestrike-tools/tests/tools.rs\"]\nmod cases;\n";
+    written(
+        &top.0,
+        &[
+            ("crates/reach/build.rs", "fn main() {}\n"),
+            ("crates/reach/src/lib.rs", reach),
+            ("crates/reach/tests/probe.rs", cases),
+        ],
+    );
+    let package = top.0.join("crates/reach");
+    let mut reader = Reader::new(&top.0);
+    for (id, start, file) in [
+        (
+            "tools::alpha::tests::holds",
+            Start::Library,
+            "src/../../../crates/kestrike-tools/src/tools/mod.rs",
+        ),
+        (
+            "cases::single::holds",
+            Start::Target("probe"),
+            "tests/../../../crates/kestrike-tools/tests/tools.rs",
+        ),
+    ] {
+        let read = reader.declares_test_from(id, OsStr::new("reach"), start);
+        let Err(refused) = read else {
+            panic!("{id} is read from another package's root: {read:?}");
+        };
+        assert_eq!(refused.path(), package.join(file), "{id}");
+        assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{id}");
+        let told = refused.error().to_string();
+        assert!(
+            told.contains("for the build of another package"),
+            "{id}: {told}"
+        );
+    }
+    let name = OsStr::new(TOOLS);
+    let tool = reader.declares_test_from("tools::alpha::tests::holds", name, Start::Library);
+    assert!(tool.unwrap());
+    let case = reader.declares_test_from("single::holds", name, Start::Target("tools"));
+    assert!(case.unwrap());
+    let pathed = "#[path = \"tools/mod.rs\"]\npub mod named;\n";
+    written(&top.0, &[("crates/kestrike-tools/src/lib.rs", pathed)]);
+    let mut reader = Reader::new(&top.0);
+    let tool = reader.declares_test_from("named::alpha::tests::holds", name, Start::Library);
+    assert!(tool.unwrap());
 }

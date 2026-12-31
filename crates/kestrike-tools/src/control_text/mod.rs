@@ -43,8 +43,8 @@
 //! `path` attribute; a walk past its bounds of depth, of
 //! states or of bytes, and a lookup that takes its reader past the bound on the source it
 //! retains over its walks; an including file of a tools package whose package holds no
-//! regular file `build.rs` at its top, or whose code holds a macro name that its include
-//! writes with no path at another place, or `macro_use`;
+//! regular file `build.rs` at its top, whose code holds a macro name that its include writes
+//! with no path at another place, or `macro_use`, or that a root of another package reaches;
 //! a sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that opens with an inner attribute,
