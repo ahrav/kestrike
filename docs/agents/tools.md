@@ -3487,6 +3487,13 @@ word to a program adds its arm to the root's match on the first argument, or to 
 `ELSEWHERE` names for it, and a change that names a command in a runbook runs
 `cargo test -p kestrike-tools --test tools -- runbook_commands::`.
 
+The case is compiled on Linux alone, reads source and starts no program, so a pass shows that a
+word stands in an arm and no more. An arm on `Some(..)` of any match in the root lists its text, so
+the value of an option passes as a command word, as `utc-smeared` does behind `kestrike-inspect`. A
+word that a program compares by `==`, as `kestrike-soak` compares `clock-reading` and `format-set`,
+is listed nowhere and is refused. A case that starts the program or its parser shows that a word
+works.
+
 ## The tag comparison scan
 
 ```sh
