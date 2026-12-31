@@ -4219,9 +4219,13 @@ gives.
   tenure beside the objects that live at once: 15,363 keys. With less it takes an ended
   object for each new key, and each removal takes a share of a journal
   block. It takes them ahead of the living where its PUTs ask for up to
-  five lifetimes. With ten, or with one that a single PUT in fifty asks for,
-  under 5,000 of 1,000,000 objects stood ended in the mean beside the living
-  ones it evicted, on a simulated volume of either kind. On `ebs` a fill then
+  five lifetimes. With more, most of the ended leave ahead of the living while
+  one or two uploads come for each call of the owner's maintenance. Fewer do on
+  `nvme`, where a call funds fewer looks, and where gets read most of the
+  objects between two evictions. With eight or more in one call the search
+  leaves its looks to the evictions, and an object that never ends can be given
+  up beside ended ones. So it can where few of the PUTs ask for a lifetime. On
+  `ebs` a fill then
   takes 2.6 to 3.0 microseconds of the owner's maintenance, for 2.3 where no
   object has a lifetime.
 - The rule has no row for deletes, for an owner whose record names no

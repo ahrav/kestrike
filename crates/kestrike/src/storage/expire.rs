@@ -58,12 +58,12 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
-    Commit, EvictError, Kept, Retained, SELECT_MIN, Victim, funded_visits, pay_visits,
-    prefetch_retirement_lines, retention,
+    Commit, EvictError, Kept, Retained, SELECT_MIN, SELECT_PER_VISIT, Victim, funded_visits,
+    pay_visits, prefetch_retirement_lines, retention, takes_at_once,
 };
 use super::maintain::PREDICATE_READ;
 use super::os::Platform;
@@ -157,6 +157,7 @@ impl<P: Platform> Storage<P> {
         let step = (refuse_replacing, report.sampled);
         let framed = self.framed_step(live, step, budget, |tables, budget| {
             let mut most = usize::MAX;
+            let mut lacks = u64::MAX;
             if let Some(marks) = marks {
                 budget
                     .debit(WorkKind::Comparison)
@@ -168,6 +169,8 @@ impl<P: Platform> Storage<P> {
                         return None;
                     }
                     most = owed;
+                } else if !read.runs_short() {
+                    lacks = read.lacks(0, 0);
                 }
             }
             if !tables.apart_fits(live.image.largest_units, live.image.apart_limit) {
@@ -184,15 +187,21 @@ impl<P: Platform> Storage<P> {
             let (chosen, hand) = match by_place {
                 Some((victim, hand)) => (Some(victim), hand),
                 None => {
-                    let left = visits - looked;
-                    let left = match ordered && owed == 0 && left < live.records().len() {
-                        true => left.min(WALK),
-                        false => left,
+                    let hands = &self.maintain.expiry_hands;
+                    let slots = match ordered && owed == 0 && visits - looked < live.records().len()
+                    {
+                        true => {
+                            let steps = budget.remaining() - looked * SELECT_PER_VISIT;
+                            let eviction = PREDICATE_READ + SELECT_MIN + reserve;
+                            hands.walk(tables, live, (steps, lacks, eviction), &mut report)
+                        }
+                        false => usize::MAX,
                     };
-                    (
-                        sweep(tables, live, sample, left, &mut report, &mut next),
-                        None,
-                    )
+                    let before = report.visited;
+                    let left = slots.min(visits - before);
+                    let victim = sweep(tables, live, sample, left, &mut report, &mut next);
+                    hands.walked(report.visited - before, victim.is_some());
+                    (victim, None)
                 }
             };
             if ordered && let Some(victim) = &chosen {
@@ -358,6 +367,14 @@ const HANDS: usize = 8;
 
 const WALK: usize = 16;
 
+const BARREN: usize = 16_384;
+
+const PEEK: usize = 8;
+
+const FEW: usize = 4;
+
+const LOOKS: usize = 256;
+
 const NEAR: u64 = 1_000_000_000;
 
 /// The hand that names no member.
@@ -366,6 +383,12 @@ const NO_HAND: u64 = u64::MAX;
 pub(super) struct Hands {
     members: [AtomicU64; HANDS],
     due_s: [AtomicU32; HANDS],
+    /// The slots the walk read since it last chose a victim.
+    barren: AtomicUsize,
+    /// The evictions that the volume lacked at the last call of `walk`.
+    lacked: AtomicUsize,
+    /// `most_lacked` takes each value of `lacked` that is no lower than the value before it.
+    most_lacked: AtomicUsize,
 }
 
 impl Hands {
@@ -373,6 +396,9 @@ impl Hands {
         Self {
             members: [const { AtomicU64::new(NO_HAND) }; HANDS],
             due_s: [const { AtomicU32::new(u32::MAX) }; HANDS],
+            barren: AtomicUsize::new(0),
+            lacked: AtomicUsize::new(0),
+            most_lacked: AtomicUsize::new(0),
         }
     }
 
@@ -388,6 +414,39 @@ impl Hands {
         };
         self.members[at].store(member, Ordering::Relaxed);
         self.due_s[at].store(due_s, Ordering::Relaxed);
+    }
+
+    fn walk(
+        &self,
+        tables: &mut Tables<'_>,
+        live: &Pool,
+        (steps, lacks, eviction): (usize, u64, usize),
+        report: &mut ExpiryReport,
+    ) -> usize {
+        let lacking = usize::try_from(lacks).unwrap_or(usize::MAX);
+        if lacking >= self.lacked.load(Ordering::Relaxed) {
+            self.most_lacked.store(lacking, Ordering::Relaxed);
+        }
+        self.lacked.store(lacking, Ordering::Relaxed);
+        let evictions = lacking.saturating_mul(eviction);
+        let funded = steps.saturating_sub(evictions) / SELECT_PER_VISIT;
+        let sharers = self.most_lacked.load(Ordering::Relaxed);
+        let share = |visits: usize| visits.checked_div(sharers).unwrap_or(0);
+        if sharers > FEW || share(funded) <= WALK || self.barren.load(Ordering::Relaxed) >= BARREN {
+            return WALK;
+        }
+        let before = report.visited;
+        let passed = passed_ahead(tables, live, lacking, report).unwrap_or(LOOKS);
+        let peeked = report.visited - before;
+        share(funded.saturating_sub(peeked + passed)).max(WALK)
+    }
+
+    fn walked(&self, slots: usize, chose: bool) {
+        let barren = match chose {
+            true => 0,
+            false => self.barren.load(Ordering::Relaxed).saturating_add(slots),
+        };
+        self.barren.store(barren, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -460,6 +519,33 @@ fn behind(live: &Pool, victim: &Victim) -> u64 {
             name(newer as usize, word::incarnation(current))
         }
     }
+}
+
+/// `passed_ahead` examines up to `PEEK` members starting at the eviction hand, or at the tail when the hand is
+/// `POLICY_NONE`. It counts a member as passed if `takes_at_once` returns false.
+fn passed_ahead(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    victims: usize,
+    report: &mut ExpiryReport,
+) -> Option<usize> {
+    let ordered = tables.places() != 0;
+    let mut member = tables.queue().start();
+    let (mut met, mut passed) = (0, 0);
+    for _ in 0..PEEK {
+        let record = live.records().get(member as usize)?;
+        report.visited += 1;
+        let current = record.ident.load(Ordering::Relaxed);
+        match takes_at_once(current, ordered) {
+            true => met += 1,
+            false => passed += 1,
+        }
+        if met == victims {
+            return Some(passed);
+        }
+        member = record.prev();
+    }
+    None
 }
 
 /// `scan` reads at most `visits` members from `from` toward the queue's
