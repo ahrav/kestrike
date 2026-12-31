@@ -18,14 +18,17 @@
 //! Each probe starts under the variables of [`KEPT`] alone, as the word `cleared` starts
 //! `configure`. The compiler is the first word of `CC`, or `cc` where `CC` is unset or holds no
 //! word, and the further words of `CC` follow it. The value's words are parted at spaces, tabs
-//! and line feeds and no quoting is read, as the pinned SPDK's `scripts/detect_cc.sh` and
-//! `configure` expand `$CC`. A probe takes no word of `CFLAGS` or of `LDFLAGS`: the probes stand
-//! for the lookups of the bundled DPDK's configuration, which SPDK's `dpdkbuild/Makefile` starts
-//! with `CC` and with compile and link arguments of its own (`-Dc_args`, `-Dc_link_args`), so
-//! that configuration reads neither variable, and a header or a library that the host reaches
-//! through one of them alone is one the configuration does not find. The compiler reads a
-//! probe's text on standard input, `pkg-config` reads nothing there, and what a probe prints
-//! goes nowhere.
+//! and line feeds and no quoting is read: the pinned build's own first calls of the compiler
+//! expand `$CC` unquoted, `scripts/detect_cc.sh` at line 87 to read the compiler's kind
+//! (`$CC -v`) and `configure` at line 183 to read its machine (`$CC -dumpmachine`), so a probe
+//! starts the compiler on the words those calls get. A `CC` that needs a quoted blank is not
+//! served: that build fails at its first step whatever a probe does. A probe takes no word of
+//! `CFLAGS` or of `LDFLAGS`: the probes stand for the lookups of the bundled DPDK's
+//! configuration, which SPDK's `dpdkbuild/Makefile` starts at line 229 with `CC` and with
+//! compile and link arguments of its own (`-Dc_args`, `-Dc_link_args`), so that configuration
+//! reads neither variable, and a header or a library that the host reaches through one of them
+//! alone is one the configuration does not find. The compiler reads a probe's text on standard
+//! input, `pkg-config` reads nothing there, and what a probe prints goes nowhere.
 //!
 //! A probe asks the host for its operand byte for byte: a HEADER's bytes stand in the probe's
 //! text as they were given, and the printed name alone is the lossy form of one that is no
